@@ -26,6 +26,10 @@
       "types": "./dist/vfs/index.d.ts",
       "import": "./dist/vfs/index.js"
     },
+    "./vfs-codemode": {
+      "types": "./dist/providers/vfs-codemode.d.ts",
+      "import": "./dist/providers/vfs-codemode.js"
+    },
     "./postgres": {
       "types": "./dist/postgres.d.ts",
       "import": "./dist/postgres.js"
@@ -157,6 +161,7 @@
   "peerDependencies": {
     "@earendil-works/pi-agent-core": "1.7.0",
     "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-codemode": "1.7.0",
     "@earendil-works/pi-coding-agent": "1.7.0",
     "@google-cloud/cloud-sql-connector": ">=1.12.0",
     "@google-cloud/storage": ">=8.0.0",
@@ -183,6 +188,9 @@
       "optional": true
     },
     "@earendil-works/pi-ai": {
+      "optional": true
+    },
+    "@earendil-works/pi-codemode": {
       "optional": true
     },
     "@earendil-works/pi-coding-agent": {
@@ -246,6 +254,7 @@
   "devDependencies": {
     "@earendil-works/pi-agent-core": "1.7.0",
     "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-codemode": "1.7.0",
     "@earendil-works/pi-coding-agent": "1.7.0",
     "@google-cloud/cloud-sql-connector": "1.12.0",
     "@google-cloud/storage": "8.3.0",

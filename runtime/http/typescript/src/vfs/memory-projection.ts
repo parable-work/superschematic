@@ -11,6 +11,7 @@ import {
   type MemoryScope,
 } from '../agents-memory.js';
 import { DynamicLazyFs, type DynamicFileRule } from './readonly-fs.js';
+import { isReservedScriptMemorySlug } from './scripts-projection.js';
 
 export interface VfsMemoryConfig {
   readonly store: AgentMemoryStore;
@@ -35,7 +36,7 @@ export async function createVfsMemoryFs(config: VfsMemoryConfig): Promise<BuiltV
   // `/memory/INDEX.tsv` lazily reads metadata only (never eager-loads cold bodies).
   initialFiles['/INDEX.tsv'] = async () => {
     try {
-      const entries = await config.store.listIndex(config.scope);
+      const entries = (await config.store.listIndex(config.scope)).filter(e => !isReservedScriptMemorySlug(e.slug));
       return formatMemoryIndexTsv(entries);
     } catch {
       return 'slug\ttier\tbytes\tupdatedAt\tsource\n';

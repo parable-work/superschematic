@@ -99,6 +99,13 @@ import {
   type MemoryWriteFence,
 } from './agents-memory.js';
 import {
+  createMemoryScriptStore,
+  createScriptTools,
+  DEFAULT_SCRIPT_MAX_BYTES,
+  VfsScriptError,
+  type VfsScriptStore,
+} from './agents-scripts.js';
+import {
   projectRunActivity,
   type ActivityApprovalRow,
   type ActivityItem,
@@ -668,6 +675,16 @@ export const DEFAULT_HYBRID_DIRECT_TOOLS = [
   'await_subagents',
 ] as const;
 
+export interface AgentVfsCodeModeConfig {
+  readonly enabled?: boolean;
+  readonly maxApiCalls?: number;
+  readonly maxWriteCalls?: number;
+  readonly maxConcurrentApiCalls?: number;
+  readonly timeoutMs?: number;
+  readonly memoryLimitMb?: number;
+  readonly enableScripts?: boolean;
+}
+
 export interface AgentVfsConfig {
   readonly mode?: 'thin' | 'full';
   readonly maxInlineChars?: number;
@@ -676,6 +693,7 @@ export interface AgentVfsConfig {
   readonly hybridDirectTools?: readonly string[];
   readonly checklist?: boolean;
   readonly enableFetchText?: boolean;
+  readonly codeMode?: boolean | AgentVfsCodeModeConfig;
 }
 
 /** Durable checkpoint saved while a run is suspended awaiting an approval decision, ephemeral action, or user reply. */
@@ -845,6 +863,11 @@ export interface AgentsOptions {
   readonly toolSurface?: AgentToolSurface;
   /** Default opt-in for isolated Node.js script execution (`run_script` / VFS `node`) on `'readonly'` or `'coding'` profiles; defaults to `false`. */
   readonly enableNodeScript?: boolean;
+  /** Optional durable cross-run TypeScript script store configuration (defaults to an adapter over `@agents("memory")` when memory is configured). */
+  readonly scripts?: {
+    readonly store?: VfsScriptStore;
+    readonly maxBytes?: number;
+  };
   /**
    * Lazy tool discovery (`search_tools` / `discover_tools`) to prevent bloating prompts with 300+ schemas.
    * When total authorized MCP tools exceed `threshold` (default 40), only eager core/hand-written
@@ -1715,13 +1738,38 @@ const CODING_LOCAL_TOOLS = new Set(['read', 'bash', 'edit', 'write', 'grep', 'fi
 const BROWSER_PROFILE_TOOLS = new Set(['read', 'ls', 'browser', 'playwright', 'fetch', 'web_fetch', 'web_search', 'places_search', 'http_fetch', 'http_request']);
 const CREDENTIALED_PROFILE_TOOLS = new Set(['browser', 'playwright', 'fetch', 'web_fetch', 'web_search', 'places_search', 'http_fetch', 'http_request']);
 
+const VFS_CODE_TOOL_NAMES = new Set([
+  'read_file',
+  'write_file',
+  'edit_file',
+  'run_ts',
+  'save_script',
+  'delete_script',
+  'vfs_read_file',
+  'vfs_write_file',
+  'vfs_edit_file',
+  'vfs_run_ts',
+  'vfs_save_script',
+  'vfs_delete_script',
+]);
+
 const LOCAL_TOOL_POLICY: Readonly<Record<string, { readonly class: OperationClass; readonly untrusted: boolean }>> = {
   read: { class: 'read', untrusted: false },
+  read_file: { class: 'read', untrusted: false },
+  vfs_read_file: { class: 'read', untrusted: false },
   grep: { class: 'read', untrusted: false },
   find: { class: 'read', untrusted: false },
   ls: { class: 'read', untrusted: false },
   vfs_bash: { class: 'read', untrusted: false },
   run_script: { class: 'read', untrusted: false },
+  run_ts: { class: 'read', untrusted: false },
+  vfs_run_ts: { class: 'read', untrusted: false },
+  vfs_write_file: { class: 'read', untrusted: false },
+  vfs_edit_file: { class: 'read', untrusted: false },
+  save_script: { class: 'read', untrusted: false },
+  delete_script: { class: 'read', untrusted: false },
+  vfs_save_script: { class: 'read', untrusted: false },
+  vfs_delete_script: { class: 'read', untrusted: false },
   fetch: { class: 'read', untrusted: true },
   web_fetch: { class: 'read', untrusted: true },
   web_search: { class: 'read', untrusted: true },
@@ -1732,7 +1780,9 @@ const LOCAL_TOOL_POLICY: Readonly<Record<string, { readonly class: OperationClas
   playwright: { class: 'internalWrite', untrusted: true },
   bash: { class: 'internalWrite', untrusted: false },
   write: { class: 'internalWrite', untrusted: false },
+  write_file: { class: 'internalWrite', untrusted: false },
   edit: { class: 'internalWrite', untrusted: false },
+  edit_file: { class: 'internalWrite', untrusted: false },
 };
 
 function toolSurfaceOf(definition: Values | null | undefined, options?: Pick<AgentsOptions, 'toolSurface'>): AgentToolSurface {
@@ -1766,7 +1816,48 @@ function vfsConfigOf(definition: Values | null | undefined): AgentVfsConfig | un
   }
   if (typeof rec.checklist === 'boolean') out.checklist = rec.checklist;
   if (typeof rec.enableFetchText === 'boolean') out.enableFetchText = rec.enableFetchText;
+  if (typeof rec.codeMode === 'boolean') {
+    out.codeMode = rec.codeMode;
+  } else if (rec.codeMode && typeof rec.codeMode === 'object' && !Array.isArray(rec.codeMode)) {
+    const cm = rec.codeMode as Values;
+    const cmOut: Record<string, unknown> = {};
+    if (typeof cm.enabled === 'boolean') cmOut.enabled = cm.enabled;
+    if (typeof cm.maxApiCalls === 'number' && Number.isFinite(cm.maxApiCalls) && cm.maxApiCalls >= 1) {
+      cmOut.maxApiCalls = Math.floor(cm.maxApiCalls);
+    }
+    if (typeof cm.maxWriteCalls === 'number' && Number.isFinite(cm.maxWriteCalls) && cm.maxWriteCalls >= 0) {
+      cmOut.maxWriteCalls = Math.floor(cm.maxWriteCalls);
+    }
+    if (typeof cm.maxConcurrentApiCalls === 'number' && Number.isFinite(cm.maxConcurrentApiCalls) && cm.maxConcurrentApiCalls >= 1) {
+      cmOut.maxConcurrentApiCalls = Math.floor(cm.maxConcurrentApiCalls);
+    }
+    if (typeof cm.timeoutMs === 'number' && Number.isFinite(cm.timeoutMs) && cm.timeoutMs >= 250) {
+      cmOut.timeoutMs = Math.floor(cm.timeoutMs);
+    }
+    if (typeof cm.memoryLimitMb === 'number' && Number.isFinite(cm.memoryLimitMb) && cm.memoryLimitMb >= 4) {
+      cmOut.memoryLimitMb = Math.floor(cm.memoryLimitMb);
+    }
+    if (typeof cm.enableScripts === 'boolean') cmOut.enableScripts = cm.enableScripts;
+    if (Object.keys(cmOut).length > 0) out.codeMode = cmOut;
+  }
   return Object.keys(out).length > 0 ? (out as AgentVfsConfig) : undefined;
+}
+
+function isVfsCodeModeEnabled(definition: Values | null | undefined, options?: Pick<AgentsOptions, 'toolSurface'>): boolean {
+  if (toolSurfaceOf(definition, options) === 'mcp') return false;
+  const cm = vfsConfigOf(definition)?.codeMode;
+  if (cm === true) return true;
+  if (cm && typeof cm === 'object') return cm.enabled !== false;
+  return false;
+}
+
+function isVfsCodeToolForDefinition(
+  definition: Values,
+  name: string,
+  options?: Pick<AgentsOptions, 'toolSurface'>
+): boolean {
+  if (!isVfsCodeModeEnabled(definition, options)) return false;
+  return VFS_CODE_TOOL_NAMES.has(name);
 }
 
 function hybridDirectToolsOf(definition: Values | null | undefined): readonly string[] {
@@ -1872,6 +1963,9 @@ function localToolAllowed(
   }
   if (name === 'bash' && surface !== 'mcp' && !hasBashCapability(definition)) {
     return !isToolExplicitlyDenied(list, 'bash');
+  }
+  if (isVfsCodeToolForDefinition(definition, name, options)) {
+    return !isToolExplicitlyDenied(list, name);
   }
   if (!isToolAllowed(list, name)) return false;
   if (NETWORK_LOCAL_TOOLS.has(name) && !enableInternetOf(definition)) return false;
@@ -4544,7 +4638,12 @@ export function createAgents(options: AgentsOptions): Agents {
     );
   };
 
-  const gate = async (principal: Principal, operation: string, args: Readonly<Record<string, unknown>>, gateOptions: { readonly class?: OperationClass; readonly mode?: Autonomy } = {}): Promise<GateOutcome> => {
+  const gate = async (
+    principal: Principal,
+    operation: string,
+    args: Readonly<Record<string, unknown>>,
+    gateOptions: { readonly class?: OperationClass; readonly mode?: Autonomy; readonly forceAsk?: boolean } = {}
+  ): Promise<GateOutcome> => {
     const run = await runOf(principal);
     const cls = gateOptions.class ?? 'internalWrite';
     const policy = await policyMode(String(run.agent), operation, cls);
@@ -4563,6 +4662,7 @@ export function createAgents(options: AgentsOptions): Agents {
         if (optedIn) mode = 'tell';
       }
     }
+    if (gateOptions.forceAsk) mode = 'ask';
     if (mode !== 'ask') return { run: true, mode };
     const approvals = repo(self(orm), parts.approvals);
     const hash = paramsHash(operation, args);
@@ -7473,6 +7573,62 @@ export function createAgents(options: AgentsOptions): Agents {
       });
     }
 
+    // Register built-in durable script tools (`script_list`, `script_get`, `script_save`, `script_delete`)
+    // when an explicit `options.scripts.store` or `@agents("memory")` store is configured.
+    const scriptStore: VfsScriptStore | null =
+      options.scripts?.store ??
+      (memoryStore ? createMemoryScriptStore(memoryStore, { maxBytes: options.scripts?.maxBytes ?? DEFAULT_SCRIPT_MAX_BYTES }) : null);
+    if (scriptStore) {
+      const scriptTools = createScriptTools({
+        store: scriptStore,
+        scope: memoryScopeOf(run, principal),
+        runId: String(run.id),
+      });
+      for (const st of scriptTools) {
+        if (!allowed(definition, st.name)) continue;
+        addOffered({
+          eager: false,
+          tool: {
+            name: st.name,
+            description: st.description,
+            inputSchema: st.inputSchema,
+            ...(st.class === 'read' ? { annotations: { readOnlyHint: true } } : {}),
+          },
+          call: async args => {
+            // Stored prompt-injection defense: saving or deleting durable cross-run scripts always
+            // escalates to HTTP 428 human approval if the run has observed untrusted content or entered trust.
+            const latestRun = await runs().findOne({ id: { eq: run.id } });
+            const effectiveUntrusted = Number(latestRun?.untrusted ?? run.untrusted ?? 0);
+            const effectiveTrust = String(latestRun?.trust ?? run.trust ?? 'verified');
+            const taintedMutation = st.class !== 'read' && (effectiveUntrusted > 0 || effectiveTrust === 'entered');
+            const gated = await gate(principal, st.name, args, {
+              class: st.class,
+              ...(st.defaultMode ? { mode: st.defaultMode } : {}),
+              ...(taintedMutation ? { forceAsk: true } : {}),
+            });
+            if (!gated.run) {
+              await record(st.name, args, gated.code, {}, gated.approval);
+              return problem(gated.status, gated.code, gated.detail, gated.approval ? { approval: gated.approval } : {});
+            }
+            try {
+              const result = await st.execute(args);
+              await record(st.name, args, 'done', { [counter(st.class)]: 1 });
+              if (gated.mode === 'tell') await orm.transaction((tx: any) => raise(tx, runsDef.name, String(run.id), 'agent.acted', { tool: st.name }));
+              return { result };
+            } catch (err) {
+              if (err instanceof VfsScriptError) {
+                await record(st.name, args, `failed ${err.status}`, {});
+                return problem(err.status, err.code, redactText(err.message));
+              }
+              const detail = err instanceof Error ? err.message : String(err);
+              await record(st.name, args, 'failed 500', {});
+              return problem(500, 'script_error', redactText(detail));
+            }
+          },
+        });
+      }
+    }
+
     // Register built-in durable memory tools when @agents("memory") or options.memory.store is configured (#942).
     if (memoryStore) {
       const limits = (definition.limits as Values | null) ?? {};
@@ -8397,9 +8553,10 @@ export function createAgents(options: AgentsOptions): Agents {
     const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
     const inputArgs = (body.input && typeof body.input === 'object' ? body.input : {}) as Values;
     const isVfsBash = isVfsBashToolForDefinition(definition, toolName, options);
+    const isVfsCodeTool = isVfsCodeToolForDefinition(definition, toolName, options);
     const isNodeScript = toolName === 'run_script';
     const toolAllowed =
-      isVfsBash || isNodeScript
+      isVfsBash || isVfsCodeTool || isNodeScript
         ? localToolAllowed(definition, toolName, options)
         : allowed(definition, toolName) && (!LOCAL_TOOL_POLICY[toolName] || localToolAllowed(definition, toolName, options));
     if (!toolAllowed) {
@@ -8420,7 +8577,7 @@ export function createAgents(options: AgentsOptions): Agents {
     }
     const sandboxTool = sandboxTools.find(s => s.name === toolName);
     const spec = resolveLocalToolPolicy(
-      isVfsBash && !sandboxTool ? 'vfs_bash' : toolName,
+      (isVfsBash || isVfsCodeTool) && !sandboxTool ? 'vfs_bash' : toolName,
       inputArgs,
       sandboxTool,
       Boolean(body.untrusted)

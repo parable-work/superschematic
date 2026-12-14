@@ -30,9 +30,22 @@ import {
   type TranscriptContext,
   type Usage,
 } from '@earendil-works/pi-ai';
-import type { AgentToolSurface, AgentVfsConfig, PaymentAuthorization, RunCheckpoint, SteeringDirective, SuspendedToolCall } from '../agents.js';
+import type { AgentToolSurface, AgentVfsCodeModeConfig, AgentVfsConfig, PaymentAuthorization, RunCheckpoint, SteeringDirective, SuspendedToolCall } from '../agents.js';
 import type { McpTool, McpToolSet } from '../mcp.js';
-import type { VfsArtifactSummary, VfsMode, VfsSession, VfsSessionMetrics, VfsSkillDoc, VfsVirtualCommand } from '../vfs/index.js';
+import type {
+  VfsArtifactSummary,
+  VfsCodeExecutor,
+  VfsMode,
+  VfsScriptMeta,
+  VfsScriptRecord,
+  VfsScriptsConfig,
+  VfsScriptStore,
+  VfsSession,
+  VfsSessionMetrics,
+  VfsSkillDoc,
+  VfsTsCompiler,
+  VfsVirtualCommand,
+} from '../vfs/index.js';
 import { isToolAllowed } from './tool-pattern.js';
 import { useCredential } from './credentials.js';
 import type { ModelContentBlock, ModelMessage, ModelToolCall } from './model.js';
@@ -86,6 +99,14 @@ export interface PiRunnerVfsOptions {
   readonly skills?: readonly VfsSkillDoc[];
   readonly contextApp?: Readonly<Record<string, unknown>>;
   readonly enableFetchText?: boolean;
+  /** Enable TypeScript Code Mode (defaults to server `boot.vfs.codeMode`). */
+  readonly codeMode?: boolean | AgentVfsCodeModeConfig;
+  /** Optional custom `VfsCodeExecutor` override (defaults to QuickJS-WASM via `./vfs-codemode`). */
+  readonly codeExecutor?: VfsCodeExecutor;
+  /** Optional custom `VfsTsCompiler` override (defaults to built-in portable stripper). */
+  readonly tsCompiler?: VfsTsCompiler;
+  /** Optional explicit durable `/scripts/` store configuration (defaults to MCP-backed `script_*` tools when available). */
+  readonly scripts?: VfsScriptsConfig;
 }
 
 /** Result returned by `runPiAgentInstance`, including optional VFS telemetry when VFS/hybrid mode is active. */
@@ -1090,6 +1111,120 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
         }
       : undefined;
 
+    const rawCodeMode = vfsOpts.codeMode ?? boot.vfs?.codeMode;
+    const codeModeEnabled =
+      rawCodeMode === true || (Boolean(rawCodeMode) && typeof rawCodeMode === 'object' && rawCodeMode.enabled !== false);
+    const codeModeCfg: AgentVfsCodeModeConfig =
+      rawCodeMode && typeof rawCodeMode === 'object' ? rawCodeMode : {};
+
+    const hasHostFileToolCollision =
+      selectedBuiltins.has('write') ||
+      selectedBuiltins.has('edit') ||
+      customToolNames.has('read_file') ||
+      customToolNames.has('write_file') ||
+      customToolNames.has('edit_file') ||
+      customToolNames.has('run_ts') ||
+      customToolNames.has('save_script') ||
+      customToolNames.has('delete_script');
+    const codeToolPrefix = hasHostFileToolCollision ? 'vfs_' : '';
+
+    const resolvedCodeExecutor: VfsCodeExecutor | undefined = codeModeEnabled
+      ? (vfsOpts.codeExecutor ?? (await import('./vfs-codemode.js')).createQuickJsCodeExecutor())
+      : undefined;
+
+    const hasRemoteScriptTools =
+      codeModeCfg.enableScripts !== false &&
+      discoveredMcpByName.has('script_list') &&
+      isToolAllowed(boot.allowedTools, 'script_list') &&
+      discoveredMcpByName.has('script_get') &&
+      isToolAllowed(boot.allowedTools, 'script_get');
+
+    const remoteScriptStore: VfsScriptStore | undefined = hasRemoteScriptTools
+      ? {
+          listIndex: async (): Promise<readonly VfsScriptMeta[]> => {
+            const ans = await callMcp('script_list', {});
+            if (ans.problem) {
+              throw new vfsMod.VfsScriptError(
+                ans.problem.status ?? 500,
+                ans.problem.code ?? 'script_list_failed',
+                ans.problem.detail ?? (ans.text || 'script_list failed')
+              );
+            }
+            const parsed = safeJsonParse<{ scripts?: VfsScriptMeta[] }>(ans.text);
+            return Array.isArray(parsed?.scripts) ? parsed.scripts : [];
+          },
+          get: async (_scope, slug): Promise<VfsScriptRecord | null> => {
+            const ans = await callMcp('script_get', { slug });
+            if (ans.problem) {
+              if (ans.problem.status === 404) return null;
+              throw new vfsMod.VfsScriptError(
+                ans.problem.status ?? 500,
+                ans.problem.code ?? 'script_get_failed',
+                ans.problem.detail ?? (ans.text || 'script_get failed')
+              );
+            }
+            const parsed = safeJsonParse<VfsScriptRecord>(ans.text);
+            return parsed && typeof parsed.code === 'string' ? parsed : null;
+          },
+          save: async (_scope, input): Promise<VfsScriptRecord> => {
+            const ans = await callMcp('script_save', {
+              slug: input.slug,
+              code: input.code,
+              description: input.description,
+              ...(input.usage ? { usage: input.usage } : {}),
+              ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
+              ...(input.verified !== undefined ? { verified: input.verified } : {}),
+            });
+            if (ans.problem) {
+              throw new vfsMod.VfsScriptError(
+                ans.problem.status ?? 500,
+                ans.problem.code ?? 'script_save_failed',
+                ans.problem.detail ?? (ans.text || 'script_save failed')
+              );
+            }
+            const parsed = safeJsonParse<Partial<VfsScriptRecord>>(ans.text) ?? {};
+            const nowIso = new Date().toISOString();
+            return {
+              slug: typeof parsed.slug === 'string' ? parsed.slug : input.slug,
+              description: input.description,
+              ...(input.usage ? { usage: input.usage } : {}),
+              bytes: typeof parsed.bytes === 'number' ? parsed.bytes : utf8Encoder.encode(input.code).byteLength,
+              version: typeof parsed.version === 'number' ? parsed.version : 1,
+              createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : nowIso,
+              updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : nowIso,
+              ...(input.updatedByRunId !== undefined ? { updatedByRunId: input.updatedByRunId } : {}),
+              verified: parsed.verified ?? input.verified ?? true,
+              code: input.code,
+            };
+          },
+          delete: async (_scope, slug, delOpts): Promise<boolean> => {
+            const ans = await callMcp('script_delete', {
+              slug,
+              ...(delOpts?.expectedVersion !== undefined ? { expectedVersion: delOpts.expectedVersion } : {}),
+            });
+            if (ans.problem) {
+              throw new vfsMod.VfsScriptError(
+                ans.problem.status ?? 500,
+                ans.problem.code ?? 'script_delete_failed',
+                ans.problem.detail ?? (ans.text || 'script_delete failed')
+              );
+            }
+            const parsed = safeJsonParse<{ deleted?: boolean }>(ans.text);
+            return Boolean(parsed?.deleted);
+          },
+        }
+      : undefined;
+
+    const effectiveScripts: VfsScriptsConfig | undefined =
+      vfsOpts.scripts ??
+      (remoteScriptStore
+        ? {
+            store: remoteScriptStore,
+            scope: { agentId: boot.agent ?? 'agent', scopeKey: 'default' },
+            ...(boot.runId ? { runId: boot.runId } : {}),
+          }
+        : undefined);
+
     vfsSession = await vfsMod.createVfsSession({
       toolSet: vfsToolSet,
       tools: vfsToolsAsMcp,
@@ -1100,6 +1235,25 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       ...(vfsOpts.maxOutputChars !== undefined ? { maxOutputChars: vfsOpts.maxOutputChars } : {}),
       ...(vfsOpts.checklist !== undefined ? { checklist: vfsOpts.checklist } : {}),
       ...(vfsOpts.skills ? { skills: vfsOpts.skills } : {}),
+      ...(resolvedCodeExecutor
+        ? {
+            codeMode: {
+              executor: resolvedCodeExecutor,
+              ...(vfsOpts.tsCompiler ? { compiler: vfsOpts.tsCompiler } : {}),
+              ...(codeModeCfg.maxApiCalls !== undefined ? { maxApiCalls: codeModeCfg.maxApiCalls } : {}),
+              ...(codeModeCfg.maxWriteCalls !== undefined ? { maxWriteCalls: codeModeCfg.maxWriteCalls } : {}),
+              ...(codeModeCfg.maxConcurrentApiCalls !== undefined
+                ? { maxConcurrentApiCalls: codeModeCfg.maxConcurrentApiCalls }
+                : {}),
+              ...(codeModeCfg.timeoutMs !== undefined ? { timeoutMs: codeModeCfg.timeoutMs } : {}),
+              ...(codeModeCfg.memoryLimitMb !== undefined
+                ? { memoryLimitBytes: codeModeCfg.memoryLimitMb * 1024 * 1024 }
+                : {}),
+              toolPrefix: codeToolPrefix,
+            },
+          }
+        : {}),
+      ...(effectiveScripts ? { scripts: effectiveScripts } : {}),
       context: {
         task: boot.task,
         untrustedTask: boot.untrustedTask,
@@ -1592,13 +1746,14 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       const payload = collectOutgoing(context);
       const declaredTools = getCurrentTools(context.messages);
       const candidateTools = declaredTools.length > 0 ? declaredTools : (sessionRef?.agent.state.tools ?? []);
+      const vfsToolNames = new Set(vfsSession ? vfsSession.tools.map(t => t.name) : []);
       const localTools = candidateTools
         .filter(
           t =>
             !mcpToolNames.has(t.name) &&
             (selectedBuiltins.has(t.name) ||
               customToolNames.has(t.name) ||
-              (vfsSession !== null && t.name === vfsSession.bashTool.name) ||
+              vfsToolNames.has(t.name) ||
               (autoNodeScriptToolName !== null && t.name === autoNodeScriptToolName))
         )
         .map(t => ({
@@ -1931,37 +2086,58 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
     }
 
     if (vfsSession) {
-      const vfsTool = vfsSession.bashTool;
       const activeVfs = vfsSession;
-      const piVfsTool: ToolDefinition = {
-        name: vfsTool.name,
-        label: vfsTool.name,
-        description: vfsTool.description,
-        parameters: vfsTool.inputSchema as unknown as ToolDefinition['parameters'],
-        async execute(_toolCallId, params): Promise<AgentToolResult<unknown>> {
-          const command =
-            params && typeof params === 'object' && typeof (params as Record<string, unknown>).command === 'string'
-              ? String((params as Record<string, unknown>).command)
-              : '';
-          const res = await activeVfs.exec(command);
-          const parts: string[] = [];
-          if (res.stdout) parts.push(res.stdout);
-          if (res.stderr) parts.push(parts.length > 0 ? `[stderr]\n${res.stderr}` : res.stderr);
-          if (res.exitCode !== 0) parts.push(`[exitCode: ${res.exitCode}]`);
-          const text = parts.join('\n').trim() || (res.exitCode === 0 ? '' : `[exitCode: ${res.exitCode}]`);
-          return {
-            content: [{ type: 'text', text }],
-            details: {
-              untrusted: res.untrusted,
-              exitCode: res.exitCode,
-              truncated: res.truncated,
-              durationMs: res.durationMs,
-            },
-            ...(res.exitCode !== 0 ? { isError: true } : {}),
-          };
-        },
-      };
-      pi.registerTool(piVfsTool);
+      for (const vfsTool of activeVfs.tools) {
+        const isBash = vfsTool.name === activeVfs.bashTool.name;
+        const piVfsTool: ToolDefinition = {
+          name: vfsTool.name,
+          label: vfsTool.name,
+          description: vfsTool.description,
+          parameters: vfsTool.inputSchema as unknown as ToolDefinition['parameters'],
+          async execute(_toolCallId, params): Promise<AgentToolResult<unknown>> {
+            if (isBash) {
+              const command =
+                params && typeof params === 'object' && typeof (params as Record<string, unknown>).command === 'string'
+                  ? String((params as Record<string, unknown>).command)
+                  : '';
+              const res = await activeVfs.exec(command);
+              const parts: string[] = [];
+              if (res.stdout) parts.push(res.stdout);
+              if (res.stderr) parts.push(parts.length > 0 ? `[stderr]\n${res.stderr}` : res.stderr);
+              if (res.exitCode !== 0) parts.push(`[exitCode: ${res.exitCode}]`);
+              const text = parts.join('\n').trim() || (res.exitCode === 0 ? '' : `[exitCode: ${res.exitCode}]`);
+              return {
+                content: [{ type: 'text', text }],
+                details: {
+                  untrusted: res.untrusted,
+                  exitCode: res.exitCode,
+                  truncated: res.truncated,
+                  durationMs: res.durationMs,
+                },
+                ...(res.exitCode !== 0 ? { isError: true } : {}),
+              };
+            }
+            const res = await activeVfs.callTool(vfsTool.name, asJsonObject(params));
+            appendVfsHistory({
+              kind: 'tool',
+              tool: vfsTool.name,
+              args: params,
+              isError: !res.ok,
+              preview: res.text.slice(0, 600),
+            });
+            return {
+              content: [{ type: 'text', text: res.text }],
+              details: {
+                untrusted: res.untrusted,
+                ...(res.exitCode !== undefined ? { exitCode: res.exitCode } : {}),
+                ...(res.confirmationRequired ? { confirmationRequired: res.confirmationRequired } : {}),
+              },
+              ...(!res.ok ? { isError: true } : {}),
+            };
+          },
+        };
+        pi.registerTool(piVfsTool);
+      }
     }
 
     if (autoNodeScriptPack && autoNodeScriptToolName) {
@@ -2165,7 +2341,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
   const desiredActive = [
     ...selectedBuiltins,
     ...mcpToolNames,
-    ...(vfsSession ? [vfsSession.bashTool.name] : []),
+    ...(vfsSession ? vfsSession.tools.map(t => t.name) : []),
     ...(autoNodeScriptToolName ? [autoNodeScriptToolName] : []),
     ...Object.keys(customTools).filter(name => isToolAllowed(boot.allowedTools, name)),
   ];
@@ -2506,6 +2682,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
     }
   } finally {
     if (steerTimer) clearInterval(steerTimer);
+    await vfsSession?.close().catch(() => undefined);
     await session.dispose();
   }
 

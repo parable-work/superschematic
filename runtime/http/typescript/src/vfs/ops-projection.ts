@@ -34,6 +34,8 @@ export interface OpsProjectionOptions {
   readonly cliName?: string;
   /** Optional OpenAPI 3.x document (JSON string or object) used to document response shapes. */
   readonly openAPI?: string | Readonly<Record<string, unknown>>;
+  /** When true, also emit lazy TypeScript declarations (`/ops/runtime.d.ts`, `/ops/<area>/types.d.ts`, `/ops/api.d.ts`) and TypeScript usage hints. */
+  readonly includeTypes?: boolean;
 }
 
 export interface ProjectedOps {
@@ -47,6 +49,8 @@ export interface ProjectedOps {
   readonly manPages: ReadonlyMap<string, string>;
   /** Compact response shape summary per tool handle when available from outputSchema or OpenAPI. */
   readonly responseShapes: ReadonlyMap<string, string>;
+  /** Paths of generated TypeScript declaration files when `includeTypes` is enabled. */
+  readonly typeFiles: readonly string[];
 }
 
 function sanitizeSlug(raw: string): string {
@@ -283,27 +287,24 @@ export function summarizeOutputSchema(
   return null;
 }
 
-/** Extracts compact 2xx JSON response shapes keyed by OpenAPI `operationId` (and normalized variants). */
-export function extractOpenApiResponseShapes(
+function parseOpenApiDoc(
   openAPI: string | Readonly<Record<string, unknown>> | undefined
-): ReadonlyMap<string, string> {
-  const out = new Map<string, string>();
-  if (!openAPI) return out;
+): { readonly paths: Record<string, unknown>; readonly components: Record<string, unknown> } | null {
+  if (!openAPI) return null;
   let doc: Record<string, unknown>;
   if (typeof openAPI === 'string') {
     try {
       const parsed = JSON.parse(openAPI);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
       doc = parsed as Record<string, unknown>;
     } catch {
-      return out;
+      return null;
     }
   } else {
     doc = openAPI as Record<string, unknown>;
   }
-
   const paths = doc.paths;
-  if (!paths || typeof paths !== 'object' || Array.isArray(paths)) return out;
+  if (!paths || typeof paths !== 'object' || Array.isArray(paths)) return null;
   const components =
     doc.components &&
     typeof doc.components === 'object' &&
@@ -312,8 +313,23 @@ export function extractOpenApiResponseShapes(
     typeof (doc.components as Record<string, unknown>).schemas === 'object'
       ? ((doc.components as Record<string, unknown>).schemas as Record<string, unknown>)
       : {};
+  return { paths: paths as Record<string, unknown>, components };
+}
 
-  for (const pathItem of Object.values(paths as Record<string, unknown>)) {
+interface ExtractedOpenApiResponse {
+  readonly schema: unknown;
+  readonly components: Record<string, unknown>;
+}
+
+function extractOpenApiResponseSchemaMap(
+  openAPI: string | Readonly<Record<string, unknown>> | undefined
+): ReadonlyMap<string, ExtractedOpenApiResponse> {
+  const out = new Map<string, ExtractedOpenApiResponse>();
+  const parsed = parseOpenApiDoc(openAPI);
+  if (!parsed) return out;
+  const { paths, components } = parsed;
+
+  for (const pathItem of Object.values(paths)) {
     if (!pathItem || typeof pathItem !== 'object' || Array.isArray(pathItem)) continue;
     for (const method of HTTP_METHODS) {
       const op = (pathItem as Record<string, unknown>)[method];
@@ -327,14 +343,54 @@ export function extractOpenApiResponseShapes(
       const content = okResp?.content as Record<string, unknown> | undefined;
       const appJson = content?.['application/json'] as Record<string, unknown> | undefined;
       if (!appJson?.schema) continue;
-      const shape = summarizeOutputSchema(appJson.schema, components);
-      if (shape) {
-        out.set(operationId, shape);
-        out.set(operationId.toLowerCase(), shape);
-      }
+      const entry: ExtractedOpenApiResponse = { schema: appJson.schema, components };
+      out.set(operationId, entry);
+      out.set(operationId.toLowerCase(), entry);
     }
   }
   return out;
+}
+
+/** Extracts compact 2xx JSON response shapes keyed by OpenAPI `operationId` (and normalized variants). */
+export function extractOpenApiResponseShapes(
+  openAPI: string | Readonly<Record<string, unknown>> | undefined
+): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  const schemaMap = extractOpenApiResponseSchemaMap(openAPI);
+  for (const [key, entry] of schemaMap) {
+    const shape = summarizeOutputSchema(entry.schema, entry.components);
+    if (shape) out.set(key, shape);
+  }
+  return out;
+}
+
+function resolveToolOutputSchema(
+  tool: McpTool,
+  openApiSchemas: ReadonlyMap<string, ExtractedOpenApiResponse>
+): ExtractedOpenApiResponse | null {
+  const meta = (tool._meta as Record<string, unknown> | undefined) ?? {};
+  const explicit = tool.outputSchema ?? meta['superschematic/output-schema'];
+  if (explicit) {
+    return { schema: explicit, components: {} };
+  }
+  const op =
+    typeof meta.operation === 'string'
+      ? meta.operation
+      : typeof (tool as { operation?: unknown }).operation === 'string'
+        ? String((tool as { operation?: unknown }).operation)
+        : '';
+  if (op) {
+    const direct = openApiSchemas.get(op) ?? openApiSchemas.get(op.toLowerCase());
+    if (direct) return direct;
+    const dot = op.lastIndexOf('.');
+    if (dot >= 0) {
+      const tail = op.slice(dot + 1);
+      const byTail = openApiSchemas.get(tail) ?? openApiSchemas.get(tail.toLowerCase());
+      if (byTail) return byTail;
+    }
+  }
+  const camel = tool.name.replace(/_([a-z0-9])/gu, (_, ch: string) => ch.toUpperCase());
+  return openApiSchemas.get(camel) ?? openApiSchemas.get(camel.toLowerCase()) ?? null;
 }
 
 function resolveToolResponseShape(tool: McpTool, openApiShapes: ReadonlyMap<string, string>): string | null {
@@ -365,6 +421,212 @@ function resolveToolResponseShape(tool: McpTool, openApiShapes: ReadonlyMap<stri
   return openApiShapes.get(camel) ?? openApiShapes.get(camel.toLowerCase()) ?? null;
 }
 
+const VALID_TS_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/u;
+
+function tsPropKey(name: string): string {
+  return VALID_TS_IDENT_RE.test(name) ? name : JSON.stringify(name);
+}
+
+function toPascalIdent(raw: string): string {
+  const parts = raw
+    .split(/[^A-Za-z0-9]+/u)
+    .filter(Boolean)
+    .map(p => p.charAt(0).toUpperCase() + p.slice(1));
+  const joined = parts.join('') || 'Tool';
+  return /^[0-9]/u.test(joined) ? `T${joined}` : joined;
+}
+
+/** Converts a JSON Schema fragment into a readable TypeScript type expression for `/ops/<area>/types.d.ts`. */
+export function jsonSchemaToTsType(
+  raw: unknown,
+  components: Record<string, unknown> = {},
+  depth = 0,
+  seen = new Set<string>()
+): string {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || depth > 5) return 'unknown';
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.$ref === 'string' && obj.$ref.startsWith('#/components/schemas/')) {
+    const refName = obj.$ref.slice('#/components/schemas/'.length);
+    if (seen.has(refName)) return 'unknown';
+    const target = components[refName];
+    if (!target || typeof target !== 'object') return 'unknown';
+    const nextSeen = new Set(seen);
+    nextSeen.add(refName);
+    return jsonSchemaToTsType(target, components, depth + 1, nextSeen);
+  }
+  if (Array.isArray(obj.enum) && obj.enum.length > 0) {
+    return obj.enum.map(v => JSON.stringify(v)).join(' | ');
+  }
+  if ('const' in obj) {
+    return JSON.stringify(obj.const);
+  }
+  if (Array.isArray(obj.oneOf) && obj.oneOf.length > 0) {
+    return obj.oneOf.map(b => jsonSchemaToTsType(b, components, depth + 1, seen)).join(' | ');
+  }
+  if (Array.isArray(obj.anyOf) && obj.anyOf.length > 0) {
+    return obj.anyOf.map(b => jsonSchemaToTsType(b, components, depth + 1, seen)).join(' | ');
+  }
+  if (Array.isArray(obj.allOf) && obj.allOf.length > 0) {
+    return obj.allOf.map(b => jsonSchemaToTsType(b, components, depth + 1, seen)).join(' & ');
+  }
+
+  const rawType = obj.type;
+  if (Array.isArray(rawType)) {
+    const nonNull = rawType.filter(t => t !== 'null');
+    const nullable = rawType.includes('null');
+    const parts = nonNull.map(t => jsonSchemaToTsType({ ...obj, type: t }, components, depth, seen));
+    const joined = parts.length > 0 ? parts.join(' | ') : 'unknown';
+    return nullable ? `(${joined}) | null` : joined;
+  }
+
+  if (rawType === 'string') return 'string';
+  if (rawType === 'number' || rawType === 'integer') return 'number';
+  if (rawType === 'boolean') return 'boolean';
+  if (rawType === 'null') return 'null';
+  if (rawType === 'array') {
+    const inner = jsonSchemaToTsType(obj.items, components, depth + 1, seen);
+    return inner.includes(' ') || inner.includes('|') || inner.includes('&') ? `Array<${inner}>` : `${inner}[]`;
+  }
+  if (rawType === 'object' || (obj.properties && typeof obj.properties === 'object' && !Array.isArray(obj.properties))) {
+    const props = obj.properties as Record<string, unknown> | undefined;
+    if (!props || typeof props !== 'object' || Array.isArray(props) || Object.keys(props).length === 0) {
+      if (obj.additionalProperties && typeof obj.additionalProperties === 'object') {
+        return `Record<string, ${jsonSchemaToTsType(obj.additionalProperties, components, depth + 1, seen)}>`;
+      }
+      return 'Record<string, unknown>';
+    }
+    const reqSet = new Set(Array.isArray(obj.required) ? obj.required.map(String) : []);
+    const entries = Object.entries(props).filter(([k]) => k !== 'confirmationToken');
+    const fields = entries.map(([k, v]) => {
+      const opt = reqSet.has(k) ? '' : '?';
+      return `${tsPropKey(k)}${opt}: ${jsonSchemaToTsType(v, components, depth + 1, seen)}`;
+    });
+    return `{ ${fields.join('; ')} }`;
+  }
+  return 'unknown';
+}
+
+/** Renders the ambient `/ops/runtime.d.ts` file describing globals inside VFS TypeScript Code Mode scripts. */
+export function renderRuntimeDeclarations(): string {
+  return [
+    '// Ambient runtime declarations for VFS TypeScript Code Mode scripts.',
+    '// Inspect per-area API signatures under /ops/<area>/types.d.ts or /ops/api.d.ts.',
+    '',
+    'declare interface VfsScriptFs {',
+    '  /** Read a UTF-8 file from any readable VFS path (/data, /ops, /skills, /context, /artifacts, /memory, /scripts, /tmp). */',
+    '  readText(path: string): Promise<string>;',
+    '  /** Read and JSON.parse a VFS file. */',
+    '  readJson<T = unknown>(path: string): Promise<T>;',
+    '  /** Read a newline-delimited JSONL VFS file into an array of parsed objects. */',
+    '  readJsonl<T = unknown>(path: string): Promise<T[]>;',
+    '  /** Write a UTF-8 file strictly under /tmp/ (read-only mounts and secret-like paths are rejected). */',
+    '  writeText(path: string, content: string): Promise<void>;',
+    '  /** List entry names inside a VFS directory. */',
+    '  list(dirPath: string): Promise<string[]>;',
+    '  /** Return true if a VFS path exists (triggers lazy mounts like /data and /scripts). */',
+    '  exists(path: string): Promise<boolean>;',
+    '}',
+    '',
+    'declare const vfs: VfsScriptFs;',
+    '/** CLI arguments passed to the script (like process.argv.slice(2)). */',
+    'declare const args: readonly string[];',
+    '/** UTF-8 stdin piped into the script (empty string when none). */',
+    'declare const stdin: string;',
+    '/** Metadata for every authorized tool available on `api` / `tools`. */',
+    'declare const ALL_TOOLS: ReadonlyArray<{ readonly name: string; readonly description?: string }>;',
+    '',
+    'declare function text(value: unknown): void;',
+    'declare function exit(): never;',
+    '',
+  ].join('\n');
+}
+
+function renderAreaTypesFile(
+  area: string,
+  tools: readonly McpTool[],
+  openApiSchemas: ReadonlyMap<string, ExtractedOpenApiResponse>
+): string {
+  const areaPascal = toPascalIdent(area);
+  const lines: string[] = [
+    `// Generated TypeScript declarations for /ops/${area} (${tools.length} authorized operations).`,
+    `// Usage in scripts: const res = await api.<handle>(params);`,
+    '',
+  ];
+  const methodLines: string[] = [];
+
+  for (const tool of tools) {
+    const pascal = toPascalIdent(tool.name);
+    const inputTypeName = `${pascal}Input`;
+    const outputTypeName = `${pascal}Output`;
+    const mode = toolMode(tool);
+    const meta = (tool._meta as Record<string, unknown> | undefined) ?? {};
+    const untrusted = meta.untrusted === true;
+    const schema = (tool.inputSchema && typeof tool.inputSchema === 'object' ? tool.inputSchema : {}) as {
+      properties?: Record<string, unknown>;
+      required?: string[];
+    };
+    const propEntries = Object.entries(schema.properties ?? {}).filter(([k]) => k !== 'confirmationToken');
+    const reqSet = new Set((schema.required ?? []).filter(k => k !== 'confirmationToken'));
+    const hasRequired = propEntries.some(([k]) => reqSet.has(k));
+
+    if (propEntries.length === 0) {
+      lines.push(`export type ${inputTypeName} = Record<string, never>;`);
+    } else {
+      lines.push(`export interface ${inputTypeName} {`);
+      for (const [k, propSchema] of propEntries) {
+        const desc = compactPropDescription(propSchema);
+        if (desc) {
+          lines.push(`  /** ${desc.replace(/\*\//gu, '* /')} */`);
+        }
+        const opt = reqSet.has(k) ? '' : '?';
+        lines.push(`  ${tsPropKey(k)}${opt}: ${jsonSchemaToTsType(propSchema)};`);
+      }
+      lines.push('}');
+    }
+
+    const outSchema = resolveToolOutputSchema(tool, openApiSchemas);
+    const outType = outSchema ? jsonSchemaToTsType(outSchema.schema, outSchema.components) : 'unknown';
+    lines.push(`export type ${outputTypeName} = ${outType};`, '');
+
+    const summary = singleLine(tool.description ?? tool.title ?? tool.name, 140).replace(/\*\//gu, '* /');
+    const tags = [`@mode ${mode}`, ...(untrusted ? ['@untrusted'] : [])].join(' ');
+    methodLines.push(`  /** ${summary} (${tags}) */`);
+    const paramPart = propEntries.length === 0 ? `params?: ${inputTypeName}` : `params${hasRequired ? '' : '?'}: ${inputTypeName}`;
+    methodLines.push(`  ${tsPropKey(tool.name)}(${paramPart}): Promise<${outputTypeName}>;`);
+  }
+
+  lines.push(`export interface ${areaPascal}Api {`, ...methodLines, '}', '');
+  return lines.join('\n');
+}
+
+function renderRootApiTypesFile(areas: readonly string[], byArea: ReadonlyMap<string, readonly McpTool[]>): string {
+  const lines: string[] = [
+    '// Root API declarations across all authorized areas.',
+    '// For detailed input/output types of one area, read /ops/<area>/types.d.ts.',
+    '',
+  ];
+  for (const area of areas) {
+    const pascal = toPascalIdent(area);
+    lines.push(`import type { ${pascal}Api } from './${area}/types.d.ts';`);
+  }
+  lines.push('');
+  const merged = areas.length > 0 ? areas.map(a => `${toPascalIdent(a)}Api`).join(' & ') : 'Record<string, never>';
+  lines.push(`export type WorkspaceApi = ${merged};`, '');
+  lines.push('declare global {');
+  lines.push('  /** Authorized MCP operations callable inside VFS TypeScript Code Mode scripts. */');
+  lines.push('  const api: WorkspaceApi;');
+  lines.push('  /** Alias for `api`. */');
+  lines.push('  const tools: WorkspaceApi;');
+  lines.push('}', '');
+  lines.push('// Areas:');
+  for (const area of areas) {
+    const handles = (byArea.get(area) ?? []).map(t => t.name).join(', ');
+    lines.push(`//   /ops/${area}/types.d.ts — ${handles}`);
+  }
+  lines.push('');
+  return lines.join('\n');
+}
+
 /** Formats a compact parameter signature for `/ops/INDEX.tsv` and error hints (`*` = required). */
 export function summarizeToolParams(tool: McpTool, maxParams = 8): string {
   const schema = (tool.inputSchema && typeof tool.inputSchema === 'object' ? tool.inputSchema : {}) as {
@@ -385,10 +647,11 @@ export function summarizeToolParams(tool: McpTool, maxParams = 8): string {
 export function formatToolManPage(
   tool: McpTool,
   area: string,
-  options: string | { readonly cliName?: string; readonly responseShape?: string | null } = 'api'
+  options: string | { readonly cliName?: string; readonly responseShape?: string | null; readonly includeTypes?: boolean } = 'api'
 ): string {
   const cliName = typeof options === 'string' ? options : (options.cliName ?? 'api');
   const responseShape = typeof options === 'string' ? null : (options.responseShape ?? null);
+  const includeTypes = typeof options === 'string' ? false : options.includeTypes === true;
 
   const mode = toolMode(tool);
   const meta = (tool._meta as Record<string, unknown> | undefined) ?? {};
@@ -458,6 +721,17 @@ export function formatToolManPage(
     lines.push(`${cliName} ${tool.name} '${JSON.stringify(sampleJson)}'`);
   }
   lines.push('```', '');
+  if (includeTypes) {
+    const sampleJson: Record<string, unknown> = {};
+    const reqEntries = props.filter(([k]) => required.has(k));
+    const sampleEntries = (reqEntries.length > 0 ? reqEntries : props.slice(0, 3)).slice(0, 4);
+    for (const [k, s] of sampleEntries) sampleJson[k] = exampleValueFor(k, s);
+    const callExpr =
+      props.length === 0
+        ? `await api.${tool.name}()`
+        : `await api.${tool.name}(${JSON.stringify(sampleJson)})`;
+    lines.push(`**TypeScript:** \`${callExpr}\` (types: \`/ops/${area}/types.d.ts\`)`, '');
+  }
   return lines.join('\n');
 }
 
@@ -465,7 +739,13 @@ export function formatToolManPage(
 export function projectMcpOps(tools: readonly McpTool[], options: OpsProjectionOptions = {}): ProjectedOps {
   const areaOf = options.areaOf ?? defaultToolArea;
   const cliName = options.cliName ?? 'api';
-  const openApiShapes = extractOpenApiResponseShapes(options.openAPI);
+  const includeTypes = options.includeTypes === true;
+  const openApiSchemas = extractOpenApiResponseSchemaMap(options.openAPI);
+  const openApiShapes = new Map<string, string>();
+  for (const [key, entry] of openApiSchemas) {
+    const shape = summarizeOutputSchema(entry.schema, entry.components);
+    if (shape) openApiShapes.set(key, shape);
+  }
 
   const files: Record<string, string> = {};
   const areaByHandle = new Map<string, string>();
@@ -486,7 +766,7 @@ export function projectMcpOps(tools: readonly McpTool[], options: OpsProjectionO
     const shape = resolveToolResponseShape(tool, openApiShapes);
     if (shape) responseShapes.set(tool.name, shape);
 
-    const man = formatToolManPage(tool, area, { cliName, responseShape: shape });
+    const man = formatToolManPage(tool, area, { cliName, responseShape: shape, includeTypes });
     manPages.set(tool.name, man);
     files[`/ops/${area}/${tool.name}.md`] = man;
     tsvRows.push(
@@ -504,12 +784,14 @@ export function projectMcpOps(tools: readonly McpTool[], options: OpsProjectionO
   files['/ops/INDEX.tsv'] = `${tsvRows.join('\n')}\n`;
 
   const areas = [...byArea.keys()].sort();
+  const typeFiles: string[] = [];
   for (const area of areas) {
     const list = byArea.get(area)!;
     const lines = [
       `# /ops/${area} (${list.length} operations)`,
       '',
       `Run \`${cliName} help <handle>\` or \`cat /ops/${area}/<handle>.md\` for full parameter and response details (\`*\` = required).`,
+      ...(includeTypes ? [`TypeScript declarations: \`/ops/${area}/types.d.ts\`.`] : []),
       '',
       '| Handle | Mode | Params | Summary |',
       '| --- | --- | --- | --- |',
@@ -520,9 +802,20 @@ export function projectMcpOps(tools: readonly McpTool[], options: OpsProjectionO
       '',
     ];
     files[`/ops/${area}/INDEX.md`] = lines.join('\n');
+    if (includeTypes) {
+      const areaTypesPath = `/ops/${area}/types.d.ts`;
+      files[areaTypesPath] = renderAreaTypesFile(area, list, openApiSchemas);
+      typeFiles.push(areaTypesPath);
+    }
   }
 
-  return { files, areaByHandle, areas, manPages, responseShapes };
+  if (includeTypes) {
+    files['/ops/runtime.d.ts'] = renderRuntimeDeclarations();
+    files['/ops/api.d.ts'] = renderRootApiTypesFile(areas, byArea);
+    typeFiles.unshift('/ops/runtime.d.ts', '/ops/api.d.ts');
+  }
+
+  return { files, areaByHandle, areas, manPages, responseShapes, typeFiles };
 }
 
 function formatMetaLimits(raw: unknown): string {

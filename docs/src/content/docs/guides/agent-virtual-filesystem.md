@@ -89,6 +89,7 @@ other areas appear when their option is given:
 | `/ops/` | read-only | Auto-generated catalog of the caller's authorized operations: `INDEX.tsv`, `<area>/INDEX.md`, and `<area>/<handle>.md`. |
 | `/data/` | read-only, lazy | In `full` mode: live JSON and JSONL snapshots backed by `toolSet.call(...)`, fetched on first read and cached per session. |
 | `/memory/` | read-only, lazy | With `memory`: the agent's durable memory ([below](#a-checklist-memory-and-prompt-style)). |
+| `/scripts/` | read-only, lazy | With `scripts`: durable, versioned TypeScript scripts persisted across runs ([below](#typescript-code-mode-and-persistent-scripts)). |
 | `/tmp/` | read-write | Per-session in-memory scratchpad for intermediate scripts, filtered outputs and spill files. |
 
 ### `/ops/` projection and response shapes
@@ -344,13 +345,79 @@ one call. `vfs.markUntrusted()` marks the running call from outside.
   record (command, exit code, duration, bytes, row counts and whether it was
   untrusted).
 
+## TypeScript Code Mode and persistent scripts
+
+Passing `codeMode: { executor }` to `createVfsSession` expands the workspace so
+models can author, edit, and execute TypeScript files inside a capability-isolated
+sandbox with live access to authorized `api.<handle>(params)` operations and
+VFS files — reducing multi-turn MCP round trips for pagination, joins, and
+batch mutations:
+
+```ts
+import { createVfsSession, createMemoryScriptStore } from '@superschematic/http-runtime/vfs';
+import { createQuickJsCodeExecutor } from '@superschematic/http-runtime/vfs-codemode';
+
+const vfs = await createVfsSession({
+  toolSet,
+  codeMode: {
+    executor: createQuickJsCodeExecutor(),
+    maxApiCalls: 50,
+    maxWriteCalls: 20,
+    maxConcurrentApiCalls: 6,
+  },
+  // Optional durable cross-run /scripts/ library backed by @agents("memory").
+  scripts: {
+    store: createMemoryScriptStore(memoryStore),
+    scope: { agentId: 'reconciler', scopeKey: 'org-1' },
+  },
+});
+
+// Hand vfs.tools (bash, read_file, write_file, edit_file, run_ts, and
+// save_script/delete_script when scripts is set) to the model, and dispatch
+// each call via vfs.callTool(name, input).
+// Always call await vfs.close() when the session finishes.
+```
+
+- **Lazy TypeScript declarations:** Code Mode projects `/ops/runtime.d.ts`,
+  `/ops/api.d.ts`, and per-area `/ops/<area>/types.d.ts` from each authorized
+  tool's `inputSchema` and `outputSchema`/OpenAPI response shape so models
+  inspect only the types they need.
+- **Pluggable compilation & execution:** Core `./vfs` stays free of `node:*`
+  imports via `VfsTsCompiler` (built-in portable line-preserving TypeScript
+  stripper + relative `/tmp/` & `/scripts/` import bundler) and
+  `VfsCodeExecutor`. `@superschematic/http-runtime/vfs-codemode` provides
+  QuickJS-WASM executors (`createQuickJsCodeExecutor` on Node/Bun worker threads
+  and `createPortableQuickJsCodeExecutor` for Cloudflare Workers; both
+  `secretWallSafe: true`, safe on `credentialed` and `browser` profiles).
+  `@superschematic/http-runtime/node-script` also exports an optional
+  `createNodeIpcCodeExecutor` (`node --permission` + IPC, subject to
+  `bash_secret_wall`).
+- **Standard file & execution tools + `ts` CLI:** `vfs.tools` exposes
+  `read_file`, `write_file`, `edit_file`, and `run_ts` alongside `bash` (which
+  also registers a composable `ts` virtual command for shell pipelines).
+- **Mutating calls, HTTP `428` aborts, and tainting:** Scripts may call
+  mutating `api.*` operations subject to `maxApiCalls`, `maxWriteCalls`, and
+  `maxConcurrentApiCalls`. Any HTTP `428` confirmation/approval immediately
+  aborts the VM (uncatchable by `try/catch`), exits with code `2`, and returns
+  both the RFC 9457 problem JSON and a `mutations` receipt of every write that
+  already completed. Reading `/artifacts/`, untrusted `/context/task.md`, or
+  untrusted tools taints both the `run_ts` result and any `/tmp/` files written
+  during that script run.
+- **Persistent `/scripts/` across runs and jobs:** `scripts` mounts a lazy
+  read-only `/scripts/` library (`INDEX.tsv`, `<slug>.ts`, `<slug>.meta.json`)
+  and exposes `save_script` / `delete_script` (compiling before saving and
+  enforcing optimistic `_version` CAS). `createMemoryScriptStore` adapts any
+  `AgentMemoryStore` (`@agents("memory")`) with zero schema migrations while
+  hiding reserved `scripts/*` entries from `/memory/INDEX.tsv`.
+
 ## In an agent run
 
 A TypeScript agent whose `toolSurface` is `vfs` or `hybrid` runs its
 sandbox's model on this workspace: the Pi runner builds the session over
 the run's MCP tools, mounts `/context/` and, when the run may call
 `list_attachments` and `read_attachment`, `/artifacts/`, and adds
-`web-search`, `fetch-text` and `node` as the run allows
+`web-search`, `fetch-text`, `node`, and — with `limits.vfs.codeMode: true` —
+TypeScript Code Mode and durable `/scripts/` as the run allows
 ([Agent runs](/superschematic/guides/agent-runs/#the-runs-tool-surface)).
 
 See [MCP tools](/superschematic/reference/mcp-tools/) and

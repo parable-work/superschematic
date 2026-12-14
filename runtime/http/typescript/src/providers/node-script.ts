@@ -18,6 +18,7 @@ import { delimiter, dirname, join, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import type { CapabilityProfile } from './sandbox.js';
 import { readCapped } from '../read-capped.js';
+import type { VfsCodeExecuteRequest, VfsCodeExecutor, VfsCodeExecutorResult } from '../vfs/code-runner.js';
 import type { VfsVirtualCommand, VfsVirtualCommandResult } from '../vfs/commands.js';
 import { byteLengthUtf8, isSecretTmpPath } from '../vfs/spill.js';
 import type { SandboxToolPack } from './sandbox-tools.js';
@@ -928,7 +929,322 @@ export function createNodeScriptVfsCommand(options: NodeScriptVfsCommandOptions)
  * Creates a `SandboxToolPack` exposing `run_script` for direct invocation from
  * `runPiAgentInstance` on `'readonly'` or `'coding'` profiles.
  */
+export interface NodeIpcCodeExecutorOptions {
+  /** Required capability profile (`'readonly'` or `'coding'`; refused on `'credentialed'`/`'browser'` via `bash_secret_wall`). */
+  readonly capabilityProfile: CapabilityProfile | string | undefined;
+  /** When `true`, refuses execution immediately with `bash_secret_wall`. */
+  readonly hasRawCredentials?: boolean;
+  /** Node binary to spawn (default `'node'`). Node 24+ executes TypeScript directly. */
+  readonly nodeBinary?: string;
+  /** Max captured bytes per output stream (default 256 KiB). */
+  readonly maxOutputBytes?: number;
+}
+
+/**
+ * Optional Node 24+ native-TypeScript `VfsCodeExecutor` backed by a hardened
+ * `node --permission` subprocess communicating with `VfsCodeHostBridge` over
+ * Node's dedicated IPC channel (`stdio: ['pipe', 'pipe', 'pipe', 'ipc']`).
+ *
+ * Strictly enforces `bash_secret_wall` (`secretWallSafe: false`): only allowed
+ * on `'readonly'` and `'coding'` profiles without raw credentials.
+ */
+export function createNodeIpcCodeExecutor(options: NodeIpcCodeExecutorOptions): VfsCodeExecutor {
+  const nodeBinary = options.nodeBinary ?? 'node';
+  const maxOutputBytes = clampInt(options.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES, MIN_MAX_OUTPUT_BYTES, MAX_MAX_OUTPUT_BYTES);
+
+  return {
+    name: 'node-permission-ipc',
+    secretWallSafe: false,
+    nativeTypeScript: true,
+    async execute(request: VfsCodeExecuteRequest): Promise<VfsCodeExecutorResult> {
+      const normalizedProfile = typeof options.capabilityProfile === 'string' ? options.capabilityProfile.trim().toLowerCase() : '';
+      if (options.hasRawCredentials === true || !isNodeScriptProfileAllowed(normalizedProfile)) {
+        return {
+          ok: false,
+          stdout: '',
+          stderr: '',
+          error: {
+            kind: 'sandbox',
+            name: 'SecretWallError',
+            message: `bash_secret_wall: node-permission-ipc executor is only permitted on "readonly" or "coding" profiles without raw credentials (got "${normalizedProfile || 'none'}")`,
+          },
+        };
+      }
+
+      const rawSandboxRoot = await mkdtemp(join(tmpdir(), 'ss-node-code-'));
+      const sandboxRoot = await realpath(rawSandboxRoot);
+      const guardDir = join(sandboxRoot, 'guard');
+      let childPid: number | undefined;
+      let childExited = false;
+      let childKillFn: (() => void) | undefined;
+
+      try {
+        await mkdir(guardDir, { recursive: true });
+        const guardPath = join(guardDir, 'guard.cjs');
+        await writeFile(guardPath, buildNetworkGuardSource(), 'utf8');
+
+        const toolNames = request.bridge.tools.map(t => t.name);
+        const toolListMeta = request.bridge.tools.map(t => ({
+          name: t.name,
+          ...(t.description ? { description: t.description } : {}),
+        }));
+
+        // Wrap user code inside an async runner using Node's native IPC channel.
+        const harnessPath = join(guardDir, 'entry.mjs');
+        const harnessSource = [
+          'const pending = new Map();',
+          'let nextId = 1;',
+          'process.on("message", msg => {',
+          '  if (!msg || typeof msg !== "object") return;',
+          '  const slot = pending.get(msg.id);',
+          '  if (!slot) return;',
+          '  pending.delete(msg.id);',
+          '  if (msg.ok) slot.resolve(msg.value);',
+          '  else slot.reject(new Error(msg.error || "Host RPC failed"));',
+          '});',
+          'function rpc(kind, name, payload) {',
+          '  return new Promise((resolve, reject) => {',
+          '    const id = nextId++;',
+          '    pending.set(id, { resolve, reject });',
+          '    process.send({ id, kind, name, payload });',
+          '  });',
+          '}',
+          `const toolNames = ${JSON.stringify(toolNames)};`,
+          'const apiObj = Object.create(null);',
+          'for (const name of toolNames) {',
+          '  apiObj[name] = (arg) => rpc("api", name, arg);',
+          '}',
+          'const api = Object.freeze(apiObj);',
+          'const tools = api;',
+          `const ALL_TOOLS = Object.freeze(${JSON.stringify(toolListMeta)});`,
+          'const vfs = Object.freeze({',
+          '  readText: (p) => rpc("vfs", "readText", [p]),',
+          '  readJson: (p) => rpc("vfs", "readJson", [p]),',
+          '  readJsonl: (p) => rpc("vfs", "readJsonl", [p]),',
+          '  writeText: (p, c) => rpc("vfs", "writeText", [p, c]),',
+          '  list: (p) => rpc("vfs", "list", [p]),',
+          '  exists: (p) => rpc("vfs", "exists", [p]),',
+          '});',
+          `const args = Object.freeze(${JSON.stringify([...request.args])});`,
+          `const stdin = ${JSON.stringify(request.stdin)};`,
+          'const text = (v) => console.log(typeof v === "string" ? v : JSON.stringify(v));',
+          'let exitedEarly = false;',
+          'const exit = () => { exitedEarly = true; throw Object.assign(new Error("__VFS_EXIT__"), { __vfsExit: true }); };',
+          'async function __main() {',
+          request.jsCode,
+          '}',
+          'try {',
+          '  const returnValue = await __main();',
+          '  process.send({ type: "done", ok: true, returnValue });',
+          '} catch (err) {',
+          '  if (err && err.__vfsExit && exitedEarly) {',
+          '    process.send({ type: "done", ok: true });',
+          '  } else {',
+          '    process.send({ type: "done", ok: false, error: { name: err?.name || "Error", message: err?.message || String(err), stack: err?.stack } });',
+          '    process.exitCode = 1;',
+          '  }',
+          '} finally {',
+          '  if (typeof process.disconnect === "function") process.disconnect();',
+          '}',
+        ].join('\n');
+
+        await writeFile(harnessPath, harnessSource, 'utf8');
+        await makeReadOnlyTree(guardDir);
+
+        const maxMemoryMb = clampInt(
+          Math.ceil(request.memoryLimitBytes / (1024 * 1024)),
+          DEFAULT_MAX_MEMORY_MB,
+          MIN_MAX_MEMORY_MB,
+          MAX_MAX_MEMORY_MB
+        );
+        const timeoutMs = clampInt(request.timeoutMs, DEFAULT_TIMEOUT_MS, MIN_TIMEOUT_MS, 120_000);
+        const resolvedBinary = await resolveExecutablePath(nodeBinary);
+
+        const child = spawn(
+          resolvedBinary,
+          [
+            '--permission',
+            `--allow-fs-read=${guardDir}`,
+            `--max-old-space-size=${maxMemoryMb}`,
+            '--require',
+            guardPath,
+            harnessPath,
+          ],
+          {
+            cwd: guardDir,
+            detached: true,
+            env: {
+              PATH: '',
+              HOME: guardDir,
+              TMPDIR: guardDir,
+              NODE_ENV: 'production',
+              NO_COLOR: '1',
+            },
+            stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+          }
+        );
+        childPid = child.pid;
+        childKillFn = () => child.kill('SIGKILL');
+        child.stdin?.end();
+
+        type NodeIpcDoneMessage =
+          | { readonly ok: true; readonly returnValue?: unknown }
+          | { readonly ok: false; readonly error?: { readonly name?: string; readonly message: string; readonly stack?: string } };
+        let timedOut = false;
+        let doneMsg: NodeIpcDoneMessage | null = null;
+
+        child.on('message', (rawMsg: unknown) => {
+          if (!rawMsg || typeof rawMsg !== 'object') return;
+          const msg = rawMsg as Record<string, unknown>;
+          if (msg.type === 'done') {
+            doneMsg = msg as unknown as NodeIpcDoneMessage;
+            return;
+          }
+          const id = msg.id;
+          const kind = msg.kind;
+          const name = String(msg.name ?? '');
+          const payload = msg.payload;
+          const reply = (ok: boolean, valueOrErr: unknown): void => {
+            if (childExited || !child.connected) return;
+            try {
+              child.send(ok ? { id, ok: true, value: valueOrErr } : { id, ok: false, error: String(valueOrErr) });
+            } catch {
+              // Child already disconnected.
+            }
+          };
+          (async () => {
+            if (kind === 'api') {
+              const value = await request.bridge.callApi(name, payload, request.signal);
+              reply(true, value);
+            } else if (kind === 'vfs') {
+              const arr = Array.isArray(payload) ? payload : [];
+              switch (name) {
+                case 'readText':
+                  reply(true, await request.bridge.vfs.readText(String(arr[0] ?? '')));
+                  break;
+                case 'readJson':
+                  reply(true, await request.bridge.vfs.readJson(String(arr[0] ?? '')));
+                  break;
+                case 'readJsonl':
+                  reply(true, await request.bridge.vfs.readJsonl(String(arr[0] ?? '')));
+                  break;
+                case 'writeText':
+                  await request.bridge.vfs.writeText(String(arr[0] ?? ''), String(arr[1] ?? ''));
+                  reply(true, null);
+                  break;
+                case 'list':
+                  reply(true, await request.bridge.vfs.list(String(arr[0] ?? '/')));
+                  break;
+                case 'exists':
+                  reply(true, await request.bridge.vfs.exists(String(arr[0] ?? '')));
+                  break;
+                default:
+                  reply(false, `Unknown vfs method "${name}"`);
+              }
+            } else {
+              reply(false, `Unknown RPC kind "${String(kind)}"`);
+            }
+          })().catch(err => {
+            reply(false, err instanceof Error ? err.message : String(err));
+          });
+        });
+
+        const closePromise = new Promise<{ code: number | null }>((resolveClose) => {
+          child.once('error', () => {
+            childExited = true;
+            resolveClose({ code: 1 });
+          });
+          child.once('close', code => {
+            childExited = true;
+            resolveClose({ code });
+          });
+        });
+
+        const onAbort = (): void => {
+          if (!childExited) killProcessGroup(childPid, () => child.kill('SIGKILL'));
+        };
+        if (request.signal.aborted) {
+          onAbort();
+        } else {
+          request.signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        const timer = setTimeout(() => {
+          if (!childExited) {
+            timedOut = true;
+            killProcessGroup(childPid, () => child.kill('SIGKILL'));
+          }
+        }, timeoutMs);
+
+        try {
+          const [stdoutRes, stderrRes, exitInfo] = await Promise.all([
+            readNodeStreamCapped(child.stdout, maxOutputBytes),
+            readNodeStreamCapped(child.stderr, maxOutputBytes),
+            closePromise,
+          ]);
+          if (timedOut) {
+            return {
+              ok: false,
+              stdout: stdoutRes.text,
+              stderr: stderrRes.text,
+              error: { kind: 'timeout', message: `node-permission-ipc timed out after ${timeoutMs}ms` },
+            };
+          }
+          if (request.signal.aborted) {
+            return {
+              ok: false,
+              stdout: stdoutRes.text,
+              stderr: stderrRes.text,
+              error: { kind: 'aborted', message: 'Execution aborted' },
+            };
+          }
+          const finalDone = doneMsg as NodeIpcDoneMessage | null;
+          if (finalDone && finalDone.ok) {
+            return {
+              ok: true,
+              stdout: stdoutRes.text,
+              stderr: stderrRes.text,
+              ...(finalDone.returnValue !== undefined ? { returnValue: finalDone.returnValue } : {}),
+            };
+          }
+          if (finalDone && !finalDone.ok) {
+            return {
+              ok: false,
+              stdout: stdoutRes.text,
+              stderr: stderrRes.text,
+              error: {
+                kind: 'script',
+                ...(finalDone.error?.name ? { name: finalDone.error.name } : {}),
+                message: finalDone.error?.message ?? 'Script failed',
+                ...(finalDone.error?.stack ? { stack: finalDone.error.stack } : {}),
+              },
+            };
+          }
+          return {
+            ok: exitInfo.code === 0,
+            stdout: stdoutRes.text,
+            stderr: stderrRes.text,
+            ...(exitInfo.code !== 0
+              ? { error: { kind: 'script', message: stderrRes.text.trim() || `Exited with code ${String(exitInfo.code)}` } }
+              : {}),
+          };
+        } finally {
+          clearTimeout(timer);
+          request.signal.removeEventListener('abort', onAbort);
+        }
+      } finally {
+        if (!childExited && childKillFn) {
+          killProcessGroup(childPid, childKillFn);
+        }
+        await restoreWritableTree(guardDir);
+        await rm(sandboxRoot, { recursive: true, force: true }).catch(() => undefined);
+      }
+    },
+  };
+}
+
 export function createNodeScriptSandboxTool(options: NodeScriptSandboxToolOptions): SandboxToolPack {
+
   const toolName = options.toolName ?? 'run_script';
   const description =
     'Execute a short JavaScript or TypeScript calculation/transformation script in an isolated Node.js --permission sandbox ' +
