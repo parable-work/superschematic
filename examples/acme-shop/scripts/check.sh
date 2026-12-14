@@ -465,6 +465,12 @@ fi
 grep -q '^--- PASS: TestStackDevRunsTheStorefront ' "$OUT/go-test.log"
 grep -q '^--- PASS: TestACheckoutHoldsPaysPlacesAndRefunds ' "$OUT/go-test.log"
 grep -q '^--- PASS: TestAHeldCheckoutExpires ' "$OUT/go-test.log"
+# With a Postgres server named, the commerce tests run there too, and CI's
+# acme job names one (#587): a pass that skipped would leave it untested.
+if [ -n "${ACME_SHOP_DATABASE_URL:-}" ]; then
+  grep -q '^    --- PASS: TestACheckoutHoldsPaysPlacesAndRefunds/postgres ' "$OUT/go-test.log"
+  grep -q '^    --- PASS: TestAHeldCheckoutExpires/postgres ' "$OUT/go-test.log"
+fi
 grep -q '^--- PASS: TestStackDevRunsTheWishlist ' "$OUT/go-test.log"
 
 echo "==> the wishlist's second version: expand, both versions, contract"
