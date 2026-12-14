@@ -247,9 +247,10 @@ func TestAnUpdateOfTheCommandsOwnRowSetsItsNowColumnsToTheDatabasesClock(t *test
 // TestAnUpdateOfAnotherRowSetsItsUpdatedAtToTheDatabasesClock holds a
 // table's UpdatedAt to the database's clock (#818): a command's update of
 // another row's own fields, a Reactions set through a link or on each row
-// that points here, and of its owned fields, a move through a link, stamps
-// it as a repository's update would; the command's own row takes its
-// caller's NowColumns alone.
+// that points here, and of its owned fields, a move through a link or
+// another row's operation a rule calls (#587), stamps it as a repository's
+// update would; the command's own row takes its caller's NowColumns alone,
+// and an operation of the table as a whole has none.
 func TestAnUpdateOfAnotherRowSetsItsUpdatedAtToTheDatabasesClock(t *testing.T) {
 	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
 		createOrders(t, db, "order")
@@ -316,6 +317,31 @@ func TestAnUpdateOfAnotherRowSetsItsUpdatedAtToTheDatabasesClock(t *testing.T) {
 		wantStatements(t, "unit", rec.applied[0], []rules.Statement{{
 			Text:   fmt.Sprintf(`UPDATE "order" SET "status" = %s, "status_entered_at" = %s, "updated_at" = %s, "_version" = "_version" + 1 WHERE "id" = %s AND "_version" = %s`, p(1), p(2), now, p(3), p(4)),
 			Values: []any{"paid", at(db, 2000), absentColumn, int64(2)},
+			Expect: 1,
+		}})
+
+		// An operation of the table as a whole has no row of its own, so
+		// each row its calls write is another row, stamped too (#587): a
+		// Lease's expireHolder or a Derived sweep calls an operation on each
+		// row it finds (Cx::call_on), as the layout names the table's
+		// updatedAt for.
+		swept := script(t, changed(`{"rows":[
+			{"kind":"update","type":"Order","key":"`+uuidKey+`","expectedVersion":2,"owned":{"status":{"status":"paid","enteredAt":3000}}}
+		]}`))
+		err = inTx(t, db, rules.Host{Core: swept, Layout: layout}, func(_ *rulestest.Tx, store rules.Store) rules.Store {
+			wrapped, r := record(store)
+			rec = r
+			return wrapped
+		}, func(host rules.Host, _ *rulestest.Tx) error {
+			_, err := rules.Execute(context.Background(), host, "Order", rules.Command{Caller: alice, Now: 3000, Request: "s1", Action: rules.Action{Kind: rules.ActionTableOperation, UseID: "Lease", Operation: "expireHolder", Params: json.RawMessage(`{"holder":"w"}`)}}, nil)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantStatements(t, "unit", rec.applied[0], []rules.Statement{{
+			Text:   fmt.Sprintf(`UPDATE "order" SET "status" = %s, "status_entered_at" = %s, "updated_at" = %s, "_version" = "_version" + 1 WHERE "id" = %s AND "_version" = %s`, p(1), p(2), now, p(3), p(4)),
+			Values: []any{"paid", at(db, 3000), uuidColumn, int64(2)},
 			Expect: 1,
 		}})
 	})
@@ -480,6 +506,36 @@ func TestACreateOfAHeldKeyIsAConflict(t *testing.T) {
 			if len(rec.applied) != 0 {
 				t.Errorf("live %v: applied %v, want nothing", live, rec.applied)
 			}
+		}
+	})
+}
+
+// TestAKeyThatIsNoUUIDIsTheCallersInvalidArgument holds a row key the
+// caller gives that is no UUID, for a UUID-keyed table, to the caller's
+// refusal, a 400 worded as the Rust and TypeScript adapters word it
+// (#587), not a failure of the host's.
+func TestAKeyThatIsNoUUIDIsTheCallersInvalidArgument(t *testing.T) {
+	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
+		createOrders(t, db, "order")
+		want := rules.Refusal{Code: rules.CodeInvalidArgument, Status: 400, Class: "EngineError", Message: `Order's key "o-1" is no UUID, hyphenated or base62`}
+		layout := orderLayout("Identity.UUID", false)
+		err := inTx(t, db, coreHost(layout), nil, func(host rules.Host, _ *rulestest.Tx) error {
+			_, err := rules.ReadRow(context.Background(), host, "Order", "o-1")
+			return err
+		})
+		wantRefusal(t, err, want)
+		var rec *recorded
+		err = inTx(t, db, coreHost(layout), func(_ *rulestest.Tx, store rules.Store) rules.Store {
+			wrapped, r := record(store)
+			rec = r
+			return wrapped
+		}, func(host rules.Host, _ *rulestest.Tx) error {
+			_, err := rules.Execute(context.Background(), host, "Order", transition("o-1", "paid"), nil)
+			return err
+		})
+		wantRefusal(t, err, want)
+		if len(rec.applied) != 0 {
+			t.Errorf("applied %v, want nothing", rec.applied)
 		}
 	})
 }
@@ -1012,7 +1068,7 @@ func TestAKindTheAdapterDoesNotTakeIsInternal(t *testing.T) {
 			steps []string
 			want  string
 		}{
-			{[]string{`{"read":[{"kind":"count","type":"Order"}]}`}, `rules: the adapter answers no read of this kind: {"kind":"count","type":"Order"}`},
+			{[]string{`{"read":[{"kind":"sum","type":"Order"}]}`}, `rules: the adapter answers no read of this kind: {"kind":"sum","type":"Order"}`},
 			{[]string{`{"wait":1}`}, `rules: the core's step is of a kind the adapter does not take: {"wait":1}`},
 			{[]string{`{"done":{"postponed":true}}`}, `rules: the core's outcome is of a kind the adapter does not take: {"postponed":true}`},
 			{[]string{changed(`{"rows":[{"kind":"touch","type":"Order","key":"` + uuidKey + `"}]}`)}, `rules: the adapter takes no row write of this kind: {"kind":"touch","type":"Order","key":"` + uuidKey + `"}`},

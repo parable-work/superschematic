@@ -40,7 +40,9 @@
 {{ $w.SQLiteModuleDoc $.SchemaName $.BehaviorDatabase }}
 {{- end }}
 
-{{ if or .HasUserEvents .HasBehaviorOperations -}}
+{{ if .BehaviorSignals -}}
+use std::sync::{Arc, Mutex, OnceLock};
+{{- else if or .HasUserEvents .HasBehaviorOperations -}}
 use std::sync::{Arc, OnceLock};
 {{- else -}}
 use std::sync::OnceLock;
@@ -82,13 +84,41 @@ pub struct Behaviors {
     /// project's own (`matched_by`).
     matcher: Option<Arc<dyn Authenticator>>,
 {{- end }}
+{{- if .BehaviorSignals }}
+    /// The hub of the API's streams, which the signals an operation sent
+    /// are published to once its write commits (`publishing_to`).
+    subscriptions: Option<SubscriptionHub>,
+{{- end }}
 }
 
 impl Behaviors {
     /// The behavior operations' runner on `db`, {{ .BehaviorDatabase }}'s file.
     pub fn new(db: Arc<Database>) -> Self {
+{{- if .BehaviorSignals }}
+        Self {
+            db,
+{{- if .BehaviorMatcher }}
+            matcher: None,
+{{- end }}
+            subscriptions: None,
+        }
+{{- else }}
         Self { db{{ if .BehaviorMatcher }}, matcher: None{{ end }} }
+{{- end }}
     }
+{{- if .BehaviorSignals }}
+
+    /// The runner that publishes the signals each operation's unit sent
+    /// (D77's primitive 2) to `hub` once the operation's write commits,
+    /// and drops them when it rolls back (#1169), as a TypeScript server's
+    /// repositories hand theirs to behaviorSignalHook: each reaches the
+    /// streams open on its row. The router hands it its hub.
+    #[must_use]
+    pub fn publishing_to(mut self, hub: SubscriptionHub) -> Self {
+        self.subscriptions = Some(hub);
+        self
+    }
+{{- end }}
 {{- if .BehaviorMatcher }}
 
     /// The runner whose callers hold, for the core, each of
@@ -112,6 +142,53 @@ impl Behaviors {
 /// with a rule of its own (`Behaviors::matched_by`).
 {{ .BehaviorPermissionsConst }}
 {{- end }}
+{{- end }}
+
+{{- if .BehaviorSignals }}
+
+/// The signals a stream is sent without a run of its read: presence, typing
+/// and viewing, as the TypeScript repositories mark them ephemeral.
+const EPHEMERAL_SIGNALS: &[&str] = &["presence", "typing", "viewing"];
+
+/// The signals an operation's units sent (D77's primitive 2), each about
+/// the row the layout names as a change notice does (#1078), which the
+/// operation publishes once its write commits (#1169).
+#[derive(Clone, Default)]
+struct Sent(Arc<Mutex<Vec<BehaviorSignal>>>);
+
+impl Sent {
+    /// `host`, which hands the signals its units send to this.
+    fn held_by(&self, host: Host<'static>) -> Host<'static> {
+        let sent = Arc::clone(&self.0);
+        host.with_signals(move |signals| {
+            let Ok(mut held) = sent.lock() else {
+                return;
+            };
+            for signal in signals {
+                let row = layout().signal_row(signal);
+                held.push(BehaviorSignal {
+                    table: row
+                        .as_ref()
+                        .map_or_else(|| signal.row.type_name.clone(), |(table, _)| table.clone()),
+                    key: row.map(|(_, key)| key),
+                    use_id: signal.use_id.clone(),
+                    name: signal.name.clone(),
+                    data: signal.data.clone(),
+                    ephemeral: EPHEMERAL_SIGNALS.contains(&signal.name.as_str()),
+                });
+            }
+        })
+    }
+
+    /// Publishes the signals sent to the hub of `behaviors`: call it once
+    /// the write that sent them has committed.
+    fn publish(self, behaviors: &Behaviors) {
+        let (Some(hub), Ok(mut held)) = (&behaviors.subscriptions, self.0.lock()) else {
+            return;
+        };
+        publish_behavior_signals(hub, std::mem::take(&mut *held));
+    }
+}
 {{- end }}
 
 /// The core with the behaviors {{ .RulesCoreCrate }} registers{{ if .LayoutDeclares }}
@@ -284,6 +361,14 @@ where
         use_id.to_owned(),
         operation.to_owned(),
     );
+    {{- if .BehaviorSignals }}
+    let sent = Sent::default();
+    {{- if or .HasTenancy .BehaviorsHeld }}
+    let host = sent.held_by(host);
+    {{- else }}
+    let held = sent.clone();
+    {{- end }}
+    {{- end }}
     let ran = behaviors
         .db
         .write_async(move |connection| {
@@ -297,7 +382,11 @@ where
             {{- end }}
             {{- end }}
             {{- if not (or .HasTenancy .BehaviorsHeld) }}
+            {{- if .BehaviorSignals }}
+            let host = held.held_by(Host::new(core(), layout()));
+            {{- else }}
             let host = Host::new(core(), layout());
+            {{- end }}
             {{- end }}
             {{- if .BehaviorStamps }}
             sqlite::run_operation_with(
@@ -311,6 +400,11 @@ where
             .map_err(Failure::Rules)
         })
         .await;
+    {{- if .BehaviorSignals }}
+    if ran.is_ok() {
+        sent.publish(behaviors);
+    }
+    {{- end }}
     answer(ran)
 }
 {{- if .HasViewBehaviorOperations }}
@@ -438,11 +532,23 @@ where
         use_id.to_owned(),
         operation.to_owned(),
     );
+    {{- if .BehaviorSignals }}
+    let sent = Sent::default();
+    {{- if or .HasTenancy .BehaviorsHeld }}
+    let host = sent.held_by(host);
+    {{- else }}
+    let held = sent.clone();
+    {{- end }}
+    {{- end }}
     let ran = behaviors
         .db
         .write_async(move |connection| {
             {{- if not (or .HasTenancy .BehaviorsHeld) }}
+            {{- if .BehaviorSignals }}
+            let host = held.held_by(Host::new(core(), layout()));
+            {{- else }}
             let host = Host::new(core(), layout());
+            {{- end }}
             {{- end }}
             {{- if .BehaviorsHeld }}
             let mut result = sqlite::run_table_operation(
@@ -483,6 +589,11 @@ where
             {{- end }}
         })
         .await;
+    {{- if .BehaviorSignals }}
+    if ran.is_ok() {
+        sent.publish(behaviors);
+    }
+    {{- end }}
     answer(ran)
 }
 {{- if .BehaviorsHeld }}
@@ -595,6 +706,14 @@ where
         use_id.to_owned(),
         operation.to_owned(),
     );
+    {{- if .BehaviorSignals }}
+    let sent = Sent::default();
+    {{- if or .HasTenancy .BehaviorsHeld }}
+    let host = sent.held_by(host);
+    {{- else }}
+    let held = sent.clone();
+    {{- end }}
+    {{- end }}
     let ran = behaviors
         .db
         .write_async(move |connection| {
@@ -608,7 +727,11 @@ where
             {{- end }}
             {{- end }}
             {{- if not (or .HasTenancy .BehaviorsHeld) }}
+            {{- if .BehaviorSignals }}
+            let host = held.held_by(Host::new(core(), layout()));
+            {{- else }}
             let host = Host::new(core(), layout());
+            {{- end }}
             {{- end }}
             sqlite::run_operation_with(
                 &host, connection, &type_name, &key, &use_id, &operation, params, caller, &options,
@@ -616,6 +739,11 @@ where
             .map_err(Failure::Rules)
         })
         .await;
+    {{- if .BehaviorSignals }}
+    if ran.is_ok() {
+        sent.publish(behaviors);
+    }
+    {{- end }}
     answer(ran)
 }
 

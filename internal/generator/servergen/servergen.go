@@ -612,7 +612,11 @@ type API struct {
 	// RegisterRoutes (D103): an API whose behavior caller names a
 	// permission (apigen.APIOutput.HasBehaviorPermissions).
 	PermissionMatcher bool
-	Tables            bool
+	// AgentsMatcher is true when Wire builds the API's agent dispatcher
+	// (apigen.APIOutput.HasWiredAgents): the server hands it the
+	// Implementations' PermissionMatcher after New (#587).
+	AgentsMatcher bool
+	Tables        bool
 	// Graphs is true when the API serves a version graph's operations,
 	// which read through the ORM of its database and run through each
 	// graph's facade, GraphsOf its ORM (D138).
@@ -905,6 +909,14 @@ type Database struct {
 	SubscriptionsStore   *MemoryStore
 	SubscriptionsChannel string
 	SubscriptionsDetach  string
+
+	// Signals is true when a table of the database composes a behavior
+	// that declares signals (D77's primitive 2): with SubscriptionsHub set,
+	// the entrypoint gives its ORM's OnBehaviorSignals the hub's publish,
+	// so the signals a committed transaction sent reach the streams open on
+	// their rows, and through SubscriptionsStore the other replicas'
+	// (#1169), as a TypeScript server's onBehaviorSignals does.
+	Signals bool
 }
 
 // Client is an SDK client of an API called, built once for every API
@@ -1196,6 +1208,7 @@ func Plan(in Input) (*Server, error) {
 				apis[i].ManualRoutes = o.HasManualRoutes()
 				apis[i].Behaviors = o.HasBehaviorEndpoints()
 				apis[i].PermissionMatcher = o.HasBehaviorPermissions()
+				apis[i].AgentsMatcher = o.HasWiredAgents()
 				apis[i].Tables = o.HasTableEndpoints()
 				apis[i].Graphs = o.HasGraphEndpoints()
 				apis[i].RowFeatures = o.HasRowFeatureEndpoints()
@@ -1279,6 +1292,7 @@ func Plan(in Input) (*Server, error) {
 					d.FieldKeys = api.Var + "Config." + keys
 				}
 				d.Queues = o.Deps.Queues
+				d.Signals = o.Deps.Signals
 				if o.Deps.SQLite {
 					// A Go server, job and worker open the SQLite file
 					// (D116), and a worker claims its queue there (#717),

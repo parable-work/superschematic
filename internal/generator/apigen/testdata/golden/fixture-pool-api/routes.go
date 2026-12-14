@@ -220,6 +220,12 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 			Path:    "/account/{id}/budget/settle-for",
 			Handler: createAccountBudgetSettleForHandler(cfg.DB),
 		},
+		// Reads what budget computes at a read of the Account row, as the caller.
+		{
+			Method:  "GET",
+			Path:    "/account/{id}/budget/view",
+			Handler: createAccountBudgetViewHandler(cfg.DB),
+		},
 		// Puts the member out until until, or outForMs from now when it names none, for reason: what a caller a provider refused tells the pool. An out member keeps the later of its outUntil and the new one and takes the new reason, and a call that moves neither is answered unchanged. Arms the member's recheck at its outUntil. Needs permission.
 		{
 			Method:  "POST",
@@ -862,6 +868,48 @@ func createAccountBudgetSettleForHandler(db orm.DatabaseInterface) gohttp.Handle
 		// Run the operation through the ORM, as the request's caller (D103)
 		var result types.AccountBudgetSettleForResult
 		if err := runBehaviorOperation(r.Context(), db.GetAccountRepository().Budget().SettleFor, Id, input, &result); err != nil {
+			respondBehaviorError(w, r, err)
+			return
+		}
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
+// createAccountBudgetViewHandler creates a handler for GET /api/account/{id}/budget/view
+//
+// Reads what budget computes at a read of the Account row, as the caller.
+//
+// It reads Account's Budget view, what a Budget computes at a read
+// (#713, #1008), through the ORM of fixture-pool-db, which runs it through the
+// behaviors' core as the caller: no implementation method serves it.
+func createAccountBudgetViewHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Run the operation through the ORM, as the request's caller (D103)
+		var result types.AccountBudgetViewResult
+		if err := runBehaviorView(r.Context(), db.GetAccountRepository().Budget().View, Id, &result); err != nil {
 			respondBehaviorError(w, r, err)
 			return
 		}

@@ -101,6 +101,66 @@ pub struct SubscriptionNotice {
     pub scope_id: Option<String>,
     #[serde(default, rename = "eventId", skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,
+    /// The behavior signal the notice carries (D77's primitive 2, #697): a
+    /// stream open on its row is sent it as a signal frame, and one that is
+    /// not ephemeral runs again as for a change. `None` for a change notice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<SubscriptionSignal>,
+}
+
+/// A behavior signal a notice carries to the streams open on its row (D77's
+/// primitive 2, #697), in the shape the TypeScript runtime's
+/// `SubscriptionSignal` has: the use whose behavior declares it, its name,
+/// its data, and whether it is ephemeral (presence, typing, viewing), sent
+/// to a stream with no run of its read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriptionSignal {
+    #[serde(rename = "useId")]
+    pub use_id: String,
+    pub name: String,
+    pub data: Value,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ephemeral: bool,
+}
+
+/// One signal a committed transaction's behaviors sent (D77's primitive 2,
+/// #697), as the TypeScript runtime's `BehaviorSignal` holds it: the row's
+/// table, unquoted, and its key as a change notice names it (#1078), a UUID
+/// key hyphenated, `None` for a signal about no row; the use whose behavior
+/// declares it, its name and its data; and whether it is ephemeral.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BehaviorSignal {
+    pub table: String,
+    pub key: Option<String>,
+    pub use_id: String,
+    pub name: String,
+    pub data: Value,
+    pub ephemeral: bool,
+}
+
+/// Hands committed behavior signals to `hub` (#1169), as the TypeScript
+/// runtime's `behaviorSignalHook` does: each one about a row is a notice on
+/// its table and key carrying the signal, which wakes the streams open on
+/// the row and, through the hub's memory-store bridge, the other replicas'
+/// (#696). A signal about no row reaches no stream. Call it only once the
+/// transaction that sent them has committed.
+pub fn publish_behavior_signals(hub: &SubscriptionHub, signals: Vec<BehaviorSignal>) {
+    for signal in signals {
+        let Some(key) = signal.key else {
+            continue;
+        };
+        hub.notify_local(SubscriptionNotice {
+            table: signal.table,
+            key,
+            signal: Some(SubscriptionSignal {
+                use_id: signal.use_id,
+                name: signal.name,
+                data: signal.data,
+                ephemeral: signal.ephemeral,
+            }),
+            ..Default::default()
+        });
+    }
 }
 
 /// Narrowing column declared by `@notifyChanges({ by })` on a table.
@@ -224,6 +284,13 @@ pub enum SubscriptionFrame {
         status: Option<u16>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+    },
+    /// A behavior signal about the subscription's row (D77's primitive 2,
+    /// #697), sent as it is heard.
+    Signal {
+        #[serde(rename = "subId")]
+        sub_id: String,
+        signal: SubscriptionSignal,
     },
     Pong,
 }
@@ -975,6 +1042,22 @@ pub fn parse_subscription_notice(payload: &str) -> Option<SubscriptionNotice> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    // A signal a memory store carries between replicas (#696, #1169), read
+    // as the TypeScript runtime's parseSubscriptionNotice reads it: an
+    // object whose useId and name are strings, or the notice is refused.
+    let signal = match obj.get("signal") {
+        None => None,
+        Some(Value::Object(sig)) => Some(SubscriptionSignal {
+            use_id: sig.get("useId")?.as_str()?.to_owned(),
+            name: sig.get("name")?.as_str()?.to_owned(),
+            data: sig.get("data").cloned().unwrap_or(Value::Null),
+            ephemeral: sig
+                .get("ephemeral")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }),
+        Some(_) => return None,
+    };
     Some(SubscriptionNotice {
         table: table.to_owned(),
         key: key.to_owned(),
@@ -983,6 +1066,7 @@ pub fn parse_subscription_notice(payload: &str) -> Option<SubscriptionNotice> {
         origin,
         scope_id,
         event_id,
+        signal,
     })
 }
 
@@ -1699,6 +1783,35 @@ mod server_impl {
         let _ = tx.push_terminal(frame, size);
     }
 
+    /// Queues the behavior signal `notice` carries, if any, for the stream
+    /// to send as it is (#697, #1169), and reports whether it is
+    /// ephemeral: one that is runs no read, as the TypeScript runtime sends
+    /// it.
+    fn queue_signal(
+        notice: Option<&super::SubscriptionNotice>,
+        signals: &std::sync::Mutex<Vec<String>>,
+    ) -> bool {
+        let Some(signal) = notice.and_then(|n| n.signal.as_ref()) else {
+            return false;
+        };
+        if let (Ok(payload), Ok(mut pending)) = (serde_json::to_string(signal), signals.lock()) {
+            pending.push(payload);
+        }
+        signal.ephemeral
+    }
+
+    /// Sends the stream the signals queued for it, in the order they were
+    /// heard: false once the client has gone.
+    fn send_signals(rt: &StreamRuntime, signals: &std::sync::Mutex<Vec<String>>) -> bool {
+        let pending: Vec<String> = signals
+            .lock()
+            .map(|mut pending| std::mem::take(&mut *pending))
+            .unwrap_or_default();
+        pending
+            .into_iter()
+            .all(|payload| rt.send("signal", None, payload))
+    }
+
     async fn run_stream_loop(
         params: ServeSubscriptionParams,
         options: ServeSubscriptionOptions,
@@ -1719,11 +1832,16 @@ mod server_impl {
         let dirty = Arc::new(AtomicBool::new(false));
         let wakeup = Arc::new(Notify::new());
         let hub_closed = Arc::new(AtomicBool::new(false));
+        // The behavior signals the hub handed the stream (#697, #1169),
+        // which the loop sends, in the order it heard them, before the run
+        // they may ask for.
+        let signals: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
 
         // Step 2: Register in SubscriptionHub BEFORE executing backfill (#927).
         let _sub_guard: SubscriptionGuard = {
             let dirty = Arc::clone(&dirty);
             let wakeup = Arc::clone(&wakeup);
+            let signals = Arc::clone(&signals);
             let watches = params.config.watches;
             let path_params = Arc::clone(&path_params);
             let caller = Arc::clone(&shared_caller);
@@ -1750,10 +1868,15 @@ mod server_impl {
                                 .any(|w| matches_watch(w, notice, &path_params, &caller_snapshot))
                         }
                     };
-                    if matched {
-                        dirty.store(true, Ordering::Release);
-                        wakeup.notify_one();
+                    if !matched {
+                        return;
                     }
+                    if queue_signal(notice_opt, &signals) {
+                        wakeup.notify_one();
+                        return;
+                    }
+                    dirty.store(true, Ordering::Release);
+                    wakeup.notify_one();
                 }),
             )
         };
@@ -1817,6 +1940,9 @@ mod server_impl {
             }
             if Instant::now() >= deadline {
                 send_close_event(&rt.tx, is_delta, &sub_id, "max_lifetime");
+                return;
+            }
+            if !send_signals(&rt, &signals) {
                 return;
             }
             let rerun_at = rerun_interval.map(|interval| last_run + interval);
@@ -2260,6 +2386,87 @@ mod tests {
             &params,
             &anonymous
         ));
+    }
+
+    /// A notice a memory store carries between replicas keeps its signal,
+    /// and a malformed one is refused, as parseSubscriptionNotice reads it
+    /// (#1169).
+    #[test]
+    fn parse_notice_keeps_the_signal() {
+        let notice = parse_subscription_notice(
+            r#"{"table":"note","key":"n-1","origin":"rep-a","signal":{"useId":"Collaborative","name":"presence","data":{"clientId":"tab-b","n":12},"ephemeral":true}}"#,
+        )
+        .expect("a notice");
+        assert_eq!(
+            notice.signal,
+            Some(SubscriptionSignal {
+                use_id: "Collaborative".to_owned(),
+                name: "presence".to_owned(),
+                data: json!({"clientId": "tab-b", "n": 12}),
+                ephemeral: true,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(&notice).unwrap()["signal"],
+            json!({"useId": "Collaborative", "name": "presence", "data": {"clientId": "tab-b", "n": 12}, "ephemeral": true})
+        );
+        let change = parse_subscription_notice(r#"{"table":"note","key":"n-1"}"#).unwrap();
+        assert_eq!(change.signal, None);
+        for bad in [
+            r#"{"table":"note","key":"n-1","signal":"presence"}"#,
+            r#"{"table":"note","key":"n-1","signal":null}"#,
+            r#"{"table":"note","key":"n-1","signal":{"name":"presence"}}"#,
+            r#"{"table":"note","key":"n-1","signal":{"useId":"Collaborative","name":3}}"#,
+        ] {
+            assert_eq!(parse_subscription_notice(bad), None, "{bad}");
+        }
+    }
+
+    /// publish_behavior_signals hands the hub a notice per signal on the
+    /// row's table and key, carrying the signal, from this replica, as
+    /// behaviorSignalHook does; a signal about no row reaches no stream.
+    #[test]
+    fn publish_behavior_signals_notifies_the_row() {
+        let hub = SubscriptionHub::with_replica_id("rep-a");
+        let heard: Arc<std::sync::Mutex<Vec<SubscriptionNotice>>> = Arc::default();
+        let heard_c = Arc::clone(&heard);
+        let _guard = hub.register(
+            &["order"],
+            "",
+            Arc::new(move |notice| {
+                if let Some(notice) = notice {
+                    heard_c.lock().unwrap().push(notice.clone());
+                }
+            }),
+        );
+        let signal = |key: Option<&str>, name: &str, ephemeral: bool| BehaviorSignal {
+            table: "order".to_owned(),
+            key: key.map(str::to_owned),
+            use_id: "Collaborative".to_owned(),
+            name: name.to_owned(),
+            data: json!({"seq": 1}),
+            ephemeral,
+        };
+        publish_behavior_signals(
+            &hub,
+            vec![
+                signal(Some("ord_1"), "presence", true),
+                signal(None, "draftUpdate", false),
+                signal(Some("ord_1"), "draftCommitted", false),
+            ],
+        );
+        let heard = heard.lock().unwrap();
+        let names: Vec<_> = heard
+            .iter()
+            .map(|n| n.signal.as_ref().map(|s| (s.name.as_str(), s.ephemeral)))
+            .collect();
+        assert_eq!(
+            names,
+            vec![Some(("presence", true)), Some(("draftCommitted", false))]
+        );
+        assert!(heard.iter().all(|n| n.table == "order"
+            && n.key == "ord_1"
+            && n.origin.as_deref() == Some("rep-a")));
     }
 
     #[test]
@@ -2862,6 +3069,72 @@ mod tests {
             let err_chunk = read_next_chunk(&mut body).await.expect("error event");
             assert!(err_chunk.contains("event: error"), "got: {err_chunk}");
             assert!(err_chunk.contains(r#""status":401"#), "got: {err_chunk}");
+        }
+
+        /// A stream open on a row is sent each signal about it as event:
+        /// signal (#697, #1169); an ephemeral one runs no read, one that is
+        /// not runs the read again after the signal, and a signal about
+        /// another row reaches the stream not at all.
+        #[tokio::test]
+        async fn a_stream_is_sent_the_signals_about_its_row() {
+            let hub = SubscriptionHub::new();
+            let runs = Arc::new(AtomicUsize::new(0));
+            let runs_c = Arc::clone(&runs);
+            let resp = serve_subscription(ServeSubscriptionParams {
+                config: test_config(1, 0, 60),
+                hub: hub.clone(),
+                path_params: BTreeMap::from([("id".to_owned(), "ord_1".to_owned())]),
+                caller: SubscriptionCaller {
+                    id: "user_signals".to_owned(),
+                    ..Default::default()
+                },
+                last_event_id: None,
+                recheck_auth: None,
+                run: Box::new(move |_| {
+                    let runs_c = Arc::clone(&runs_c);
+                    Box::pin(async move {
+                        let run = runs_c.fetch_add(1, Ordering::Relaxed);
+                        Ok(json!({"run": run}))
+                    })
+                }),
+            });
+            let mut body = resp.into_body();
+            let first = read_next_chunk(&mut body).await.expect("initial event");
+            assert!(first.contains(r#""run":0"#), "got: {first}");
+
+            let signal = |key: &str, name: &str, ephemeral: bool| BehaviorSignal {
+                table: "order".to_owned(),
+                key: Some(key.to_owned()),
+                use_id: "Collaborative".to_owned(),
+                name: name.to_owned(),
+                data: json!({"clientId": "tab-b"}),
+                ephemeral,
+            };
+            publish_behavior_signals(&hub, vec![signal("ord_1", "presence", true)]);
+            let presence = read_next_chunk(&mut body).await.expect("presence");
+            assert!(presence.contains("event: signal"), "got: {presence}");
+            assert!(
+                presence.contains(r#"data: {"useId":"Collaborative","name":"presence","data":{"clientId":"tab-b"},"ephemeral":true}"#),
+                "got: {presence}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(
+                runs.load(Ordering::Relaxed),
+                1,
+                "an ephemeral signal ran the read"
+            );
+
+            publish_behavior_signals(&hub, vec![signal("ord_2", "draftUpdate", false)]);
+            publish_behavior_signals(&hub, vec![signal("ord_1", "draftUpdate", false)]);
+            let update = read_next_chunk(&mut body).await.expect("draftUpdate");
+            assert!(update.contains("event: signal"), "got: {update}");
+            assert!(update.contains(r#""name":"draftUpdate""#), "got: {update}");
+            let refreshed = read_next_chunk(&mut body)
+                .await
+                .expect("the refreshed read");
+            assert!(refreshed.contains(r#""run":1"#), "got: {refreshed}");
+            assert_eq!(runs.load(Ordering::Relaxed), 2);
+            hub.close();
         }
 
         #[test]

@@ -229,7 +229,8 @@ export interface ReviewUses {
       params: { cursor?: string; limit?: number };
       result: unknown;
     };
-  }, T.IdentityUUID> & UseView<"unread", T.IdentityUUID, {
+  }, T.IdentityUUID> & UseView<"messages" | "unread", T.IdentityUUID, {
+    readonly messages?: number;
     readonly unread?: number;
   }>;
 }
@@ -453,7 +454,8 @@ export interface TicketUses {
       params: { cursor?: string; limit?: number };
       result: unknown;
     };
-  }, T.IdentityUUID> & UseView<"unread", T.IdentityUUID, {
+  }, T.IdentityUUID> & UseView<"messages" | "unread", T.IdentityUUID, {
+    readonly messages?: number;
     readonly unread?: number;
   }>;
 }
@@ -1108,6 +1110,7 @@ export const fixtureCommentsDbRules: RulesLayout = {
             }
           ],
           "view": [
+            "messages",
             "unread"
           ]
         }
@@ -1704,6 +1707,7 @@ export const fixtureCommentsDbRules: RulesLayout = {
             }
           ],
           "view": [
+            "messages",
             "unread"
           ]
         }

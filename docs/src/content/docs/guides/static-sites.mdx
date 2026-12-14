@@ -304,15 +304,22 @@ build gave each:
 - a delete, a merge, and an add or a remove of a member of a list are
   actions on an item, and so is each operation of the table's
   [`@behaviorOperations`](/superschematic/guides/api-routes/#a-tables-behavior-operations) that writes:
-  on an item, or on the table for one of the table as a whole.
+  on an item, or on the table for one of the table as a whole;
+- a use's `view`, which answers the values its behavior computes at a
+  read (Rollups' `values`, Dependencies' `blocked`, Revisions'
+  `pendingProposals`), is a read-only view of an item, in the resource's
+  `views`, labeled by its use. It is no action.
 
 When a resource has two operations of one kind, the first takes the view
 and the build log says so of the other, which keeps its operation model.
 
-The `./react` entry renders a resource with five components:
+The `./react` entry renders a resource with six components:
 `ResourceList` (a search box, a filter per field with its operator, a
 table whose sortable columns sort it, each item's actions, and a pager),
-`ResourceDetail`, `ResourceCreate`, `ResourceEdit` and `ActionButton`.
+`ResourceDetail`, `ResourceCreate`, `ResourceEdit`, `ActionButton` and
+`ResourceViews`. `ResourceDetail` shows the item's views under it, each
+one the caller may read, read through the SDK as the caller and again
+after an action answers the item; `ResourceViews` shows them alone.
 The list reads its search box and a filter's text once the reader stops
 typing, 300 milliseconds after the last key or at once on Enter;
 `UIProvider`'s `typingDelay` changes the wait. A filter by a field that
@@ -394,23 +401,38 @@ the pages a Topcoat app has over them:
 - `SignOut`, a button that ends the session.
 - `Account`: the caller's name, login, roles and permissions; a password
   change, which signs them out of every other session; their sessions,
-  each with a revoke; and, when the API serves API keys, their keys, each
+  each with a revoke; when the API serves API keys, their keys, each
   with a rotate and a revoke, and a form for a new one, whose token shows
-  once.
+  once; and, when it serves [OAuth](/superschematic/guides/users-and-sessions/#oauth-connecting-claude-and-other-clients),
+  the apps they connected, each with a disconnect.
+- `OAuthConsent`, the consent page for the path `consentPath` names,
+  given the request's `id` from its `?request=`: the client, who vouches
+  for it, where it returns the browser, and the permissions it asks for,
+  each the caller holds a box they may clear. Allow and Deny answer the
+  client's redirect, which `onDecision` hears; without it the browser
+  goes there.
+- `ConfirmEmail`, for an API that
+  [confirms logins' email addresses](/superschematic/guides/users-and-sessions/#confirm-a-logins-email-address):
+  a button that sends the code, and a form for it.
 - `Users`, `NewUser` and `UserDetail`, for a caller who holds
   `identity.users.read`: the users and their state, the ones who wait for
   approval, a new user, and one user, whom a caller who may write them
   approves, disables, enables and gives a new password, grants and
-  revokes roles, and whose API keys they revoke.
+  revokes roles, and whose API keys and connected apps they revoke.
 - `Roles` and `RoleForm`, for a caller who holds `identity.roles.read`:
   the roles, a new one, and an edit of one, with a delete that a second
-  click confirms.
+  click confirms. Where the API
+  [reviews role edits](/superschematic/guides/users-and-sessions/#review-role-edits),
+  an edit or a grant says it waits for a reviewer.
+- `RoleProposals`, for a caller who holds the review permission: the
+  proposals, the pending ones first, each pending one with an Approve and
+  a Deny.
 
 A page shows only what the API serves, and an action only to a caller
 who holds the permissions its route requires, as the resource views do.
 As they do, the pages have no router: a site places each on a page of
-its own and moves between them through `onDone`, `onSelect`, `onCreate`
-and `onSignOut`:
+its own and moves between them through `onDone`, `onSelect`, `onCreate`,
+`onSignOut` and `onDecision`:
 
 ```tsx
 import { identity } from "@acme/shop-api-ui";

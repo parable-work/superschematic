@@ -640,48 +640,9 @@ impl<'a> Run<'a> {
         table: &str,
         condition: Option<&Condition>,
     ) -> Hook<Vec<SubRow>> {
-        if self.on_table(frame) {
-            return Err(self.defect_of(
-                frame,
-                index,
-                format!("sub_rows({table}): a table operation runs on no row"),
-            ));
-        }
-        let declaration = self.declaration(frame, index);
-        if !declaration.has_table(table) {
-            return Err(self.defect_of(
-                frame,
-                index,
-                format!(
-                    "sub_rows: {table} is not a sub-table it declares ({})",
-                    listed(&declaration.table_names())
-                ),
-            ));
-        }
-        if declaration
-            .find_table(table)
-            .is_some_and(|table| table.shared)
-        {
-            return Err(self.defect_of(
-                frame,
-                index,
-                format!("sub_rows: {table} is a shared table, read by key with shared_row"),
-            ));
-        }
-        let declared = declaration.find_table(table);
-        let key_field = declared.and_then(|table| table.key.as_deref());
+        let key_field = self.own_sub_table(frame, index, table, condition, "sub_rows")?;
+        let key_field = key_field.as_deref();
         let condition = condition.filter(|condition| !condition.is_empty());
-        let fields = declared
-            .filter(|table| table.is_checked())
-            .map(|table| table.fields.as_slice());
-        if let Some(problem) = condition.and_then(|condition| condition.problem(key_field, fields))
-        {
-            return Err(self.defect_of(
-                frame,
-                index,
-                format!("sub_rows_where({table}): {problem}"),
-            ));
-        }
         let use_id = frame.uses[index].spec.id();
         let created = self.rows.borrow()[frame.row].version.is_none();
         let mut rows: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
@@ -707,6 +668,92 @@ impl<'a> Run<'a> {
             out.retain(|row| condition.holds(key_field, row));
         }
         Ok(out)
+    }
+
+    /// How many rows of one of a use's sub-tables on its frame's row meet a
+    /// condition, when one is given, or how many it holds (#587): the
+    /// host's count ([`ReadRequest::count`]) while the run has written none
+    /// of the table's rows of the row, so a rule that needs the number reads
+    /// no row's values; once it has, or for a row the run creates, the rows
+    /// as the run has them ([`Run::sub_rows_where`]), counted. The checks
+    /// are [`Run::sub_rows_where`]'s.
+    pub fn count_sub_rows_where(
+        &self,
+        frame: Frame<'_>,
+        index: usize,
+        table: &str,
+        condition: Option<&Condition>,
+    ) -> Hook<u64> {
+        self.own_sub_table(frame, index, table, condition, "count_sub_rows")?;
+        let condition = condition.filter(|condition| !condition.is_empty());
+        let use_id = frame.uses[index].spec.id();
+        let created = self.rows.borrow()[frame.row].version.is_none();
+        if let (false, Some(key)) = (created, frame.key) {
+            if !self.has_pending(frame.row_ref(), use_id, table) {
+                let request =
+                    ReadRequest::count(&frame.spec.name, key, use_id, table, condition.cloned());
+                return match self.read(&request)? {
+                    Answer::Count(count) => Ok(*count),
+                    _ => Err(mismatched(&request)),
+                };
+            }
+        }
+        let rows = self.sub_rows_where(frame, index, table, condition)?;
+        Ok(rows.len() as u64)
+    }
+
+    // own_sub_table holds a read of one of a use's own sub-tables on its
+    // frame's row to what the use may read: a row, not a table operation's
+    // none; a sub-table its behavior declares, not a shared one; and a
+    // condition the table's fields fit. It answers the table's key field,
+    // which a condition may test. `what` names the read in a defect.
+    fn own_sub_table(
+        &self,
+        frame: Frame<'_>,
+        index: usize,
+        table: &str,
+        condition: Option<&Condition>,
+        what: &str,
+    ) -> Hook<Option<String>> {
+        if self.on_table(frame) {
+            return Err(self.defect_of(
+                frame,
+                index,
+                format!("{what}({table}): a table operation runs on no row"),
+            ));
+        }
+        let declaration = self.declaration(frame, index);
+        if !declaration.has_table(table) {
+            return Err(self.defect_of(
+                frame,
+                index,
+                format!(
+                    "{what}: {table} is not a sub-table it declares ({})",
+                    listed(&declaration.table_names())
+                ),
+            ));
+        }
+        if declaration
+            .find_table(table)
+            .is_some_and(|table| table.shared)
+        {
+            return Err(self.defect_of(
+                frame,
+                index,
+                format!("{what}: {table} is a shared table, read by key with shared_row"),
+            ));
+        }
+        let declared = declaration.find_table(table);
+        let key_field = declared.and_then(|table| table.key.as_deref());
+        let condition = condition.filter(|condition| !condition.is_empty());
+        let fields = declared
+            .filter(|table| table.is_checked())
+            .map(|table| table.fields.as_slice());
+        if let Some(problem) = condition.and_then(|condition| condition.problem(key_field, fields))
+        {
+            return Err(self.defect_of(frame, index, format!("{what}_where({table}): {problem}")));
+        }
+        Ok(key_field.map(str::to_owned))
     }
 
     // has_pending reports whether the run has written a row of a use's

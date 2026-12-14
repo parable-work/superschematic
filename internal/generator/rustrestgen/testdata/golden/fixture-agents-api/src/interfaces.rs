@@ -107,6 +107,15 @@ pub struct AccountBudgetSettleForArgs {
     pub input: types::AccountBudgetSettleForInput,
 }
 
+/// The arguments of account.budgetView (`GET /api/account/{id}/budget/view`),
+/// decoded and checked by the router. `check` makes the same checks on
+/// arguments a caller builds.
+#[derive(Debug, Clone)]
+pub struct AccountBudgetViewArgs {
+    /// The `id` path parameter.
+    pub id: types::IdentityUUID,
+}
+
 /// The arguments of account.statusTransition (`POST /api/account/{id}/status/transition`),
 /// decoded and checked by the router. `check` makes the same checks on
 /// arguments a caller builds.
@@ -202,6 +211,15 @@ pub struct JobLeaseResetExpiriesArgs {
     pub id: types::IdentityUUID,
     /// The request body.
     pub input: types::JobLeaseResetExpiriesInput,
+}
+
+/// The arguments of job.leaseView (`GET /api/job/{id}/lease/view`),
+/// decoded and checked by the router. `check` makes the same checks on
+/// arguments a caller builds.
+#[derive(Debug, Clone)]
+pub struct JobLeaseViewArgs {
+    /// The `id` path parameter.
+    pub id: types::IdentityUUID,
 }
 
 /// The arguments of job.retriesRecordAttempt (`POST /api/job/{id}/retries/record-attempt`),

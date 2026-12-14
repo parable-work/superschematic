@@ -67,13 +67,16 @@ func TestAgentsSDKGolden(t *testing.T) {
 		"job JobStatusOperations.status.transition job.status.transition",
 		"session SessionPresenceOperations.presence.beat session.presence.beat",
 		"account AccountBudgetOperations.budget.observe account.budget.observe",
+		// The views of Lease's active and Budget's meters (#587).
+		"job JobLeaseOperations.lease.view job.lease.view",
+		"account AccountBudgetOperations.budget.view account.budget.view",
 	} {
 		if !strings.Contains(strings.Join(members, "; "), want) {
 			t.Errorf("members = %v, want %s among them", members, want)
 		}
 	}
-	if len(members) != 23 {
-		t.Errorf("members = %d (%v), want 23", len(members), members)
+	if len(members) != 25 {
+		t.Errorf("members = %d (%v), want 25", len(members), members)
 	}
 	source, err := os.ReadFile(filepath.Join(outDir, "namespaces", "job.ts"))
 	if err != nil {

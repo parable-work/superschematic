@@ -10,6 +10,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The behavior operations of a Rust API (D103): the operations the loader
@@ -260,6 +261,32 @@ func (o *APIOutput) BehaviorsHeld() bool {
 	return o.HasBehaviorOperations() && o.heldDatabases[o.BehaviorDatabase()]
 }
 
+// BehaviorSignals reports whether the behavior operations publish the
+// signals their units send (D77's primitive 2) to the API's subscription
+// hub once their transaction commits (#1169), as a TypeScript server's
+// repositories hand theirs to behaviorSignalHook: they run on a database a
+// table of which composes a behavior that declares signals
+// (registry.EmitsSignals), and the API serves streams, whose hub
+// the router hands its Behaviors (publishing_to), on a Postgres pool or a
+// SQLite file alike.
+func (o *APIOutput) BehaviorSignals() bool {
+	if !o.HasBehaviorOperations() || !o.HasSubscribableEndpoints() {
+		return false
+	}
+	db := o.databases[o.BehaviorDatabase()]
+	if db == nil {
+		return false
+	}
+	for _, td := range db.Types {
+		for _, ref := range td.TableBehaviors() {
+			if registry.EmitsSignals(ref.Name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // BehaviorDatabase is the DB service the behavior operations and the
 // behavior workers run on, the API's database; empty without one.
 func (o *APIOutput) BehaviorDatabase() string {
@@ -465,6 +492,11 @@ func (o *APIOutput) BehaviorUses() []string {
 			"use "+o.RuntimeCrateIdent+"::queue::{PostgresQueue, QueueDefinition};",
 			"use "+o.RuntimeCrateIdent+"::worker::{Claimed, SelfCompleting};",
 		)
+	}
+	if o.BehaviorSignals() {
+		// The signals a committed operation sent go to the API's hub
+		// (#1169).
+		uses = append(uses, rustutil.UseLine(o.RuntimeCrateIdent+"::subscribe", []string{"publish_behavior_signals", "BehaviorSignal", "SubscriptionHub"}))
 	}
 	if len(runtime) > 0 {
 		uses = append(uses, rustutil.UseLine(o.RuntimeCrateIdent, runtime))
@@ -881,6 +913,11 @@ func (o *APIOutput) SQLiteBehaviorUses() []string {
 	}
 	if o.HasNotifierEvents() {
 		uses = append(uses, "use "+o.RuntimeCrateIdent+"::orm::notify::Notifier;")
+	}
+	if o.BehaviorSignals() {
+		// The signals a committed operation sent go to the API's hub
+		// (#1169).
+		uses = append(uses, rustutil.UseLine(o.RuntimeCrateIdent+"::subscribe", []string{"publish_behavior_signals", "BehaviorSignal", "SubscriptionHub"}))
 	}
 	for _, w := range o.BehaviorWorkers {
 		for _, q := range w.BehaviorQueues {

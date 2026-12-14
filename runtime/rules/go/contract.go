@@ -490,6 +490,13 @@ const (
 	ReadKindHasRows ReadKind = "hasRows"
 	ReadKindSpec    ReadKind = "spec"
 	ReadKindSubRows ReadKind = "subRows"
+	// ReadKindCount is how many rows of one sub-table of one use on one row
+	// meet Where, or how many it holds without one (#587): what a rule that
+	// needs the number of a sub-table's rows and none of their values reads
+	// (Stock's ledger, for its next sequence). The core cannot apply Where
+	// to a number, so the adapter counts the rows that meet all of it, and
+	// refuses a test it cannot map as internal.
+	ReadKindCount ReadKind = "count"
 	// ReadKindLinked is the rows of a type whose own field holds a key
 	// (D103): what a rule over the rows that link to a row reads.
 	ReadKindLinked ReadKind = "linked"
@@ -554,8 +561,9 @@ type ReadRequest struct {
 	Tables []TableRef `json:"tables,omitempty"`
 	// Where is a sub-table read's condition (#588): the rows it asks for
 	// are those that meet it, and the adapter may answer more, since the
-	// core keeps those alone; nil for every rows of the sub-table, and for
-	// every other kind.
+	// core keeps those alone; a count read's (#587), which the adapter
+	// applies whole; nil for every rows of the sub-table, and for every
+	// other kind.
 	Where    Condition `json:"where,omitempty"`
 	After    string    `json:"after,omitempty"`
 	Limit    int       `json:"limit,omitempty"`
@@ -706,14 +714,16 @@ type KeyedRow struct {
 
 // Answer is the host's answer to one request, of its kind:
 // {"row": Row|null}, {"hasRows": bool}, {"spec": TypeSpec|null},
-// {"subRows": [SubRow]} or {"linked": LinkedRows}.
+// {"subRows": [SubRow]}, {"count": n} or {"linked": LinkedRows}.
 type Answer struct {
 	Kind    ReadKind
 	Row     *Row
 	HasRows bool
 	Spec    *TypeSpec
 	SubRows []SubRow
-	Linked  *LinkedRows
+	// Count is a count read's answer (#587): {"count": n}.
+	Count  uint64
+	Linked *LinkedRows
 	// SharedRow is a shared-row read's answer (D103's step 4), nil for a
 	// key the table holds no row of: {"sharedRow": SharedRow|null}.
 	SharedRow *SharedRow
@@ -748,6 +758,10 @@ func (a Answer) MarshalJSON() ([]byte, error) {
 		return json.Marshal(struct {
 			SubRows []SubRow `json:"subRows"`
 		}{rows})
+	case ReadKindCount:
+		return json.Marshal(struct {
+			Count uint64 `json:"count"`
+		}{a.Count})
 	case ReadKindLinked:
 		linked := LinkedRows{Rows: []KeyedRow{}}
 		if a.Linked != nil {
@@ -806,6 +820,8 @@ func (a *Answer) UnmarshalJSON(data []byte) error {
 			err = json.Unmarshal(value, &out.Spec)
 		case ReadKindSubRows:
 			err = json.Unmarshal(value, &out.SubRows)
+		case ReadKindCount:
+			err = json.Unmarshal(value, &out.Count)
 		case ReadKindLinked:
 			err = json.Unmarshal(value, &out.Linked)
 		case ReadKindSharedRow:

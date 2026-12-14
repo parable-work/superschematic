@@ -372,6 +372,7 @@ pub fn order_table(type_name: &str, table: &str) -> Table {
             shared: Vec::new(),
             operations: vec![Operation::new("transition", true)],
             tables: Vec::new(),
+            view: Vec::new(),
         }],
         deadlines: None,
         changes: None,
@@ -489,6 +490,7 @@ pub fn task_table() -> Table {
         shared: Vec::new(),
         operations: Vec::new(),
         tables: Vec::new(),
+        view: Vec::new(),
     };
     let approvals = Use {
         shared: Vec::new(),
@@ -707,6 +709,7 @@ pub fn job_table() -> Table {
             ],
             search_queue: None,
         }],
+        view: Vec::new(),
     };
     let retries = Use {
         id: "Retries".into(),
@@ -743,6 +746,7 @@ pub fn job_table() -> Table {
             ],
             search_queue: None,
         }],
+        view: Vec::new(),
     };
     let finder = Use {
         id: "Finder".into(),
@@ -757,6 +761,7 @@ pub fn job_table() -> Table {
             Operation::of_table("permissions", false),
         ],
         tables: Vec::new(),
+        view: Vec::new(),
     };
     let mut status = order_table("Job", "job");
     let workflow = status.uses.remove(0);
@@ -904,6 +909,7 @@ pub fn timers_use(table: &str, row: &str) -> Use {
             ],
             search_queue: None,
         }],
+        view: Vec::new(),
     }
 }
 
@@ -1000,6 +1006,7 @@ pub fn store_layout_in(room: &str) -> Layout {
                 shared: Vec::new(),
                 operations: Vec::new(),
                 tables: Vec::new(),
+                view: Vec::new(),
             },
         ],
         deadlines: Some(deadlines_of("Held", "held")),
@@ -1025,6 +1032,7 @@ pub fn store_layout_in(room: &str) -> Layout {
             shared: Vec::new(),
             operations: vec![Operation::new("say", true)],
             tables: Vec::new(),
+            view: Vec::new(),
         }],
         events: Some(events_of("Shout", "shout")),
         spec: TypeSpec::new("Shout").with(UseSpec::on_type("Shout", json!({}))),
@@ -1080,6 +1088,7 @@ pub fn probe_table() -> Table {
                 shared: Vec::new(),
                 operations: Vec::new(),
                 tables: Vec::new(),
+                view: Vec::new(),
             },
             timers_use("probe", "probe_id"),
         ],

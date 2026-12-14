@@ -39,6 +39,7 @@ func NewAccountNamespace(
 // - SetLimit: Sets a meter's limit on the instance, raising or lowering it; through limitField when the meter has one. Needs limitPermission, and is refused when the config names none, and below what the instance has used and reserved. Requires authentication.
 // - Settle: Releases the instance's own reservation of one meter, or of every meter, here and in every enclosing scope. Requires authentication.
 // - SettleFor: Releases up to an amount of what this instance holds of a meter for another, never more than that one no longer holds itself, and passes the release on up this instance's own scope. Requires authentication.
+// - View: Reads what budget computes at a read of the Account row, as the caller. Requires authentication.
 type AccountBudgetOperations struct {
 	client jsonClient
 }
@@ -326,6 +327,30 @@ func (n *AccountBudgetOperations) SettleFor(
 		&out,
 	); err != nil {
 		var zero types.AccountBudgetSettleForResult
+		return zero, err
+	}
+	return out, nil
+}
+
+// View Reads what budget computes at a read of the Account row, as the caller.
+// Requires authentication.
+func (n *AccountBudgetOperations) View(
+	ctx context.Context,
+	Id string,
+) (types.AccountBudgetViewResult, error) {
+	path := fmt.Sprintf("/api/account/%v/budget/view", pathSegment(Id))
+
+	var requestBody any
+	var out types.AccountBudgetViewResult
+	if err := n.client.DoJSON(
+		ctx,
+		"GET",
+		path,
+		nil,
+		requestBody,
+		&out,
+	); err != nil {
+		var zero types.AccountBudgetViewResult
 		return zero, err
 	}
 	return out, nil

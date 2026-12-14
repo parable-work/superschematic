@@ -425,7 +425,7 @@ func TestRegisterBehaviorEvents(t *testing.T) {
 		want      string
 	}{
 		{"an extension's", "acme", "", []any{event("run", closedPayload)}, `registry: behavior acme.Clock declares events (run), which only a behavior the behaviors' core alone implements (package @superschematic/rules) declares: an engine's declaration parser refuses the key`},
-		{"a core one an engine runs", "", EnginePackage, []any{event("run", closedPayload), event("missed", closedPayload)}, `registry: behavior Clock declares events (run, missed), which only a behavior the behaviors' core alone implements (package @superschematic/rules) declares: an engine's declaration parser refuses the key`},
+		{"a core one an engine runs", "", ComposablePackage, []any{event("run", closedPayload), event("missed", closedPayload)}, `registry: behavior Clock declares events (run, missed), which only a behavior the behaviors' core alone implements (package @superschematic/rules) declares: an engine's declaration parser refuses the key`},
 		{"a core one of no package", "", "", []any{event("run", closedPayload)}, `registry: behavior Clock declares events (run), which only a behavior the behaviors' core alone implements`},
 		{"kind not camelCase", "", RulesPackage, []any{event("Run", closedPayload)}, `registry: behavior Clock event kind "Run" is not camelCase: a letter a-z, then letters and digits`},
 		{"kind snake case", "", RulesPackage, []any{event("run_due", closedPayload)}, `registry: behavior Clock event kind "run_due" is not camelCase: a letter a-z, then letters and digits`},
@@ -495,7 +495,7 @@ func TestRegisterBehaviorContracts(t *testing.T) {
 		{"no role", "", RulesPackage, []any{map[string]any{"name": "Capacity"}}, `registry: behavior Meter contract Capacity role "" is not "implements" or "asks"`},
 		{"a contract twice", "", RulesPackage, []any{contract("Capacity", "implements"), contract("Capacity", "asks")}, `registry: behavior Meter names contract Capacity twice`},
 		{"an extension's", "acme", "", []any{contract("Capacity", "implements")}, `registry: behavior acme.Meter of extension acme names contract Capacity, which the behaviors' core asks and answers: an extension's behavior runs in its engine (D58)`},
-		{"asked by a behavior an engine runs", "", EnginePackage, []any{contract("Capacity", "asks")}, `registry: behavior Meter asks contract Capacity, which only a behavior the behaviors' core alone implements (package @superschematic/rules) asks: an engine asks no contract`},
+		{"asked by a behavior an engine runs", "", ComposablePackage, []any{contract("Capacity", "asks")}, `registry: behavior Meter asks contract Capacity, which only a behavior the behaviors' core alone implements (package @superschematic/rules) asks: an engine asks no contract`},
 		{"asked by a behavior of no package", "", "", []any{contract("Capacity", "asks")}, `registry: behavior Meter asks contract Capacity, which only a behavior the behaviors' core alone implements (package @superschematic/rules) asks: an engine asks no contract`},
 		{"an entry's unknown key", "", RulesPackage, []any{map[string]any{"name": "Capacity", "role": "asks", "queries": []any{"hasRoom"}}}, `unknown field "queries"`},
 	} {
@@ -513,7 +513,7 @@ func TestRegisterBehaviorContracts(t *testing.T) {
 	for _, test := range []struct {
 		pkg, role string
 	}{
-		{EnginePackage, ContractRoleImplements},
+		{ComposablePackage, ContractRoleImplements},
 		{RulesPackage, ContractRoleImplements},
 		{RulesPackage, ContractRoleAsks},
 	} {
@@ -539,7 +539,7 @@ func TestRegisterBehaviorContracts(t *testing.T) {
 // (contractsEnginesMeet, D103's step 4); Capacity stays asked by the
 // core's package alone, and an extension's behavior names neither.
 func TestRegisterBehaviorAsksSupplyFromAnEnginesPackage(t *testing.T) {
-	for _, pkg := range []string{EnginePackage, RulesPackage} {
+	for _, pkg := range []string{ComposablePackage, RulesPackage} {
 		reg := New(naming.Default())
 		decl := declaration("Claim", map[string]any{"contracts": []any{map[string]any{"name": "Supply", "role": "asks", "description": "Holds what a supply gives."}}})
 		if err := reg.RegisterBehavior(BehaviorSpec{Package: pkg, Declaration: decl}); err != nil {
@@ -552,7 +552,7 @@ func TestRegisterBehaviorAsksSupplyFromAnEnginesPackage(t *testing.T) {
 		}
 	}
 	decl := declaration("Claim", map[string]any{"contracts": []any{map[string]any{"name": "Capacity", "role": "asks"}}})
-	err := New(naming.Default()).RegisterBehavior(BehaviorSpec{Package: EnginePackage, Declaration: decl})
+	err := New(naming.Default()).RegisterBehavior(BehaviorSpec{Package: ComposablePackage, Declaration: decl})
 	if want := `registry: behavior Claim asks contract Capacity, which only a behavior the behaviors' core alone implements (package @superschematic/rules) asks: an engine asks no contract`; err == nil || err.Error() != want {
 		t.Fatalf("Capacity asked from the engine's package: err = %v, want %q", err, want)
 	}

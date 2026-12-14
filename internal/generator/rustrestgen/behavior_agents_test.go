@@ -75,7 +75,8 @@ func agentsDeps(t *testing.T) (*APIOutput, DepsInfo) {
 // TestWriteRustAPIGoldenAgents pins the crate of fixture-agents-api (D104):
 // the router mounts each operation of Job's Lease and Retries, Session's
 // Presence and Account's Budget, which the tables implement, beside each
-// table's status transition, each run through the behaviors' core, and
+// table's status transition, each run through the behaviors' core, the
+// views of Lease's active and Budget's meters among them (#587), and
 // Lease's expireHolder, which runs on the table as a whole, at
 // job/lease/expire-holder, a route with no key whose handler calls
 // run_table_operation, a command without a row (D104); every operation of
@@ -116,6 +117,7 @@ func TestWriteRustAPIGoldenAgents(t *testing.T) {
 		"account.budgetSetLimit POST /api/account/{id}/budget/set-limit Account.Budget.setLimit",
 		"account.budgetSettle POST /api/account/{id}/budget/settle Account.Budget.settle",
 		"account.budgetSettleFor POST /api/account/{id}/budget/settle-for Account.Budget.settleFor",
+		"account.budgetView GET /api/account/{id}/budget/view Account.Budget.view",
 		"account.statusTransition POST /api/account/{id}/status/transition Account.status.transition",
 		"job.leaseAcknowledge POST /api/job/{id}/lease/acknowledge Job.Lease.acknowledge",
 		"job.leaseAcquire POST /api/job/{id}/lease/acquire Job.Lease.acquire",
@@ -125,6 +127,7 @@ func TestWriteRustAPIGoldenAgents(t *testing.T) {
 		"job.leaseHeartbeat POST /api/job/{id}/lease/heartbeat Job.Lease.heartbeat",
 		"job.leaseRelease POST /api/job/{id}/lease/release Job.Lease.release",
 		"job.leaseResetExpiries POST /api/job/{id}/lease/reset-expiries Job.Lease.resetExpiries",
+		"job.leaseView GET /api/job/{id}/lease/view Job.Lease.view",
 		"job.retriesRecordAttempt POST /api/job/{id}/retries/record-attempt Job.Retries.recordAttempt",
 		"job.statusTransition POST /api/job/{id}/status/transition Job.status.transition",
 		"session.presenceBeat POST /api/session/{id}/presence/beat Session.Presence.beat",

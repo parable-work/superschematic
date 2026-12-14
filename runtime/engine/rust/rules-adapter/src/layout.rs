@@ -89,6 +89,21 @@ impl std::fmt::Debug for Checks {
 }
 
 impl Layout {
+    /// The row a signal is about (D77's primitive 2, #1169), as a change
+    /// notice names it (#1078): its type's table, unquoted, and its key as
+    /// the key column's text, a UUID key hyphenated, as the Go layout's
+    /// `SignalRow` and the TypeScript repositories' `signalKey` name it.
+    /// `None` for a signal about no row, or of a type the layout lacks.
+    pub fn signal_row(&self, signal: &superschematic_rules::Signal) -> Option<(String, String)> {
+        let table = self.types.get(&signal.row.type_name)?;
+        let key = signal.row.key.as_deref()?;
+        let key = match crate::convert::uuid_value(key) {
+            Some(n) if crate::convert::is_uuid(&table.key) => crate::convert::hyphenate(n),
+            _ => key.to_owned(),
+        };
+        Some((table.table.clone(), key))
+    }
+
     /// A layout of tables, each by its type's name.
     pub fn new(tables: impl IntoIterator<Item = Table>) -> Self {
         Layout {
@@ -203,10 +218,12 @@ pub struct Table {
     /// The `updatedAt` column an update of a row's own or owned fields sets
     /// to the database's clock when another row's command writes it (a
     /// Reactions set or move through a link, on each row that points at the
-    /// row, or on hearing a linking row, #818), as a repository's update of
-    /// the row would; the command's own row takes its caller's
+    /// row, or on hearing a linking row, #818; an operation of the row's
+    /// Lease, Derived, Budget, Payments or Supply that a rule of another row
+    /// calls, #587), as a repository's update of the row would; the
+    /// command's own row takes its caller's
     /// [`crate::ExecuteOptions::now_columns`] instead. `None` for a table no
-    /// Reactions rule writes, or with no `updatedAt`.
+    /// rule writes so, or with no `updatedAt`.
     #[serde(rename = "updatedAt", default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
     /// The uses on the table, field-anchored and implemented, in the
@@ -453,6 +470,12 @@ pub struct Use {
     /// 4), in its declaration's order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<SharedTable>,
+    /// The behavior's fields the core's read of a row computes, which the
+    /// use's view serves (behaviorlayout's `View`: Rollups' values,
+    /// Budget's meters, ...). The adapter reads them through the core and
+    /// keeps the list only so a document reads back as it was written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub view: Vec<String>,
 }
 
 impl Use {

@@ -214,6 +214,12 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 			Path:    "/account/{id}/budget/settle-for",
 			Handler: createAccountBudgetSettleForHandler(cfg.DB),
 		},
+		// Reads what budget computes at a read of the Account row, as the caller.
+		{
+			Method:  "GET",
+			Path:    "/account/{id}/budget/view",
+			Handler: createAccountBudgetViewHandler(cfg.DB),
+		},
 		// Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it.
 		{
 			Method:  "POST",
@@ -267,6 +273,12 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 			Method:  "POST",
 			Path:    "/job/{id}/lease/reset-expiries",
 			Handler: createJobLeaseResetExpiriesHandler(cfg.DB),
+		},
+		// Reads what lease computes at a read of the Job row, as the caller.
+		{
+			Method:  "GET",
+			Path:    "/job/{id}/lease/view",
+			Handler: createJobLeaseViewHandler(cfg.DB),
 		},
 		// Records an attempt: a success without failure, or a failure of one of the config's classes, counted against its caps, and returns the class's hint. Decides whether its result is kept, and writes a kept result to resultField. Exhausts the instance at a terminal class, a failure past a cap or a stuck signature, moving its status to exhaustedState from the from states. Refused once the instance is exhausted, and without the config's permission.
 		{
@@ -885,6 +897,48 @@ func createAccountBudgetSettleForHandler(db orm.DatabaseInterface) gohttp.Handle
 	}
 }
 
+// createAccountBudgetViewHandler creates a handler for GET /api/account/{id}/budget/view
+//
+// Reads what budget computes at a read of the Account row, as the caller.
+//
+// It reads Account's Budget view, what a Budget computes at a read
+// (#713, #1008), through the ORM of fixture-agents-db, which runs it through the
+// behaviors' core as the caller: no implementation method serves it.
+func createAccountBudgetViewHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Run the operation through the ORM, as the request's caller (D103)
+		var result types.AccountBudgetViewResult
+		if err := runBehaviorView(r.Context(), db.GetAccountRepository().Budget().View, Id, &result); err != nil {
+			respondBehaviorError(w, r, err)
+			return
+		}
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
 // createAccountStatusTransitionHandler creates a handler for POST /api/account/{id}/status/transition
 //
 // Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it.
@@ -1440,6 +1494,48 @@ func createJobLeaseResetExpiriesHandler(db orm.DatabaseInterface) gohttp.Handler
 		// Run the operation through the ORM, as the request's caller (D103)
 		var result types.JobLeaseResetExpiriesResult
 		if err := runBehaviorOperationWithPreconditions(r.Context(), db.GetJobRepository().Lease().ResetExpiries, Id, input, &result); err != nil {
+			respondBehaviorError(w, r, err)
+			return
+		}
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
+// createJobLeaseViewHandler creates a handler for GET /api/job/{id}/lease/view
+//
+// Reads what lease computes at a read of the Job row, as the caller.
+//
+// It reads Job's Lease view, what a Lease computes at a read
+// (#713, #1008), through the ORM of fixture-agents-db, which runs it through the
+// behaviors' core as the caller: no implementation method serves it.
+func createJobLeaseViewHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Run the operation through the ORM, as the request's caller (D103)
+		var result types.JobLeaseViewResult
+		if err := runBehaviorView(r.Context(), db.GetJobRepository().Lease().View, Id, &result); err != nil {
 			respondBehaviorError(w, r, err)
 			return
 		}

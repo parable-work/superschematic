@@ -633,9 +633,12 @@ subscriptions of one client are not held to one snapshot of the database.
 ### Share notices between replicas
 
 A write's `pg_notify` reaches every replica, but a behavior's signal is
-heard only by the replica whose transaction sent it. On a TypeScript
-server, those are the signals the ORM's `onBehaviorSignals` hook
-publishes, a collaborative draft's among them. When an API lists a
+heard only by the replica whose transaction sent it: the signals a
+generated server publishes to its hub once a behavior operation's
+transaction commits, a collaborative draft's among them. A TypeScript
+server publishes them through the ORM's `onBehaviorSignals` hook, a Go
+server through its ORM's `OnBehaviorSignals`, and a Rust server from its
+behavior operations. When an API lists a
 [memory store](/superschematic/guides/memory-stores/), the server shares
 its database's hub through it: the API's `rateLimitStore`, or else the
 first store it lists. The TypeScript, Go and Rust servers attach the hub
@@ -646,9 +649,8 @@ the notices only it hears, and wakes its own streams on the others'
 notices. A replica drops its own echo by its replica id, and wakes once
 for an event id it hears twice. While the store is down, a notice
 reaches only the replica that heard it. A disabled store leaves each hub
-to its own replica. Go and Rust servers publish no behavior signals to
-their hub yet, so their bridges carry nothing today. The embedded binary
-is one process and attaches nothing.
+to its own replica. The embedded binary is one process and attaches
+nothing.
 
 See [API routes](/superschematic/guides/api-routes/),
 [Client SDKs](/superschematic/guides/client-sdks/) and

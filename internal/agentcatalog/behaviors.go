@@ -67,7 +67,7 @@ func renderBehaviors(exports []export, reg *registry.Registry) ([]byte, error) {
 			narrowed = true
 			continue
 		}
-		if !registry.EngineImplements(beh) {
+		if !registry.GeneralSchemaComposes(beh) {
 			continue
 		}
 		fmt.Fprintf(&b, "\n## `%s`\n\n", beh.Name)

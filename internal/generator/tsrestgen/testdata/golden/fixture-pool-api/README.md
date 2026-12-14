@@ -61,6 +61,7 @@ stack's build (or `build --scaffold`) writes once when it is missing. Its
 | `POST` | `/api/account/{id}/budget/set-limit` | `account.budgetSetLimit` (behavior: Account.Budget, a Budget) | authenticated |
 | `POST` | `/api/account/{id}/budget/settle` | `account.budgetSettle` (behavior: Account.Budget, a Budget) | authenticated |
 | `POST` | `/api/account/{id}/budget/settle-for` | `account.budgetSettleFor` (behavior: Account.Budget, a Budget) | authenticated |
+| `GET` | `/api/account/{id}/budget/view` | `account.budgetView` (behavior: Account.Budget, a Budget) | authenticated |
 | `POST` | `/api/account/{id}/pool/mark-out` | `account.poolMarkOut` (behavior: Account.Pool, a Pool) | authenticated |
 | `POST` | `/api/account/{id}/pool/report-room` | `account.poolReportRoom` (behavior: Account.Pool, a Pool) | authenticated |
 

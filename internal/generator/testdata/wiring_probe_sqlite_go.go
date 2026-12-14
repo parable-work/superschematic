@@ -131,7 +131,7 @@ func seed(ctx context.Context, raw *sql.DB) error {
 	for _, r := range []struct {
 		name           string
 		perms, reaches []string
-	}{{"worker-agent", []string{"tasks.read"}, []string{"TaskNote:task"}}, {"customer", []string{"tasks.read"}, []string{}}} {
+	}{{"worker-agent", []string{"tasks.read"}, []string{"TaskNote:task"}}, {"customer", []string{"tasks.read"}, []string{}}, {"steerer", []string{"agents"}, []string{}}, {"operator", []string{"root"}, []string{}}} {
 		if _, err := role(r.name, r.perms, r.reaches); err != nil {
 			return err
 		}
@@ -184,6 +184,14 @@ func seed(ctx context.Context, raw *sql.DB) error {
 	if err != nil {
 		return err
 	}
+	// Grants holding agents and root, whose steering the implementation's
+	// permission matcher decides (#587).
+	held := map[string]string{}
+	for _, role := range []string{"steerer", "operator"} {
+		if _, held[role], err = orm.IssueGrant(system, db, access.IssueGrantInput{Holder: customer.Id.String(), HolderKind: "party", Role: role, TargetType: "Task", TargetID: task.Id.String()}); err != nil {
+			return err
+		}
+	}
 	// The app raises the event; the generated worker routes it.
 	raiser, err := notify.New(db.Notifications(), notify.Options{})
 	if err != nil {
@@ -193,7 +201,7 @@ func seed(ctx context.Context, raw *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(os.Stdout).Encode(map[string]string{"ann": ann.Id.String(), "task": task.Id.String(), "token": token, "event": event, "control": control.Id.String()})
+	return json.NewEncoder(os.Stdout).Encode(map[string]string{"ann": ann.Id.String(), "task": task.Id.String(), "token": token, "event": event, "control": control.Id.String(), "steerer": held["steerer"], "operator": held["operator"]})
 }
 
 // query prints the rows of text, each a map by column, as JSON.

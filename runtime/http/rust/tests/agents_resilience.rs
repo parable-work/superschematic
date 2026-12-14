@@ -2156,3 +2156,126 @@ async fn issue_1150_an_untrusted_tool_result_counts_once_per_call() {
     );
     assert_eq!(untrusted_count(&h, &run_id).await, 3);
 }
+
+/// Administering agents asks the project's matcher, not the dotted rule
+/// (D103, #587), as TypeScript's agents do: without a matcher of the
+/// project's own, `agents` covers `agents.pause` and a root permission
+/// covers nothing; with a matcher that admits root to everything and holds
+/// every other permission to its own name, root pauses and `agents` does
+/// not, as a route the matcher decides would answer. An agent run never
+/// administers, whatever the matcher says.
+#[tokio::test]
+async fn administering_agents_asks_the_projects_matcher() {
+    let admin = |permissions: &[&str]| Principal {
+        kind: PrincipalKind::User,
+        subject: "ops-1".to_owned(),
+        permissions: permissions.iter().map(|p| (*p).to_owned()).collect(),
+        ..Principal::default()
+    };
+    let refused = |result: Result<(), superschematic_http_runtime::orm::agents::AgentsError>| {
+        result.is_err_and(|err| err.status == 403 && err.code == "forbidden")
+    };
+
+    let plain = setup_harness(|agents| agents);
+    assert!(refused(
+        plain.agents.pause(&admin(&["root"]), None, None).await
+    ));
+    plain
+        .agents
+        .pause(&admin(&["agents"]), None, None)
+        .await
+        .expect("agents covers agents.pause by the dotted rule");
+
+    let matched = setup_harness(|agents| {
+        agents.with_permission_matcher(Arc::new(|held: &[String], required: &[String]| {
+            held.iter().any(|p| p == "root") || required.iter().any(|r| held.contains(r))
+        }))
+    });
+    matched
+        .agents
+        .pause(&admin(&["root"]), None, None)
+        .await
+        .expect("the matcher admits root");
+    matched
+        .agents
+        .resume(&admin(&["root"]), None)
+        .await
+        .expect("the matcher admits root");
+    assert!(refused(
+        matched.agents.pause(&admin(&["agents"]), None, None).await
+    ));
+    matched
+        .agents
+        .pause(&admin(&["agents.pause"]), None, None)
+        .await
+        .expect("the matcher admits agents.pause itself");
+    let run = Principal {
+        kind: PrincipalKind::Agent,
+        subject: "run-1".to_owned(),
+        permissions: vec!["root".to_owned()],
+        ..Principal::default()
+    };
+    assert!(refused(matched.agents.pause(&run, None, None).await));
+    assert!(matched
+        .agents
+        .holds_permission(&["root".to_owned()], "agents.ifcAdmin"));
+    assert!(!plain
+        .agents
+        .holds_permission(&["root".to_owned()], "agents.ifcAdmin"));
+}
+
+/// An authenticator whose rule is the project's own: root admits
+/// everything, which the dotted rule does not.
+struct RootRule;
+
+#[async_trait]
+impl Authenticator for RootRule {
+    async fn authenticate(
+        &self,
+        _request: &http::request::Parts,
+    ) -> Result<Option<Principal>, ApiError> {
+        Ok(None)
+    }
+
+    fn permits(&self, held: &[String], required: &[String]) -> bool {
+        held.iter().any(|p| p == "root")
+            || superschematic_http_runtime::has_any_permission(held, required)
+    }
+
+    fn has_own_matcher(&self) -> bool {
+        true
+    }
+}
+
+/// The rule of the authenticator `Agents::authenticator` wraps, a
+/// generated server's implementation's (`Wired::wrap_authenticator`),
+/// decides the administration when it is the project's own (#587); one
+/// given to `with_permission_matcher` wins over it, and an authenticator
+/// with the default rule leaves the dotted rule.
+#[tokio::test]
+async fn administering_agents_follows_the_wrapped_authenticators_rule() {
+    let root = ["root".to_owned()];
+    let wrapped = setup_harness(|agents| agents);
+    assert!(!wrapped.agents.holds_permission(&root, "agents.pause"));
+    wrapped
+        .agents
+        .authenticator(Some(Arc::new(RootRule)))
+        .expect("the run authenticator");
+    assert!(wrapped.agents.holds_permission(&root, "agents.pause"));
+    assert!(wrapped
+        .agents
+        .holds_permission(&["agents".to_owned()], "agents.pause"));
+
+    let own = setup_harness(|agents| {
+        agents.with_permission_matcher(Arc::new(|held: &[String], required: &[String]| {
+            required.iter().any(|r| held.contains(r))
+        }))
+    });
+    own.agents
+        .authenticator(Some(Arc::new(RootRule)))
+        .expect("the run authenticator");
+    assert!(!own.agents.holds_permission(&root, "agents.pause"));
+    assert!(own
+        .agents
+        .holds_permission(&["agents.pause".to_owned()], "agents.pause"));
+}

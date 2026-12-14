@@ -62,6 +62,22 @@ impl Source for Tables {
                 table,
                 ..
             } => Ok(Answer::SubRows(self.table(type_name, key, use_id, table))),
+            // A count of a sub-table's rows (#587): those of the row that
+            // meet the condition, which these tests give on no key field.
+            ReadRequest::Count {
+                type_name,
+                key,
+                use_id,
+                table,
+                condition,
+            } => {
+                let rows = self.table(type_name, key, use_id, table);
+                let count = rows
+                    .iter()
+                    .filter(|row| condition.as_ref().is_none_or(|c| c.holds(None, row)))
+                    .count();
+                Ok(Answer::Count(count as u64))
+            }
             ReadRequest::Linked {
                 type_name,
                 field,

@@ -15,7 +15,7 @@ use super::dispatcher::{
     at_text, key, many, millis, millis_of, number, obj, opt, string, Agents, AgentsError,
 };
 use super::{params_hash, permissions, OperationClass};
-use crate::auth::{covers, Principal};
+use crate::auth::Principal;
 use crate::ifc::{
     check_sandbox_boundary, ApproverCandidate, ClassificationPolicy, ConfidentialityLabel,
     DeclassificationMetadata, EgressError, FlowState, FlowStateSnapshot, IfcMode, LabelSnapshot,
@@ -1002,10 +1002,7 @@ impl Agents {
         };
 
         if meta.empty_reader_set {
-            let is_admin = principal
-                .permissions
-                .iter()
-                .any(|p| covers(p, permissions::IFC_ADMIN));
+            let is_admin = self.holds_permission(&principal.permissions, permissions::IFC_ADMIN);
             if !is_admin {
                 return Err(AgentsError::new(
                     403,

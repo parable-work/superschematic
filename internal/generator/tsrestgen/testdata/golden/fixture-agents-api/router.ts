@@ -43,6 +43,7 @@ import type {
   AccountBudgetSetLimitResult,
   AccountBudgetSettleForResult,
   AccountBudgetSettleResult,
+  AccountBudgetViewResult,
   AccountStatusTransitionResult,
   JobLeaseAcquireResult,
   JobLeaseDirectResult,
@@ -50,6 +51,7 @@ import type {
   JobLeaseExpireResult,
   JobLeaseHeartbeatResult,
   JobLeaseResetExpiriesResult,
+  JobLeaseViewResult,
   JobRetriesRecordAttemptResult,
   JobStatusTransitionResult,
   SessionPresenceBeatResult,
@@ -115,6 +117,7 @@ export type OperationName =
   | 'budgetSetLimit'
   | 'budgetSettle'
   | 'budgetSettleFor'
+  | 'budgetView'
   | 'accountStatusTransition'
   | 'leaseExpireHolder'
   | 'leaseAcknowledge'
@@ -124,6 +127,7 @@ export type OperationName =
   | 'leaseHeartbeat'
   | 'leaseRelease'
   | 'leaseResetExpiries'
+  | 'leaseView'
   | 'retriesRecordAttempt'
   | 'jobStatusTransition'
   | 'presenceBeat'
@@ -240,6 +244,17 @@ export const operationSpecs = {
     auth: { public: false, required: true, permissions: [] },
     manual: false,
   },
+  budgetView: {
+    name: 'budgetView',
+    namespace: 'account',
+    method: 'GET',
+    path: '/api/account/{id}/budget/view',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
+    auth: { public: false, required: true, permissions: [] },
+    manual: false,
+  },
   accountStatusTransition: {
     name: 'statusTransition',
     namespace: 'account',
@@ -345,6 +360,17 @@ export const operationSpecs = {
     queryParams: [],
     bodyParams: [],
     input: { parse: (value: unknown) => parseJobLeaseResetExpiriesInputFromJSON(parseJobLeaseResetExpiriesInputJson(value)), required: true },
+    auth: { public: false, required: true, permissions: [] },
+    manual: false,
+  },
+  leaseView: {
+    name: 'leaseView',
+    namespace: 'job',
+    method: 'GET',
+    path: '/api/job/{id}/lease/view',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
     auth: { public: false, required: true, permissions: [] },
     manual: false,
   },
@@ -682,6 +708,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       timeoutSeconds: timeouts.budgetSettleFor,
     }
   );
+  // Account's Budget view, a Budget (#713, #1008): the
+  // repository reads what the use computes at a read through the behaviors'
+  // core as the request's caller, and a refusal of the core's is the
+  // problem of its status, code and message.
+  mountOperation(
+    router,
+    operationSpecs.budgetView,
+    (ctx, request) =>
+      behaviorOperation(() =>
+        requestOrm(ctx, options).account.budget.view(
+          request.path['id'] as IdentityUUID,
+          { caller: behaviorCaller(ctx) }
+        )
+      ) as Promise<AccountBudgetViewResult>,
+    runtime,
+    {
+      bodyLimitBytes: bodyLimits.budgetView,
+      rateLimitPerMinute: rateLimits.budgetView,
+      timeoutSeconds: timeouts.budgetView,
+    }
+  );
   // Account's status transition, a Workflow (D103): the
   // repository runs it through the behaviors' core as the request's
   // caller, and a refusal of the core's is the problem of its status,
@@ -916,6 +963,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.leaseResetExpiries,
       rateLimitPerMinute: rateLimits.leaseResetExpiries,
       timeoutSeconds: timeouts.leaseResetExpiries,
+    }
+  );
+  // Job's Lease view, a Lease (#713, #1008): the
+  // repository reads what the use computes at a read through the behaviors'
+  // core as the request's caller, and a refusal of the core's is the
+  // problem of its status, code and message.
+  mountOperation(
+    router,
+    operationSpecs.leaseView,
+    (ctx, request) =>
+      behaviorOperation(() =>
+        requestOrm(ctx, options).job.lease.view(
+          request.path['id'] as IdentityUUID,
+          { caller: behaviorCaller(ctx) }
+        )
+      ) as Promise<JobLeaseViewResult>,
+    runtime,
+    {
+      bodyLimitBytes: bodyLimits.leaseView,
+      rateLimitPerMinute: rateLimits.leaseView,
+      timeoutSeconds: timeouts.leaseView,
     }
   );
   // Job's Retries recordAttempt, a Retries (D103): the

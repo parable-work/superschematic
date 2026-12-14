@@ -49,15 +49,18 @@ func TestToolSchemasGoldenAgents(t *testing.T) {
 	for _, tool := range tools {
 		byName[tool.Name] = tool
 	}
-	if len(tools) != 23 {
-		t.Errorf("tools = %d, want 23", len(tools))
+	// Lease's and Budget's views among them (#587).
+	if len(tools) != 25 {
+		t.Errorf("tools = %d, want 25", len(tools))
 	}
 	if expire := byName["job.leaseExpireHolder"]; !slices.Equal(keysOf(expire.Parameters.Properties), []string{"holder", "notRenewedAfter"}) || !slices.Equal(expire.Parameters.Required, []string{"holder"}) {
 		t.Errorf("job.leaseExpireHolder takes %v, requiring %v, want holder and notRenewedAfter, holder required", keysOf(expire.Parameters.Properties), expire.Parameters.Required)
 	}
 	for name, tool := range byName {
 		preconditions, ok := tool.Parameters.Properties["preconditions"]
-		job := len(name) > 4 && name[:4] == "job." && name != "job.leaseExpireHolder"
+		// A write of a Job row takes the preconditions; expireHolder, of the
+		// table as a whole, and Lease's view, a read (#587), take none.
+		job := len(name) > 4 && name[:4] == "job." && name != "job.leaseExpireHolder" && name != "job.leaseView"
 		switch {
 		case job && !ok:
 			t.Errorf("%s takes no preconditions: %v", name, keysOf(tool.Parameters.Properties))

@@ -872,12 +872,13 @@ type BehaviorRust struct {
 `Package` is optional: the npm package the behavior's registration
 names, which the `behaviors` command's `--package` keeps (below). When set
 it must be an npm package name. A core behavior a General schema composes
-with `@behavior` names `registry.EnginePackage`, `@superschematic/engine`,
-the name of the engine that ran it, which D103's step 7 deleted, beside
+with `@behavior` names `registry.ComposablePackage`, whose value,
+`@superschematic/engine`, keeps the name of the engine that ran it, which
+D103's step 7 deleted, beside
 the work queue's and commerce's packages (D103, #587). One that only a table composes, which the
 behaviors' core alone runs (D104: `Seats`, `Reconcile`, `Schedules`,
 `Pool`), names `registry.RulesPackage`, `@superschematic/rules`, the npm
-package that ships the core; `registry.EngineImplements` is false for it
+package that ships the core; `registry.GeneralSchemaComposes` is false for it
 alone. `RegisterBehavior` refuses `RulesPackage` on an extension's spec.
 
 `Rules` is optional too: the Rust crate whose implementation of the
@@ -1199,7 +1200,7 @@ anchors. Schedules is the first whose declaration lists `events` (`run`),
 and Pool the first that asks a contract (`Capacity`, which `Budget`'s
 declaration implements) and declares an operation of the table as a whole
 the core runs (`pick`). Each spec names its
-package (`registry.EnginePackage` or `registry.RulesPackage`). Every binary
+package (`registry.ComposablePackage` or `registry.RulesPackage`). Every binary
 therefore accepts a schema that composes them, the schema-file JSON
 Schema lists them, and `BehaviorConfigs` in `@superschematic/schema`
 types the configs of every one a General schema composes; it names none of

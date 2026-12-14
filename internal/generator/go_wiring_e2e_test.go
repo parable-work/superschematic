@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -44,7 +45,30 @@ var wiringCases = []string{
 	"a reply on the relay's callback takes the inbound path and runs as its sender, and an unknown sender's text lands in triage",
 	"a grant's token is the caller of the API's routes, the inbox and search, and the indexing worker keeps search current",
 	"the agent routes are the dispatcher's, under its endpoint's path",
+	"the implementation's permission matcher decides who steers a run, not the dotted rule",
 }
+
+// wiringMatcher is the implementation's permission matcher (#587), a file
+// of its own in the implementation's package, which its New sets: it
+// admits root to everything and holds every other permission to its own
+// name, so agents does not cover agents.steer, as the dotted rule has it.
+const wiringMatcher = `package %s
+
+import (
+	"slices"
+
+	"github.com/parable-work/superschematic/runtime/http/go/session"
+)
+
+func rootOrExact(roles []session.Role, required []string) bool {
+	for _, role := range roles {
+		if slices.Contains(role.Permissions, "root") || slices.ContainsFunc(required, func(p string) bool { return slices.Contains(role.Permissions, p) }) {
+			return true
+		}
+	}
+	return false
+}
+`
 
 // wiringDialect is a database the wiring's end-to-end test runs on:
 // fixture-agent-runs-db's dialects in the build, the first the one the
@@ -104,8 +128,23 @@ func runWiringEndToEnd(t *testing.T, d wiringDialect) {
 	if !strings.Contains(string(impl), scaffolded) {
 		t.Fatalf("the scaffold's NewWiring names no agent endpoint:\n%s", impl)
 	}
-	// The implementation's one change: the endpoint its config names.
-	if err := os.WriteFile(implFile, []byte(strings.Replace(string(impl), scaffolded, `Agents: agents.Options{Endpoint: deps.Config.AgentEndpoint},`, 1)), 0o644); err != nil {
+	// The implementation's changes: the endpoint its config names, and a
+	// permission matcher of its own (wiringMatcher), which New sets and the
+	// server hands the dispatcher (#587).
+	built := "return api.Implementations{"
+	if !strings.Contains(string(impl), built) {
+		t.Fatalf("the scaffold's New builds no api.Implementations:\n%s", impl)
+	}
+	changed := strings.Replace(string(impl), scaffolded, `Agents: agents.Options{Endpoint: deps.Config.AgentEndpoint},`, 1)
+	changed = strings.Replace(changed, built, built+"PermissionMatcher: rootOrExact, ", 1)
+	if err := os.WriteFile(implFile, []byte(changed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pkg := regexp.MustCompile(`(?m)^package (\w+)`).FindStringSubmatch(changed)
+	if pkg == nil {
+		t.Fatalf("no package clause in the implementation:\n%s", changed)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(implFile), "matcher.go"), []byte(fmt.Sprintf(wiringMatcher, pkg[1])), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -300,6 +339,22 @@ func runWiringEndToEnd(t *testing.T, d wiringDialect) {
 		}
 		if status, _ := call(t, http.MethodPost, "/api/agents/approvals/none/approve", "", ""); status != http.StatusUnauthorized {
 			t.Errorf("an anonymous approval = %d, want 401", status)
+		}
+	})
+
+	t.Run(wiringCases[4], func(t *testing.T) {
+		// The dotted rule would let the steerer's agents steer and refuse
+		// the operator's root; the implementation's matcher, which the
+		// server handed the dispatcher after New, refuses agents and lets
+		// root through to the run's lookup, which finds none.
+		steer := func(token string) (int, string) {
+			return call(t, http.MethodPost, "/api/agents/runs/00000000-0000-4000-8000-000000000000/steer", token, `{"message":"wrap up"}`)
+		}
+		if status, body := steer(seeded["steerer"]); status != http.StatusForbidden || !strings.Contains(body, "agents.steer") {
+			t.Errorf("a grant holding agents steering = %d %s, want 403 needing agents.steer", status, body)
+		}
+		if status, body := steer(seeded["operator"]); status != http.StatusNotFound || !strings.Contains(body, "no such run") {
+			t.Errorf("a grant holding root steering = %d %s, want 404 no such run", status, body)
 		}
 	})
 

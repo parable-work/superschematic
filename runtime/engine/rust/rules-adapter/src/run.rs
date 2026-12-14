@@ -19,7 +19,7 @@ use superschematic_rules::{
     SubRowChange, SubRowWrite, TableRef, TypeSpec, ValidationIssue, WriteKind,
 };
 
-use crate::condition::{and_clauses, condition_clauses};
+use crate::condition::{and_clauses, condition_clauses, count_clauses};
 use crate::convert::{
     base62, from_cell, internal, key_value, to_column, uuid_value, Bind, Cell, UUID_TYPES,
 };
@@ -545,6 +545,7 @@ async fn attempts<S: Store>(
         );
         if store.apply(&statements).await.map_err(busy)? {
             wake_queues(host, &changes, run.now);
+            host.signal(&changes.signals);
             let result = changes.result.clone();
             return Ok(DeadlineRun::Ran(Box::new(Executed {
                 changes,
@@ -1344,6 +1345,23 @@ async fn answer_of<S: Store>(
             let (rows, raw) = read_sub_rows(store, table, sub, key, condition.as_ref()).await?;
             Ok((Answer::SubRows(rows), Some(RawSubRowsCapture::SubRows(raw))))
         }
+        // How many of a row's sub-table rows meet a condition (#587),
+        // counted in SQL: every test of the condition maps, since the core
+        // has no rows to apply one the adapter left out to.
+        ReadRequest::Count {
+            type_name,
+            key,
+            use_id,
+            table: name,
+            condition,
+        } => {
+            let Some(table) = layout.table(type_name) else {
+                return Ok((Answer::Count(0), None));
+            };
+            let sub = sub_table_of(table, use_id, name)?;
+            let count = count_sub_rows(store, table, sub, key, condition.as_ref()).await?;
+            Ok((Answer::Count(count), None))
+        }
         // Each write of a shared row is held to the version it was read at,
         // so the read needs no check of its own under a lock (D103's step 4).
         ReadRequest::SharedRow {
@@ -1963,6 +1981,56 @@ async fn read_sub_rows<S: Store>(
     Ok((rows, raw))
 }
 
+/// The count of a sub-table count read ([`ReadRequest::Count`], #587): the
+/// statement that counts a use's sub-table rows of one row that meet a
+/// condition, and its binds, the row's key first. A test of the condition
+/// the adapter cannot map refuses the read as internal (count_clauses).
+fn count_statement(
+    dialect: Dialect,
+    table: &Table,
+    sub: &SubTable,
+    key: &str,
+    condition: Option<&Condition>,
+) -> Result<(String, Vec<Bind>), Error> {
+    let (clauses, mut binds) = match condition {
+        Some(condition) => count_clauses(dialect, table, sub, condition, 2)?,
+        None => (Vec::new(), Vec::new()),
+    };
+    binds.insert(0, key_value(table, key)?);
+    let text = format!(
+        "SELECT COUNT(*) FROM {} WHERE {} = {}{}",
+        quote(&sub.table),
+        quote(&sub.row),
+        placeholder(dialect, 1),
+        and_clauses(&clauses)
+    );
+    Ok((text, binds))
+}
+
+/// How many of a use's sub-table rows of one row meet a condition (#587).
+async fn count_sub_rows<S: Store>(
+    store: &S,
+    table: &Table,
+    sub: &SubTable,
+    key: &str,
+    condition: Option<&Condition>,
+) -> Result<u64, Error> {
+    let (text, binds) = count_statement(store.dialect(), table, sub, key, condition)?;
+    let rows = store.query(&text, &binds).await?;
+    let count = rows
+        .first()
+        .and_then(|cells| cells.first())
+        .and_then(integer_of)
+        .and_then(|n| u64::try_from(n).ok());
+    count.ok_or_else(|| {
+        internal(format!(
+            "a count of {}'s sub-table {} read no count",
+            table.type_name, sub.name
+        ))
+        .into()
+    })
+}
+
 /// The row of a key of a use's shared table (D103's step 4): its values by
 /// the declared field's name, converted as an owned field's are, a NULL
 /// column absent, and its version; `None` when the table holds no row of the
@@ -2151,6 +2219,35 @@ fn fences_of<S: Store>(
                     ))
                     .into());
                 }
+            }
+            // A count under a lock (#587) is held to the number it read:
+            // the unit's check counts the rows again, so a sub-row another
+            // writer added or took moves the command, whether or not the
+            // write moved its row's version.
+            (
+                ReadRequest::Count {
+                    type_name,
+                    key,
+                    use_id,
+                    table: sub_name,
+                    condition,
+                },
+                Answer::Count(count),
+            ) => {
+                let Some(table) = layout.table(type_name) else {
+                    continue;
+                };
+                let sub = sub_table_of(table, use_id, sub_name)?;
+                let (text, mut binds) =
+                    count_statement(dialect, table, sub, key, condition.as_ref())?;
+                let n = i64::try_from(*count).map_err(|_| {
+                    internal(format!("a count of {count} rows is past a check's integer"))
+                })?;
+                binds.push(Bind::Int(n));
+                fences.push(Statement::check(
+                    format!("({text}) = {}", placeholder(dialect, binds.len())),
+                    binds,
+                ));
             }
             (
                 ReadRequest::Linked {
@@ -2688,8 +2785,9 @@ async fn statements_of<S: Store>(
                     .filter(|column| !sets.is_empty() && !assigned_cols.contains(*column))
                 {
                     // Another row a rule of the command writes (a Reactions
-                    // set or move through a link or on each row, #818)
-                    // takes the clock a repository's update stamps.
+                    // set or move through a link or on each row, #818, or
+                    // an operation a rule calls on it, #587) takes the
+                    // clock a repository's update stamps.
                     sets.push(format!("{} = {}", quote(column), stamp_now(dialect)));
                     assigned_cols.insert(column.clone());
                 }

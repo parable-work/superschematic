@@ -20,6 +20,7 @@ type FixtureAgentsApiSDK struct {
 	// - Budget.SetLimit: Sets a meter's limit on the instance, raising or lowering it; through limitField when the meter has one. Needs limitPermission, and is refused when the config names none, and below what the instance has used and reserved. Requires authentication.
 	// - Budget.Settle: Releases the instance's own reservation of one meter, or of every meter, here and in every enclosing scope. Requires authentication.
 	// - Budget.SettleFor: Releases up to an amount of what this instance holds of a meter for another, never more than that one no longer holds itself, and passes the release on up this instance's own scope. Requires authentication.
+	// - Budget.View: Reads what budget computes at a read of the Account row, as the caller. Requires authentication.
 	// - Status.Transition: Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it. Requires authentication.
 	AccountNamespace *namespaces.AccountNamespace
 	// JobNamespace exposes job namespace operations.
@@ -33,6 +34,7 @@ type FixtureAgentsApiSDK struct {
 	// - Lease.Heartbeat: Renews the lease, never past its longest hold, acknowledges the directives acknowledge names, and returns the directives sent under it that are not acknowledged. Only the holder, presenting the current token as Lease's precondition, while the lease is active: an expired lease cannot be renewed. Requires authentication.
 	// - Lease.Release: Ends an active lease: the holder, presenting the current token as Lease's precondition, or a principal with overridePermission, who need not. The token advances, so the directives sent under the lease are not delivered again, and onExpiry moves the status when it is still one of its from states. With abandon, the holder gives the work up as failed: the release counts as an expiry, and escalate applies at the one that reaches maxExpiries. Requires authentication.
 	// - Lease.ResetExpiries: Sets the instance's count of expiries back to 0, so a lease can be acquired again after maxExpiries. Needs overridePermission; refused when the config names none. Requires authentication.
+	// - Lease.View: Reads what lease computes at a read of the Job row, as the caller. Requires authentication.
 	// - Retries.RecordAttempt: Records an attempt: a success without failure, or a failure of one of the config's classes, counted against its caps, and returns the class's hint. Decides whether its result is kept, and writes a kept result to resultField. Exhausts the instance at a terminal class, a failure past a cap or a stuck signature, moving its status to exhaustedState from the from states. Refused once the instance is exhausted, and without the config's permission. Requires authentication.
 	// - Status.Transition: Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it. Requires authentication.
 	JobNamespace *namespaces.JobNamespace

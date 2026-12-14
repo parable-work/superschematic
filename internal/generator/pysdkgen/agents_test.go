@@ -70,12 +70,15 @@ func TestAgentsSDKGolden(t *testing.T) {
 		"job.status JobStatusOperations.transition",
 		"session.presence SessionPresenceOperations.beat",
 		"account.budget AccountBudgetOperations.observe",
+		// The views of Lease's active and Budget's meters (#587).
+		"job.lease JobLeaseOperations.view",
+		"account.budget AccountBudgetOperations.view",
 	} {
 		if !strings.Contains(strings.Join(got, "; "), want) {
 			t.Errorf("members = %v, want %s among them", got, want)
 		}
 	}
-	if len(got) != 23 {
-		t.Errorf("members = %d (%v), want 23", len(got), got)
+	if len(got) != 25 {
+		t.Errorf("members = %d (%v), want 25", len(got), got)
 	}
 }

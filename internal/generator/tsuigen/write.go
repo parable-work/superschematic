@@ -247,7 +247,7 @@ export const identity: IdentityModel<{{ .SDKClass }}> = {
 {{- end }}
 {{- range .Resources }}
 
-/** The {{ .Table }} table, as its table operations serve it: a list, a detail, create and edit forms, and actions. */
+/** The {{ .Table }} table, as its table operations serve it: a list, a detail, create and edit forms{{ if .Views }}, actions, and its behaviors' views of an item{{ else }}, and actions{{ end }}. */
 export const {{ .Const }}: ResourceModel<{{ $.SDKClass }}> = {
   table: {{ quote .Table }},
   noun: {{ quote .Noun }},
@@ -268,6 +268,9 @@ export const {{ .Const }}: ResourceModel<{{ $.SDKClass }}> = {
   update: {{ .Update }},
 {{- end }}
   actions: {{ fieldLines "  " .ActionLiterals }},
+{{- if .Views }}
+  views: {{ fieldLines "  " .ViewLiterals }},
+{{- end }}
 {{- if $.Permissions }}
   permissions: callerPermissions,
 {{- end }}

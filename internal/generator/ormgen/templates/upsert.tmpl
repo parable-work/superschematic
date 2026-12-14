@@ -289,6 +289,9 @@ func inHookedTransaction[T any](ctx context.Context, db *Database, tx pgx.Tx, co
 		}
 	}()
 	ownCommit := &txCommit{}
+	{{- if .BehaviorSignals }}
+	defer holdSignals(own, ownCommit)()
+	{{- end }}
 	out, err := fn(own, ownCommit)
 	if err != nil {
 		if rbErr := own.Rollback(ctx); rbErr != nil {

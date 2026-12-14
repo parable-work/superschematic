@@ -27,8 +27,8 @@ use serde_json::{Map, Value};
 use crate::spec::TypeSpec;
 
 /// What the core asks the host to read. The list grows as behaviors need
-/// more (a sub-table's rows by a condition, a count), so a host matches it
-/// with a fallback arm.
+/// more (a sub-table's rows by a condition, #588, and their count, #587),
+/// so a host matches it with a fallback arm.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -74,6 +74,24 @@ pub enum ReadRequest {
     /// The core applies the condition to the rows it is answered too, so a
     /// host may answer more rows than meet it, never fewer.
     SubRows {
+        #[serde(rename = "type")]
+        type_name: String,
+        key: String,
+        use_id: String,
+        table: String,
+        #[serde(rename = "where", default, skip_serializing_if = "Option::is_none")]
+        condition: Option<Condition>,
+    },
+    /// How many rows of one sub-table of one use on one row meet a
+    /// condition, or how many it holds without one ([`Answer::Count`],
+    /// #587): what a rule that needs the number of a sub-table's rows and
+    /// none of their values reads (Stock's ledger, for its next sequence,
+    /// [`crate::View::count_sub_rows`]). Unlike [`ReadRequest::SubRows`]'
+    /// rows, the core cannot apply the condition to a number, so a host
+    /// counts the rows that meet the whole condition, and refuses a test it
+    /// cannot apply as `internal` rather than count more rows than meet it.
+    /// A row that does not exist holds none.
+    Count {
         #[serde(rename = "type")]
         type_name: String,
         key: String,
@@ -300,6 +318,24 @@ impl ReadRequest {
             use_id: use_id.into(),
             table: table.into(),
             condition: Some(condition),
+        }
+    }
+
+    /// How many rows of one sub-table of one use on a row of a type meet a
+    /// condition, or how many it holds without one (#587).
+    pub fn count(
+        type_name: impl Into<String>,
+        key: impl Into<String>,
+        use_id: impl Into<String>,
+        table: impl Into<String>,
+        condition: Option<Condition>,
+    ) -> Self {
+        ReadRequest::Count {
+            type_name: type_name.into(),
+            key: key.into(),
+            use_id: use_id.into(),
+            table: table.into(),
+            condition,
         }
     }
 
@@ -652,6 +688,10 @@ pub enum Answer {
     /// The sub-table's rows of the row, in key order; none for a row that
     /// has none, or that does not exist.
     SubRows(Vec<SubRow>),
+    /// How many of the sub-table's rows of the row meet the condition a
+    /// [`ReadRequest::Count`] gives (#587); 0 for a row that has none, or
+    /// that does not exist.
+    Count(u64),
     /// The rows a [`ReadRequest::Linked`], a [`ReadRequest::Holding`] or a
     /// [`ReadRequest::Rows`] asks for, and whether more follow.
     Linked(LinkedRows),

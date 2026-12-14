@@ -60,6 +60,18 @@ type Rules struct {
 	// behavior sub-table, shared table, and queue in the schema (#923) so
 	// rules.go wraps the Postgres/SQLite rules store with tenant scoping.
 	TenantTables []string
+	// Signals is a schema one of whose tables' uses has a behavior that
+	// declares signals (registry.EmitsSignals, D77's primitive 2): rules.go
+	// then holds OnBehaviorSignals, and each transaction the package begins
+	// holds the signals its commands send and reports them once it commits
+	// (#1169), as the TypeScript repositories' onBehaviorSignals does.
+	Signals bool
+}
+
+// BehaviorSignals reports whether the package reports the signals its
+// behaviors send (Rules.Signals, #1169).
+func (o *ORMOutput) BehaviorSignals() bool {
+	return o.Rules != nil && o.Rules.Signals
 }
 
 // RepositoryCreateBehavior is a use whose behavior takes create parameters
@@ -682,7 +694,7 @@ var packageNames = []string{
 	"NoOpDatabase", "NoOpTx", "TxOptions",
 	"IsolationLevel", "UpsertOptions", "UpsertResult", "UpsertStatus", "UpsertInserted", "UpsertUpdated",
 	"UpsertUnchanged", "ErrNotFound", "ErrVersionConflict", "ErrNoUserInContext", "RulesLayout",
-	"WithBehaviorCaller", "WithPreconditions", "CreateOptions", "WithUserID", "GetUserID", "HasUserID", "WithCaller", "ParseUserID",
+	"WithBehaviorCaller", "WithPreconditions", "CreateOptions", "BehaviorSignal", "OnBehaviorSignals", "WithUserID", "GetUserID", "HasUserID", "WithCaller", "ParseUserID",
 	"Connect", "ConnectWithPool", "ConnectWithPools",
 }
 
@@ -737,7 +749,7 @@ func attachRules(schema *ir.Schema, repositories []Repository, reg *registry.Reg
 	// A use whose behavior takes a command's preconditions puts
 	// WithPreconditions in the package, which every command of every table
 	// that composes behaviors then reads (D104).
-	preconditions, views := false, false
+	preconditions, views, signals := false, false, false
 	for _, table := range layout.Types {
 		for _, use := range table.Uses {
 			if declaration, ok := reg.Behavior(use.Behavior); ok && len(declaration.PreconditionSchema) > 0 {
@@ -745,6 +757,9 @@ func attachRules(schema *ir.Schema, repositories []Repository, reg *registry.Reg
 			}
 			if len(use.View) > 0 {
 				views = true
+			}
+			if registry.EmitsSignals(use.Behavior) {
+				signals = true
 			}
 		}
 	}
@@ -798,7 +813,7 @@ func attachRules(schema *ir.Schema, repositories []Repository, reg *registry.Reg
 		}
 		slices.Sort(tenantTables)
 	}
-	return &Rules{LayoutJSON: string(encoded), Preconditions: preconditions, CreateBehaviors: creates, Views: views, TenantTables: tenantTables}, nil
+	return &Rules{LayoutJSON: string(encoded), Preconditions: preconditions, CreateBehaviors: creates, Views: views, TenantTables: tenantTables, Signals: signals}, nil
 }
 
 // attachTableRules gives repo, a table that composes behaviors as a table,

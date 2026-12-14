@@ -57,7 +57,9 @@ use super::{
     OperationClass, PolicyRow, RunTrust, DEFAULT_TRANSCRIPT_RETENTION_DAYS,
 };
 use crate::access::{reaches_of, ActiveGrantsFilter, IssueGrant, GRANT_TOKEN_PREFIX};
-use crate::auth::{covers, ActingFor, Authenticator, GrantReach, Principal, PrincipalKind};
+use crate::auth::{
+    has_any_permission, ActingFor, Authenticator, GrantReach, Principal, PrincipalKind,
+};
 use crate::civil::parse_rfc3339;
 use crate::mcp::{canonical_json, ToolSet};
 use crate::orm::routes::acting;
@@ -539,6 +541,11 @@ pub type ActivityTargetResolver =
 /// The clock.
 pub type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
+/// The project's own permission matcher (D103, #587): whether permissions
+/// `held` satisfy any of `required`, as a route it decides would answer,
+/// the router's `Authenticator::permits`. TypeScript's `permissionMatcher`.
+pub type PermissionMatcher = Arc<dyn Fn(&[String], &[String]) -> bool + Send + Sync>;
+
 /// What [`Agents::gate`] answers: run the call, or the refusal the call
 /// answers instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -641,6 +648,12 @@ pub(super) struct Inner {
     pub memory_limits: MemorySizeLimits,
     pub on_silent_turn: Option<OnSilentTurn>,
     pub on_harness_issue: Option<OnHarnessIssue>,
+    pub permission_matcher: Option<PermissionMatcher>,
+    /// The project's authenticator, when its `permits` is a rule of its own
+    /// (`Authenticator::has_own_matcher`): the first one
+    /// [`Agents::authenticator`] wraps, which a generated server's
+    /// `Wired::wrap_authenticator` hands it (#587).
+    pub authenticator_matcher: OnceLock<Arc<dyn Authenticator>>,
     pub activity_schema_display: Option<ActivitySchemaDisplay>,
     pub activity_vfs_metrics_of: Option<ActivityVfsMetricsLookup>,
     pub activity_resolve_target: Option<ActivityTargetResolver>,
@@ -898,6 +911,8 @@ impl Agents {
                 },
                 on_silent_turn: None,
                 on_harness_issue: None,
+                permission_matcher: None,
+                authenticator_matcher: OnceLock::new(),
                 activity_schema_display: None,
                 activity_vfs_metrics_of: None,
                 activity_resolve_target: None,
@@ -1194,6 +1209,37 @@ impl Agents {
         self.edit(|inner| inner.on_harness_issue = Some(cb))
     }
 
+    /// The project's own permission matcher (D103, #587), which decides the
+    /// administration's checks (`agents.pause`, `agents.define`, an
+    /// approval's permission, steering and the rest), as TypeScript's
+    /// `permissionMatcher` option does. It wins over the matcher of the
+    /// authenticator [`Agents::authenticator`] wraps; with neither, the
+    /// dotted rule decides them ([`has_any_permission`]: `agents` covers
+    /// `agents.pause`).
+    #[must_use]
+    pub fn with_permission_matcher(self, matcher: PermissionMatcher) -> Self {
+        self.edit(|inner| inner.permission_matcher = Some(matcher))
+    }
+
+    /// Whether `held` grants `permission`, as a route the project's matcher
+    /// decides would answer (D103, #587): by
+    /// [`Agents::with_permission_matcher`]'s when the project gives one,
+    /// else by the `permits` of the authenticator [`Agents::authenticator`]
+    /// wraps when that rule is the project's own, the one its routes are
+    /// held to, else by the dotted rule. Every administration check asks
+    /// it; an agent's own tools are held to the dotted rule, as
+    /// TypeScript's are.
+    pub fn holds_permission(&self, held: &[String], permission: &str) -> bool {
+        let required = [permission.to_owned()];
+        if let Some(matcher) = &self.inner.permission_matcher {
+            return matcher(held, &required);
+        }
+        match self.inner.authenticator_matcher.get() {
+            Some(authenticator) => authenticator.permits(held, &required),
+            None => has_any_permission(held, &required),
+        }
+    }
+
     /// Returns the redacted harness issues recorded for `run_id`.
     pub async fn harness_issues(
         &self,
@@ -1241,13 +1287,15 @@ impl Agents {
                 format!("run {run_id} not found"),
             ));
         };
-        let has_admin = viewer.permissions.iter().any(|p| {
-            covers(p, super::permissions::APPROVE)
-                || covers(p, super::permissions::DEFINE)
-                || covers(p, super::permissions::PAUSE)
-                || covers(p, super::permissions::AUTONOMY)
-                || covers(p, super::permissions::BUDGETS)
-        });
+        let has_admin = [
+            super::permissions::APPROVE,
+            super::permissions::DEFINE,
+            super::permissions::PAUSE,
+            super::permissions::AUTONOMY,
+            super::permissions::BUDGETS,
+        ]
+        .iter()
+        .any(|need| self.holds_permission(&viewer.permissions, need));
         let is_requester = opt(&run, "requestedBy").as_deref() == Some(viewer.subject.as_str());
         if !has_admin && !is_requester {
             return Err(AgentsError::new(
@@ -3573,7 +3621,19 @@ impl Agents {
     /// The authenticator of a run's token (D158): a request whose bearer is
     /// a running run's token is its principal; any other grant's token is
     /// the grant authenticator's; every other caller is `inner`'s.
+    ///
+    /// When `inner`'s `permits` is the project's own rule
+    /// (`Authenticator::has_own_matcher`), the dispatcher's administration
+    /// is held to it too, as the routes `inner` admits to are (#587), as a
+    /// generated runner's behaviors are (`matched_by`) and as TypeScript's
+    /// entrypoint hands its dispatcher `matcherOptionsOf`: a generated
+    /// server's `Wired::wrap_authenticator` wraps the implementation's
+    /// authenticator here. The first such `inner` is kept, and a matcher
+    /// given to [`Agents::with_permission_matcher`] wins over it.
     pub fn authenticator(&self, inner: Option<Arc<dyn Authenticator>>) -> Result<RunAuthenticator> {
+        if let Some(own) = inner.as_ref().filter(|inner| inner.has_own_matcher()) {
+            let _ = self.inner.authenticator_matcher.set(Arc::clone(own));
+        }
         let mut grants = StoreGrants::new(self.inner.tables.clone())?;
         if let Some(now) = self.inner.now.clone() {
             grants = grants.with_clock(now);
@@ -3875,7 +3935,7 @@ impl Agents {
             .await?
             .ok_or_else(|| AgentsError::new(404, "not_found", "no such approval"))?;
         let needs = string(&approval, "permission");
-        if !principal.permissions.iter().any(|p| covers(p, &needs)) {
+        if !self.holds_permission(&principal.permissions, &needs) {
             return Err(AgentsError::new(
                 403,
                 "forbidden",
@@ -4201,11 +4261,7 @@ impl Agents {
                 "an agent run may not administer agents",
             ));
         }
-        if !as_
-            .permissions
-            .iter()
-            .any(|p| covers(p, permissions::STEER))
-        {
+        if !self.holds_permission(&as_.permissions, permissions::STEER) {
             return Err(AgentsError::new(
                 403,
                 "forbidden",
@@ -4291,7 +4347,7 @@ impl Agents {
                 None,
             )
             .await?;
-        if !perms.iter().any(|p| covers(p, permissions::STEER)) {
+        if !self.holds_permission(&perms, permissions::STEER) {
             return Ok(None);
         }
         let kind = match input.sender.kind.as_str() {
@@ -4526,7 +4582,10 @@ impl Agents {
 
     // ---- administration ----
 
-    fn need(principal: &Principal, permission: &str) -> Result<()> {
+    /// Refuses `principal` unless it may administer agents with
+    /// `permission`: an agent run never may, and anyone else holds it by the
+    /// project's matcher ([`Agents::holds_permission`]).
+    fn need(&self, principal: &Principal, permission: &str) -> Result<()> {
         if principal.kind == PrincipalKind::Agent {
             return Err(AgentsError::new(
                 403,
@@ -4534,7 +4593,7 @@ impl Agents {
                 "an agent run may not administer agents",
             ));
         }
-        if !principal.permissions.iter().any(|p| covers(p, permission)) {
+        if !self.holds_permission(&principal.permissions, permission) {
             return Err(AgentsError::new(
                 403,
                 "forbidden",
@@ -4616,7 +4675,7 @@ impl Agents {
         agent: Option<&str>,
         reason: Option<&str>,
     ) -> Result<()> {
-        Self::need(principal, permissions::PAUSE)?;
+        self.need(principal, permissions::PAUSE)?;
         let id = self.agent_id(agent).await?;
         self.set_paused(
             id.as_deref(),
@@ -4629,7 +4688,7 @@ impl Agents {
 
     /// Resumes an agent, or every agent for none.
     pub async fn resume(&self, principal: &Principal, agent: Option<&str>) -> Result<()> {
-        Self::need(principal, permissions::PAUSE)?;
+        self.need(principal, permissions::PAUSE)?;
         let id = self.agent_id(agent).await?;
         self.set_paused(id.as_deref(), false, None, None).await
     }
@@ -4646,7 +4705,7 @@ impl Agents {
         mode: Autonomy,
         permission: Option<&str>,
     ) -> Result<Values> {
-        Self::need(principal, permissions::AUTONOMY)?;
+        self.need(principal, permissions::AUTONOMY)?;
         if operation.is_none() == class.is_none() {
             return Err(AgentsError::new(
                 400,
@@ -4687,7 +4746,7 @@ impl Agents {
         limit: Option<i64>,
         warn_at: Option<i64>,
     ) -> Result<()> {
-        Self::need(principal, permissions::BUDGETS)?;
+        self.need(principal, permissions::BUDGETS)?;
         let id = self.agent_id(agent).await?;
         let control = self.control_of(id.as_deref()).await?;
         let mut update = json!({ "budgetLimit": limit });
@@ -4758,7 +4817,7 @@ impl Agents {
     /// references need `agents.credentials` too, and each is a reference
     /// alone.
     pub async fn define(&self, principal: &Principal, input: Values) -> Result<Values> {
-        Self::need(principal, permissions::DEFINE)?;
+        self.need(principal, permissions::DEFINE)?;
         self.check_define_plane(principal, &input)?;
         let defs = self.inner.parts.definitions.clone();
         let existing = match input.get("name").and_then(Value::as_str) {
@@ -4774,7 +4833,7 @@ impl Agents {
                 .and_then(|e| e.get("credentials").cloned())
                 .unwrap_or(Value::Null);
             if canonical_json(credentials) != canonical_json(&before) {
-                Self::need(principal, permissions::CREDENTIALS)?;
+                self.need(principal, permissions::CREDENTIALS)?;
             }
             for reference in credentials.as_array().into_iter().flatten() {
                 let text = match reference {
@@ -4832,7 +4891,7 @@ impl Agents {
             permissions::BUDGETS,
         ]
         .iter()
-        .any(|need| principal.permissions.iter().any(|p| covers(p, need)));
+        .any(|need| self.holds_permission(&principal.permissions, need));
         let is_requester = opt(&run, "requestedBy")
             .as_deref()
             .is_some_and(|req| req == principal.subject);

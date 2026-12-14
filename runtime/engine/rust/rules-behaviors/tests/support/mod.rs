@@ -90,6 +90,22 @@ impl Source for Memory {
                 }
                 Ok(Answer::SubRows(self.table(key, use_id, table)))
             }
+            // A count of a sub-table's rows (#587): those of the row that
+            // meet the condition, which these tests give on no key field.
+            ReadRequest::Count {
+                key,
+                use_id,
+                table,
+                condition,
+                ..
+            } => {
+                let rows = self.table(key, use_id, table);
+                let count = rows
+                    .iter()
+                    .filter(|row| condition.as_ref().is_none_or(|c| c.holds(None, row)))
+                    .count();
+                Ok(Answer::Count(count as u64))
+            }
             // A read across another type's rows (Recurrence's holidays,
             // D152): those of `others` whose own fields hold `equal`'s
             // values, in key order.

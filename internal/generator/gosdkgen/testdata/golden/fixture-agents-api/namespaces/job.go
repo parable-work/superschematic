@@ -41,6 +41,7 @@ func NewJobNamespace(
 // - Heartbeat: Renews the lease, never past its longest hold, acknowledges the directives acknowledge names, and returns the directives sent under it that are not acknowledged. Only the holder, presenting the current token as Lease's precondition, while the lease is active: an expired lease cannot be renewed. Requires authentication.
 // - Release: Ends an active lease: the holder, presenting the current token as Lease's precondition, or a principal with overridePermission, who need not. The token advances, so the directives sent under the lease are not delivered again, and onExpiry moves the status when it is still one of its from states. With abandon, the holder gives the work up as failed: the release counts as an expiry, and escalate applies at the one that reaches maxExpiries. Requires authentication.
 // - ResetExpiries: Sets the instance's count of expiries back to 0, so a lease can be acquired again after maxExpiries. Needs overridePermission; refused when the config names none. Requires authentication.
+// - View: Reads what lease computes at a read of the Job row, as the caller. Requires authentication.
 type JobLeaseOperations struct {
 	client jsonClient
 }
@@ -295,6 +296,30 @@ func (n *JobLeaseOperations) ResetExpiries(
 		&out,
 	); err != nil {
 		var zero types.JobLeaseResetExpiriesResult
+		return zero, err
+	}
+	return out, nil
+}
+
+// View Reads what lease computes at a read of the Job row, as the caller.
+// Requires authentication.
+func (n *JobLeaseOperations) View(
+	ctx context.Context,
+	Id string,
+) (types.JobLeaseViewResult, error) {
+	path := fmt.Sprintf("/api/job/%v/lease/view", pathSegment(Id))
+
+	var requestBody any
+	var out types.JobLeaseViewResult
+	if err := n.client.DoJSON(
+		ctx,
+		"GET",
+		path,
+		nil,
+		requestBody,
+		&out,
+	); err != nil {
+		var zero types.JobLeaseViewResult
 		return zero, err
 	}
 	return out, nil

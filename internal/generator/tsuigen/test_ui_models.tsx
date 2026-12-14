@@ -27,12 +27,15 @@ import {
   ticketCreateTicketOperation,
   ticketDeleteTicketOperation,
   ticketListTicketsOperation,
+  ticketBehaviorsRollupsViewOperation,
   ticketResource,
   ticketUpdateTicketOperation,
   ticketWatchTicketOperation,
 } from './models';
 import {
   allows,
+  consentInput,
+  isRoleProposal,
   decimalToMinor,
   errorsOf,
   itemState,
@@ -61,8 +64,10 @@ import {
 import type { FormState } from './runtime';
 import {
   Account,
+  ConfirmEmail,
   Form,
   NewUser,
+  OAuthConsent,
   OperationForm,
   RecordTable,
   RecordView,
@@ -71,6 +76,7 @@ import {
   ResourceEdit,
   ResourceList,
   RoleForm,
+  RoleProposals,
   Roles,
   SignIn,
   SignOut,
@@ -251,31 +257,43 @@ describe('an operation’s form', () => {
     expect(mayTake(orderCancelOrderOperation, ['orders.write', 'orders.cancel'])).toBe(true);
     expect(mayTake(profileUploadAvatarOperation, undefined)).toBe(true);
     expect(Object.keys(operations).sort()).toEqual([
+      'account.approveOAuthRequest',
       'account.capabilities',
       'account.changePassword',
+      'account.confirmEmail',
       'account.createApiKey',
+      'account.denyOAuthRequest',
+      'account.getOAuthRequest',
       'account.listApiKeys',
+      'account.listOAuthGrants',
       'account.listSessions',
       'account.login',
       'account.logout',
       'account.me',
       'account.register',
       'account.revokeApiKey',
+      'account.revokeOAuthGrant',
       'account.revokeSession',
       'account.rotateApiKey',
+      'account.sendEmailConfirmation',
+      'admin.approveRoleProposal',
       'admin.approveUser',
       'admin.createRole',
       'admin.createUser',
       'admin.deleteRole',
+      'admin.denyRoleProposal',
       'admin.disableUser',
       'admin.enableUser',
       'admin.getUser',
       'admin.grantRole',
+      'admin.listRoleProposals',
       'admin.listRoles',
       'admin.listUserApiKeys',
+      'admin.listUserOAuthGrants',
       'admin.listUsers',
       'admin.revokeRole',
       'admin.revokeUserApiKey',
+      'admin.revokeUserOAuthGrant',
       'admin.setUserPassword',
       'admin.updateRole',
       'order.cancelOrder',
@@ -283,6 +301,7 @@ describe('an operation’s form', () => {
       'product.getProduct',
       'product.listProducts',
       'profile.uploadAvatar',
+      'ticket-behaviors.rollups.view',
       'ticket.createTicket',
       'ticket.deleteTicket',
       'ticket.getTicket',
@@ -809,6 +828,20 @@ const clerk = { id: CLERK_ROLE, name: 'Clerk', permissions: ['tickets.read'] };
 const ada = { id: ADA, login: 'ada@example.com', name: 'Ada', disabled: false, pending: false, roles: [{ id: ADMIN_ROLE, name: 'Admin' }] };
 const bob = { id: BOB, login: 'bob@example.com', name: 'Bob', disabled: false, pending: true, roles: [] };
 const created = '2026-03-04T05:06:07Z';
+const GRANT = '0b6d3f1e-6a3b-4bd5-8f53-61c6b8f4e001';
+const PROPOSAL = '0b6d3f1e-6a3b-4bd5-8f53-61c6b8f4f001';
+const oauthClient = { id: 'https://tool.test/client.json', name: 'Ticket Tool', redirectHost: 'tool.test', loopbackOnly: false, kind: 'metadataDocument' };
+const oauthRequest = {
+  id: GRANT,
+  client: oauthClient,
+  permissions: ['tickets.read', 'tickets.delete'],
+  held: ['tickets.read'],
+  offlineAccess: true,
+  resource: 'https://shop.test/mcp',
+  expiresAt: created,
+  nonce: 'n1',
+};
+const proposal = { id: PROPOSAL, kind: 'grant', status: 'pending', roleId: CLERK_ROLE, userId: BOB, proposedBy: BOB, proposedAt: created };
 
 /**
  * A client of the user model's routes: the fake answers each by its method
@@ -838,6 +871,20 @@ function identityClient(answers: { [route: string]: { status: number; body: unkn
         return { status: 200, body: { ...bob, pending: false } };
       case `GET /api/auth/admin/users/${BOB}/keys`:
         return { status: 200, body: [] };
+      case 'GET /api/auth/oauth/grants':
+        return { status: 200, body: [{ id: GRANT, client: oauthClient, permissions: ['tickets.read'], createdAt: created, expiresAt: created }] };
+      case `GET /api/auth/admin/users/${BOB}/oauth/grants`:
+        return { status: 200, body: [] };
+      case `GET /api/auth/oauth/requests/${GRANT}`:
+        return { status: 200, body: oauthRequest };
+      case `POST /api/auth/oauth/requests/${GRANT}/approve`:
+        return { status: 200, body: { redirectTo: 'https://tool.test/back?code=c1&state=s1' } };
+      case `POST /api/auth/oauth/requests/${GRANT}/deny`:
+        return { status: 200, body: { redirectTo: 'https://tool.test/back?error=access_denied&state=s1' } };
+      case 'GET /api/auth/admin/role-proposals':
+        return { status: 200, body: url.searchParams.get('status') === 'approved' ? [] : [proposal] };
+      case `POST /api/auth/admin/role-proposals/${PROPOSAL}/approve`:
+        return { status: 200, body: { ...proposal, status: 'approved', decidedBy: ADA, decidedAt: created } };
       default:
         return { status: 200, body: true };
     }
@@ -1029,5 +1076,127 @@ describe('the users and roles pages', () => {
     expect(requests.some(request => request.method === 'DELETE')).toBe(false);
     await click(view, 'Confirm: delete the role');
     expect(requests.some(request => request.method === 'DELETE' && request.url.pathname === `/api/auth/admin/roles/${CLERK_ROLE}`)).toBe(true);
+  });
+});
+
+describe('a behavior’s view of an item', () => {
+  test('the resource holds its views, and a detail reads each one the caller may read, and again after an action answers the item', async () => {
+    expect(ticketResource.views?.map(view => [view.operation, view.use, view.label])).toEqual([[ticketBehaviorsRollupsViewOperation, 'Rollups', 'Rollups']]);
+    const { sdk, requests } = clientOf(url => (url.pathname.endsWith('/view') ? { status: 200, body: { values: { tasks: 3 } } } : { status: 200, body: tickets.items[0] }));
+    const view = await mount(
+      <UIProvider client={sdk} permissions={['tickets.read', 'tickets.write', 'tickets.delete']}>
+        <ResourceDetail resource={ticketResource} item={tickets.items[0]} />
+      </UIProvider>
+    );
+    const reads = () => requests.filter(request => request.url.pathname.endsWith('/view'));
+    expect(reads().map(request => request.method)).toEqual(['GET']);
+    expect(reads()[0]!.url.pathname).toContain(TICKET_A);
+    expect(textOf(view)).toContain('Rollups');
+    expect(textOf(view)).toContain('Tasks');
+    await click(view, 'Watch ticket');
+    expect(reads().length).toBe(2);
+    // A detail drawn with no client, as a static render is, reads no view.
+    const html = renderToStaticMarkup(
+      <UIProvider permissions={['tickets.read']}>
+        <ResourceDetail resource={ticketResource} item={tickets.items[0]} />
+      </UIProvider>
+    );
+    expect(html).not.toContain('sf-resource-view');
+  });
+});
+
+describe('OAuth consent and connected apps', () => {
+  test('the consent page gives the permissions the caller holds and chooses, and sends the browser where the decision says', async () => {
+    expect(consentInput(oauthRequest, ['tickets.read'])).toEqual({ nonce: 'n1' });
+    expect(consentInput({ nonce: 'n1', held: ['a', 'b'] }, ['b'])).toEqual({ nonce: 'n1', permissions: ['b'] });
+    const { sdk, requests } = identityClient();
+    const decided: string[] = [];
+    const view = await mount(<OAuthConsent identity={identity} client={sdk} id={GRANT} onDecision={to => decided.push(to)} />);
+    const text = textOf(view);
+    expect(text).toContain('Ticket Tool asks to use your account');
+    expect(text).toContain('Vouched for by');
+    expect(text).toContain('tool.test');
+    expect(text).toContain('tickets.delete (you do not hold it, so the app does not get it)');
+    expect(text).toContain('It asks to stay connected when you are not using it.');
+    const boxes = hosts(view, 'input', { type: 'checkbox' });
+    expect(boxes.map(box => [box.props.value, box.props.checked, box.props.disabled])).toEqual([
+      ['tickets.read', true, false],
+      ['tickets.delete', false, true],
+    ]);
+    await act(async () => boxes[0]!.props.onChange({ target: { checked: false } }));
+    expect(hosts(view, 'button', { className: 'sf-consent-allow' })[0]!.props.disabled).toBe(true);
+    await act(async () => hosts(view, 'input', { type: 'checkbox' })[0]!.props.onChange({ target: { checked: true } }));
+    await click(view, 'Allow');
+    expect(requests.find(request => request.url.pathname === `/api/auth/oauth/requests/${GRANT}/approve`)?.body).toEqual({ nonce: 'n1' });
+    expect(decided).toEqual(['https://tool.test/back?code=c1&state=s1']);
+
+    const deny = identityClient();
+    const denied: string[] = [];
+    const second = await mount(<OAuthConsent identity={identity} client={deny.sdk} id={GRANT} onDecision={to => denied.push(to)} />);
+    await click(second, 'Deny');
+    expect(deny.requests.find(request => request.url.pathname === `/api/auth/oauth/requests/${GRANT}/deny`)?.body).toEqual({ nonce: 'n1' });
+    expect(denied).toEqual(['https://tool.test/back?error=access_denied&state=s1']);
+  });
+
+  test('the account lists the apps the caller connected, each with a disconnect a second click confirms', async () => {
+    const { sdk, requests } = identityClient();
+    const view = await mount(<Account identity={identity} client={sdk} />);
+    expect(textOf(view)).toContain('Connected apps');
+    expect(textOf(view)).toContain('Ticket Tool');
+    await click(view, 'Disconnect');
+    await click(view, 'Confirm: disconnect');
+    expect(requests.some(request => request.method === 'DELETE' && request.url.pathname === `/api/auth/oauth/grants/${GRANT}`)).toBe(true);
+  });
+});
+
+describe('email confirmation', () => {
+  test('sends a code, then confirms the address with it', async () => {
+    const { sdk, requests } = identityClient();
+    const confirmed: boolean[] = [];
+    const view = await mount(<ConfirmEmail identity={identity} client={sdk} onDone={() => confirmed.push(true)} />);
+    expect(textOf(view)).toContain('Confirm your email address');
+    await click(view, 'Send a code');
+    expect(requests.some(request => request.method === 'POST' && request.url.pathname === '/api/auth/email/code')).toBe(true);
+    expect(textOf(view)).toContain('A six-digit code is on its way to your email address.');
+    await fill(view, { code: '123456' });
+    await submit(view);
+    expect(requests.find(request => request.url.pathname === '/api/auth/email/confirm')?.body).toEqual({ code: '123456' });
+    expect(textOf(view)).toContain('Your email address is confirmed.');
+    expect(confirmed).toEqual([true]);
+  });
+});
+
+describe('role proposals', () => {
+  const reviewer = [...admin.permissions, 'identity.roles.review'];
+
+  test('a reviewer sees the pending proposals and approves one; no one else sees them', async () => {
+    expect(isRoleProposal(proposal)).toBe(true);
+    expect(isRoleProposal(bob)).toBe(false);
+    expect(renderToStaticMarkup(<UIProvider permissions={admin.permissions}><RoleProposals identity={identity} /></UIProvider>)).toBe('');
+    const { sdk, requests } = identityClient();
+    const view = await mount(
+      <UIProvider client={sdk} permissions={reviewer}>
+        <RoleProposals identity={identity} />
+      </UIProvider>
+    );
+    expect(requests.find(request => request.url.pathname === '/api/auth/admin/role-proposals')?.url.searchParams.get('status')).toBe('pending');
+    expect(textOf(view)).toContain('Role proposals');
+    await click(view, 'Approve');
+    expect(requests.some(request => request.method === 'POST' && request.url.pathname === `/api/auth/admin/role-proposals/${PROPOSAL}/approve`)).toBe(true);
+    await act(async () => hosts(view, 'select', { name: 'status' })[0]!.props.onChange({ target: { value: 'approved' } }));
+    await settle();
+    expect(textOf(view)).toContain('There are no proposals.');
+  });
+
+  test('a grant under review says it waits for a reviewer', async () => {
+    const { sdk } = identityClient({ [`PUT /api/auth/admin/users/${BOB}/roles/${CLERK_ROLE}`]: { status: 200, body: proposal } });
+    const view = await mount(
+      <UIProvider client={sdk} permissions={admin.permissions}>
+        <UserDetail identity={identity} user={bob} />
+      </UIProvider>
+    );
+    await act(async () => hosts(view, 'select', { name: 'roleId' })[0]!.props.onChange({ target: { value: CLERK_ROLE } }));
+    await click(view, 'Grant the role');
+    expect(textOf(view)).toContain('The grant is proposed: it waits for a reviewer to approve it.');
   });
 });

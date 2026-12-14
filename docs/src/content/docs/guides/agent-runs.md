@@ -156,7 +156,13 @@ exports `permissionMatcher`, unless `createAgentOptions` names its own. The run 
 names the matcher grants it, and no other. Without a matcher the core
 checks the run's own permissions by its dotted rule. The same matcher
 decides the administration's checks: who may pause, define or budget an
-agent, decide an approval or steer a run.
+agent, decide an approval or steer a run. A Go stack's server hands
+its dispatcher the implementation's `PermissionMatcher` for these checks
+after `New` (`Agents.SetPermissionMatcher`), and a Rust one the rule of
+the implementation's authenticator when it overrides `permits`
+(`has_own_matcher`), which `Wired::wrap_authenticator` wraps; a matcher
+the wiring names itself (`agents.Options.PermissionMatcher`, or
+`with_permission_matcher` in `Wire::agents`) wins (#587).
 
 Only the dispatcher resolves a run's token. `grantAuthenticator`, the
 authenticator of an app's parties, answers it 401: as its grant's holder

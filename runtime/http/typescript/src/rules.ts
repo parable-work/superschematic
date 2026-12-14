@@ -291,6 +291,14 @@ export type CoreReadRequest =
    * may answer more, since the core keeps those that meet it.
    */
   | { readonly kind: 'subRows'; readonly type: string; readonly key: string; readonly useId: string; readonly table: string; readonly where?: CoreCondition }
+  /**
+   * How many rows of one sub-table of one use on one row meet where, or how
+   * many it holds without one (#587): what a rule that needs the number and
+   * none of the values reads (Stock's ledger, for its next sequence). The
+   * core cannot apply where to a number, so the adapter counts the rows
+   * that meet all of it, and refuses a test it cannot map as internal.
+   */
+  | { readonly kind: 'count'; readonly type: string; readonly key: string; readonly useId: string; readonly table: string; readonly where?: CoreCondition }
   /** The rows of a type whose own field holds a key, in its key column's order, at most limit, after the key after when given (D103). */
   | { readonly kind: 'linked'; readonly type: string; readonly field: string; readonly key: string; readonly after?: string; readonly limit: number; readonly asCaller?: boolean }
   /** The rows of a type whose use's owned field holds a value, in its key column's order, at most limit, after the key after when given (D104), answered as a linked read is. */
@@ -367,6 +375,8 @@ export type CoreAnswer =
   | { readonly hasRows: boolean }
   | { readonly spec: CoreTypeSpec | null }
   | { readonly subRows: readonly CoreSubRow[] }
+  /** How many sub-table rows a count read's condition holds of (#587). */
+  | { readonly count: number }
   | { readonly linked: CoreLinkedRows }
   | { readonly sharedRow: CoreSharedRow | null }
   /** The types a composing read asks for (D77's primitive 3), in name order. */
@@ -762,9 +772,11 @@ export interface RulesTable {
    * The updatedAt column an update of a row's own or owned fields sets to
    * the database's clock when another row's command writes it (a Reactions
    * set or move through a link, on each row that points at the row, or on
-   * hearing a linking row, #818), as a repository's update of the row
-   * would; the command's own row takes its caller's nowColumns instead.
-   * Absent for a table no Reactions rule writes, or with no updatedAt.
+   * hearing a linking row, #818; an operation of the row's Lease, Derived,
+   * Budget, Payments or Supply that a rule of another row calls, #587), as
+   * a repository's update of the row would; the command's own row takes its
+   * caller's nowColumns instead. Absent for a table no rule writes so, or
+   * with no updatedAt.
    */
   readonly updatedAt?: string;
   /** The uses, in the type's list order: each one the table implements, then each field's. */
@@ -2381,6 +2393,19 @@ async function answerOf(host: RulesHost, request: CoreReadRequest, ownType?: str
       const { rows, raw } = await readSubRowsWithRaw(host, request.type, request.key, request.useId, request.table, request.where);
       return { answer: { subRows: rows }, capture: { kind: 'subRows', rows: raw } };
     }
+    case 'count': {
+      // How many of a row's sub-table rows meet a condition (#587), counted
+      // in SQL: every test of the condition maps, since the core has no
+      // rows to apply one the adapter left out to.
+      const table = host.layout.types[request.type];
+      if (table === undefined) return { answer: { count: 0 } };
+      const { text, values } = countStatement(host.store.dialect, table, request.key, request.useId, request.table, request.where);
+      const rows = await host.store.query(text, values);
+      const cell = rows[0] === undefined ? undefined : Object.values(rows[0])[0];
+      const count = typeof cell === 'bigint' ? Number(cell) : typeof cell === 'string' ? Number(cell) : cell;
+      if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) throw internal(`a count of ${request.type}'s sub-table ${request.table} read ${String(cell)}, which is no count`);
+      return { answer: { count } };
+    }
     case 'linked':
       return { answer: { linked: await readLinked(host, request.type, request.field, request.key, request.after, request.limit, request.asCaller === true) } };
     case 'holding':
@@ -2537,6 +2562,20 @@ async function readSubRowsWithRaw(host: RulesHost, type: string, key: string, us
   return { rows: out, raw };
 }
 
+/**
+ * The statement of a count read (#587): how many of a use's sub-table rows
+ * of one row meet a condition, and its values, the row's key first. A test
+ * of the condition the adapter cannot map refuses the read as internal.
+ */
+function countStatement(dialect: RulesDialect, table: RulesTable, key: string, useId: string, name: string, where: CoreCondition | undefined): { readonly text: string; readonly values: unknown[] } {
+  const sub = subTableOf(table, useId, name);
+  const { clauses, binds } = conditionClauses(dialect, table, sub, where, 2, true);
+  return {
+    text: `SELECT COUNT(*) AS n FROM ${quote(sub.table)} WHERE ${quote(sub.row)} = ${placeholder(dialect, 1)}${andClauses(clauses)}`,
+    values: [keyValue(table, key), ...binds],
+  };
+}
+
 /** A deadline armed on a row: its use, its name, the time it falls due at and its payload. */
 export interface ArmedDeadline {
   readonly useId: string;
@@ -2665,6 +2704,13 @@ function fencesOf(host: RulesHost, reads: readonly CoreAnswered[], captures?: Re
         const rowHeld = reads.some(read => (read.held ?? 0) > 0 && read.request.kind === 'row' && read.request.type === request.type && read.request.key === request.key);
         if (!rowHeld) throw internal(`a read under a lock of sub-table rows of ${request.type} ${request.key} is held to its row's version, and the run read no row of it under the lock (D103)`);
       }
+    } else if (request.kind === 'count' && 'count' in answer) {
+      // A count under a lock (#587) is held to the number it read: the
+      // unit's check counts the rows again, so a sub-row another writer
+      // added or took moves the command, whether or not the write moved its
+      // row's version.
+      const { text, values } = countStatement(dialect, table, request.key, request.useId, request.table, request.where);
+      fences.push({ text: `(${text}) = ${placeholder(dialect, values.length + 1)}`, values: [...values, answer.count], check: true });
     } else if (request.kind === 'linked' && 'linked' in answer) {
       const column = table.own.find(c => c.field === request.field);
       if (column === undefined) throw internal(`${request.type} has no own field ${request.field} in the behaviors' layout`);
@@ -2845,14 +2891,18 @@ function subRowFences(dialect: RulesDialect, table: RulesTable, sub: RulesSubTab
  * stamped in another form compares by its instant). isNull maps on any
  * column. A list, a JSON value, a wall date-time and a whole-number
  * column's operand that is no whole number map nothing. A field the
- * layout's sub-table does not hold is the adapter's own failure.
+ * layout's sub-table does not hold is the adapter's own failure. With
+ * exact, a count read's condition (#587), a test this cannot map is the
+ * adapter's own failure too, since a count holds no rows for the core to
+ * apply it to.
  */
 export function conditionClauses(
   dialect: RulesDialect,
   table: RulesTable,
   sub: RulesSubTable,
   where: CoreCondition | undefined,
-  first: number
+  first: number,
+  exact = false
 ): { readonly clauses: string[]; readonly binds: unknown[] } {
   const clauses: string[] = [];
   const binds: unknown[] = [];
@@ -2873,26 +2923,34 @@ export function conditionClauses(
       return placeholder(dialect, first + binds.length - 1);
     };
     const tests = where[field] ?? {};
-    for (const test of Object.keys(tests).sort()) {
-      const operand = tests[test];
+    const mapTest = (test: string, operand: unknown): void => {
       if (test === 'isNull') {
         if (operand === true) clauses.push(`${name} IS NULL`);
         else if (operand === false) clauses.push(`${name} IS NOT NULL`);
-        continue;
+        return;
       }
       const ordered = test === 'gt' || test === 'gte' || test === 'lt' || test === 'lte';
-      if (ordered && (kind === 'uuid' || kind === 'boolean')) continue;
+      if (ordered && (kind === 'uuid' || kind === 'boolean')) return;
       if (test === 'in') {
-        if (!Array.isArray(operand) || operand.length === 0 || !operand.every(item => fitsKind(kind, item))) continue;
+        if (!Array.isArray(operand) || operand.length === 0 || !operand.every(item => fitsKind(kind, item))) return;
         const held = operand.map(item => bind(item));
         clauses.push(`${expression(false)} IN (${held.join(', ')})`);
-        continue;
+        return;
       }
       const op = CONDITION_OPERATORS[test];
-      if (op === undefined) continue;
+      if (op === undefined) return;
       const placeheld = bind(operand);
-      if (placeheld === undefined) continue;
+      if (placeheld === undefined) return;
       clauses.push(`${expression(ordered)} ${test === 'ne' ? (dialect === 'postgres' ? 'IS DISTINCT FROM' : 'IS NOT') : op} ${placeheld}`);
+    };
+    for (const test of Object.keys(tests).sort()) {
+      const mapped = clauses.length;
+      mapTest(test, tests[test]);
+      // A count (#587) holds no rows for the core to apply a test the
+      // adapter left out to: it would count more rows than meet it.
+      if (exact && clauses.length === mapped) {
+        throw internal(`a count of ${table.type}'s sub-table ${sub.name} tests ${field} ${test} ${JSON.stringify(tests[test])}, which the adapter cannot apply in SQL, and a count holds no rows for the core to apply it to (#587)`);
+      }
     }
   }
   return { clauses, binds };
@@ -3054,8 +3112,9 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
           }
         } else if (table.updatedAt !== undefined && assigned.length > 0 && !assignedCols.has(table.updatedAt)) {
           // Another row a rule of the command writes (a Reactions set or
-          // move through a link or on each row, #818) takes the clock a
-          // repository's update stamps.
+          // move through a link or on each row, #818, or an operation a
+          // rule calls on it, #587) takes the clock a repository's update
+          // stamps.
           sets.push(`${quote(table.updatedAt)} = ${stampNow(dialect)}`);
           assignedCols.add(table.updatedAt);
         }
@@ -3306,9 +3365,18 @@ function placeholder(dialect: RulesDialect, n: number): string {
   return dialect === 'postgres' ? `$${n}` : `?${n}`;
 }
 
-/** A row key as its column binds it: a UUID's hyphenated text, any other key its text. */
+/**
+ * A row key as its column binds it: a UUID's hyphenated text, any other key
+ * its text. A key that is no UUID, for a UUID-keyed table, is the caller's:
+ * invalid_argument (400), worded as the Go and Rust adapters word it (#587),
+ * not a failure of the host's.
+ */
 function keyValue(table: RulesTable, key: string): unknown {
-  return UUID_TYPES.has(table.key.type) ? uuidToDb(key) : key;
+  if (!UUID_TYPES.has(table.key.type)) return key;
+  if (uuidValue(key) === undefined) {
+    throw new RulesRefusal({ code: 'invalid_argument', status: 400, class: 'EngineError', message: `${table.type}'s key ${JSON.stringify(key)} is no UUID, hyphenated or base62` });
+  }
+  return uuidToDb(key);
 }
 
 /** The IR type of a column that holds JSON (D103): JSONB on Postgres, its JSON text on SQLite. */
