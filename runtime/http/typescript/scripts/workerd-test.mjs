@@ -68,6 +68,8 @@ const placeholders = {
 const superscalarWasm = join(root, 'node_modules', 'superscalar', 'dist', 'workerd', SUPERSCALAR_WASM);
 const RULES_WASM = 'superschematic_rules_wasm.wasm';
 const rulesWasm = join(root, '..', '..', 'rules', 'typescript', 'dist', RULES_WASM);
+const RULES_HANDLER_WASM = 'superschematic_rules_handler_wasm.wasm';
+const rulesHandlerWasm = join(root, '..', '..', 'rules-handler', 'typescript', 'dist', RULES_HANDLER_WASM);
 let failed = false;
 for (const fixture of readdirSync(fixtures).sort()) {
   const source = join(fixtures, fixture);
@@ -105,6 +107,17 @@ for (const fixture of readdirSync(fixtures).sort()) {
   if (config.includes(RULES_WASM)) {
     if (!existsSync(rulesWasm)) throw new Error(`workerd-test: ${rulesWasm} is missing; run bun run build in runtime/rules/typescript`);
     copyFileSync(rulesWasm, join(out, RULES_WASM));
+  }
+  // Development mode's handler module (D117), which a fixture's Worker
+  // imports (rules-handler-d1), as a Worker's bundle carries it; a
+  // wrangler config names no module, so its sources say.
+  const sources = readdirSync(source)
+    .filter(file => file.endsWith('.ts'))
+    .map(file => readFileSync(join(source, file), 'utf8'))
+    .join('\n');
+  if (config.includes(RULES_HANDLER_WASM) || sources.includes(RULES_HANDLER_WASM)) {
+    if (!existsSync(rulesHandlerWasm)) throw new Error(`workerd-test: ${rulesHandlerWasm} is missing; run bun run build in runtime/rules-handler/typescript`);
+    copyFileSync(rulesHandlerWasm, join(out, RULES_HANDLER_WASM));
   }
   for (const [placeholder, value] of Object.entries(placeholders)) config = config.split(placeholder).join(value);
   writeFileSync(join(out, configFile), config);

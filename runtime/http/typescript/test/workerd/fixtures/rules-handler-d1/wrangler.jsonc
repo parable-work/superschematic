@@ -1,0 +1,16 @@
+// The rules-handler fixture (D117, #590): development mode's handler, the
+// wasm32 module @superschematic/rules-handler ships, run in a Worker over
+// MemoryStore and over workerd's built-in D1 (d1_databases), with no
+// stand-in. scripts/workerd-test.mjs copies the module beside the bundle.
+{
+  "name": "rules-handler-d1",
+  "main": "worker.js",
+  "compatibility_date": "2026-09-15",
+  "no_bundle": true,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "rules-handler-d1-test"
+    }
+  ]
+}

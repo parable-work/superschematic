@@ -1184,6 +1184,10 @@ call to an API the server serves itself stays in process, and an object
 goes into the bucket through its r2_bucket binding and gets a URL signed
 with the edge's R2 credential. The `refused` fixture's config is refused
 at module scope, and workerd must fail to load it, naming the variable.
+The `rules-handler-d1` fixture runs development mode's handler
+(`@superschematic/rules-handler`, D117) in a Worker over its `MemoryStore`
+and over workerd's own D1; the script copies the handler's module from
+`runtime/rules-handler/typescript/dist/`, so build that package first.
 
 ## Trace export
 
