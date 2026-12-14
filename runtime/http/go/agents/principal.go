@@ -437,13 +437,7 @@ func (a *Agents) decide(ctx context.Context, h orchestration.Host, principal orc
 	if approval == nil {
 		return refuse(404, "not_found", "no such approval")
 	}
-	held := false
-	for _, p := range principal.Permissions {
-		if session.Covers(p, approval.Str("permission")) {
-			held = true
-		}
-	}
-	if !held {
+	if !a.holdsPermission(principal.Permissions, approval.Str("permission")) {
 		return refuse(403, "forbidden", "approving needs %s", approval.Str("permission"))
 	}
 	if principal.Kind == access.KindAgent {

@@ -588,15 +588,28 @@ pub fn default_block_permission(block: &ActionBlock) -> Option<&str> {
     }
 }
 
-/// Evaluates per-block RBAC for `principal` on `record`.
+/// Evaluates per-block RBAC for `principal` on `record`, by the dotted rule.
 pub fn evaluate_action_view(record: &ActionRecord, principal: &Principal) -> ActionView {
+    evaluate_action_view_by(record, principal, |held, need| {
+        held.iter().any(|p| covers(p, need))
+    })
+}
+
+/// [`evaluate_action_view`] with `holds` deciding whether permissions held
+/// grant a block's permission: the agents' [`super::Agents::holds_permission`],
+/// the project's matcher when it gives one (D103, #587).
+pub fn evaluate_action_view_by(
+    record: &ActionRecord,
+    principal: &Principal,
+    holds: impl Fn(&[String], &str) -> bool,
+) -> ActionView {
     let mut blocks = Vec::with_capacity(record.spec.blocks.len());
     let mut can_submit = false;
     for block in &record.spec.blocks {
         let req = default_block_permission(block);
         let allowed = match req {
             None => true,
-            Some(need) => principal.permissions.iter().any(|p| covers(p, need)),
+            Some(need) => holds(&principal.permissions, need),
         };
         if !matches!(block.block_type.as_str(), "record_preview" | "diff_preview") && allowed {
             can_submit = true;

@@ -328,6 +328,13 @@ type AccountBudgetOperations interface {
 	// enclosing scope. Needs observePermission. A table's alone: an engine type
 	// refuses it.
 	Observe(ctx context.Context, id types.IdentityUUID, params AccountBudgetObserveParams) (*AccountBudgetObserveResult, error)
+	// View reads the row id names through the behaviors' core as the caller
+	// WithBehaviorCaller names (the core's read, #713, #812), in a transaction,
+	// and returns the fields budget computes at the read, by name (meters), each
+	// as its JSON: a count leaves out the rows the caller does not see. It
+	// writes nothing, and returns ErrNotFound when no live row holds id, or the
+	// row is one the caller does not see (D156), as GetOne's is.
+	View(ctx context.Context, id types.IdentityUUID) (map[string]json.RawMessage, error)
 }
 
 // Budget returns the operations of Account's budget.
@@ -505,6 +512,22 @@ func (o accountBudgetOperations) Observe(ctx context.Context, id types.IdentityU
 			return nil, fmt.Errorf("orm: the result of Account's budget observe, %s: %w", raw, err)
 		}
 		return out, nil
+	})
+}
+
+// View reads the row id names through the behaviors' core as the caller
+// WithBehaviorCaller names (the core's read, #713, #812), in a transaction,
+// and returns the fields budget computes at the read, by name (meters), each
+// as its JSON: a count leaves out the rows the caller does not see. It writes
+// nothing, and returns ErrNotFound when no live row holds id, or the row is
+// one the caller does not see (D156), as GetOne's is.
+func (o accountBudgetOperations) View(ctx context.Context, id types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return inTransaction(ctx, o.r.database(), o.r.tx, func(tx pgx.Tx) (map[string]json.RawMessage, error) {
+		read, err := rules.RunRead(ctx, rulesHost(tx), "Account", id.String(), behaviorCaller(ctx))
+		if err != nil {
+			return nil, behaviorNotFound(err, "Account", id)
+		}
+		return viewOf(read, "Account", "Budget")
 	})
 }
 

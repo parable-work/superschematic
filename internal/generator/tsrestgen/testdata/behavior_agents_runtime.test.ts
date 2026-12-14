@@ -233,6 +233,13 @@ describe("a job's lease and retries on fixture-agents-api", () => {
     expect(called.structuredContent).toMatchObject({ directives: [] });
   });
 
+  test("the lease's view answers active, which the core computes at the read: false before an acquire, true while the lease is held", async () => {
+    const id = await newJob();
+    expect(await sdk(WORKER).job.lease.view(id)).toEqual({ active: false });
+    await sdk(WORKER).job.lease.acquire(id, {});
+    expect(await sdk(WORKER).job.lease.view(id)).toEqual({ active: true });
+  });
+
   test("under requireToken a write that presents no token is refused as token_required, and the holder's write that presents it is saved", async () => {
     const id = await newJob();
     await sdk(WORKER).job.lease.acquire(id, {});
@@ -537,6 +544,15 @@ describe("an account's budget on fixture-agents-api", () => {
     expect(await sdk(OTHER).account.budget.recordUsage(id, { meter: 'questions', amount: 1 } as never)).toEqual({ meter: 'questions', used: 1, released: 0, overruns: [], directed: false });
     expect(await meter('account', id, 'questions')).toEqual({ used: 1, periodStart: hourStart(before) });
     expect(await meter('workspace', workspace, 'questions')).toMatchObject({ used: 1 });
+  });
+
+  test("the budget's view answers each meter's used, reserved, limit and remaining, which the core computes at the read", async () => {
+    const { id } = await newAccount();
+    await sdk(OTHER).account.budget.recordUsage(id, { meter: 'questions', amount: 1 } as never);
+    const { meters } = (await sdk(OTHER).account.budget.view(id)) as { meters: Record<string, { used: number; reserved: number; limit: number | null; remaining: number | null }> };
+    expect(meters.questions).toMatchObject({ used: 1, reserved: 0 });
+    if (meters.questions!.limit !== null) expect(meters.questions!.remaining).toBe(meters.questions!.limit - 1);
+    expect(meters.tokens).toMatchObject({ used: 0, reserved: 0 });
   });
 
   test("a reservation past the account's limit is 409 over_limit, and leaves the rows as they were", async () => {

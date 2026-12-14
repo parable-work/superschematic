@@ -41651,6 +41651,14 @@ pub mod postgres {
                 .operation("budget", "observe", key, params, options)
                 .await
         }
+
+        /// Reads the live row whose key is `key` through the behaviors'
+        /// core as the repositories' caller (the core's read, #713, #812),
+        /// and answers the fields `budget` computes at the read
+        /// (`meters`), by name. It writes nothing.
+        pub async fn view(&self, key: &IdentityUUID) -> Result<orm::Values, orm::Error> {
+            self.0.view("budget", key).await
+        }
     }
 
     /// The operations of the Budget `AgentControl` implements, under `budget` (D103), each run through the behaviors' core in the transaction the repositories were opened over: on the row whose key it takes, or on the table as a whole (D104).
@@ -41764,6 +41772,14 @@ pub mod postgres {
                 .operation("budget", "observe", key, params, options)
                 .await
         }
+
+        /// Reads the live row whose key is `key` through the behaviors'
+        /// core as the repositories' caller (the core's read, #713, #812),
+        /// and answers the fields `budget` computes at the read
+        /// (`meters`), by name. It writes nothing.
+        pub async fn view(&self, key: &IdentityUUID) -> Result<orm::Values, orm::Error> {
+            self.0.view("budget", key).await
+        }
     }
 
     /// The operations of the Lease `AgentRun` implements, under `lease` (D103), each run through the behaviors' core in the transaction the repositories were opened over: on the row whose key it takes, or on the table as a whole (D104).
@@ -41862,6 +41878,14 @@ pub mod postgres {
             self.0
                 .operation("lease", "resetExpiries", key, params, options)
                 .await
+        }
+
+        /// Reads the live row whose key is `key` through the behaviors'
+        /// core as the repositories' caller (the core's read, #713, #812),
+        /// and answers the fields `lease` computes at the read
+        /// (`active`), by name. It writes nothing.
+        pub async fn view(&self, key: &IdentityUUID) -> Result<orm::Values, orm::Error> {
+            self.0.view("lease", key).await
         }
     }
 
@@ -42187,7 +42211,7 @@ pub mod postgres {
         /// Reads the live row whose key is `key` through the behaviors'
         /// core as the repositories' caller (the core's read, #713, #812),
         /// and answers the fields `comments` computes at the read
-        /// (`unread`), by name. It writes nothing.
+        /// (`messages`, `unread`), by name. It writes nothing.
         pub async fn view(&self, key: &IdentityUUID) -> Result<orm::Values, orm::Error> {
             self.0.view("comments", key).await
         }
@@ -51307,6 +51331,14 @@ pub mod sqlite {
         ) -> Result<AgentBudgetBudgetObserveResult, orm::Error> {
             self.0.operation("budget", "observe", key, params, options)
         }
+
+        /// Reads the live row whose key is `key` through the behaviors'
+        /// core as the repositories' caller (the core's read, #713, #812),
+        /// and answers the fields `budget` computes at the read
+        /// (`meters`), by name. It writes nothing.
+        pub fn view(&self, key: &IdentityUUID) -> Result<orm::Values, orm::Error> {
+            self.0.view("budget", key)
+        }
     }
 
     /// The operations of the Budget `AgentControl` implements, under `budget` (D103), each run through the behaviors' core in the transaction the repositories were opened over: on the row whose key it takes, or on the table as a whole (D104).
@@ -51402,6 +51434,14 @@ pub mod sqlite {
         ) -> Result<AgentControlBudgetObserveResult, orm::Error> {
             self.0.operation("budget", "observe", key, params, options)
         }
+
+        /// Reads the live row whose key is `key` through the behaviors'
+        /// core as the repositories' caller (the core's read, #713, #812),
+        /// and answers the fields `budget` computes at the read
+        /// (`meters`), by name. It writes nothing.
+        pub fn view(&self, key: &IdentityUUID) -> Result<orm::Values, orm::Error> {
+            self.0.view("budget", key)
+        }
     }
 
     /// The operations of the Lease `AgentRun` implements, under `lease` (D103), each run through the behaviors' core in the transaction the repositories were opened over: on the row whose key it takes, or on the table as a whole (D104).
@@ -51484,6 +51524,14 @@ pub mod sqlite {
             options: &WriteOptions,
         ) -> Result<AgentRunLeaseResetExpiriesResult, orm::Error> {
             self.0.operation("lease", "resetExpiries", key, params, options)
+        }
+
+        /// Reads the live row whose key is `key` through the behaviors'
+        /// core as the repositories' caller (the core's read, #713, #812),
+        /// and answers the fields `lease` computes at the read
+        /// (`active`), by name. It writes nothing.
+        pub fn view(&self, key: &IdentityUUID) -> Result<orm::Values, orm::Error> {
+            self.0.view("lease", key)
         }
     }
 
@@ -51759,7 +51807,7 @@ pub mod sqlite {
         /// Reads the live row whose key is `key` through the behaviors'
         /// core as the repositories' caller (the core's read, #713, #812),
         /// and answers the fields `comments` computes at the read
-        /// (`unread`), by name. It writes nothing.
+        /// (`messages`, `unread`), by name. It writes nothing.
         pub fn view(&self, key: &IdentityUUID) -> Result<orm::Values, orm::Error> {
             self.0.view("comments", key)
         }

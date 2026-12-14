@@ -74,6 +74,11 @@ pub const LEASE_RESET_EXPIRIES_HTTP_METHOD: &str = "POST";
 /// The path of `JobLeaseOperations::reset_expiries` as the schema declares
 /// it, with a `{name}` placeholder for each path parameter.
 pub const LEASE_RESET_EXPIRIES_PATH_TEMPLATE: &str = "/api/job/{id}/lease/reset-expiries";
+/// The HTTP method of `JobLeaseOperations::view`.
+pub const LEASE_VIEW_HTTP_METHOD: &str = "GET";
+/// The path of `JobLeaseOperations::view` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const LEASE_VIEW_PATH_TEMPLATE: &str = "/api/job/{id}/lease/view";
 
 impl JobLeaseOperations {
     pub(crate) fn new(client: HttpClient) -> Self {
@@ -244,6 +249,23 @@ impl JobLeaseOperations {
         let body = Some(input_value);
         self.client
             .request_json("POST", &path, &query_params, body, options)
+            .await
+    }
+    /// Reads what lease computes at a read of the Job row, as the caller.
+    ///
+    /// Requires authentication.
+    ///
+    /// - `options.timeout_ms`: optional per-request timeout override.
+    /// - `options.request_hook`: optional request builder hook.
+    pub async fn view(
+        &self,
+        id: types::IdentityUUID,
+        options: Option<&runtime::RequestOptions>,
+    ) -> Result<types::JobLeaseViewResult, SDKError> {
+        let path = format!("/api/job/{}/lease/view", runtime::path_segment(&id));
+        let query_params: Vec<(String, String)> = Vec::new();
+        self.client
+            .request_json("GET", &path, &query_params, None, options)
             .await
     }
 }

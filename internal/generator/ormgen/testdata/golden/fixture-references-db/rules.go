@@ -598,6 +598,7 @@ const rulesLayoutJSON = `{
             }
           ],
           "view": [
+            "messages",
             "unread"
           ]
         }

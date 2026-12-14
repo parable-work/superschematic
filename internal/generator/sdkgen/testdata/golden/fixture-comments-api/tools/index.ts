@@ -1051,7 +1051,7 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       hidden: false,
       name: `Ticket comments: view`,
       handle: 'ticket_comments_view',
-      description: `Reads the caller's per-reader comments view on Ticket.`,
+      description: `Reads what comments computes at a read of the Ticket row, as the caller.`,
       invocationPolicy: 'auto',
       _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
     },
@@ -1066,7 +1066,7 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       idempotencyKeyPointers: [],
       expectedRevisionPointers: []
     },
-    description: `Reads the caller's per-reader comments view on Ticket.`,
+    description: `Reads what comments computes at a read of the Ticket row, as the caller.`,
     namespace: 'ticket-comments',
     methodName: 'comments.view',
     requiresAuth: true,
@@ -1340,7 +1340,7 @@ export const openAIFunctions: OpenAIFunction[] = [
   },
   {
     name: 'ticket-comments.comments.view',
-    description: `Reads the caller's per-reader comments view on Ticket.`,
+    description: `Reads what comments computes at a read of the Ticket row, as the caller.`,
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1604,7 +1604,7 @@ export const anthropicTools: AnthropicTool[] = [
   },
   {
     name: 'ticket-comments.comments.view',
-    description: `Reads the caller's per-reader comments view on Ticket.`,
+    description: `Reads what comments computes at a read of the Ticket row, as the caller.`,
     input_schema: {
       type: 'object',
       additionalProperties: false,

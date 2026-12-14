@@ -116,6 +116,8 @@ func TestGoServerWiresTheRuntime(t *testing.T) {
 		"fixtureAgentRunsGoApiAuthenticate := fixtureagentrunsgoapi.Authenticator(",
 		"fixtureAgentRunsGoApiRouter.Use(fixtureAgentRunsGoApiAuthenticate)",
 		"fixtureAgentRunsGoApiWired := fixtureagentrunsgoapi.Routes(",
+		// The implementation's matcher decides who administers agents (#587).
+		"fixtureAgentRunsGoApiDeps.Agents.SetPermissionMatcher(fixtureAgentRunsGoApiImplementations.PermissionMatcher)",
 	} {
 		if !strings.Contains(string(main), want) {
 			t.Errorf("main.go lacks %s:\n%s", want, main)

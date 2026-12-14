@@ -642,7 +642,7 @@ export class TicketCommentsCommentsOperations {
   }
 
   /**
-   * Reads the caller's per-reader comments view on Ticket.
+   * Reads what comments computes at a read of the Ticket row, as the caller.
    * @requires Authentication
    * @param id - id parameter
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward

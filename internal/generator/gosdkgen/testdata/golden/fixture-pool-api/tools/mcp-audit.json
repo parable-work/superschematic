@@ -285,6 +285,33 @@
       "replay": null,
       "inputSchemaDigest": "sha256:9b859faca0ff137e805cdbb8bd6e5fd5a1d4c6424419f66c9aaaf8f9abaefc9e",
       "bindingStatus": "ready"
+    },
+    {
+      "apiId": "fixture-pool-api",
+      "namespace": "account",
+      "operationId": "AccountBudgetViewHandler",
+      "method": "GET",
+      "path": "/api/account/{id}/budget/view",
+      "handle": "account_budget_view",
+      "title": "Account budget: view",
+      "description": "Reads what budget computes at a read of the Account row, as the caller.",
+      "icon": null,
+      "hidden": false,
+      "hiddenReason": "",
+      "invocationPolicy": "auto",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "capability": "account.budget.view",
+      "lifecycle": "active",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": {
+        "mode": "read_only",
+        "idempotencyKeyPointers": [],
+        "expectedRevisionPointers": []
+      },
+      "inputSchemaDigest": "sha256:5cc0e88cc24e26ae600535a752b106dbb620cb4f1ade3e5b6d2795f7c5b655de",
+      "bindingStatus": "ready"
     }
   ]
 }

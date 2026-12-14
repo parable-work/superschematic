@@ -20,7 +20,6 @@ import (
 
 	"github.com/parable-work/superschematic/runtime/http/go/providers"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
-	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/schema/go/orchestration"
 	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 )
@@ -328,18 +327,6 @@ func defaultBlockPermission(b ActionBlock) string {
 	default:
 		return ""
 	}
-}
-
-func principalCovers(permissions []string, need string) bool {
-	if need == "" {
-		return true
-	}
-	for _, p := range permissions {
-		if session.Covers(p, need) {
-			return true
-		}
-	}
-	return false
 }
 
 // ---- AES-256-GCM one-shot EphemeralSecretStore ----
@@ -932,7 +919,7 @@ func (a *Agents) evaluateActionView(rec ActionRecord, principal orchestration.Pr
 	canSubmit := false
 	for _, b := range rec.Spec.Blocks {
 		reqPerm := defaultBlockPermission(b)
-		ok := principalCovers(principal.Permissions, reqPerm)
+		ok := a.holdsPermission(principal.Permissions, reqPerm)
 		if b.Type != "record_preview" && b.Type != "diff_preview" && ok {
 			canSubmit = true
 		}
@@ -1125,7 +1112,7 @@ func (a *Agents) handleActionSubmit(ctx context.Context, w http.ResponseWriter, 
 			continue
 		}
 		reqPerm := defaultBlockPermission(b)
-		if !principalCovers(who.Permissions, reqPerm) {
+		if !a.holdsPermission(who.Permissions, reqPerm) {
 			refusal(w, 403, "forbidden", fmt.Sprintf("block %q requires permission %s", b.ID, reqPerm))
 			return
 		}

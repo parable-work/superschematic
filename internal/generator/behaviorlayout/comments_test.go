@@ -59,8 +59,10 @@ func TestLayoutOfComments(t *testing.T) {
 		if want := []string{"post", "edit", "deleteMessage", "purge", "react", "unreact", "pin", "unpin", "resolve", "reopen", "markRead", "follow", "listMessages", "getMessage", "listEdits", "listReactions", "listPinned"}; !slices.Equal(operations, want) {
 			t.Errorf("%s's operations = %v, want %v", name, operations, want)
 		}
-		if !slices.Equal(use.View, []string{"unread"}) {
-			t.Errorf("%s's view = %v, want [unread]", name, use.View)
+		// The view serves messages, the core's count at the read, beside
+		// each reader's unread (#587).
+		if !slices.Equal(use.View, []string{"messages", "unread"}) {
+			t.Errorf("%s's view = %v, want [messages unread]", name, use.View)
 		}
 		if td.Deadlines != nil || td.Changes != nil || td.Events != nil {
 			t.Errorf("%s's queues = %+v %+v %+v, want none", name, td.Deadlines, td.Changes, td.Events)

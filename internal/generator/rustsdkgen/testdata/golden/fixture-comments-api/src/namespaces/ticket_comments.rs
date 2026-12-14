@@ -480,7 +480,7 @@ impl TicketCommentsCommentsOperations {
             .request_json("POST", &path, &query_params, body, options)
             .await
     }
-    /// Reads the caller's per-reader comments view on Ticket.
+    /// Reads what comments computes at a read of the Ticket row, as the caller.
     ///
     /// Requires authentication.
     ///

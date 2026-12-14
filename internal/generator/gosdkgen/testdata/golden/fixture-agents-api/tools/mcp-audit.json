@@ -216,6 +216,33 @@
     {
       "apiId": "fixture-agents-api",
       "namespace": "account",
+      "operationId": "AccountBudgetViewHandler",
+      "method": "GET",
+      "path": "/api/account/{id}/budget/view",
+      "handle": "account_budget_view",
+      "title": "Account budget: view",
+      "description": "Reads what budget computes at a read of the Account row, as the caller.",
+      "icon": null,
+      "hidden": false,
+      "hiddenReason": "",
+      "invocationPolicy": "auto",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "capability": "account.budget.view",
+      "lifecycle": "active",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": {
+        "mode": "read_only",
+        "idempotencyKeyPointers": [],
+        "expectedRevisionPointers": []
+      },
+      "inputSchemaDigest": "sha256:5cc0e88cc24e26ae600535a752b106dbb620cb4f1ade3e5b6d2795f7c5b655de",
+      "bindingStatus": "ready"
+    },
+    {
+      "apiId": "fixture-agents-api",
+      "namespace": "account",
       "operationId": "AccountStatusTransitionHandler",
       "method": "POST",
       "path": "/api/account/{id}/status/transition",
@@ -418,6 +445,33 @@
       "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
       "replay": null,
       "inputSchemaDigest": "sha256:324cc3ce69d75608fff453ca205ac3942a716e87e0abac535ffbf521b6b54bf4",
+      "bindingStatus": "ready"
+    },
+    {
+      "apiId": "fixture-agents-api",
+      "namespace": "job",
+      "operationId": "JobLeaseViewHandler",
+      "method": "GET",
+      "path": "/api/job/{id}/lease/view",
+      "handle": "job_lease_view",
+      "title": "Job lease: view",
+      "description": "Reads what lease computes at a read of the Job row, as the caller.",
+      "icon": null,
+      "hidden": false,
+      "hiddenReason": "",
+      "invocationPolicy": "auto",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "capability": "job.lease.view",
+      "lifecycle": "active",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": {
+        "mode": "read_only",
+        "idempotencyKeyPointers": [],
+        "expectedRevisionPointers": []
+      },
+      "inputSchemaDigest": "sha256:c439417d125444d4e9c1f9bdc3a8ebdaebd5d1b4ba3e7e339f766719212b0ea6",
       "bindingStatus": "ready"
     },
     {

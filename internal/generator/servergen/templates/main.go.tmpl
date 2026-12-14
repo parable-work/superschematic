@@ -91,6 +91,16 @@ func run(logger *zap.Logger) error {
 	if err != nil {
 		return fmt.Errorf("implementation of {{ .Service }}: %w", err)
 	}
+{{- if .AgentsMatcher }}
+	// The implementation's own permission matcher, when its New sets one,
+	// decides who administers its agents too, as the TypeScript server
+	// hands its dispatcher matcherOptionsOf (D103, #587); Wire built the
+	// dispatcher before New, so it is handed over here, and a matcher the
+	// Wiring's agents.Options names wins over it.
+	if {{ .Var }}Deps.Agents != nil && {{ .Var }}Implementations.PermissionMatcher != nil {
+		{{ .Var }}Deps.Agents.SetPermissionMatcher({{ .Var }}Implementations.PermissionMatcher)
+	}
+{{- end }}
 {{- if .Identity }}
 	// The identity runtime authenticates its callers and serves its user
 	// model's routes, with the config its identity config field holds.

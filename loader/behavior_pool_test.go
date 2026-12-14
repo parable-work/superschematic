@@ -127,6 +127,7 @@ func TestPoolFixturesLoad(t *testing.T) {
 		"AccountActions.budgetSettleFor account/{id}/budget/settle-for (id,input) account_budget_settle_for Budget ",
 		"AccountActions.budgetRecordUsageFor account/{id}/budget/record-usage-for (id,input) account_budget_record_usage_for Budget ",
 		"AccountActions.budgetObserve account/{id}/budget/observe (id,input) account_budget_observe Budget accounts.observe",
+		"AccountActions.budgetView account/{id}/budget/view (id) account_budget_view Budget ",
 	}; !slices.Equal(operations, want) {
 		t.Errorf("the behavior operations =\n%s\nwant\n%s", strings.Join(operations, "\n"), strings.Join(want, "\n"))
 	}

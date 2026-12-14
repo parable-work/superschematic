@@ -88,6 +88,10 @@ export interface AccountBudgetSettleForParams {
   schema: string;
 }
 
+export interface AccountBudgetViewParams {
+  id: string;
+}
+
 export interface AccountStatusTransitionParams {
   from?: AccountStatusState;
   id: string;
@@ -141,6 +145,10 @@ export interface JobLeaseReleaseParams {
 export interface JobLeaseResetExpiriesParams {
   id: string;
   preconditions?: JobPreconditions;
+}
+
+export interface JobLeaseViewParams {
+  id: string;
 }
 
 export interface JobRetriesRecordAttemptParams {
@@ -294,6 +302,7 @@ export const ACCOUNT_BUDGET_RESERVE_FOR = 'account.budget.reserveFor' as const;
 export const ACCOUNT_BUDGET_SET_LIMIT = 'account.budget.setLimit' as const;
 export const ACCOUNT_BUDGET_SETTLE = 'account.budget.settle' as const;
 export const ACCOUNT_BUDGET_SETTLE_FOR = 'account.budget.settleFor' as const;
+export const ACCOUNT_BUDGET_VIEW = 'account.budget.view' as const;
 export const ACCOUNT_STATUS_TRANSITION = 'account.status.transition' as const;
 export const JOB_LEASE_EXPIRE_HOLDER = 'job.lease.expireHolder' as const;
 export const JOB_LEASE_ACKNOWLEDGE = 'job.lease.acknowledge' as const;
@@ -303,6 +312,7 @@ export const JOB_LEASE_EXPIRE = 'job.lease.expire' as const;
 export const JOB_LEASE_HEARTBEAT = 'job.lease.heartbeat' as const;
 export const JOB_LEASE_RELEASE = 'job.lease.release' as const;
 export const JOB_LEASE_RESET_EXPIRIES = 'job.lease.resetExpiries' as const;
+export const JOB_LEASE_VIEW = 'job.lease.view' as const;
 export const JOB_RETRIES_RECORD_ATTEMPT = 'job.retries.recordAttempt' as const;
 export const JOB_STATUS_TRANSITION = 'job.status.transition' as const;
 export const SESSION_PRESENCE_BEAT = 'session.presence.beat' as const;
@@ -322,6 +332,7 @@ export type ToolName =
   | typeof ACCOUNT_BUDGET_SET_LIMIT
   | typeof ACCOUNT_BUDGET_SETTLE
   | typeof ACCOUNT_BUDGET_SETTLE_FOR
+  | typeof ACCOUNT_BUDGET_VIEW
   | typeof ACCOUNT_STATUS_TRANSITION
   | typeof JOB_LEASE_EXPIRE_HOLDER
   | typeof JOB_LEASE_ACKNOWLEDGE
@@ -331,6 +342,7 @@ export type ToolName =
   | typeof JOB_LEASE_HEARTBEAT
   | typeof JOB_LEASE_RELEASE
   | typeof JOB_LEASE_RESET_EXPIRIES
+  | typeof JOB_LEASE_VIEW
   | typeof JOB_RETRIES_RECORD_ATTEMPT
   | typeof JOB_STATUS_TRANSITION
   | typeof SESSION_PRESENCE_BEAT
@@ -350,6 +362,7 @@ export const TOOL_NAMES: ToolName[] = [
   ACCOUNT_BUDGET_SET_LIMIT,
   ACCOUNT_BUDGET_SETTLE,
   ACCOUNT_BUDGET_SETTLE_FOR,
+  ACCOUNT_BUDGET_VIEW,
   ACCOUNT_STATUS_TRANSITION,
   JOB_LEASE_EXPIRE_HOLDER,
   JOB_LEASE_ACKNOWLEDGE,
@@ -359,6 +372,7 @@ export const TOOL_NAMES: ToolName[] = [
   JOB_LEASE_HEARTBEAT,
   JOB_LEASE_RELEASE,
   JOB_LEASE_RESET_EXPIRIES,
+  JOB_LEASE_VIEW,
   JOB_RETRIES_RECORD_ATTEMPT,
   JOB_STATUS_TRANSITION,
   SESSION_PRESENCE_BEAT,
@@ -748,6 +762,49 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `AccountBudgetSettleForResult object`
     }
   },
+  [ACCOUNT_BUDGET_VIEW]: {
+    name: 'account.budget.view',
+    operationId: 'AccountBudgetViewHandler',
+    title: `Account budget: view`,
+    mcp: {
+      hidden: false,
+      name: `Account budget: view`,
+      handle: 'account_budget_view',
+      description: `Reads what budget computes at a read of the Account row, as the caller.`,
+      invocationPolicy: 'auto',
+      _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+    },
+    capability: 'account.budget.view',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: {
+      mode: 'read_only',
+      idempotencyKeyPointers: [],
+      expectedRevisionPointers: []
+    },
+    description: `Reads what budget computes at a read of the Account row, as the caller.`,
+    namespace: 'account',
+    methodName: 'budget.view',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:5cc0e88cc24e26ae600535a752b106dbb620cb4f1ade3e5b6d2795f7c5b655de',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"The key of the Account row to read the caller's view of.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    },
+    returns: {
+      type: 'object',
+      description: `AccountBudgetViewResult object`
+    }
+  },
   [ACCOUNT_STATUS_TRANSITION]: {
     name: 'account.status.transition',
     operationId: 'AccountStatusTransitionHandler',
@@ -1118,6 +1175,49 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       description: `JobLeaseResetExpiriesResult object`
     }
   },
+  [JOB_LEASE_VIEW]: {
+    name: 'job.lease.view',
+    operationId: 'JobLeaseViewHandler',
+    title: `Job lease: view`,
+    mcp: {
+      hidden: false,
+      name: `Job lease: view`,
+      handle: 'job_lease_view',
+      description: `Reads what lease computes at a read of the Job row, as the caller.`,
+      invocationPolicy: 'auto',
+      _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+    },
+    capability: 'job.lease.view',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: {
+      mode: 'read_only',
+      idempotencyKeyPointers: [],
+      expectedRevisionPointers: []
+    },
+    description: `Reads what lease computes at a read of the Job row, as the caller.`,
+    namespace: 'job',
+    methodName: 'lease.view',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:c439417d125444d4e9c1f9bdc3a8ebdaebd5d1b4ba3e7e339f766719212b0ea6',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"The key of the Job row to read the caller's view of.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    },
+    returns: {
+      type: 'object',
+      description: `JobLeaseViewResult object`
+    }
+  },
   [JOB_RETRIES_RECORD_ATTEMPT]: {
     name: 'job.retries.recordAttempt',
     operationId: 'JobRetriesRecordAttemptHandler',
@@ -1463,6 +1563,18 @@ export const openAIFunctions: OpenAIFunction[] = [
     }
   },
   {
+    name: 'account.budget.view',
+    description: `Reads what budget computes at a read of the Account row, as the caller.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"The key of the Account row to read the caller's view of.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
     name: 'account.status.transition',
     description: `Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it.`,
     parameters: {
@@ -1585,6 +1697,18 @@ export const openAIFunctions: OpenAIFunction[] = [
       properties: {
         id: {"description":"The key of the Job row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
         preconditions: {"additionalProperties":false,"description":"What the caller asserts of the row, by use, which each use's guard holds the call to (D16, D104).","properties":{"Lease":{"additionalProperties":false,"description":"Lease's precondition; absent, the call presents it none.","properties":{"token":{"description":"The lease's current fencing token, as acquire returned it: a write that presents another is refused (token_stale).","maximum":9007199254740991,"minimum":0,"type":"integer","x-superschematic-scalar":"Generic.Int64"}},"required":["token"],"type":["object","null"]}},"type":["object","null"]},
+      },
+      required: ['id']
+    }
+  },
+  {
+    name: 'job.lease.view',
+    description: `Reads what lease computes at a read of the Job row, as the caller.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"The key of the Job row to read the caller's view of.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
       },
       required: ['id']
     }
@@ -1799,6 +1923,18 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
+    name: 'account.budget.view',
+    description: `Reads what budget computes at a read of the Account row, as the caller.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"The key of the Account row to read the caller's view of.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
     name: 'account.status.transition',
     description: `Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it.`,
     input_schema: {
@@ -1926,6 +2062,18 @@ export const anthropicTools: AnthropicTool[] = [
     }
   },
   {
+    name: 'job.lease.view',
+    description: `Reads what lease computes at a read of the Job row, as the caller.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"The key of the Job row to read the caller's view of.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
+  },
+  {
     name: 'job.retries.recordAttempt',
     description: `Records an attempt: a success without failure, or a failure of one of the config's classes, counted against its caps, and returns the class's hint. Decides whether its result is kept, and writes a kept result to resultField. Exhausts the instance at a terminal class, a failure past a cap or a stuck signature, moving its status to exhaustedState from the from states. Refused once the instance is exhausted, and without the config's permission.`,
     input_schema: {
@@ -2011,6 +2159,7 @@ export type ToolParams = {
   [ACCOUNT_BUDGET_SET_LIMIT]: AccountBudgetSetLimitParams;
   [ACCOUNT_BUDGET_SETTLE]: AccountBudgetSettleParams;
   [ACCOUNT_BUDGET_SETTLE_FOR]: AccountBudgetSettleForParams;
+  [ACCOUNT_BUDGET_VIEW]: AccountBudgetViewParams;
   [ACCOUNT_STATUS_TRANSITION]: AccountStatusTransitionParams;
   [JOB_LEASE_EXPIRE_HOLDER]: JobLeaseExpireHolderParams;
   [JOB_LEASE_ACKNOWLEDGE]: JobLeaseAcknowledgeParams;
@@ -2020,6 +2169,7 @@ export type ToolParams = {
   [JOB_LEASE_HEARTBEAT]: JobLeaseHeartbeatParams;
   [JOB_LEASE_RELEASE]: JobLeaseReleaseParams;
   [JOB_LEASE_RESET_EXPIRIES]: JobLeaseResetExpiriesParams;
+  [JOB_LEASE_VIEW]: JobLeaseViewParams;
   [JOB_RETRIES_RECORD_ATTEMPT]: JobRetriesRecordAttemptParams;
   [JOB_STATUS_TRANSITION]: JobStatusTransitionParams;
   [SESSION_PRESENCE_BEAT]: SessionPresenceBeatParams;
@@ -2068,6 +2218,8 @@ export async function invokeTool<T extends ToolName>(
       return sdk.account.budget.settle((params as AccountBudgetSettleParams).id, { meter: (params as AccountBudgetSettleParams).meter });
     case ACCOUNT_BUDGET_SETTLE_FOR:
       return sdk.account.budget.settleFor((params as AccountBudgetSettleForParams).id, { amount: (params as AccountBudgetSettleForParams).amount, id: (params as AccountBudgetSettleForParams).id, meter: (params as AccountBudgetSettleForParams).meter, schema: (params as AccountBudgetSettleForParams).schema });
+    case ACCOUNT_BUDGET_VIEW:
+      return sdk.account.budget.view((params as AccountBudgetViewParams).id);
     case ACCOUNT_STATUS_TRANSITION:
       return sdk.account.status.transition((params as AccountStatusTransitionParams).id, { from: (params as AccountStatusTransitionParams).from, to: (params as AccountStatusTransitionParams).to });
     case JOB_LEASE_EXPIRE_HOLDER:
@@ -2086,6 +2238,8 @@ export async function invokeTool<T extends ToolName>(
       return sdk.job.lease.release((params as JobLeaseReleaseParams).id, { abandon: (params as JobLeaseReleaseParams).abandon, preconditions: (params as JobLeaseReleaseParams).preconditions });
     case JOB_LEASE_RESET_EXPIRIES:
       return sdk.job.lease.resetExpiries((params as JobLeaseResetExpiriesParams).id, { preconditions: (params as JobLeaseResetExpiriesParams).preconditions });
+    case JOB_LEASE_VIEW:
+      return sdk.job.lease.view((params as JobLeaseViewParams).id);
     case JOB_RETRIES_RECORD_ATTEMPT:
       return sdk.job.retries.recordAttempt((params as JobRetriesRecordAttemptParams).id, { detail: (params as JobRetriesRecordAttemptParams).detail, failure: (params as JobRetriesRecordAttemptParams).failure, preconditions: (params as JobRetriesRecordAttemptParams).preconditions, predicates: (params as JobRetriesRecordAttemptParams).predicates, score: (params as JobRetriesRecordAttemptParams).score, signature: (params as JobRetriesRecordAttemptParams).signature });
     case JOB_STATUS_TRANSITION:

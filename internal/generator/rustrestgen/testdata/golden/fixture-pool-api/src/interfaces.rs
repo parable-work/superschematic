@@ -116,6 +116,15 @@ pub struct AccountBudgetSettleForArgs {
     pub input: types::AccountBudgetSettleForInput,
 }
 
+/// The arguments of account.budgetView (`GET /api/account/{id}/budget/view`),
+/// decoded and checked by the router. `check` makes the same checks on
+/// arguments a caller builds.
+#[derive(Debug, Clone)]
+pub struct AccountBudgetViewArgs {
+    /// The `id` path parameter.
+    pub id: types::IdentityUUID,
+}
+
 /// The arguments of account.poolMarkOut (`POST /api/account/{id}/pool/mark-out`),
 /// decoded and checked by the router. `check` makes the same checks on
 /// arguments a caller builds.

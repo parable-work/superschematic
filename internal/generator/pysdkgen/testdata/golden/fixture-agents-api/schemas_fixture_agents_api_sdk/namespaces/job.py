@@ -48,6 +48,7 @@ if TYPE_CHECKING:
         JobLeaseReleaseInput,
         JobLeaseResetExpiriesInput,
         JobLeaseResetExpiriesResult,
+        JobLeaseViewResult,
         JobRetriesRecordAttemptInput,
         JobRetriesRecordAttemptResult,
         JobStatusTransitionInput,
@@ -907,6 +908,19 @@ class JobLeaseOperations:
             extra_headers=extra_headers,
         )
         return self._coerce_response(response, "JobLeaseResetExpiriesResult", False)
+    def view(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> JobLeaseViewResult:
+        path = f"/api/job/{path_segment(id)}/lease/view"
+        query_params: dict[str, Any] | None = None
+        response = self._client.request(
+            method="GET",
+            path=path,
+            body=None,
+            query_params=query_params,
+            requires_auth=True,
+            timeout_seconds=timeout_seconds,
+            extra_headers=extra_headers,
+        )
+        return self._coerce_response(response, "JobLeaseViewResult", False)
 
 
 class JobRetriesOperations:

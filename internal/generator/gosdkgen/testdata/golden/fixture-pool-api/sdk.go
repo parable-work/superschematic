@@ -23,6 +23,7 @@ type FixturePoolApiSDK struct {
 	// - Budget.SetLimit: Sets a meter's limit on the instance, raising or lowering it; through limitField when the meter has one. Needs limitPermission, and is refused when the config names none, and below what the instance has used and reserved. Requires authentication.
 	// - Budget.Settle: Releases the instance's own reservation of one meter, or of every meter, here and in every enclosing scope. Requires authentication.
 	// - Budget.SettleFor: Releases up to an amount of what this instance holds of a meter for another, never more than that one no longer holds itself, and passes the release on up this instance's own scope. Requires authentication.
+	// - Budget.View: Reads what budget computes at a read of the Account row, as the caller. Requires authentication.
 	AccountNamespace *namespaces.AccountNamespace
 }
 

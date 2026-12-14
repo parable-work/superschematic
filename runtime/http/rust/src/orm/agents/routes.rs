@@ -18,7 +18,7 @@ use axum::Router;
 use serde_json::{json, Map, Value};
 
 use super::actions::{
-    default_block_permission, evaluate_action_view, ActionRecord, EphemeralRefInfo,
+    default_block_permission, evaluate_action_view_by, ActionRecord, EphemeralRefInfo,
     SealSecretInput, ACTION_CANCELLED, ACTION_EXPIRED, ACTION_OPEN, ACTION_SUBMITTED,
     EPHEMERAL_CREDENTIAL_PREFIX,
 };
@@ -29,7 +29,7 @@ use super::dispatcher::{
 use super::tools::{allowed, refusal_body};
 use super::OperationClass;
 use crate::auth::{
-    bearer_token, covers, Authenticator, Principal, PrincipalKind, RouteAutonomy, RouteGate,
+    bearer_token, Authenticator, Principal, PrincipalKind, RouteAutonomy, RouteGate,
 };
 use crate::civil::parse_rfc3339;
 use crate::mcp::{serve, CallGate, Options, Problem, RouteTool, ServerInfo, MCP_MAX_BODY_BYTES};
@@ -1279,7 +1279,9 @@ async fn serve_action(state: Arc<ActionRouteState>, request: Request, kind: &str
         Err(err) => return refusal(err.status, &err.code, &err.message),
     }
     if kind == "get" {
-        let view = evaluate_action_view(&rec, &who);
+        let view = evaluate_action_view_by(&rec, &who, |held, need| {
+            state.agents.holds_permission(held, need)
+        });
         return json_response(200, &json!(view));
     }
     if kind == "cancel" {
@@ -1408,7 +1410,7 @@ async fn process_action_block(
         return Ok(());
     }
     if let Some(need) = default_block_permission(block) {
-        if !who.permissions.iter().any(|p| covers(p, need)) {
+        if !state.agents.holds_permission(&who.permissions, need) {
             return Err((
                 403,
                 "forbidden",

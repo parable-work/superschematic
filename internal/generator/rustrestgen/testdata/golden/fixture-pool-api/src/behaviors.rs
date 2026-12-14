@@ -8,6 +8,9 @@
 //! router's handler of each calls `run_operation`.
 //! An operation of a table as a whole (D104), routed with no key, calls
 //! `run_table_operation`, which the core runs as a command without a row.
+//! A use's view (#713, #1008), routed with the row's key alone, calls
+//! `run_view`, which reads what the use computes at a read through the
+//! core's read, as the caller.
 //!
 //! The behavior worker AccountRechecks of fixture-pool-api (D103, D104):
 //! Account's behavior queues, its deadlines and the events Pool emits about its
@@ -344,6 +347,9 @@ pub const RULES_LAYOUT: &str = r#"{
                 }
               ]
             }
+          ],
+          "view": [
+            "meters"
           ]
         }
       ],
@@ -585,6 +591,44 @@ where
         Ok(result) => {
             tx.commit().await.map_err(internal)?;
             serde_json::from_value(result).map_err(internal)
+        }
+        // Dropping the transaction rolls it back.
+        Err(Error::Refused(refusal)) if is_problem(refusal.status) => Err(problem(*refusal)),
+        Err(err) => Err(internal(err)),
+    }
+}
+
+/// Reads the fields the use `use_id` computes at a read of the row of
+/// `type_name` whose key is `key` (#713, #1008), in a transaction of the pool, as
+/// the request's caller, through the core's read action. Its refusals and
+/// failures are answered as `run_operation`'s.
+pub(crate) async fn run_view<K, R>(
+    behaviors: &Behaviors,
+    ctx: &RequestContext,
+    type_name: &str,
+    key: &K,
+    use_id: &str,
+) -> Result<R, ApiError>
+where
+    K: Serialize + ?Sized,
+    R: DeserializeOwned,
+{
+    let key = match serde_json::to_value(key).map_err(internal)? {
+        Value::String(key) => key,
+        other => other.to_string(),
+    };
+    let mut client = behaviors.pool.get().await.map_err(internal)?;
+    let tx = client.transaction().await.map_err(internal)?;
+    let host = host();
+    let ran = postgres::run_read(&host, &*tx, type_name, &key, caller(behaviors, ctx)).await;
+    match ran {
+        Ok(mut read) => {
+            tx.commit().await.map_err(internal)?;
+            let view = read
+                .remove(use_id)
+                .filter(Value::is_object)
+                .unwrap_or_else(|| Value::Object(Default::default()));
+            serde_json::from_value(view).map_err(internal)
         }
         // Dropping the transaction rolls it back.
         Err(Error::Refused(refusal)) if is_problem(refusal.status) => Err(problem(*refusal)),
