@@ -8,7 +8,8 @@ import { Checkout, Refund } from "@acme/shop-db";
 // Payments for the refund, which shop-orders' SettlePayments makes at
 // acmepay. The build serves each, with no method of the implementation's.
 // They are shop-api's, the staff's API, rather than shop-orders', whose
-// Topcoat crate renders no table's behaviors yet.
+// Topcoat crate shows a behavior's panel only on a table its API serves
+// @behaviorOperations of (#587).
 @behaviorOperations(Refund)
 @requirePermission(["refunds.approve"])
 export abstract class RefundActions {}
