@@ -7,6 +7,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // The Cloud Storage platform (section 7.2, D54): a bucket is a Cloud
@@ -35,7 +36,7 @@ func bucketName(ctx registry.PlatformContext) any {
 // bucketNameOf is bucketName's name, and whether it was shortened.
 func bucketNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) (any, bool) {
 	v := valuesOf(env)
-	return fitted(env, v.project+"-"+kebab(env.Stack)+"-"+kebab(d.Name), "-", 63)
+	return resname.Fitted(env, v.project+"-"+kebab(env.Stack)+"-"+kebab(d.Name), "-", 63)
 }
 
 // bucketAddress is the bucket's name, an output of the bucket, so each

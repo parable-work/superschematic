@@ -8,6 +8,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // The Cloud Run platform (section 7.2): a server is a Cloud Run service
@@ -44,9 +45,9 @@ func serviceName(ctx registry.PlatformContext) any {
 // when too long, naming the deployable to rename.
 func workloadName(env registry.StackEnvironment, d ir.ResolvedDeployable) (any, bool) {
 	if d.Declared {
-		return suffixed(env, kebab(d.Name), "-"), false
+		return resname.Suffixed(env, kebab(d.Name), "-"), false
 	}
-	return fitted(env, kebab(d.Name), "-", accountIDMax)
+	return resname.Fitted(env, kebab(d.Name), "-", accountIDMax)
 }
 
 // siteName names a site's bucket's suffix, its load balancer's nodes and
@@ -54,7 +55,7 @@ func workloadName(env registry.StackEnvironment, d ir.ResolvedDeployable) (any, 
 // unshortened: a site has no service account, and the names it makes
 // have limits of their own (lowerSite).
 func siteName(ctx registry.PlatformContext) any {
-	return suffixed(ctx.Environment, kebab(ctx.Deployable.Name), "-")
+	return resname.Suffixed(ctx.Environment, kebab(ctx.Deployable.Name), "-")
 }
 
 // serviceAddress is the service's run.app URL. Every caller reaches a
@@ -73,7 +74,7 @@ func servicePublicAddress(ctx registry.PlatformContext) any {
 	case !d.Exposed:
 		return nil
 	case ctx.Environment.Domain != "":
-		return join("https://", d.ResourceName, ".", ctx.Environment.Domain)
+		return resname.Join("https://", d.ResourceName, ".", ctx.Environment.Domain)
 	}
 	return serviceAddress(ctx)
 }

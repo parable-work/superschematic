@@ -10,6 +10,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // The Cloud Run job platform (docs/stack-model.md, sections 7.2 and 8.7,
@@ -118,7 +119,7 @@ func scheduleNodes(env registry.StackEnvironment, v values, d ir.ResolvedDeploya
 				"timeZone":    d.Job.TimeZone,
 				"httpTarget": map[string]any{
 					"httpMethod": "POST",
-					"uri":        join("https://run.googleapis.com/v2/projects/", v.project, "/locations/", v.region, "/jobs/", job, ":run"),
+					"uri":        resname.Join("https://run.googleapis.com/v2/projects/", v.project, "/locations/", v.region, "/jobs/", job, ":run"),
 					"oauthToken": map[string]any{"serviceAccountEmail": ir.Output{Resource: account, Name: "email"}},
 				},
 			},

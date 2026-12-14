@@ -8,6 +8,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // The platforms of what serves no HTTP (section 21.2): jobs, workers and
@@ -59,7 +60,7 @@ func lowerCronJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 	if run == nil {
 		return registry.Lowered{}, fmt.Errorf("job %s has no run", d.Name)
 	}
-	if n := literalLength(d.ResourceName); n > cronJobNameMax {
+	if n, _ := resname.LiteralLength(d.ResourceName); n > cronJobNameMax {
 		return registry.Lowered{}, registry.Unrealizable("job %s: its name on kubernetes, %s, is %d characters before any parameter's value, and a CronJob's name is at most %d, since each Job it starts takes its name and eleven characters more; rename the job's class or its API", d.Name, kebab(d.Name), n, cronJobNameMax)
 	}
 	out, p, err := lowerPod(ctx, nil)

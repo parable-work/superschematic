@@ -8,6 +8,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // TypeRecord is the resource type the DNS platform emits: a DNS record of
@@ -194,7 +195,7 @@ func trimDot(v any) any {
 			if tail, ok := v[len(v)-1].(string); ok && strings.HasSuffix(tail, ".") {
 				out := append(ir.Concat(nil), v...)
 				out[len(out)-1] = strings.TrimSuffix(tail, ".")
-				return join(out...)
+				return resname.Join(out...)
 			}
 		}
 	}
@@ -208,7 +209,7 @@ func trimDot(v any) any {
 func txtContent(v any) any {
 	s, ok := v.(string)
 	if !ok {
-		return join(`"`, v, `"`)
+		return resname.Join(`"`, v, `"`)
 	}
 	if strings.HasPrefix(s, `"`) {
 		return s
@@ -229,46 +230,6 @@ func txtContent(v any) any {
 		}
 	}
 	return strings.Join(parts, " ")
-}
-
-// join joins strings and references into one value: a string when every
-// part is a string, else an ir.Concat with adjacent strings merged.
-func join(parts ...any) any {
-	var out ir.Concat
-	var buf strings.Builder
-	flush := func() {
-		if buf.Len() > 0 {
-			out = append(out, buf.String())
-			buf.Reset()
-		}
-	}
-	var add func(any)
-	add = func(part any) {
-		switch part := part.(type) {
-		case string:
-			buf.WriteString(part)
-		case ir.Concat:
-			for _, inner := range part {
-				add(inner)
-			}
-		default:
-			flush()
-			out = append(out, part)
-		}
-	}
-	for _, part := range parts {
-		add(part)
-	}
-	flush()
-	if len(out) == 1 {
-		if s, ok := out[0].(string); ok {
-			return s
-		}
-	}
-	if len(out) == 0 {
-		return ""
-	}
-	return out
 }
 
 // describe spells a record's name for an error: a string as it is, a

@@ -5,6 +5,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // serverlessAuthorizationHeader is the header Cloud Run's invoker check
@@ -33,8 +34,8 @@ func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 	account := from.Name + ".account"
 	member := ir.Output{Resource: account, Name: "member"}
 	condition := map[string]any{
-		"title": join("Cloud SQL instance ", to.ResourceName),
-		"expression": join(
+		"title": resname.Join("Cloud SQL instance ", to.ResourceName),
+		"expression": resname.Join(
 			`resource.type == "sqladmin.googleapis.com/Instance" && resource.name == "projects/`,
 			v.project, "/instances/", to.ResourceName, `"`,
 		),
@@ -52,7 +53,7 @@ func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 	// or the worker's name (lowerWorkload). Check it against Postgres's
 	// 63-byte identifier limit (D97): a 30-character account in a
 	// 30-character project reaches 65 bytes.
-	user := join(from.ResourceName, "@", v.project, ".iam")
+	user := resname.Join(from.ResourceName, "@", v.project, ".iam")
 	if err := checkPostgresUser("the IAM database user of "+from.Name, user, from.ResourceName, v.project, renameOf(from)); err != nil {
 		return registry.Connected{}, err
 	}
@@ -102,13 +103,13 @@ const (
 // callers field could not reference without the service depending on
 // itself; a name the resolver composes can be in both.
 func serviceAudience(v values, name any) any {
-	return join("//run.googleapis.com/projects/", v.project, "/locations/", v.region, "/services/", name)
+	return resname.Join("//run.googleapis.com/projects/", v.project, "/locations/", v.region, "/services/", name)
 }
 
 // serviceAccountEmail is the email of a server's, a job's or a worker's
 // service account, whose id is the deployable's name (lowerWorkload).
 func serviceAccountEmail(v values, name any) any {
-	return join(name, "@", v.project, ".iam.gserviceaccount.com")
+	return resname.Join(name, "@", v.project, ".iam.gserviceaccount.com")
 }
 
 // connectHTTP realizes an http edge from a Cloud Run server, a Cloud Run

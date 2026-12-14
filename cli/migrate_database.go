@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
-	"github.com/parable-work/superschematic/internal/stack/local"
+	"github.com/parable-work/superschematic/stack/migraterunner"
 )
 
 // previousFlags are the flags that name the version a plan starts from.
@@ -104,14 +104,5 @@ func readDatabase(cmd *cobra.Command, flags *migratePlanFlags, in migratePlanInp
 // where $SUPERSCHEMATIC_MIGRATE names it, else on PATH, as stack dev and
 // queries verify find it.
 func inspectRunner() (string, error) {
-	if path := os.Getenv(local.MigrateEnv); path != "" {
-		return path, nil
-	}
-	path, err := exec.LookPath(local.MigrateBinary)
-	if err != nil {
-		return "", fmt.Errorf("%s is not on PATH, and %s names no runner; it reads the file --from-database names, since it holds the SQLite driver: "+
-			"install it from a release, or build it (cd runtime/migrate/go && go build -o \"$(go env GOPATH)/bin/%s\" ./cmd/%s): %w",
-			local.MigrateBinary, local.MigrateEnv, local.MigrateBinary, local.MigrateBinary, err)
-	}
-	return path, nil
+	return migraterunner.Find("it reads the file --from-database names, since it holds the SQLite driver")
 }

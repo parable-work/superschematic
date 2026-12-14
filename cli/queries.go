@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/parable-work/superschematic/internal/stack/local"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/migraterunner"
 )
 
 // QueriesDatabaseEnv names the Postgres server `queries verify` and
@@ -276,14 +276,5 @@ func (v *schemaVersion) sqliteCreateSQL(name string) (string, error) {
 // since it holds the Postgres driver: where $SUPERSCHEMATIC_MIGRATE names
 // it, else on PATH, as stack dev finds it.
 func migrateRunner() (string, error) {
-	if path := os.Getenv(local.MigrateEnv); path != "" {
-		return path, nil
-	}
-	path, err := exec.LookPath(local.MigrateBinary)
-	if err != nil {
-		return "", fmt.Errorf("%s is not on PATH, and %s names no runner; it prepares the queries on Postgres: "+
-			"install it from a release, or build it (cd runtime/migrate/go && go build -o \"$(go env GOPATH)/bin/%s\" ./cmd/%s): %w",
-			local.MigrateBinary, local.MigrateEnv, local.MigrateBinary, local.MigrateBinary, err)
-	}
-	return path, nil
+	return migraterunner.Find("it prepares the queries on Postgres")
 }

@@ -3,6 +3,7 @@ package gcp
 import (
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // CIIdentityKind is the kind of the gcp target's CI identities: Workload
@@ -17,7 +18,7 @@ const CIIdentityKind = "gcp-workload-identity"
 // workloadIdentityProvider the id of its one provider. A pool's id holds
 // 32 characters, so a stack's name over 25 is shortened in it (D97).
 func workloadIdentityPool(stack string) string {
-	return shorten(kebab(stack), 32-len("-github"), "-") + "-github"
+	return resname.Shorten(kebab(stack), 32-len("-github"), "-") + "-github"
 }
 
 const workloadIdentityProvider = "github"

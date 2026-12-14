@@ -21,6 +21,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // The names the extension registers.
@@ -725,7 +726,7 @@ func lowerServer(ctx registry.PlatformContext) (registry.Lowered, error) {
 	}
 	out.Resources = append(out.Resources, &ir.Resource{ID: d.Name + ".service", Type: TypeService, Properties: service})
 	if d.Exposed && ctx.Environment.Domain != "" {
-		host := Join(d.ResourceName, ".", ctx.Environment.Domain)
+		host := resname.Join(d.ResourceName, ".", ctx.Environment.Domain)
 		out.Resources = append(out.Resources, &ir.Resource{
 			ID:         d.Name + ".route",
 			Type:       TypeRoute,
@@ -805,7 +806,7 @@ func lowerAccount(ctx registry.PlatformContext) (registry.Lowered, ir.Output, []
 				// reads, as a real platform's secret store does.
 				secret, version := d.Name+".secret."+v.Name, d.Name+".secret-version."+v.Name
 				out.Resources = append(out.Resources,
-					&ir.Resource{ID: secret, Type: TypeSecret, Properties: map[string]any{"name": Join(d.ResourceName, "-", v.Name)}, Phase: ir.PhaseInfrastructure},
+					&ir.Resource{ID: secret, Type: TypeSecret, Properties: map[string]any{"name": resname.Join(d.ResourceName, "-", v.Name)}, Phase: ir.PhaseInfrastructure},
 					&ir.Resource{ID: version, Type: TypeSecretVersion, Phase: ir.PhaseInfrastructure, Properties: map[string]any{
 						"secret": ir.Output{Resource: secret, Name: "id"}, "data": v.Value,
 					}},
@@ -884,7 +885,7 @@ func publicAddress(ctx registry.PlatformContext, id string) any {
 	if ctx.Environment.Domain == "" {
 		return ir.Output{Resource: id, Name: "url"}
 	}
-	return Join("https://", ctx.Deployable.ResourceName, ".", ctx.Environment.Domain)
+	return resname.Join("https://", ctx.Deployable.ResourceName, ".", ctx.Environment.Domain)
 }
 
 // lowerSite lowers a site (D55) to its storage, public, serving its files
@@ -915,7 +916,7 @@ func lowerSite(ctx registry.PlatformContext) (registry.Lowered, error) {
 	}
 	out := registry.Lowered{Resources: []*ir.Resource{{ID: id, Type: TypeSite, Properties: props}}}
 	if ctx.Environment.Domain != "" {
-		host := Join(d.ResourceName, ".", ctx.Environment.Domain)
+		host := resname.Join(d.ResourceName, ".", ctx.Environment.Domain)
 		out.Resources = append(out.Resources, &ir.Resource{
 			ID:         d.Name + ".route",
 			Type:       TypeRoute,
@@ -1052,7 +1053,7 @@ func lowerDatabase(ctx registry.PlatformContext) (registry.Lowered, error) {
 		out.Resources = append(out.Resources, &ir.Resource{
 			ID:         d.Name + ".database." + svc.Name,
 			Type:       TypeDatabase,
-			Properties: map[string]any{"name": Join(parts...), "instance": ir.Output{Resource: instance, Name: "name"}},
+			Properties: map[string]any{"name": resname.Join(parts...), "instance": ir.Output{Resource: instance, Name: "name"}},
 		})
 	}
 	return out, nil
@@ -1171,7 +1172,7 @@ func bucketName(ctx registry.PlatformContext) any {
 	for _, param := range ctx.Environment.Parameters {
 		parts = append(parts, "-", ir.Parameter(param))
 	}
-	return Join(parts...)
+	return resname.Join(parts...)
 }
 
 // lowerBucket lowers a bucket to a private bucket in the environment's
@@ -1217,7 +1218,7 @@ func connectBucket(ctx registry.ConnectorContext) (registry.Connected, error) {
 // store, so the name holds no parameter (D75).
 func memoryStoreName(ctx registry.PlatformContext) any {
 	project, _ := ctx.Environment.Values["project"].(string)
-	return Join(project, "-", ir.Kebab(ctx.Environment.Stack), "-", ir.Kebab(ctx.Deployable.Name))
+	return resname.Join(project, "-", ir.Kebab(ctx.Environment.Stack), "-", ir.Kebab(ctx.Deployable.Name))
 }
 
 // lowerMemoryStore lowers a memory store to an instance with TLS in the
@@ -1256,7 +1257,7 @@ func connectMemoryStore(ctx registry.ConnectorContext) (registry.Connected, erro
 			}
 			parts = append(parts, ir.Parameter(param))
 		}
-		value.Member = Join(parts...)
+		value.Member = resname.Join(parts...)
 	}
 	return registry.Connected{
 		Resources: []*ir.Resource{{
@@ -1326,46 +1327,6 @@ func checkHighAvailability(env *ir.ResolvedEnvironment) []string {
 	return out
 }
 
-// Join joins strings and references into one value: a string when every
-// part is a string, else an ir.Concat with adjacent strings merged.
-func Join(parts ...any) any {
-	var out ir.Concat
-	var buf strings.Builder
-	flush := func() {
-		if buf.Len() > 0 {
-			out = append(out, buf.String())
-			buf.Reset()
-		}
-	}
-	var add func(any)
-	add = func(part any) {
-		switch part := part.(type) {
-		case string:
-			buf.WriteString(part)
-		case ir.Concat:
-			for _, inner := range part {
-				add(inner)
-			}
-		default:
-			flush()
-			out = append(out, part)
-		}
-	}
-	for _, part := range parts {
-		add(part)
-	}
-	flush()
-	switch {
-	case len(out) == 0:
-		return ""
-	case len(out) == 1:
-		if s, ok := out[0].(string); ok {
-			return s
-		}
-	}
-	return out
-}
-
 // ImageRepository is the repository path the fake platforms write as a
 // deployable's image, with no tag or digest, which a deploy pins
 // (stackdeploy.PinImages) and the fake builder returns at a digest. It
@@ -1379,3 +1340,8 @@ func ImageRepository(deployable string) string {
 
 // snake is ir.Kebab with underscores.
 func snake(name string) string { return strings.ReplaceAll(ir.Kebab(name), "-", "_") }
+
+// Join joins strings and references into one value: a string when every
+// part is a string, else an ir.Concat with adjacent strings merged. It is
+// resname.Join, which the targets name their resources with.
+func Join(parts ...any) any { return resname.Join(parts...) }

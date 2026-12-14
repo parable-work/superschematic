@@ -6,6 +6,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // A server's or a job's trace export on Workers (D67, D64 amended;
@@ -173,12 +174,12 @@ func telemetryBindings(env registry.StackEnvironment, v accountValues, d ir.Reso
 			return nil, fmt.Errorf("binding %s: the target sets %s itself, since the environment's telemetry turns export on (D67, D64 amended)", b.Field, b.Field)
 		}
 	}
-	attributes := join("deployment.environment.name=", suffixed(env, env.Name, "-"),
+	attributes := resname.Join("deployment.environment.name=", resname.Suffixed(env, env.Name, "-"),
 		",cloud.provider=cloudflare,cloud.platform=cloudflare_workers,cloud.account.id=", v.accountID,
 		",service.version=")
 	if image == "" {
 		// The bundle's digest, which the deploy pins.
-		attributes = join(attributes, "sha256:", ir.BundleDigestToken)
+		attributes = resname.Join(attributes, "sha256:", ir.BundleDigestToken)
 	} else {
 		// The image as a part of its own, which join would fold into the
 		// text before it, so the deploy pins it to its digest here as it

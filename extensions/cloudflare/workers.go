@@ -8,6 +8,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // The Workers platform (section 18.2, D64): a TypeScript server is a
@@ -142,7 +143,7 @@ func workerNameParts(env registry.StackEnvironment, d ir.ResolvedDeployable, wha
 // binding to it, whose requests carry a URL whose host is the Worker's name
 // and goes nowhere else (section 18.2).
 func workerAddress(ctx registry.PlatformContext) any {
-	return join("https://", ctx.Deployable.ResourceName)
+	return resname.Join("https://", ctx.Deployable.ResourceName)
 }
 
 // workerPublicAddress is where a browser reaches an exposed Worker: under
@@ -158,13 +159,13 @@ func workerPublicAddress(ctx registry.PlatformContext) any {
 		return nil
 	}
 	if domain := ctx.Environment.Domain; domain != "" {
-		return join("https://", customHostname(ctx.Environment, d))
+		return resname.Join("https://", customHostname(ctx.Environment, d))
 	}
 	v := targetValuesOf(ctx.Environment.Values)
 	if v.workersSubdomain == "" {
 		return nil
 	}
-	return join("https://", d.ResourceName, ".", v.workersSubdomain, ".workers.dev")
+	return resname.Join("https://", d.ResourceName, ".", v.workersSubdomain, ".workers.dev")
 }
 
 // lowerServer lowers a server to its Worker's three nodes (workerNodes),

@@ -5,6 +5,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // Secrets live in Secret Manager (sections 4.2 and 7.2). A secret is
@@ -48,7 +49,7 @@ func secretMemberNodes(env registry.StackEnvironment, v values, d ir.ResolvedDep
 			Phase: ir.PhaseInfrastructure,
 			Properties: map[string]any{
 				"project":     v.project,
-				"secretId":    join(env.Stack, "-", env.Name, "-", d.ResourceName, "-", variable.Name),
+				"secretId":    resname.Join(env.Stack, "-", env.Name, "-", d.ResourceName, "-", variable.Name),
 				"replication": map[string]any{"auto": map[string]any{}},
 			},
 		},
@@ -127,7 +128,7 @@ func networkSecretNodes(env registry.StackEnvironment, v values, d ir.ResolvedDe
 			Phase: ir.PhaseInfrastructure,
 			Properties: map[string]any{
 				"project":     v.project,
-				"secretId":    join(env.Stack, "-", env.Name, "-", d.ResourceName, "-net-", slug, "-", envVar),
+				"secretId":    resname.Join(env.Stack, "-", env.Name, "-", d.ResourceName, "-net-", slug, "-", envVar),
 				"replication": map[string]any{"auto": map[string]any{}},
 			},
 		},

@@ -14,6 +14,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // Bootstrap (docs/stack-model.md, section 7.3) runs once per project with
@@ -215,7 +216,7 @@ func accountStack(stack string) string {
 	for _, role := range accountRoles {
 		longest = max(longest, len(role))
 	}
-	return shorten(kebab(stack), accountIDMax-1-longest, "-")
+	return resname.Shorten(kebab(stack), accountIDMax-1-longest, "-")
 }
 
 // accountMember is the IAM member of one of the stack's CI accounts.

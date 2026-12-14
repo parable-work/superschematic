@@ -5,6 +5,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // connectHTTP realizes an http edge to a server from a server, an app, a
@@ -53,7 +54,7 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 		JWKSURL:            v.jwksURL,
 		MaxLifetimeSeconds: tokenLifetime,
 		Callers: []ir.ServiceAuthCaller{{
-			Subject:    join("system:serviceaccount:", v.namespace, ":", from.ResourceName),
+			Subject:    resname.Join("system:serviceaccount:", v.namespace, ":", from.ResourceName),
 			Deployable: from.Name,
 			Serves:     serves,
 		}},
@@ -79,7 +80,7 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 			Phase: ir.PhaseInfrastructure,
 			Properties: map[string]any{
 				"metadata": map[string]any{
-					"name":      join(from.ResourceName, "-calls-", to.ResourceName),
+					"name":      resname.Join(from.ResourceName, "-calls-", to.ResourceName),
 					"namespace": v.namespace,
 					"labels":    map[string]any{partOfLabel: kebab(env.Stack), managedByLabel: managedBy},
 				},

@@ -9,6 +9,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/migraterunner"
 )
 
 // noAppliedModel is what `superschematic-migrate status --model` says of a
@@ -22,14 +23,9 @@ func (p *Provisioner) migrateBinary() (string, error) {
 	if p.Migrate != "" {
 		return p.Migrate, nil
 	}
-	if path := os.Getenv(MigrateEnv); path != "" {
-		return path, nil
-	}
-	path, err := p.runner().LookPath(MigrateBinary)
+	path, err := migraterunner.FindWith(nil, p.runner().LookPath, "the local target applies migrations with it")
 	if err != nil {
-		return "", fmt.Errorf("local: %s is not on PATH, and %s names no runner; the local target applies migrations with it: "+
-			"install it from a release, or build it (cd runtime/migrate/go && go build -o \"$(go env GOPATH)/bin/%s\" ./cmd/%s), "+
-			"as runtime/migrate/README.md says: %w", MigrateBinary, MigrateEnv, MigrateBinary, MigrateBinary, err)
+		return "", fmt.Errorf("local: %w", err)
 	}
 	return path, nil
 }
