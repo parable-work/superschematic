@@ -263,6 +263,16 @@ describe.skipIf(rulesCore === undefined)('the host loop on the core', () => {
     expect(recorded.applied).toEqual([]);
   });
 
+  test("a key that is no UUID, for a UUID-keyed table, is the caller's invalid_argument, worded as the Go and Rust adapters word it, and nothing is read or written (#587)", async () => {
+    const { store, recorded } = memoryStore('postgres', draftRow);
+    const refused = { code: 'invalid_argument', status: 400, class: 'EngineError', message: `Order's key "o-1" is no UUID, hyphenated or base62` };
+    await expect(readRow(host(store), 'Order', 'o-1')).rejects.toMatchObject(refused);
+    await expect(runOperation(host(store), 'Order', 'o-1', 'status', 'transition', { to: 'paid' }, alice)).rejects.toMatchObject(refused);
+    await expect(runDelete(host(store), 'Order', 'o-1', alice)).rejects.toMatchObject(refused);
+    expect(recorded.queries).toEqual([]);
+    expect(recorded.applied).toEqual([]);
+  });
+
   test('a type the layout lacks is refused as internal', async () => {
     const { store } = memoryStore('postgres', draftRow);
     await expect(execute(host(store), 'Invoice', transition('paid'))).rejects.toMatchObject({
@@ -514,7 +524,7 @@ describe('the host loop on any core', () => {
       }
       throw new Error('not refused');
     };
-    expect((await refusalOf([{ read: [{ kind: 'count', type: 'Order' } as never] }])).message).toContain('answers no read of this kind');
+    expect((await refusalOf([{ read: [{ kind: 'sum', type: 'Order' } as never] }])).message).toContain('answers no read of this kind');
     expect((await refusalOf([{ wait: 1 } as never])).message).toContain("the core's step is of a kind");
     expect((await refusalOf([changed({ rows: [{ kind: 'touch', type: 'Order', key }] })])).message).toContain('takes no row write of this kind');
     // An event of a row whose table keeps no event queue (D104).

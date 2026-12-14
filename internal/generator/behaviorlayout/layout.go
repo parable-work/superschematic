@@ -244,15 +244,17 @@ type Table struct {
 	// column, and for one whose behaviors read none.
 	Audit []Column `json:"audit,omitempty"`
 
-	// UpdatedAt is the updatedAt column of a table a Reactions rule writes
-	// another row of (#818): the table a then's link points at, the table
-	// a then's each names, and the table of a use whose allTerminal or
-	// anyTerminal rule moves or sets it on a linking row's write. An
-	// adapter sets it to the database's clock on an update of such a row's
-	// own or owned fields that is not the command's own row, as a
-	// repository's update would; the command's own row takes its caller's
-	// NowColumns. Absent for a table no rule writes so, and for one with no
-	// scalar updatedAt.
+	// UpdatedAt is the updatedAt column of a table a rule writes another
+	// row of: a Reactions rule's (#818), the table a then's link points at,
+	// the table a then's each names, and the table of a use whose
+	// allTerminal or anyTerminal rule moves or sets it on a linking row's
+	// write; and a table whose behavior's operations a rule of another row
+	// calls (#587, calledOnBehaviors): Lease, Derived, Budget, Payments and
+	// a supply Holds holds from. An adapter sets it to the database's clock
+	// on an update of such a row's own or owned fields that is not the
+	// command's own row, as a repository's update would; the command's own
+	// row takes its caller's NowColumns. Absent for a table no rule writes
+	// so, and for one with no scalar updatedAt.
 	UpdatedAt string `json:"updatedAt,omitempty"`
 
 	// Uses are the type's table uses, implements and field uses, in the
@@ -786,7 +788,7 @@ func Of(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
 	// Mark tables targeted by an Approvals gate's requirementsFrom so the core
 	// validates requirement rows at write time (#625).
 	attachRequirementValidators(schema, layout)
-	attachUpdatedAt(schema, layout, tables)
+	attachUpdatedAt(schema, layout, tables, reg)
 	layout.TenantTables = tenantTablesOf(schema)
 	return layout, nil
 }
@@ -903,33 +905,73 @@ func attachRequirementValidators(schema *ir.Schema, layout *Layout) {
 	}
 }
 
-// attachUpdatedAt names on each table of layout a Reactions rule writes
-// another row of (reactionsWritten) its updatedAt column, a scalar one of
-// the table's model, so an adapter stamps an update of such a row with the
-// database's clock as a repository's update would (#818).
-func attachUpdatedAt(schema *ir.Schema, layout *Layout, tables []sqlutil.TableModel) {
+// attachUpdatedAt names on each table of layout a rule writes another row
+// of its updatedAt column, a scalar one of the table's model, so an adapter
+// stamps an update of such a row with the database's clock as a
+// repository's update would: each table a Reactions rule writes
+// (reactionsWritten, #818), and each table whose behavior's operations a
+// rule of another row calls (calledOn, #587).
+func attachUpdatedAt(schema *ir.Schema, layout *Layout, tables []sqlutil.TableModel, reg *registry.Registry) {
 	for _, td := range sqlutil.TableTypes(schema) {
+		var written []string
 		for _, ref := range td.TableBehaviors() {
-			if ref.Name != "Reactions" {
+			if ref.Name == "Reactions" {
+				written = append(written, reactionsWritten(schema, td, ref.Config)...)
+			}
+			if calledOn(reg, ref.Name) {
+				written = append(written, td.Name)
+			}
+		}
+		for _, name := range written {
+			table := layout.Types[name]
+			if table == nil || table.UpdatedAt != "" {
 				continue
 			}
-			for _, name := range reactionsWritten(schema, td, ref.Config) {
-				table := layout.Types[name]
-				if table == nil || table.UpdatedAt != "" {
+			for i := range tables {
+				if tables[i].Type != name {
 					continue
 				}
-				for i := range tables {
-					if tables[i].Type != name {
-						continue
-					}
-					c := tables[i].AuditColumn(sqlutil.AuditUpdatedAt)
-					if c != nil && c.Def != nil && c.Relation == "" && !c.Def.TypeRef.IsArray && !c.Def.TypeRef.IsMap {
-						table.UpdatedAt = c.Name
-					}
+				c := tables[i].AuditColumn(sqlutil.AuditUpdatedAt)
+				if c != nil && c.Def != nil && c.Relation == "" && !c.Def.TypeRef.IsArray && !c.Def.TypeRef.IsMap {
+					table.UpdatedAt = c.Name
 				}
 			}
 		}
 	}
+}
+
+// calledOnBehaviors are the behaviors whose operations a rule of another
+// row calls through the core (Cx::call_on), which writes the called row's
+// owned fields as a caller's operation would (#587): Lease, whose
+// expireHolder expires each row a holder holds, and on each table
+// Presence's releaseLeases names; Derived, whose sweep applies each row's
+// values; Budget, whose meters pass up to the scope's row; and Payments,
+// whose refund asks the origin's row and settles it. Blueprint's children
+// are created, not updated, and their updatedAt column's default stamps
+// them.
+var calledOnBehaviors = []string{"Lease", "Derived", "Budget", "Payments"}
+
+// supplyContract is the contract whose implementers Holds calls on the
+// supply row an item names (holdFor, commitFor, releaseFor, D70): Stock,
+// Calendar, or a supply of the project's own.
+const supplyContract = "Supply"
+
+// calledOn reports whether a rule of another row calls the operations of
+// behavior name on a row of the table that composes it (calledOnBehaviors,
+// and the implementers of supplyContract the registry declares).
+func calledOn(reg *registry.Registry, name string) bool {
+	if slices.Contains(calledOnBehaviors, name) {
+		return true
+	}
+	if reg == nil {
+		return false
+	}
+	behavior, ok := reg.Behavior(name)
+	if !ok {
+		return false
+	}
+	contract, ok := behavior.Contract(supplyContract)
+	return ok && contract.Role == registry.ContractRoleImplements
 }
 
 // reactionsWritten are the tables whose rows a Reactions use of td with

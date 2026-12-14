@@ -203,10 +203,12 @@ pub struct Table {
     /// The `updatedAt` column an update of a row's own or owned fields sets
     /// to the database's clock when another row's command writes it (a
     /// Reactions set or move through a link, on each row that points at the
-    /// row, or on hearing a linking row, #818), as a repository's update of
-    /// the row would; the command's own row takes its caller's
+    /// row, or on hearing a linking row, #818; an operation of the row's
+    /// Lease, Derived, Budget, Payments or Supply that a rule of another row
+    /// calls, #587), as a repository's update of the row would; the
+    /// command's own row takes its caller's
     /// [`crate::ExecuteOptions::now_columns`] instead. `None` for a table no
-    /// Reactions rule writes, or with no `updatedAt`.
+    /// rule writes so, or with no `updatedAt`.
     #[serde(rename = "updatedAt", default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
     /// The uses on the table, field-anchored and implemented, in the

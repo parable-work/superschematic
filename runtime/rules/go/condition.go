@@ -101,6 +101,20 @@ func fitsKind(kind conditionKind, operand json.RawMessage) bool {
 // and their binds in order. A field the layout's sub-table does not hold
 // is the adapter's own failure.
 func conditionClauses(dialect Dialect, table *Table, sub *SubTable, condition Condition, first int) ([]string, []any, error) {
+	return clausesOf(dialect, table, sub, condition, first, false)
+}
+
+// countClauses is conditionClauses for a count of a sub-table's rows
+// (#587), which the core cannot apply the condition to after: a test the
+// adapter cannot map would count more rows than meet it, so it is the
+// adapter's own failure.
+func countClauses(dialect Dialect, table *Table, sub *SubTable, condition Condition, first int) ([]string, []any, error) {
+	return clausesOf(dialect, table, sub, condition, first, true)
+}
+
+// clausesOf maps a condition's tests, leaving out one it cannot map, or,
+// when exact, refusing it.
+func clausesOf(dialect Dialect, table *Table, sub *SubTable, condition Condition, first int, exact bool) ([]string, []any, error) {
 	var clauses []string
 	var binds []any
 	fields := slices.Sorted(maps.Keys(condition))
@@ -143,8 +157,7 @@ func conditionClauses(dialect Dialect, table *Table, sub *SubTable, condition Co
 		}
 		tests := condition[field]
 		names := slices.Sorted(maps.Keys(tests))
-		for _, test := range names {
-			operand := tests[test]
+		mapTest := func(test string, operand json.RawMessage) {
 			if test == "isNull" {
 				switch string(bytes.TrimSpace(operand)) {
 				case "true":
@@ -152,11 +165,11 @@ func conditionClauses(dialect Dialect, table *Table, sub *SubTable, condition Co
 				case "false":
 					clauses = append(clauses, name+" IS NOT NULL")
 				}
-				continue
+				return
 			}
 			ordered := test == "gt" || test == "gte" || test == "lt" || test == "lte"
 			if ordered && (kind == kindUUID || kind == kindBoolean) {
-				continue
+				return
 			}
 			var op string
 			switch test {
@@ -178,14 +191,14 @@ func conditionClauses(dialect Dialect, table *Table, sub *SubTable, condition Co
 			case "in":
 				var items []json.RawMessage
 				if json.Unmarshal(operand, &items) != nil || len(items) == 0 {
-					continue
+					return
 				}
 				fits := true
 				for _, item := range items {
 					fits = fits && fitsKind(kind, item)
 				}
 				if !fits {
-					continue
+					return
 				}
 				mark := len(binds)
 				held := make([]string, 0, len(items))
@@ -198,15 +211,22 @@ func conditionClauses(dialect Dialect, table *Table, sub *SubTable, condition Co
 				}
 				if len(held) != len(items) {
 					binds = binds[:mark]
-					continue
+					return
 				}
 				clauses = append(clauses, fmt.Sprintf("%s IN (%s)", expression(false), strings.Join(held, ", ")))
-				continue
+				return
 			default:
-				continue
+				return
 			}
 			if placeholder, ok := bind(operand); ok {
 				clauses = append(clauses, fmt.Sprintf("%s %s %s", expression(ordered), op, placeholder))
+			}
+		}
+		for _, test := range names {
+			mapped := len(clauses)
+			mapTest(test, tests[test])
+			if exact && len(clauses) == mapped {
+				return nil, nil, Internal("a count of %s's sub-table %s tests %s %s %s, which the adapter cannot apply in SQL, and a count holds no rows for the core to apply it to (#587)", table.Type, sub.Name, field, test, compactText(tests[test]))
 			}
 		}
 	}

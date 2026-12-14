@@ -1535,4 +1535,145 @@ mod tests {
         let ran = recent(&late);
         assert_eq!((ran.attempts, ran.result), (2, json!(["n2", "n4", "n6"])));
     }
+
+    /// A count read (#587) counts the rows of a row's sub-table that meet
+    /// its condition in SQL, a timestamp compared by its instant; a test
+    /// the adapter cannot map refuses the command as internal, since a
+    /// count holds no rows for the core to apply it to. Under a lock the
+    /// unit checks the count, so a concurrent insert of a row the condition
+    /// leaves out leaves the command as it ran, and one of a row it counts
+    /// runs it again, though neither moves the row's version.
+    #[test]
+    fn sqlite_count_read_counts_the_rows_that_meet_its_condition_and_is_checked_under_a_lock() {
+        use superschematic_rules::{
+            Behavior, Condition, ConfigError, ConfigTarget, Core, Cx, Declaration, Hook, TableDecl,
+        };
+
+        struct Counted;
+        impl Behavior for Counted {
+            type Config = Value;
+
+            fn declaration(&self) -> Declaration {
+                Declaration::new("Counted")
+                    .sub_table(TableDecl::new("notes", "name", ["body", "at"]))
+                    .operation("count", false)
+            }
+
+            fn parse_config(
+                &self,
+                raw: &Value,
+                _target: &ConfigTarget<'_>,
+            ) -> Result<Value, ConfigError> {
+                Ok(raw.clone())
+            }
+
+            fn operation(&self, cx: &Cx<'_, Value>, _name: &str, params: &Value) -> Hook<Value> {
+                cx.lock("Counted/fence")?;
+                let all = cx.count_sub_rows("notes")?;
+                let mut condition = Condition::new().test("at", "gt", params["since"].clone());
+                if let Some(body) = params.get("body") {
+                    condition = condition.test("body", "lt", body.clone());
+                }
+                let since = cx.count_sub_rows_where("notes", &condition)?;
+                Ok(json!({"all": all, "since": since}))
+            }
+        }
+
+        let core = Core::new().with(Counted);
+        let layout = crate::Layout::from_json(
+            r#"{
+                "types": {
+                    "Item": {
+                        "type": "Item",
+                        "table": "item",
+                        "key": {"field": "id", "column": "id", "type": "string"},
+                        "version": "_version",
+                        "uses": [{
+                            "id": "Counted",
+                            "behavior": "Counted",
+                            "member": "counted",
+                            "fields": [],
+                            "operations": [{"name": "count", "writes": false}],
+                            "tables": [{
+                                "name": "notes",
+                                "table": "item_counted_notes",
+                                "row": "item_id",
+                                "key": {"name": "name", "field": "name", "column": "name", "type": "string"},
+                                "fields": [
+                                    {"name": "body", "field": "body", "column": "body", "type": "Generic.JSON"},
+                                    {"name": "at", "field": "at", "column": "at", "type": "Temporal.DateTime", "convert": "epochMillis"}
+                                ]
+                            }]
+                        }],
+                        "spec": {"name": "Item", "uses": [{"behavior": "Counted", "config": {}}]}
+                    }
+                }
+            }"#,
+        )
+        .expect("layout parses");
+        let conn = Connection::open_in_memory().expect("SQLite opens");
+        conn.execute_batch(
+            r#"
+            CREATE TABLE "item" (id TEXT PRIMARY KEY, _version INTEGER NOT NULL DEFAULT 1);
+            CREATE TABLE "item_counted_notes" (item_id TEXT NOT NULL, name TEXT NOT NULL, body TEXT, at TEXT, PRIMARY KEY (item_id, name));
+            INSERT INTO "item" (id, _version) VALUES ('i1', 1);
+            INSERT INTO "item_counted_notes" (item_id, name, at) VALUES
+                ('i1', 'n1', '1970-01-01T00:00:01.000Z'),
+                ('i1', 'n2', '1970-01-01T00:00:05.000Z'),
+                ('i1', 'n3', '1970-01-01T00:00:09Z');
+            "#,
+        )
+        .expect("seed");
+        let host = Host::new(&core, &layout);
+        let count = |store: &Moving<'_>, params: Value| {
+            finish(run::execute(
+                &host,
+                store,
+                "Item",
+                Command::new(
+                    alice(),
+                    10_000,
+                    Action::Operation {
+                        key: "i1".into(),
+                        use_id: "Counted".into(),
+                        operation: "count".into(),
+                        params,
+                    },
+                ),
+                &ExecuteOptions::default(),
+            ))
+        };
+
+        // A row inserted under the lock that the condition leaves out moves
+        // the whole count, which the check holds.
+        let early = Moving::new(
+            &conn,
+            r#"INSERT INTO "item_counted_notes" (item_id, name, at) VALUES ('i1', 'n4', '1970-01-01T00:00:02.000Z')"#,
+            Vec::new(),
+            1,
+        );
+        let ran = count(&early, json!({"since": 4000})).expect("count runs");
+        assert_eq!(
+            (ran.attempts, ran.result),
+            (2, json!({"all": 4, "since": 2}))
+        );
+        let still = Moving::new(&conn, "", Vec::new(), 0);
+        let ran = count(&still, json!({"since": 4000})).expect("count runs");
+        assert_eq!(
+            (ran.attempts, ran.result),
+            (1, json!({"all": 4, "since": 2}))
+        );
+
+        // A JSON column's order maps nothing, so a count by it is refused.
+        let Err(crate::Error::Refused(refused)) =
+            count(&still, json!({"since": 4000, "body": "x"}))
+        else {
+            panic!("a test the adapter cannot map is refused");
+        };
+        assert_eq!(refused.code, superschematic_rules::Code::Internal);
+        assert_eq!(
+            refused.message,
+            r#"rules: a count of Item's sub-table notes tests body lt "x", which the adapter cannot apply in SQL, and a count holds no rows for the core to apply it to (#587)"#
+        );
+    }
 }

@@ -145,7 +145,10 @@ brief:
    answered from the layout's columns in key order (`COLLATE "C"` on
    Postgres), with a clause for each test of its condition (#588) that
    maps onto a column (`condition.rs`; a test that does not is left for
-   the core to apply); on SQLite one made while the command holds a lock is held to
+   the core to apply). A `count` read (#587) is `SELECT COUNT(*)` with
+   the same clauses, a test that does not map refused as `internal`, and
+   on SQLite one made under a lock is checked in the unit by the same
+   count; on SQLite one made while the command holds a lock is held to
    its row's version for non-beside behaviors (which the check of the row's
    own read under the lock holds; one whose row the run read under no lock
    is `internal`), and for a use whose behavior writes beside its rows (or

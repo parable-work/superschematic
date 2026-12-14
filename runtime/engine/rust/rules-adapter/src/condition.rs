@@ -14,6 +14,10 @@
 //! row another writer stamped in another form compares by its instant).
 //! `isNull` maps on any column. A list, a JSON value, a wall date-time and
 //! a whole-number column's operand that is no whole number map nothing.
+//!
+//! A count read's condition (#587) is mapped whole or not at all: the core
+//! holds no rows to apply a test left out to, so one this cannot map is the
+//! adapter's own failure, refused as internal.
 
 use serde_json::Value;
 use superschematic_rules::Condition;
@@ -80,6 +84,33 @@ pub(crate) fn condition_clauses(
     condition: &Condition,
     first: usize,
 ) -> Result<(Vec<String>, Vec<Bind>), Error> {
+    clauses_of(dialect, table, sub, condition, first, false)
+}
+
+/// [`condition_clauses`] for a count of a sub-table's rows (#587), which
+/// the core cannot apply the condition to after: a test the adapter cannot
+/// map would count more rows than meet it, so it is the adapter's own
+/// failure.
+pub(crate) fn count_clauses(
+    dialect: Dialect,
+    table: &Table,
+    sub: &SubTable,
+    condition: &Condition,
+    first: usize,
+) -> Result<(Vec<String>, Vec<Bind>), Error> {
+    clauses_of(dialect, table, sub, condition, first, true)
+}
+
+// clauses_of maps a condition's tests, leaving out one it cannot map, or,
+// when exact, refusing it.
+fn clauses_of(
+    dialect: Dialect,
+    table: &Table,
+    sub: &SubTable,
+    condition: &Condition,
+    first: usize,
+    exact: bool,
+) -> Result<(Vec<String>, Vec<Bind>), Error> {
     let mut clauses = Vec::new();
     let mut binds = Vec::new();
     for (field, tests) in &condition.0 {
@@ -110,58 +141,93 @@ pub(crate) fn condition_clauses(
             Some(placeholder(dialect, first + binds.len() - 1))
         };
         for (test, operand) in tests {
-            if test == "isNull" {
-                match operand.as_bool() {
-                    Some(true) => clauses.push(format!("{name} IS NULL")),
-                    Some(false) => clauses.push(format!("{name} IS NOT NULL")),
-                    None => {}
-                }
-                continue;
-            }
-            let ordered = matches!(test.as_str(), "gt" | "gte" | "lt" | "lte");
-            if ordered && matches!(kind, Kind::Uuid | Kind::Boolean) {
-                continue;
-            }
-            let op = match test.as_str() {
-                "eq" => "=",
-                "ne" => match dialect {
-                    Dialect::Postgres => "IS DISTINCT FROM",
-                    Dialect::Sqlite => "IS NOT",
-                },
-                "gt" => ">",
-                "gte" => ">=",
-                "lt" => "<",
-                "lte" => "<=",
-                "in" => {
-                    let Some(items) = operand.as_array().filter(|items| !items.is_empty()) else {
-                        continue;
-                    };
-                    if !items.iter().all(|item| fits(kind, item)) {
-                        continue;
-                    }
-                    let mark = binds.len();
-                    let mut held = Vec::with_capacity(items.len());
-                    for item in items {
-                        match bind(&mut binds, item) {
-                            Some(placeholder) => held.push(placeholder),
-                            None => break,
-                        }
-                    }
-                    if held.len() != items.len() {
-                        binds.truncate(mark);
-                        continue;
-                    }
-                    clauses.push(format!("{} IN ({})", expression(false), held.join(", ")));
-                    continue;
-                }
-                _ => continue,
-            };
-            if let Some(placeholder) = bind(&mut binds, operand) {
-                clauses.push(format!("{} {op} {placeholder}", expression(ordered)));
+            let mapped = clauses.len();
+            map_test(
+                &mut clauses,
+                &mut binds,
+                test,
+                operand,
+                kind,
+                dialect,
+                &expression,
+                &bind,
+                &name,
+            );
+            if exact && clauses.len() == mapped {
+                return Err(internal(format!(
+                    "a count of {}'s sub-table {} tests {field} {test} {operand}, which the adapter cannot apply in SQL, and a count holds no rows for the core to apply it to (#587)",
+                    table.type_name, sub.name
+                ))
+                .into());
             }
         }
     }
     Ok((clauses, binds))
+}
+
+// map_test adds the clause of one test to clauses, binding its operand,
+// or nothing for a test it cannot map.
+#[allow(clippy::too_many_arguments)]
+fn map_test(
+    clauses: &mut Vec<String>,
+    binds: &mut Vec<Bind>,
+    test: &str,
+    operand: &Value,
+    kind: Kind,
+    dialect: Dialect,
+    expression: &dyn Fn(bool) -> String,
+    bind: &dyn Fn(&mut Vec<Bind>, &Value) -> Option<String>,
+    name: &str,
+) {
+    if test == "isNull" {
+        match operand.as_bool() {
+            Some(true) => clauses.push(format!("{name} IS NULL")),
+            Some(false) => clauses.push(format!("{name} IS NOT NULL")),
+            None => {}
+        }
+        return;
+    }
+    let ordered = matches!(test, "gt" | "gte" | "lt" | "lte");
+    if ordered && matches!(kind, Kind::Uuid | Kind::Boolean) {
+        return;
+    }
+    let op = match test {
+        "eq" => "=",
+        "ne" => match dialect {
+            Dialect::Postgres => "IS DISTINCT FROM",
+            Dialect::Sqlite => "IS NOT",
+        },
+        "gt" => ">",
+        "gte" => ">=",
+        "lt" => "<",
+        "lte" => "<=",
+        "in" => {
+            let Some(items) = operand.as_array().filter(|items| !items.is_empty()) else {
+                return;
+            };
+            if !items.iter().all(|item| fits(kind, item)) {
+                return;
+            }
+            let mark = binds.len();
+            let mut held = Vec::with_capacity(items.len());
+            for item in items {
+                match bind(binds, item) {
+                    Some(placeholder) => held.push(placeholder),
+                    None => break,
+                }
+            }
+            if held.len() != items.len() {
+                binds.truncate(mark);
+                return;
+            }
+            clauses.push(format!("{} IN ({})", expression(false), held.join(", ")));
+            return;
+        }
+        _ => return,
+    };
+    if let Some(placeholder) = bind(binds, operand) {
+        clauses.push(format!("{} {op} {placeholder}", expression(ordered)));
+    }
 }
 
 /// The clauses of a condition as an SQL suffix: ` AND <clause>` each.
@@ -281,5 +347,37 @@ mod tests {
         let (table, sub) = attempts();
         let missing = Condition::new().test("size", "eq", json!(1));
         assert!(condition_clauses(Dialect::Postgres, &table, &sub, &missing, 2).is_err());
+    }
+
+    /// A count's condition (#587) maps as a read's does, and a test a read
+    /// leaves for the core is the adapter's failure instead, naming it.
+    #[test]
+    fn a_count_refuses_a_test_it_cannot_map() {
+        let (table, sub) = attempts();
+        let mapped =
+            Condition::new()
+                .test("at", "gt", json!(1000))
+                .test("kept", "isNull", json!(false));
+        let (clauses, binds) =
+            count_clauses(Dialect::Sqlite, &table, &sub, &mapped, 2).expect("clauses");
+        assert_eq!(
+            clauses,
+            [
+                r#"strftime('%Y-%m-%dT%H:%M:%fZ', "at") > ?2"#,
+                r#""kept" IS NOT NULL"#
+            ]
+        );
+        assert_eq!(binds.len(), 1);
+        let unmapped = Condition::new().test("tries", "gte", json!(1.5));
+        let Err(Error::Refused(refusal)) =
+            count_clauses(Dialect::Postgres, &table, &sub, &unmapped, 2)
+        else {
+            panic!("a test the adapter cannot map is refused");
+        };
+        assert_eq!(refusal.code, superschematic_rules::Code::Internal);
+        assert_eq!(
+            refusal.message,
+            "rules: a count of Job's sub-table attempts tests tries gte 1.5, which the adapter cannot apply in SQL, and a count holds no rows for the core to apply it to (#587)"
+        );
     }
 }

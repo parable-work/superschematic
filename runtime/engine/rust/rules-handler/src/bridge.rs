@@ -323,6 +323,39 @@ impl Bridge<'_> {
                     }
                 }
             }
+            // A count of a sub-table's rows (#587): the row's rows of the
+            // table, as a sub-table read asks the store for them, counted
+            // by the condition, which may test the table's key field.
+            ReadRequest::Count {
+                type_name,
+                key,
+                use_id,
+                table,
+                condition,
+            } => {
+                self.check_readable(own, caller, type_name)?;
+                let read = StoreRead::SubRows {
+                    type_name: type_name.clone(),
+                    id: key.clone(),
+                    use_id: use_id.clone(),
+                    table: table.clone(),
+                };
+                match answers.get(&read) {
+                    Some(StoreAnswer::SubRows(rows)) => {
+                        Some(Answer::Count(self.core.count_sub_rows(
+                            self.spec_of(own, type_name),
+                            use_id,
+                            table,
+                            condition.as_ref(),
+                            rows,
+                        )))
+                    }
+                    _ => {
+                        ask(read);
+                        None
+                    }
+                }
+            }
             ReadRequest::Linked {
                 type_name,
                 field,

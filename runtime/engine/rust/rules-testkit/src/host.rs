@@ -1683,6 +1683,29 @@ impl MemoryHost {
                 Step::Done(outcome) => return Ok((outcome, locks)),
                 Step::Read(requests) => {
                     for request in requests {
+                        // A count of a sub-table's rows (#587) counts the
+                        // rows the store holds that meet its condition,
+                        // which may test the key field the core's
+                        // declaration of the use's behavior names.
+                        if let ReadRequest::Count {
+                            type_name,
+                            key,
+                            use_id,
+                            table,
+                            condition,
+                        } = &request
+                        {
+                            let rows = self.store.sub_table(type_name, key, use_id, table);
+                            let count = self.core.count_sub_rows(
+                                self.store.live(type_name),
+                                use_id,
+                                table,
+                                condition.as_ref(),
+                                &rows,
+                            );
+                            answers.answer(request, Answer::Count(count));
+                            continue;
+                        }
                         // A kind of read this host does not take is its
                         // own failure, not the caller's or a behavior's.
                         let answer = self.store.answer(&request).ok_or_else(|| {

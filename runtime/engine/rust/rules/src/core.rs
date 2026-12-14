@@ -139,6 +139,30 @@ impl Core {
         self.find(name).map(|known| &known.declaration)
     }
 
+    /// How many of a use's sub-table rows meet a count read's condition
+    /// ([`ReadRequest::Count`], #587), for a host that holds the rows rather
+    /// than a query over them (the reference host, the development
+    /// layout's bridge): a condition may test the table's key field, which
+    /// the use's behavior declares, beside its fields. Every row counts
+    /// without a condition.
+    pub fn count_sub_rows(
+        &self,
+        spec: Option<&TypeSpec>,
+        use_id: &str,
+        table: &str,
+        condition: Option<&crate::reads::Condition>,
+        rows: &[SubRow],
+    ) -> u64 {
+        let key = spec
+            .and_then(|spec| spec.use_of(use_id))
+            .and_then(|(_, entry)| self.declaration(&entry.behavior))
+            .and_then(|declaration| declaration.find_table(table))
+            .and_then(|table| table.key.as_deref());
+        rows.iter()
+            .filter(|row| condition.is_none_or(|condition| condition.holds(key, row)))
+            .count() as u64
+    }
+
     pub(crate) fn find(&self, name: &str) -> Option<&Registered> {
         self.behaviors
             .iter()

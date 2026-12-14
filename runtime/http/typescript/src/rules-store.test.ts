@@ -16,6 +16,7 @@ import {
   type CoreAnswers,
   type CoreCaller,
   type CoreCommand,
+  type CoreCondition,
   type CoreLinkedRows,
   type CoreReadRequest,
   type CoreRowWrite,
@@ -1065,6 +1066,26 @@ for (const dialect of dialects) {
       ]);
     });
 
+    test("a count read answers how many of a row's sub-table rows meet its condition, or how many it holds, 0 for a row that has none, and refuses a test it cannot apply as internal (#587)", async () => {
+      await memberTables();
+      const count = (key: string, where?: CoreCondition): CoreReadRequest => ({ kind: 'count', type: 'Member', key, useId: 'Tally', table: 'counts', ...(where === undefined ? {} : { where }) });
+      const reads = [count('m2'), count('m2', { used: { gt: 5 } }), count('m2', { name: { in: ['calls', 'x'] } }), count('m3')];
+      const counting = (requests: readonly CoreReadRequest[]): RulesCore => ({
+        run(_spec, _command, answers = {}) {
+          if ((answers.reads ?? []).length === 0) return { read: requests };
+          return { done: { changed: { result: answers.reads!.map(read => read.answer) } } };
+        },
+      });
+      const applied = await db.transaction(store => execute({ core: counting(reads), layout: memberLayout, store, now: () => clock }, 'Member', { caller: alice, now: clock, action: { kind: 'operation', key: 'm2', useId: 'Tally', operation: 'sweep', params: {} } }));
+      expect(applied.result).toEqual([{ count: 2 }, { count: 1 }, { count: 1 }, { count: 0 }]);
+      await expect(
+        db.transaction(store => execute({ core: counting([count('m2', { used: { gte: 1.5 } })]), layout: memberLayout, store, now: () => clock }, 'Member', { caller: alice, now: clock, action: { kind: 'operation', key: 'm2', useId: 'Tally', operation: 'sweep', params: {} } }))
+      ).rejects.toMatchObject({
+        code: 'internal',
+        message: "rules: a count of Member's sub-table counts tests used gte 1.5, which the adapter cannot apply in SQL, and a count holds no rows for the core to apply it to (#587)",
+      });
+    });
+
     test(`a read across a table under a lock ${dialect.name === 'Postgres' ? 'is made under the advisory lock' : 'is fenced in the unit on SQLite and retries when a concurrent write changes the page'}`, async () => {
       await memberTables();
       const result = await db.transaction(store => runTableOperation(onMembers(store), 'Member', 'Tally', 'sweep', { vendor: 'a', read: true, lock: 'Member/sweep' }, alice));
@@ -1224,6 +1245,37 @@ for (const dialect of dialects) {
           ],
         });
         await db.exec(`DELETE FROM member_tally_notes WHERE member_id = ${p(1)} AND name = ${p(2)}`, ['m1', 'b']);
+      });
+
+      test('a count read under a lock is checked in the unit on SQLite and retries when a concurrent write adds a sub-row it counts (#587)', async () => {
+        await memberTables();
+        const countingCore: RulesCore = {
+          run(_spec, _command, answers = {}) {
+            if ((answers.locks ?? []).length === 0) return { lock: ['Member/m1/notes'] };
+            const found = answers.reads?.find(read => read.request.kind === 'count' && (read.held ?? 0) > 0);
+            if (found === undefined || !('count' in found.answer)) {
+              return { read: [{ kind: 'count', type: 'Member', key: 'm1', useId: 'Tally', table: 'notes' }] };
+            }
+            return { done: { changed: { result: { notes: found.answer.count } } } };
+          },
+        };
+        let applies = 0;
+        const insertingSubRow = (store: RulesStore): RulesStore => ({
+          ...store,
+          async apply(statements) {
+            if (applies++ === 0) await db.concurrently(`INSERT INTO member_tally_notes (member_id, name, text) VALUES (${p(1)}, ${p(2)}, ${p(3)})`, ['m1', 'c', 'counted']);
+            return store.apply(statements);
+          },
+        });
+        const applied = await db.transaction(store =>
+          execute(
+            { core: countingCore, layout: memberLayout, store: insertingSubRow(store), now: () => clock },
+            'Member',
+            { caller: alice, now: clock, action: { kind: 'operation', key: 'm1', useId: 'Tally', operation: 'sweep', params: {} } }
+          )
+        );
+        expect([applied.result, applied.attempts]).toEqual([{ notes: 2 }, 2]);
+        await db.exec(`DELETE FROM member_tally_notes WHERE member_id = ${p(1)} AND name = ${p(2)}`, ['m1', 'c']);
       });
     }
 

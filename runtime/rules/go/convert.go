@@ -685,10 +685,23 @@ func versionOf(value any) (int64, error) {
 }
 
 // keyValue is a row key as its column binds it: a UUID's hyphenated text,
-// any other key its text.
+// any other key its text. A key that is no UUID, for a UUID-keyed table,
+// is the caller's: invalid_argument (400), worded as the Rust and
+// TypeScript adapters word it (#587), not a failure of the host's.
 func keyValue(table *Table, key string) (any, error) {
 	if uuidTypes[table.Key.Type] {
-		return uuidToColumn(key)
+		n, ok := uuidValue(key)
+		if !ok {
+			return nil, notUUIDKey(table, key)
+		}
+		return hyphenated(n), nil
 	}
 	return key, nil
+}
+
+// notUUIDKey refuses a row key that is no UUID for a UUID-keyed table:
+// invalid_argument, the key as its JSON string, as the core's Rust adapter
+// writes it.
+func notUUIDKey(table *Table, key string) *Refusal {
+	return &Refusal{Code: CodeInvalidArgument, Status: 400, Class: "EngineError", Message: fmt.Sprintf("%s's key %s is no UUID, hyphenated or base62", table.Type, jsonText(key))}
 }

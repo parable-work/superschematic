@@ -485,6 +485,81 @@ func TestTheCoreReadsARowsSubTableRowsByACondition(t *testing.T) {
 	})
 }
 
+// TestTheCoreCountsARowsSubTableRows: a count read (#587) answers how many
+// of a row's sub-table rows meet its condition, or how many it holds
+// without one, and 0 for a row that has none; a test the adapter cannot
+// map is its own failure, since a count holds no rows for the core to
+// apply it to. Under a lock, SQLite checks the count in the unit, so a
+// sub-row another writer adds runs the command again; Postgres answers it
+// under the advisory lock.
+func TestTheCoreCountsARowsSubTableRows(t *testing.T) {
+	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
+		createTickets(t, db)
+		insertTicket(t, db, uuidColumn, "Printer")
+		db.Exec(t, fmt.Sprintf(`INSERT INTO "ticket_timers_deadlines" (ticket_id, name, base_at, armed_from, due_at, fired) VALUES (%s, 'respond', %s, '1000', %s, %s), (%s, 'Idle', %s, 'open', NULL, NULL)`,
+			db.P(1), db.P(2), db.P(3), db.P(4), db.P(1), db.P(2)), uuidColumn, db.Timestamp(time.UnixMilli(1000)), db.Timestamp(time.UnixMilli(2500)), map[rules.Dialect]any{rules.DialectPostgres: false, rules.DialectSQLite: int64(0)}[db.Dialect])
+		layout := ticketLayout(false)
+		count := func(key, condition string) string {
+			where := ""
+			if condition != "" {
+				where = `,"where":` + condition
+			}
+			return fmt.Sprintf(`{"kind":"count","type":"Ticket","key":%q,"useId":"Timers","table":"deadlines"%s}`, key, where)
+		}
+		all, due, none := count(uuidKey, ""), count(uuidKey, `{"dueAt":{"gt":2000}}`), count(absentKey, "")
+		core := script(t, `{"read":[`+strings.Join([]string{all, due, none}, ",")+`]}`, changed(""))
+		err := inTx(t, db, rules.Host{Core: core, Layout: layout}, nil, func(host rules.Host, _ *rulestest.Tx) error {
+			_, err := rules.Execute(context.Background(), host, "Ticket", fire(uuidKey), nil)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantJSON(t, "the answers", core.answers[1], `{"reads":[
+			{"request":`+all+`,"answer":{"count":2},"held":0},
+			{"request":`+due+`,"answer":{"count":1},"held":0},
+			{"request":`+none+`,"answer":{"count":0},"held":0}]}`)
+
+		core = script(t, `{"read":[`+count(uuidKey, `{"fired":{"lt":true}}`)+`]}`, changed(""))
+		err = inTx(t, db, rules.Host{Core: core, Layout: layout}, nil, func(host rules.Host, _ *rulestest.Tx) error {
+			_, err := rules.Execute(context.Background(), host, "Ticket", fire(uuidKey), nil)
+			return err
+		})
+		wantRefusal(t, err, rules.Refusal{Code: rules.CodeInternal, Status: 500, Class: "Error", Message: "rules: a count of Ticket's sub-table deadlines tests fired lt true, which the adapter cannot apply in SQL, and a count holds no rows for the core to apply it to (#587)"})
+
+		var res *rules.Result
+		core = script(t,
+			`{"lock":["Ticket/x"]}`, `{"read":[`+all+`]}`, changed(""),
+			`{"lock":["Ticket/x"]}`, `{"read":[`+all+`]}`, changed(""),
+		)
+		err = inTx(t, db, rules.Host{Core: core, Layout: layout}, func(tx *rulestest.Tx, store rules.Store) rules.Store {
+			wrapped, _ := record(store)
+			wrapped.before = func(ctx context.Context, n int) error {
+				if n > 0 {
+					return nil
+				}
+				_, err := tx.Exec(ctx, fmt.Sprintf(`INSERT INTO "ticket_timers_deadlines" (ticket_id, name, base_at, armed_from) VALUES (%s, 'extra', %s, 'open')`, db.P(1), db.P(2)), uuidColumn, db.Timestamp(time.UnixMilli(1000)))
+				return err
+			}
+			return wrapped
+		}, func(host rules.Host, _ *rulestest.Tx) error {
+			var err error
+			res, err = rules.Execute(context.Background(), host, "Ticket", fire(uuidKey), nil)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("a count under a lock: %v", err)
+		}
+		want := 1
+		if db.Dialect == rules.DialectSQLite {
+			want = 2
+		}
+		if res.Attempts != want {
+			t.Errorf("attempts after a sub-row another writer added = %d, want %d", res.Attempts, want)
+		}
+	})
+}
+
 func TestAnArmReplacesTheLiveMessageAndAClearDeletesIt(t *testing.T) {
 	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
 		createTickets(t, db)

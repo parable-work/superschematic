@@ -2507,6 +2507,39 @@ fn a_soft_delete_stamps_the_live_row_held_to_its_version_in_place_of_deleting_it
 }
 
 #[test]
+fn a_key_that_is_no_uuid_for_a_uuid_keyed_table_is_the_callers_400() {
+    // A row key the caller gives that is no UUID, hyphenated or base62, is
+    // refused as the caller's argument, worded as Go's and TypeScript's
+    // adapters word it, not a failure of the host's (#587).
+    let core = workflow();
+    let layout = Layout::new([order_table()]);
+    let host = Host::new(&core, &layout);
+    let want = Refusal::invalid_argument("Order's key \"o-1\" is no UUID, hyphenated or base62");
+    let store = MemoryStore::new(Dialect::Postgres, Some(draft_row()));
+    let refused = refusal(block(run::run_update(
+        &host,
+        &store,
+        "Order",
+        "o-1",
+        own(json!({"title": "Desk"})),
+        alice(),
+        &ExecuteOptions::default(),
+    )));
+    assert_eq!(refused, want);
+    assert_eq!(refused.status, 400);
+    let refused = refusal(block(run::run_delete(
+        &host,
+        &store,
+        "Order",
+        "o-1",
+        alice(),
+        &ExecuteOptions::default(),
+    )));
+    assert_eq!(refused, want);
+    assert!(store.applied().is_empty());
+}
+
+#[test]
 fn a_create_of_a_type_whose_key_the_adapter_makes_none_for_names_its_key() {
     let core = workflow();
     let layout = Layout::new([Table {
