@@ -1707,3 +1707,26 @@ func TestImageIgnorePrecedence(t *testing.T) {
 	res := mustResolve(t, files, resolvers.Image, `{"dockerfile":"Dockerfile"}`)
 	wantPaths(t, res, "Dockerfile", ".dockerignore", "src/open/first.txt", "src/open/last.txt", "src/open/deep/keep.txt")
 }
+
+// A suffix can rule out a match, but a shared suffix alone cannot
+// exclude a file. Escapes and character classes need the full regexp.
+func TestImageIgnoreWildcardSuffixes(t *testing.T) {
+	files := map[string]string{
+		"Dockerfile":          "FROM scratch\nCOPY . /app\n",
+		".dockerignore":       "**/test\n**/*.test.ts\n!**/keep.test.ts\n**/a?.log\n**/lib[12].js\n**/file\\*.txt\n",
+		"test/root.txt":       "",
+		"src/test/drop.ts":    "",
+		"src/contest/keep.ts": "",
+		"src/a.test.ts":       "",
+		"src/keep.test.ts":    "",
+		"src/a1.log":          "",
+		"src/abc.log":         "",
+		"src/lib2.js":         "",
+		"src/lib3.js":         "",
+		"src/file*.txt":       "",
+		"src/files.txt":       "",
+	}
+	res := mustResolve(t, files, resolvers.Image, "{\"dockerfile\":\"Dockerfile\"}")
+	wantPaths(t, res, "Dockerfile", ".dockerignore", "src/contest/keep.ts",
+		"src/keep.test.ts", "src/abc.log", "src/lib3.js", "src/files.txt")
+}
