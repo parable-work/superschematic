@@ -2688,8 +2688,9 @@ async fn statements_of<S: Store>(
                     .filter(|column| !sets.is_empty() && !assigned_cols.contains(*column))
                 {
                     // Another row a rule of the command writes (a Reactions
-                    // set or move through a link or on each row, #818)
-                    // takes the clock a repository's update stamps.
+                    // set or move through a link or on each row, #818, or
+                    // an operation a rule calls on it, #587) takes the
+                    // clock a repository's update stamps.
                     sets.push(format!("{} = {}", quote(column), stamp_now(dialect)));
                     assigned_cols.insert(column.clone());
                 }

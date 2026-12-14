@@ -1541,6 +1541,11 @@ a Reactions rule writes other than the one it heard, through `link`, on
 `each` row or a linking row's, gets its `updatedAt` from the database's
 clock and keeps its `updatedBy`
 ([A table's reactions](/superschematic/guides/api-routes/#a-tables-reactions-and-its-change-queue)).
+So does a row whose behavior's operation a rule of another row calls
+(#587): each row a Lease `expireHolder` or a Presence miss expires, each
+row a Derived sweep applies values to, a Budget's scope row a meter
+passes up to, a Payments row a refund asks or settles, and a Stock or
+Calendar row a Holds claim holds from.
 
 `requireUpdatedBy: true` in the DB service's `outputs.sql` makes an update
 of a table with `updatedBy` need an acting user too, so a nullable

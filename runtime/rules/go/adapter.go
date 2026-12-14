@@ -1786,8 +1786,9 @@ func statementsOf(ctx context.Context, host Host, typeName string, command Comma
 				}
 			} else if table.UpdatedAt != "" && len(write.Own)+len(write.Owned) > 0 && !assignedCols[table.UpdatedAt] {
 				// Another row a rule of the command writes (a Reactions
-				// set or move through a link or on each row, #818) takes
-				// the clock a repository's update stamps.
+				// set or move through a link or on each row, #818, or an
+				// operation a rule calls on it, #587) takes the clock a
+				// repository's update stamps.
 				sets = append(sets, quote(table.UpdatedAt)+" = "+stampNow(dialect))
 				assignedCols[table.UpdatedAt] = true
 			}

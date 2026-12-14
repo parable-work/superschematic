@@ -247,9 +247,10 @@ func TestAnUpdateOfTheCommandsOwnRowSetsItsNowColumnsToTheDatabasesClock(t *test
 // TestAnUpdateOfAnotherRowSetsItsUpdatedAtToTheDatabasesClock holds a
 // table's UpdatedAt to the database's clock (#818): a command's update of
 // another row's own fields, a Reactions set through a link or on each row
-// that points here, and of its owned fields, a move through a link, stamps
-// it as a repository's update would; the command's own row takes its
-// caller's NowColumns alone.
+// that points here, and of its owned fields, a move through a link or
+// another row's operation a rule calls (#587), stamps it as a repository's
+// update would; the command's own row takes its caller's NowColumns alone,
+// and an operation of the table as a whole has none.
 func TestAnUpdateOfAnotherRowSetsItsUpdatedAtToTheDatabasesClock(t *testing.T) {
 	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
 		createOrders(t, db, "order")
@@ -316,6 +317,31 @@ func TestAnUpdateOfAnotherRowSetsItsUpdatedAtToTheDatabasesClock(t *testing.T) {
 		wantStatements(t, "unit", rec.applied[0], []rules.Statement{{
 			Text:   fmt.Sprintf(`UPDATE "order" SET "status" = %s, "status_entered_at" = %s, "updated_at" = %s, "_version" = "_version" + 1 WHERE "id" = %s AND "_version" = %s`, p(1), p(2), now, p(3), p(4)),
 			Values: []any{"paid", at(db, 2000), absentColumn, int64(2)},
+			Expect: 1,
+		}})
+
+		// An operation of the table as a whole has no row of its own, so
+		// each row its calls write is another row, stamped too (#587): a
+		// Lease's expireHolder or a Derived sweep calls an operation on each
+		// row it finds (Cx::call_on), as the layout names the table's
+		// updatedAt for.
+		swept := script(t, changed(`{"rows":[
+			{"kind":"update","type":"Order","key":"`+uuidKey+`","expectedVersion":2,"owned":{"status":{"status":"paid","enteredAt":3000}}}
+		]}`))
+		err = inTx(t, db, rules.Host{Core: swept, Layout: layout}, func(_ *rulestest.Tx, store rules.Store) rules.Store {
+			wrapped, r := record(store)
+			rec = r
+			return wrapped
+		}, func(host rules.Host, _ *rulestest.Tx) error {
+			_, err := rules.Execute(context.Background(), host, "Order", rules.Command{Caller: alice, Now: 3000, Request: "s1", Action: rules.Action{Kind: rules.ActionTableOperation, UseID: "Lease", Operation: "expireHolder", Params: json.RawMessage(`{"holder":"w"}`)}}, nil)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantStatements(t, "unit", rec.applied[0], []rules.Statement{{
+			Text:   fmt.Sprintf(`UPDATE "order" SET "status" = %s, "status_entered_at" = %s, "updated_at" = %s, "_version" = "_version" + 1 WHERE "id" = %s AND "_version" = %s`, p(1), p(2), now, p(3), p(4)),
+			Values: []any{"paid", at(db, 3000), uuidColumn, int64(2)},
 			Expect: 1,
 		}})
 	})

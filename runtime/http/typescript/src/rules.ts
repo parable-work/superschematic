@@ -762,9 +762,11 @@ export interface RulesTable {
    * The updatedAt column an update of a row's own or owned fields sets to
    * the database's clock when another row's command writes it (a Reactions
    * set or move through a link, on each row that points at the row, or on
-   * hearing a linking row, #818), as a repository's update of the row
-   * would; the command's own row takes its caller's nowColumns instead.
-   * Absent for a table no Reactions rule writes, or with no updatedAt.
+   * hearing a linking row, #818; an operation of the row's Lease, Derived,
+   * Budget, Payments or Supply that a rule of another row calls, #587), as
+   * a repository's update of the row would; the command's own row takes its
+   * caller's nowColumns instead. Absent for a table no rule writes so, or
+   * with no updatedAt.
    */
   readonly updatedAt?: string;
   /** The uses, in the type's list order: each one the table implements, then each field's. */
@@ -3054,8 +3056,9 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
           }
         } else if (table.updatedAt !== undefined && assigned.length > 0 && !assignedCols.has(table.updatedAt)) {
           // Another row a rule of the command writes (a Reactions set or
-          // move through a link or on each row, #818) takes the clock a
-          // repository's update stamps.
+          // move through a link or on each row, #818, or an operation a
+          // rule calls on it, #587) takes the clock a repository's update
+          // stamps.
           sets.push(`${quote(table.updatedAt)} = ${stampNow(dialect)}`);
           assignedCols.add(table.updatedAt);
         }
