@@ -1600,7 +1600,9 @@ is at another model. `migrate export` reads a runtime database through it
   other service's types, reads no config and prepares no declared query
   ([Plans from documents](#plans-from-documents)).
 - Lowering General documents rewrites no other config that names a
-  Workflow by its qualified field, such as a Reactions change of
-  `Workflow.status`; Rollups' `Workflow.status` reads the one Workflow
-  as before. A `@display` that labels a Workflow's states is refused on
-  the lowered table, which composes it on a field.
+  Workflow. A Reactions change names it by its field, `status`, as
+  development mode reads it, and the qualified `Workflow.status` is
+  refused there and in the plan alike; Rollups' `Workflow.status` reads
+  the one Workflow as before, and a `@display` that labels a Workflow's
+  states, or lists `Workflow.status`, holds on the lowered table, which
+  composes it on a field.
