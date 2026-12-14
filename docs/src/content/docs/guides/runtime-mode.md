@@ -388,7 +388,9 @@ generated routes.
 - Runtime mode from TypeScript: `@superschematic/rules-handler`
   ([From TypeScript](/superschematic/guides/development-mode/#from-typescript))
   serves development mode alone, with no table store, record or publish.
-  The Go and Python libraries are later steps of both modes.
+  The Go library (`runtime/rules-handler/go`) serves development mode's
+  host loop and store alone so far; runtime mode in Go and the Python
+  library are later steps.
 - A move of rows into a database that holds rows, or of a behavior's
   state; a row of a cycle of relations, which is refused; and rows a
   create makes again beside the ones it made in development mode.

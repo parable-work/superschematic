@@ -42,8 +42,13 @@ published yet, so a server depends on them by path from a checkout.
   the request handler built for WebAssembly, with the host loop, the same
   store over SQLite, the routes and the event stream in TypeScript. See
   [From TypeScript](#from-typescript).
+- `runtime/rules-handler/go` (package `ruleshandler`) is the request
+  handler's static archive driven over the same C ABI from Go, with the
+  host loop (`Serve`, `RunDue`) and the same store over SQLite
+  (`OpenSqlite`); `scripts/rules-handler-archive.sh` builds the archive.
+  Its routes, event stream and tools are its next step.
 
-The libraries in Go and Python and the prebuilt image are later steps.
+The Python library and the prebuilt image are later steps.
 
 ```rust
 use serde_json::json;
