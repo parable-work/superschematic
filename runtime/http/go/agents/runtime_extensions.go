@@ -352,7 +352,7 @@ func (a *Agents) Activity(ctx context.Context, principal orchestration.Principal
 
 	hasAdmin := false
 	for _, perm := range []string{PermissionApprove, PermissionDefine, PermissionPause, PermissionAutonomy, PermissionBudgets} {
-		if holds(principal.Permissions, perm) {
+		if a.holdsPermission(principal.Permissions, perm) {
 			hasAdmin = true
 			break
 		}

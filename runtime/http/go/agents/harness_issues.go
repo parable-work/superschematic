@@ -235,11 +235,11 @@ func (a *Agents) HarnessIssuesForViewer(ctx context.Context, viewer orchestratio
 	if run == nil {
 		return nil, &Error{Status: 404, Code: "not_found", Message: fmt.Sprintf("run %s not found", runID)}
 	}
-	hasAdmin := holds(viewer.Permissions, PermissionApprove) ||
-		holds(viewer.Permissions, PermissionDefine) ||
-		holds(viewer.Permissions, PermissionPause) ||
-		holds(viewer.Permissions, PermissionAutonomy) ||
-		holds(viewer.Permissions, PermissionBudgets)
+	hasAdmin := a.holdsPermission(viewer.Permissions, PermissionApprove) ||
+		a.holdsPermission(viewer.Permissions, PermissionDefine) ||
+		a.holdsPermission(viewer.Permissions, PermissionPause) ||
+		a.holdsPermission(viewer.Permissions, PermissionAutonomy) ||
+		a.holdsPermission(viewer.Permissions, PermissionBudgets)
 	isRequester := run.Str("requestedBy") != "" && run.Str("requestedBy") == viewer.Subject
 	if !hasAdmin && !isRequester {
 		return nil, &Error{Status: 403, Code: "forbidden", Message: "insufficient permissions to read harness issues for this run"}

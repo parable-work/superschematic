@@ -378,6 +378,14 @@ type Options struct {
 	OnHarnessIssue func(HarnessIssueReport)
 	// IFC configures information-flow control lattices and egress enforcement (#924).
 	IFC *IFCOptions
+	// PermissionMatcher is the project's own permission matcher, when it
+	// gives one: whether permissions granted satisfy any of required, as a
+	// route it decides would answer. It decides the administration's checks
+	// (agents.pause, agents.define, an approval's permission, steering and
+	// the rest), as TypeScript's AgentsOptions.permissionMatcher does
+	// (D103, #587). Nil, the dotted rule decides them
+	// (session.HasAnyPermission: agents covers agents.pause).
+	PermissionMatcher func(granted, required []string) bool
 	// Now is the clock; time.Now unless set.
 	Now func() time.Time
 	// Logger logs what the dispatcher skips; a no-op unless set.
@@ -2213,7 +2221,7 @@ func (a *Agents) appendSteering(ctx context.Context, runID string, msg SteeringM
 // Steer appends a live steering directive to an active (queued, running, or waiting) run.
 // The caller must hold agents.steer and must not be an agent principal.
 func (a *Agents) Steer(ctx context.Context, as orchestration.Principal, runID, message, channel, from, threadID string) (SteeringMessage, error) {
-	if err := need(as, PermissionSteer); err != nil {
+	if err := a.need(as, PermissionSteer); err != nil {
 		return SteeringMessage{}, err
 	}
 	if strings.TrimSpace(message) == "" {
@@ -2283,7 +2291,7 @@ func (a *Agents) SteerFromInbound(ctx context.Context, input inbound.SteerRunInp
 	if err != nil {
 		return nil, err
 	}
-	if !principalCovers(perms, PermissionSteer) {
+	if !a.holdsPermission(perms, PermissionSteer) {
 		return nil, nil
 	}
 	principal := orchestration.Principal{
@@ -2406,16 +2414,33 @@ var _ notify.Agents = (*Agents)(nil)
 
 // ---- administration ----
 
-func need(as orchestration.Principal, permission string) error {
+// need refuses as unless it may administer agents with permission: an
+// agent run never may, and anyone else holds permission by the project's
+// matcher (holdsPermission).
+func (a *Agents) need(as orchestration.Principal, permission string) error {
 	if as.Kind == access.KindAgent {
 		return refuse(403, "forbidden", "an agent run may not administer agents")
 	}
-	for _, held := range as.Permissions {
-		if session.Covers(held, permission) {
-			return nil
-		}
+	if !a.holdsPermission(as.Permissions, permission) {
+		return refuse(403, "forbidden", "this needs %s", permission)
 	}
-	return refuse(403, "forbidden", "this needs %s", permission)
+	return nil
+}
+
+// holdsPermission reports whether held grants permission, as a route the
+// project's matcher decides would answer (D103, #587): by
+// Options.PermissionMatcher when the project gives one, else by the dotted
+// rule. Every administration check asks it, as TypeScript's
+// holdsPermission is asked; an agent's own tools are held to the dotted
+// rule (holds), as TypeScript's are. An empty permission is held.
+func (a *Agents) holdsPermission(held []string, permission string) bool {
+	if permission == "" {
+		return true
+	}
+	if a.opts.PermissionMatcher != nil {
+		return a.opts.PermissionMatcher(held, []string{permission})
+	}
+	return session.HasAnyPermission(held, []string{permission})
 }
 
 func (a *Agents) setPaused(ctx context.Context, agent string, paused bool, reason, by string) error {
@@ -2459,7 +2484,7 @@ func (a *Agents) setPaused(ctx context.Context, agent string, paused bool, reaso
 // Pause pauses an agent, by name or key, or every agent for "", cancelling
 // its runs in flight; reason is stopped unless set.
 func (a *Agents) Pause(ctx context.Context, as orchestration.Principal, agent, reason string) error {
-	if err := need(as, PermissionPause); err != nil {
+	if err := a.need(as, PermissionPause); err != nil {
 		return err
 	}
 	if reason == "" {
@@ -2477,7 +2502,7 @@ func (a *Agents) Pause(ctx context.Context, as orchestration.Principal, agent, r
 
 // Resume resumes an agent, or every agent for "".
 func (a *Agents) Resume(ctx context.Context, as orchestration.Principal, agent string) error {
-	if err := need(as, PermissionPause); err != nil {
+	if err := a.need(as, PermissionPause); err != nil {
 		return err
 	}
 	id := ""
@@ -2504,7 +2529,7 @@ type Policy struct {
 // SetPolicy writes an autonomy policy row; it refuses one that lets an
 // agent move money without asking.
 func (a *Agents) SetPolicy(ctx context.Context, as orchestration.Principal, policy Policy) (orchestration.Row, error) {
-	if err := need(as, PermissionAutonomy); err != nil {
+	if err := a.need(as, PermissionAutonomy); err != nil {
 		return nil, err
 	}
 	if policy.Mode != Auto && policy.Mode != Tell && policy.Mode != Ask {
@@ -2540,7 +2565,7 @@ type Budget struct {
 
 // SetBudget sets an agent's budget, or every agent's for "".
 func (a *Agents) SetBudget(ctx context.Context, as orchestration.Principal, agent string, budget Budget) error {
-	if err := need(as, PermissionBudgets); err != nil {
+	if err := a.need(as, PermissionBudgets); err != nil {
 		return err
 	}
 	id := ""
@@ -2579,7 +2604,7 @@ func (a *Agents) SetBudget(ctx context.Context, as orchestration.Principal, agen
 // Define writes or edits an agent's definition, by its name; changing its
 // credential references needs agents.credentials too.
 func (a *Agents) Define(ctx context.Context, as orchestration.Principal, definition map[string]any) (orchestration.Row, error) {
-	if err := need(as, PermissionDefine); err != nil {
+	if err := a.need(as, PermissionDefine); err != nil {
 		return nil, err
 	}
 	if a.Plane() == PlaneProduct {
@@ -2619,7 +2644,7 @@ func (a *Agents) Define(ctx context.Context, as orchestration.Principal, definit
 			was = existing["credentials"]
 		}
 		if CanonicalJSON(given) != CanonicalJSON(was) {
-			if err := need(as, PermissionCredentials); err != nil {
+			if err := a.need(as, PermissionCredentials); err != nil {
 				return nil, err
 			}
 		}
