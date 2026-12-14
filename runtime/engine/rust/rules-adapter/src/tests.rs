@@ -84,6 +84,7 @@ pub(crate) fn order_table() -> Table {
             shared: Vec::new(),
             operations: vec![Operation::new("transition", true)],
             tables: Vec::new(),
+            view: Vec::new(),
         }],
         deadlines: None,
         changes: None,
@@ -122,6 +123,7 @@ pub(crate) fn toy_table() -> Table {
                 fields: vec![owned_field("body", "body", "body", "string"), at],
                 search_queue: None,
             }],
+            view: Vec::new(),
         }],
         deadlines: Some(Deadlines {
             queue: "OrderDeadline".into(),
@@ -2725,6 +2727,7 @@ fn probe_table() -> Table {
                 fields: Vec::new(),
                 search_queue: None,
             }],
+            view: Vec::new(),
         }],
         deadlines: Some(Deadlines {
             queue: "ProbeDeadline".into(),

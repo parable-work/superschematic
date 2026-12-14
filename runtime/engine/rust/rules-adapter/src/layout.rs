@@ -470,6 +470,12 @@ pub struct Use {
     /// 4), in its declaration's order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<SharedTable>,
+    /// The behavior's fields the core's read of a row computes, which the
+    /// use's view serves (behaviorlayout's `View`: Rollups' values,
+    /// Budget's meters, ...). The adapter reads them through the core and
+    /// keeps the list only so a document reads back as it was written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub view: Vec<String>,
 }
 
 impl Use {
