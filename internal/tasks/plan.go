@@ -48,6 +48,15 @@ type PlanInput struct {
 	unitsCache map[string]*unitsResult
 }
 
+// planTree shares schema indexes and parsed imports across family
+// expansion and input resolution for this commit only. Each traversal
+// still resolves the imports with its own service and tsconfig rules.
+type planTree struct {
+	registry.TaskTree
+	schemas map[string]*preparedSchemaRoot
+	imports map[string]jsReferences
+}
+
 // Timings is what a plan's inputs and family unit discovery cost to resolve,
 // by resolver kind.
 type Timings struct {
@@ -130,6 +139,11 @@ func KeyVersion(format string) string {
 func Plan(in PlanInput) (*tasks.Plan, error) {
 	if in.Format != FormatSHA1 && in.Format != FormatSHA256 {
 		return nil, fmt.Errorf("object format %q is neither sha1 nor sha256", in.Format)
+	}
+	in.Tree = &planTree{
+		TaskTree: in.Tree,
+		schemas:  map[string]*preparedSchemaRoot{},
+		imports:  map[string]jsReferences{},
 	}
 	in.resolved = map[string]*resolvedInput{}
 	in.unitsCache = map[string]*unitsResult{}

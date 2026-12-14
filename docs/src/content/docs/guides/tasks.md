@@ -1031,9 +1031,13 @@ tasks plan: 1000 tasks over 12429 tracked files
     schema         659 inputs,    49 resolved,     1358 files     97.5ms
 ```
 
-Tasks that name one input share one resolution and one digest, so a
-plan's cost follows the units a repository has more than the tasks that
-name them. On superschematic's own repository, 12,429 tracked files,
+Tasks that name the same input share one resolution and one digest.
+Within one plan, schema tasks also share the index for each schemas root
+and the list of imports parsed from each JavaScript or TypeScript file.
+The planner resolves those imports with each service's own path rules.
+A new plan builds its own indexes and parses the files again.
+
+On superschematic's own repository, 12,429 tracked files,
 with synthetic task files over its 161 real units, a plan took 0.6
 seconds for 10 tasks, 0.8 for 100, 1.1 for 1,000, 2.0 for 5,000 and 4.6
 for 20,000, of which the last spends 1.4 seconds decoding a 16 MB task
