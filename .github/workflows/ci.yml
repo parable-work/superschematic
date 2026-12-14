@@ -963,6 +963,26 @@ jobs:
             examples/acme-shop/topcoat
             runtime/tasks-runner/rust
 
+      - name: Start Postgres
+        # go/commerce_test.go sells, books, expires and refunds through
+        # shop-db's tables on SQLite, and on this Postgres too through
+        # ACME_SHOP_DATABASE_URL, in a database of each test's own; without
+        # the variable it skips the Postgres pass (#587). A role with a
+        # password: the runner's Postgres refuses a passwordless one off its
+        # loopback.
+        run: |
+          docker run --detach --name superschematic-pg \
+            --env POSTGRES_PASSWORD=superschematic \
+            --publish 5432:5432 \
+            "postgres:${POSTGRES_VERSION}-alpine" \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+          for _ in $(seq 1 60); do
+            if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          docker logs superschematic-pg
+          exit 1
+
       # The docs site's start-here, first-project and guide pages quote
       # examples/acme-shop. This builds it with the installed binary, since
       # its storefront-stack names the cloudflare target, compiles and
@@ -975,6 +995,7 @@ jobs:
       - name: acme-shop (the docs example builds and passes its tests in four languages)
         env:
           GOTOOLCHAIN: go${{ env.GO_VERSION }}
+          ACME_SHOP_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
         run: examples/acme-shop/scripts/check.sh
 
       # The live deploy smoke's local pass (D97): builds the installed CLI

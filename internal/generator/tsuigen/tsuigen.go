@@ -4,10 +4,11 @@
 // per operation's other arguments, a record model per result type, where a
 // reference's choices come from (RefersTo, D61), and a resource model per
 // table the API's @tableOperations serve (D106): its list, its detail, its
-// create and edit forms and its actions, with the caller's permissions
-// from GET auth/me; and the identity model, the user model's operations
-// (D50) the API serves, which the sign-in, account, users and roles pages
-// take.
+// create and edit forms, its actions and its behaviors' read-only views of
+// an item (#713, #1008), with the caller's permissions from GET auth/me;
+// and the identity model, the user model's operations (D50) the API
+// serves, which the sign-in, account, consent, email confirmation, users,
+// roles and role proposals pages take.
 //
 // A model holds no UI library: its fields, their controls, labels and
 // rules, its validation through the types package's validators, which the

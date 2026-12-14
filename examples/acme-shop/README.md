@@ -412,7 +412,9 @@ brings up to date, as after a change to a generated or runtime
 check the docs pages that quote a changed file. The `acme` job in
 `.github/workflows/ci.yml` runs it in CI's full tier: in the release
 candidate run on `main` twice a day and before every release, not on pull
-requests (D40).
+requests (D40). It starts a Postgres container and sets
+`ACME_SHOP_DATABASE_URL`, so the commerce tests run on Postgres there too,
+and the check fails when they skip it.
 
 The Go tests serve each API in-process over the ORM's no-op database,
 or, to show a shopper gets and cancels no other customer's order, over a
