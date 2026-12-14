@@ -1,0 +1,4 @@
+# Written by scripts/rules-handler-archive.sh for the host platform: the
+# static archive the library links, and a stamp of its digest.
+/lib/
+/archive_stamp_*.go
