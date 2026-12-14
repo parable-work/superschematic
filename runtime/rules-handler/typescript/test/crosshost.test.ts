@@ -6,78 +6,25 @@
 // answered, and writes on. Both files hold the same tables.
 //
 // The binary is built here whenever cargo is on PATH (a build of crates
-// that have not changed is cargo's to skip); SUPERSCHEMATIC_DEV_BIN names
+// that have not changed is cargo's to skip), with the postgres feature
+// test/crosshost-postgres.test.ts needs too; SUPERSCHEMATIC_DEV_BIN names
 // one built elsewhere. Without either the tests say so and pass.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import type { Caller, Dev, SqliteStore } from '../dist/index.js';
 import { openDev } from '../dist/sqlite.js';
-import { checkout, scratch } from './support.ts';
-
-const workspace = join(checkout, 'runtime/engine/rust');
-const onPath = (tool: string): boolean => (process.env.PATH ?? '').split(delimiter).some(dir => dir !== '' && existsSync(join(dir, tool)));
-
-function binary(): string | undefined {
-  const named = process.env.SUPERSCHEMATIC_DEV_BIN;
-  if (named) return named;
-  const built = join(process.env.CARGO_TARGET_DIR || join(workspace, 'target'), 'debug', 'superschematic-dev');
-  if (onPath('cargo')) {
-    const rustVersion = readFileSync(join(checkout, 'tools.env'), 'utf8').match(/^RUST_VERSION=(\S+)/m)?.[1];
-    execFileSync('cargo', ['build', '-p', 'superschematic-rules-dev', '--features', 'server', '--bin', 'superschematic-dev'], {
-      cwd: workspace,
-      env: { ...process.env, RUSTUP_TOOLCHAIN: process.env.RUSTUP_TOOLCHAIN || rustVersion },
-      stdio: 'inherit',
-    });
-  }
-  if (!existsSync(built)) {
-    console.warn('crosshost: cargo is not on PATH and SUPERSCHEMATIC_DEV_BIN names no superschematic-dev, so the files are not read across hosts');
-    return undefined;
-  }
-  return built;
-}
+import { devBinary, over, scratch, serving as servingStore } from './support.ts';
 
 let bin: string | undefined;
 const files = scratch('crosshost');
 beforeAll(() => {
-  bin = binary();
+  bin = devBinary();
 }, 1_200_000);
 afterAll(files.remove);
 
 /** superschematic-dev serving a file, until stopped. */
-async function serving(db: string): Promise<{ url: string; stop: () => Promise<void> }> {
-  const child = Bun.spawn([bin!, '--db', db, '--listen', '127.0.0.1:0', '--as', 'alice', '--permissions', 'orders'], { stderr: 'pipe', stdout: 'ignore' });
-  const reader = child.stderr.getReader();
-  const decoder = new TextDecoder();
-  let text = '';
-  for (;;) {
-    const match = text.match(/serving (http:\/\/[^/\s]+)/);
-    if (match) {
-      reader.releaseLock();
-      return {
-        url: `${match[1]}/namespaces/default`,
-        stop: async () => {
-          child.kill('SIGTERM');
-          await child.exited;
-        },
-      };
-    }
-    const { done, value } = await reader.read();
-    if (done) throw new Error(`superschematic-dev exited: ${text}`);
-    text += decoder.decode(value);
-  }
-}
-
-async function over(url: string, method: string, path: string, body?: unknown, type = 'application/json'): Promise<any> {
-  // A string body is sent as it is, so its numbers keep their text.
-  const text = typeof body === 'string' ? body : JSON.stringify(body);
-  const response = await fetch(`${url}${path}`, { method, ...(body === undefined ? {} : { body: text, headers: { 'content-type': type } }) });
-  const json = (await response.json()) as { data?: unknown };
-  if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${JSON.stringify(json)}`);
-  return json.data;
-}
+const serving = (db: string) => servingStore(bin!, ['--db', db]);
 
 const HOUR = 3_600_000;
 const task = {

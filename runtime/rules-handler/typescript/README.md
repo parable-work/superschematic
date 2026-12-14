@@ -30,6 +30,15 @@ setInterval(() => dev.runDue(), 1000);
   `Database`, or `node:sqlite`'s `DatabaseSync`. Its tables are the ones
   `superschematic-rules-dev`'s `SqliteStore` creates, so a file either host
   wrote, the other reads.
+- `@superschematic/rules-handler/postgres` keeps the layout in a Postgres
+  schema with the tables and statements of `superschematic-rules-dev`'s
+  `PgStore`, over `pg` (an optional peer), and each request takes the
+  schema's advisory lock under `PgStore`'s key, so either host serves a
+  schema the other wrote. `@superschematic/rules-handler/d1` keeps it on
+  Cloudflare D1 and imports nothing: a request's reads run first and its
+  unit is one batch that re-reads each of them and fails whole when one
+  moved, as the behaviors' adapter runs on D1. Both are `AsyncStore`s that
+  `AsyncDev` serves.
 - `serve` and `runDue` are the host loop over a `Store`, as the Rust
   handler's are. `Dev` is the host: a clock, a runner, a policy, the
   routes (`dev.http`), a typed `dev.request`, the event stream, and the
@@ -61,10 +70,23 @@ the `wasm32-unknown-unknown` target, and copies the module into `dist/`.
 - `test/session.test.ts` runs rules-dev's store session and holds each
   answer to `runtime/engine/testdata/rules-dev/session.json`, which
   `rules-handler-wasm/tests/session.rs` records from the Rust host.
-- `test/crosshost.test.ts` builds `superschematic-dev` when cargo is on
-  `PATH` (or takes `SUPERSCHEMATIC_DEV_BIN`) and reads SQLite files across
-  the two hosts, both ways.
+- `test/crosshost.test.ts` builds `superschematic-dev` (its `server` and
+  `postgres` features) when cargo is on `PATH` (or takes
+  `SUPERSCHEMATIC_DEV_BIN`) and reads SQLite files across the two hosts,
+  both ways; `test/crosshost-postgres.test.ts` does the same with Postgres
+  schemas.
+- `test/async-stores.test.ts` runs the store session, the fences, shared
+  rows and the queues over `MemoryStore`, D1 (a D1-shaped database over
+  bun:sqlite) and Postgres, and a request whose read another writer moved
+  on D1. The Postgres tests run on
+  `SUPERSCHEMATIC_RULES_TEST_DATABASE_URL`, each in a schema of its own,
+  and pass saying so without it.
+- `runtime/http/typescript/test/workerd/fixtures/rules-handler-d1` runs the
+  library in a Worker over `MemoryStore` and workerd's own D1, under that
+  package's `scripts/workerd-test.mjs`.
 - `test/http.test.ts`, `test/store.test.ts`, `test/load.test.ts` and
   `test/example.test.ts` hold the routes, the event stream, the tools, the
   store's fences, the loader and `examples/serve.ts`; `test/node.mjs` runs
-  the entry under Node over `node:sqlite`.
+  the entry under Node over `node:sqlite` (and `./postgres` over `pg` when
+  the database URL is set), and holds the entry and `./d1` to importing
+  nothing.
