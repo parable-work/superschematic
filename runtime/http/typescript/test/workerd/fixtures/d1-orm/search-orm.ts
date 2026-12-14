@@ -1711,6 +1711,7 @@ export const fixtureSearchDbRules: RulesLayout = {
             }
           ],
           "view": [
+            "messages",
             "unread"
           ]
         }

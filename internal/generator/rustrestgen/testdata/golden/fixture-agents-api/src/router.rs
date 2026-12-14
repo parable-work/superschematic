@@ -56,6 +56,7 @@ static ACCOUNT_BUDGET_RESERVE_FOR_ID: ParamSpec = ParamSpec::new("id", ParamKind
 static ACCOUNT_BUDGET_SET_LIMIT_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static ACCOUNT_BUDGET_SETTLE_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static ACCOUNT_BUDGET_SETTLE_FOR_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
+static ACCOUNT_BUDGET_VIEW_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static ACCOUNT_STATUS_TRANSITION_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static JOB_LEASE_ACKNOWLEDGE_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static JOB_LEASE_ACQUIRE_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
@@ -64,6 +65,7 @@ static JOB_LEASE_EXPIRE_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).re
 static JOB_LEASE_HEARTBEAT_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static JOB_LEASE_RELEASE_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static JOB_LEASE_RESET_EXPIRIES_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
+static JOB_LEASE_VIEW_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static JOB_RETRIES_RECORD_ATTEMPT_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static JOB_STATUS_TRANSITION_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static SESSION_PRESENCE_BEAT_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
@@ -149,6 +151,11 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
     router = router.route("/api/account/{id}/budget/settle-for", route);
     let route = RouteControls::under(transport)
         .authorize(Arc::clone(&state.implementations.authenticator), &[])
+        .operation("budgetView")
+        .apply(get(handle_account_budget_view));
+    router = router.route("/api/account/{id}/budget/view", route);
+    let route = RouteControls::under(transport)
+        .authorize(Arc::clone(&state.implementations.authenticator), &[])
         .operation("statusTransition")
         .apply(post(handle_account_status_transition));
     router = router.route("/api/account/{id}/status/transition", route);
@@ -192,6 +199,11 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
         .operation("leaseResetExpiries")
         .apply(post(handle_job_lease_reset_expiries));
     router = router.route("/api/job/{id}/lease/reset-expiries", route);
+    let route = RouteControls::under(transport)
+        .authorize(Arc::clone(&state.implementations.authenticator), &[])
+        .operation("leaseView")
+        .apply(get(handle_job_lease_view));
+    router = router.route("/api/job/{id}/lease/view", route);
     let route = RouteControls::under(transport)
         .authorize(Arc::clone(&state.implementations.authenticator), &[])
         .operation("retriesRecordAttempt")
@@ -2042,6 +2054,178 @@ async fn dispatch_account_budget_settle_for(
     execute().await
 }
 
+/// Decodes the arguments of account.budgetView in the order the TypeScript
+/// router reads them: path, query, input, then body fields.
+fn decode_account_budget_view(captures: &HashMap<String, String>) -> Result<AccountBudgetViewArgs, ApiError> {
+    Ok(AccountBudgetViewArgs {
+        id: ACCOUNT_BUDGET_VIEW_ID.path(captures)?,
+    })
+}
+
+impl AccountBudgetViewArgs {
+    /// Checks arguments a caller built, in-process rather than in a
+    /// request, as the router checks a request's: each by its parameter's
+    /// rules, then the input by its type's, a refusal the 400 the router
+    /// answers.
+    pub fn check(&self) -> Result<(), ApiError> {
+        ACCOUNT_BUDGET_VIEW_ID.check_value(ParamLocation::Path, &self.id)?;
+        Ok(())
+    }
+}
+
+async fn run_account_budget_view(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: AccountBudgetViewArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Account's Budget view, a Budget (#713, #1008): the behaviors' core
+    // reads what the use computes at a read on a transaction of fixture-agents-db's
+    // pool, as the request's caller.
+    let result: Result<types::AccountBudgetViewResult, ApiError> = behaviors::run_view(
+        &state.implementations.behaviors,
+        &ctx,
+        "Account",
+        &args.id,
+        "Budget",
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
+async fn handle_account_budget_view(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let request_id = request_id_from_headers(&headers);
+    // axum decodes each capture once, but keeps an escape it cannot decode
+    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
+    // both answer a problem here.
+    let path_params = match path_params {
+        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
+        _ => {
+            return error_response(ApiError::bad_request(
+                "The request path is not valid percent-encoding",
+            ))
+        }
+    };
+    let query = match query_values(query) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    let args = match decode_account_budget_view(&path_params) {
+        Ok(args) => args,
+        Err(err) => return error_response(err),
+    };
+    let mut ctx = RequestContext::new(method_from_str("get"), "/api/account/{id}/budget/view".to_string());
+    ctx.headers = headers_to_map(&headers);
+    ctx.principal = Some(principal);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    if let Some(response) = check_route_gate(
+        state.route_gate.as_ref(),
+        mcp_gated.is_some(),
+        ctx.principal.as_ref(),
+        RouteAutonomy {
+            operation: "account.budgetView",
+            method: "GET",
+            class: None,
+            mode: None,
+        },
+        &ctx.path_params,
+        &query,
+        None,
+        request_id.as_deref(),
+    )
+    .await
+    {
+        return response;
+    }
+    run_account_budget_view(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
+    )
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_account_budget_view(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("budgetView"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_account_budget_view(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/account/{id}/budget/view".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "account.budgetView",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_account_budget_view(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
 /// Decodes the arguments of account.statusTransition in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
 fn decode_account_status_transition(captures: &HashMap<String, String>, body: &[u8]) -> Result<AccountStatusTransitionArgs, ApiError> {
@@ -3813,6 +3997,178 @@ async fn dispatch_job_lease_reset_expiries(
     execute().await
 }
 
+/// Decodes the arguments of job.leaseView in the order the TypeScript
+/// router reads them: path, query, input, then body fields.
+fn decode_job_lease_view(captures: &HashMap<String, String>) -> Result<JobLeaseViewArgs, ApiError> {
+    Ok(JobLeaseViewArgs {
+        id: JOB_LEASE_VIEW_ID.path(captures)?,
+    })
+}
+
+impl JobLeaseViewArgs {
+    /// Checks arguments a caller built, in-process rather than in a
+    /// request, as the router checks a request's: each by its parameter's
+    /// rules, then the input by its type's, a refusal the 400 the router
+    /// answers.
+    pub fn check(&self) -> Result<(), ApiError> {
+        JOB_LEASE_VIEW_ID.check_value(ParamLocation::Path, &self.id)?;
+        Ok(())
+    }
+}
+
+async fn run_job_lease_view(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: JobLeaseViewArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Job's Lease view, a Lease (#713, #1008): the behaviors' core
+    // reads what the use computes at a read on a transaction of fixture-agents-db's
+    // pool, as the request's caller.
+    let result: Result<types::JobLeaseViewResult, ApiError> = behaviors::run_view(
+        &state.implementations.behaviors,
+        &ctx,
+        "Job",
+        &args.id,
+        "Lease",
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
+async fn handle_job_lease_view(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let request_id = request_id_from_headers(&headers);
+    // axum decodes each capture once, but keeps an escape it cannot decode
+    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
+    // both answer a problem here.
+    let path_params = match path_params {
+        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
+        _ => {
+            return error_response(ApiError::bad_request(
+                "The request path is not valid percent-encoding",
+            ))
+        }
+    };
+    let query = match query_values(query) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    let args = match decode_job_lease_view(&path_params) {
+        Ok(args) => args,
+        Err(err) => return error_response(err),
+    };
+    let mut ctx = RequestContext::new(method_from_str("get"), "/api/job/{id}/lease/view".to_string());
+    ctx.headers = headers_to_map(&headers);
+    ctx.principal = Some(principal);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    if let Some(response) = check_route_gate(
+        state.route_gate.as_ref(),
+        mcp_gated.is_some(),
+        ctx.principal.as_ref(),
+        RouteAutonomy {
+            operation: "job.leaseView",
+            method: "GET",
+            class: None,
+            mode: None,
+        },
+        &ctx.path_params,
+        &query,
+        None,
+        request_id.as_deref(),
+    )
+    .await
+    {
+        return response;
+    }
+    run_job_lease_view(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
+    )
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_job_lease_view(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("leaseView"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_job_lease_view(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/job/{id}/lease/view".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "job.leaseView",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_job_lease_view(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
 /// Decodes the arguments of job.retriesRecordAttempt in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
 fn decode_job_retries_record_attempt(captures: &HashMap<String, String>, body: &[u8]) -> Result<JobRetriesRecordAttemptArgs, ApiError> {
@@ -4781,6 +5137,8 @@ pub(super) enum DirectRoute {
     Op20,
     Op21,
     Op22,
+    Op23,
+    Op24,
 }
 
 pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
@@ -4793,20 +5151,22 @@ pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
     ("POST", "/api/account/{id}/budget/set-limit", DirectRoute::Op6),
     ("POST", "/api/account/{id}/budget/settle", DirectRoute::Op7),
     ("POST", "/api/account/{id}/budget/settle-for", DirectRoute::Op8),
-    ("POST", "/api/account/{id}/status/transition", DirectRoute::Op9),
-    ("POST", "/api/job/lease/expire-holder", DirectRoute::Op10),
-    ("POST", "/api/job/{id}/lease/acknowledge", DirectRoute::Op11),
-    ("POST", "/api/job/{id}/lease/acquire", DirectRoute::Op12),
-    ("POST", "/api/job/{id}/lease/direct", DirectRoute::Op13),
-    ("POST", "/api/job/{id}/lease/expire", DirectRoute::Op14),
-    ("POST", "/api/job/{id}/lease/heartbeat", DirectRoute::Op15),
-    ("POST", "/api/job/{id}/lease/release", DirectRoute::Op16),
-    ("POST", "/api/job/{id}/lease/reset-expiries", DirectRoute::Op17),
-    ("POST", "/api/job/{id}/retries/record-attempt", DirectRoute::Op18),
-    ("POST", "/api/job/{id}/status/transition", DirectRoute::Op19),
-    ("POST", "/api/session/{id}/presence/beat", DirectRoute::Op20),
-    ("POST", "/api/session/{id}/presence/miss", DirectRoute::Op21),
-    ("POST", "/api/session/{id}/status/transition", DirectRoute::Op22),
+    ("GET", "/api/account/{id}/budget/view", DirectRoute::Op9),
+    ("POST", "/api/account/{id}/status/transition", DirectRoute::Op10),
+    ("POST", "/api/job/lease/expire-holder", DirectRoute::Op11),
+    ("POST", "/api/job/{id}/lease/acknowledge", DirectRoute::Op12),
+    ("POST", "/api/job/{id}/lease/acquire", DirectRoute::Op13),
+    ("POST", "/api/job/{id}/lease/direct", DirectRoute::Op14),
+    ("POST", "/api/job/{id}/lease/expire", DirectRoute::Op15),
+    ("POST", "/api/job/{id}/lease/heartbeat", DirectRoute::Op16),
+    ("POST", "/api/job/{id}/lease/release", DirectRoute::Op17),
+    ("POST", "/api/job/{id}/lease/reset-expiries", DirectRoute::Op18),
+    ("GET", "/api/job/{id}/lease/view", DirectRoute::Op19),
+    ("POST", "/api/job/{id}/retries/record-attempt", DirectRoute::Op20),
+    ("POST", "/api/job/{id}/status/transition", DirectRoute::Op21),
+    ("POST", "/api/session/{id}/presence/beat", DirectRoute::Op22),
+    ("POST", "/api/session/{id}/presence/miss", DirectRoute::Op23),
+    ("POST", "/api/session/{id}/status/transition", DirectRoute::Op24),
 ];
 
 /// Dispatches an API route directly without axum, applying request IDs and
@@ -4835,20 +5195,22 @@ pub(super) async fn handle_routes(
             DirectRoute::Op6 => dispatch_account_budget_set_limit(Arc::clone(state), request, params).await,
             DirectRoute::Op7 => dispatch_account_budget_settle(Arc::clone(state), request, params).await,
             DirectRoute::Op8 => dispatch_account_budget_settle_for(Arc::clone(state), request, params).await,
-            DirectRoute::Op9 => dispatch_account_status_transition(Arc::clone(state), request, params).await,
-            DirectRoute::Op10 => dispatch_job_lease_expire_holder(Arc::clone(state), request, params).await,
-            DirectRoute::Op11 => dispatch_job_lease_acknowledge(Arc::clone(state), request, params).await,
-            DirectRoute::Op12 => dispatch_job_lease_acquire(Arc::clone(state), request, params).await,
-            DirectRoute::Op13 => dispatch_job_lease_direct(Arc::clone(state), request, params).await,
-            DirectRoute::Op14 => dispatch_job_lease_expire(Arc::clone(state), request, params).await,
-            DirectRoute::Op15 => dispatch_job_lease_heartbeat(Arc::clone(state), request, params).await,
-            DirectRoute::Op16 => dispatch_job_lease_release(Arc::clone(state), request, params).await,
-            DirectRoute::Op17 => dispatch_job_lease_reset_expiries(Arc::clone(state), request, params).await,
-            DirectRoute::Op18 => dispatch_job_retries_record_attempt(Arc::clone(state), request, params).await,
-            DirectRoute::Op19 => dispatch_job_status_transition(Arc::clone(state), request, params).await,
-            DirectRoute::Op20 => dispatch_session_presence_beat(Arc::clone(state), request, params).await,
-            DirectRoute::Op21 => dispatch_session_presence_miss(Arc::clone(state), request, params).await,
-            DirectRoute::Op22 => dispatch_session_status_transition(Arc::clone(state), request, params).await,
+            DirectRoute::Op9 => dispatch_account_budget_view(Arc::clone(state), request, params).await,
+            DirectRoute::Op10 => dispatch_account_status_transition(Arc::clone(state), request, params).await,
+            DirectRoute::Op11 => dispatch_job_lease_expire_holder(Arc::clone(state), request, params).await,
+            DirectRoute::Op12 => dispatch_job_lease_acknowledge(Arc::clone(state), request, params).await,
+            DirectRoute::Op13 => dispatch_job_lease_acquire(Arc::clone(state), request, params).await,
+            DirectRoute::Op14 => dispatch_job_lease_direct(Arc::clone(state), request, params).await,
+            DirectRoute::Op15 => dispatch_job_lease_expire(Arc::clone(state), request, params).await,
+            DirectRoute::Op16 => dispatch_job_lease_heartbeat(Arc::clone(state), request, params).await,
+            DirectRoute::Op17 => dispatch_job_lease_release(Arc::clone(state), request, params).await,
+            DirectRoute::Op18 => dispatch_job_lease_reset_expiries(Arc::clone(state), request, params).await,
+            DirectRoute::Op19 => dispatch_job_lease_view(Arc::clone(state), request, params).await,
+            DirectRoute::Op20 => dispatch_job_retries_record_attempt(Arc::clone(state), request, params).await,
+            DirectRoute::Op21 => dispatch_job_status_transition(Arc::clone(state), request, params).await,
+            DirectRoute::Op22 => dispatch_session_presence_beat(Arc::clone(state), request, params).await,
+            DirectRoute::Op23 => dispatch_session_presence_miss(Arc::clone(state), request, params).await,
+            DirectRoute::Op24 => dispatch_session_status_transition(Arc::clone(state), request, params).await,
         },
         RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
         RouteMatch::NotFound => not_found_response(),

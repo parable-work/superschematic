@@ -438,6 +438,10 @@ func (noOpAccountBudgetOperations) Observe(_ context.Context, _ types.IdentityUU
 	return none, ErrNotFound
 }
 
+func (noOpAccountBudgetOperations) View(_ context.Context, _ types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return nil, ErrNotFound
+}
+
 // Status returns operations of Account's status that find no row.
 func (r *NoOpAccountRepository) Status() AccountStatusOperations {
 	return noOpAccountStatusOperations{}
@@ -583,6 +587,10 @@ func (noOpJobLeaseOperations) ExpireHolder(_ context.Context, _ JobLeaseExpireHo
 func (noOpJobLeaseOperations) ResetExpiries(_ context.Context, _ types.IdentityUUID, _ json.RawMessage) (*JobLeaseResetExpiriesResult, error) {
 	var none *JobLeaseResetExpiriesResult
 	return none, ErrNotFound
+}
+
+func (noOpJobLeaseOperations) View(_ context.Context, _ types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return nil, ErrNotFound
 }
 
 // Retries returns operations of Job's retries that find no row.
@@ -861,6 +869,10 @@ func (noOpWorkspaceBudgetOperations) RecordUsageFor(_ context.Context, _ types.I
 func (noOpWorkspaceBudgetOperations) Observe(_ context.Context, _ types.IdentityUUID, _ WorkspaceBudgetObserveParams) (*WorkspaceBudgetObserveResult, error) {
 	var none *WorkspaceBudgetObserveResult
 	return none, ErrNotFound
+}
+
+func (noOpWorkspaceBudgetOperations) View(_ context.Context, _ types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return nil, ErrNotFound
 }
 
 var (

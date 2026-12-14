@@ -38,8 +38,9 @@ const (
 // deadline queue, Presence's four owned fields and Session's deadline
 // queue, Budget's three sub-tables on each of Account and Workspace and no
 // queue for either, and no change queue anywhere; the API's sets serve
-// each use's operations on a row, and Lease's expireHolder on the table as
-// a whole at job/lease/expire-holder, every Job row operation's input
+// each use's operations on a row, Lease's and Budget's views of active and
+// meters among them (#587), and Lease's expireHolder on the table as a
+// whole at job/lease/expire-holder, every Job row operation's input
 // presenting JobPreconditions and expireHolder's none, recordAttempt's
 // failure a JobRetriesClass and every Budget meter an AccountBudgetMeter;
 // the API loads with no warning; and the expanded IR of both is held to its
@@ -172,6 +173,7 @@ func TestAgentsFixturesLoad(t *testing.T) {
 		"AccountActions.budgetSettleFor account/{id}/budget/settle-for account_budget_settle_for Budget ",
 		"AccountActions.budgetRecordUsageFor account/{id}/budget/record-usage-for account_budget_record_usage_for Budget ",
 		"AccountActions.budgetObserve account/{id}/budget/observe account_budget_observe Budget accounts.observe",
+		"AccountActions.budgetView account/{id}/budget/view account_budget_view Budget ",
 		"AccountActions.statusTransition account/{id}/status/transition account_status_transition status ",
 		"JobActions.leaseAcquire job/{id}/lease/acquire job_lease_acquire Lease ",
 		"JobActions.leaseHeartbeat job/{id}/lease/heartbeat job_lease_heartbeat Lease ",
@@ -181,6 +183,7 @@ func TestAgentsFixturesLoad(t *testing.T) {
 		"JobActions.leaseAcknowledge job/{id}/lease/acknowledge job_lease_acknowledge Lease ",
 		"JobActions.leaseExpireHolder job/lease/expire-holder job_lease_expire_holder Lease jobs.override",
 		"JobActions.leaseResetExpiries job/{id}/lease/reset-expiries job_lease_reset_expiries Lease jobs.override",
+		"JobActions.leaseView job/{id}/lease/view job_lease_view Lease ",
 		"JobActions.retriesRecordAttempt job/{id}/retries/record-attempt job_retries_record_attempt Retries ",
 		"JobActions.statusTransition job/{id}/status/transition job_status_transition status ",
 		"SessionActions.presenceBeat session/{id}/presence/beat session_presence_beat Presence ",

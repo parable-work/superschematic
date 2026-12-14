@@ -99,6 +99,10 @@ export interface AccountBudgetSettleForParams {
   schema: string;
 }
 
+export interface AccountBudgetViewParams {
+  id: string;
+}
+
 /**
  * Tool definition interface
  */
@@ -222,6 +226,7 @@ export const ACCOUNT_BUDGET_RESERVE_FOR = 'account.budget.reserveFor' as const;
 export const ACCOUNT_BUDGET_SET_LIMIT = 'account.budget.setLimit' as const;
 export const ACCOUNT_BUDGET_SETTLE = 'account.budget.settle' as const;
 export const ACCOUNT_BUDGET_SETTLE_FOR = 'account.budget.settleFor' as const;
+export const ACCOUNT_BUDGET_VIEW = 'account.budget.view' as const;
 
 /**
  * Union type of all tool names
@@ -238,7 +243,8 @@ export type ToolName =
   | typeof ACCOUNT_BUDGET_RESERVE_FOR
   | typeof ACCOUNT_BUDGET_SET_LIMIT
   | typeof ACCOUNT_BUDGET_SETTLE
-  | typeof ACCOUNT_BUDGET_SETTLE_FOR;
+  | typeof ACCOUNT_BUDGET_SETTLE_FOR
+  | typeof ACCOUNT_BUDGET_VIEW;
 
 /**
  * All available tools as an array of names
@@ -256,6 +262,7 @@ export const TOOL_NAMES: ToolName[] = [
   ACCOUNT_BUDGET_SET_LIMIT,
   ACCOUNT_BUDGET_SETTLE,
   ACCOUNT_BUDGET_SETTLE_FOR,
+  ACCOUNT_BUDGET_VIEW,
 ];
 
 /**
@@ -767,6 +774,49 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
       type: 'object',
       description: `AccountBudgetSettleForResult object`
     }
+  },
+  [ACCOUNT_BUDGET_VIEW]: {
+    name: 'account.budget.view',
+    operationId: 'AccountBudgetViewHandler',
+    title: `Account budget: view`,
+    mcp: {
+      hidden: false,
+      name: `Account budget: view`,
+      handle: 'account_budget_view',
+      description: `Reads what budget computes at a read of the Account row, as the caller.`,
+      invocationPolicy: 'auto',
+      _meta: {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+    },
+    capability: 'account.budget.view',
+    lifecycle: 'active',
+    visibility: 'public',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: {
+      mode: 'read_only',
+      idempotencyKeyPointers: [],
+      expectedRevisionPointers: []
+    },
+    description: `Reads what budget computes at a read of the Account row, as the caller.`,
+    namespace: 'account',
+    methodName: 'budget.view',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:5cc0e88cc24e26ae600535a752b106dbb620cb4f1ade3e5b6d2795f7c5b655de',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"The key of the Account row to read the caller's view of.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    },
+    returns: {
+      type: 'object',
+      description: `AccountBudgetViewResult object`
+    }
   }
 };
 
@@ -947,6 +997,18 @@ export const openAIFunctions: OpenAIFunction[] = [
         schema: {"description":"The schema of the instance inside this scope.","minLength":1,"type":"string"},
       },
       required: ['amount', 'id', 'id', 'meter', 'schema']
+    }
+  },
+  {
+    name: 'account.budget.view',
+    description: `Reads what budget computes at a read of the Account row, as the caller.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"The key of the Account row to read the caller's view of.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
     }
   }
 ];
@@ -1129,6 +1191,18 @@ export const anthropicTools: AnthropicTool[] = [
       },
       required: ['amount', 'id', 'id', 'meter', 'schema']
     }
+  },
+  {
+    name: 'account.budget.view',
+    description: `Reads what budget computes at a read of the Account row, as the caller.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: {"description":"The key of the Account row to read the caller's view of.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+      },
+      required: ['id']
+    }
   }
 ];
 
@@ -1148,6 +1222,7 @@ export type ToolParams = {
   [ACCOUNT_BUDGET_SET_LIMIT]: AccountBudgetSetLimitParams;
   [ACCOUNT_BUDGET_SETTLE]: AccountBudgetSettleParams;
   [ACCOUNT_BUDGET_SETTLE_FOR]: AccountBudgetSettleForParams;
+  [ACCOUNT_BUDGET_VIEW]: AccountBudgetViewParams;
 };
 
 /**
@@ -1197,6 +1272,8 @@ export async function invokeTool<T extends ToolName>(
       return sdk.account.budget.settle((params as AccountBudgetSettleParams).id, { meter: (params as AccountBudgetSettleParams).meter });
     case ACCOUNT_BUDGET_SETTLE_FOR:
       return sdk.account.budget.settleFor((params as AccountBudgetSettleForParams).id, { amount: (params as AccountBudgetSettleForParams).amount, id: (params as AccountBudgetSettleForParams).id, meter: (params as AccountBudgetSettleForParams).meter, schema: (params as AccountBudgetSettleForParams).schema });
+    case ACCOUNT_BUDGET_VIEW:
+      return sdk.account.budget.view((params as AccountBudgetViewParams).id);
     default:
       throw new Error(`Unknown tool: ${toolName}`);
   }

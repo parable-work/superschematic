@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         AccountBudgetSettleForResult,
         AccountBudgetSettleInput,
         AccountBudgetSettleResult,
+        AccountBudgetViewResult,
         AccountPoolMarkOutInput,
         AccountPoolMarkOutResult,
         AccountPoolPickInput,
@@ -1327,3 +1328,16 @@ class AccountBudgetOperations:
             extra_headers=extra_headers,
         )
         return self._coerce_response(response, "AccountBudgetSettleForResult", False)
+    def view(self, id: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> AccountBudgetViewResult:
+        path = f"/api/account/{path_segment(id)}/budget/view"
+        query_params: dict[str, Any] | None = None
+        response = self._client.request(
+            method="GET",
+            path=path,
+            body=None,
+            query_params=query_params,
+            requires_auth=True,
+            timeout_seconds=timeout_seconds,
+            extra_headers=extra_headers,
+        )
+        return self._coerce_response(response, "AccountBudgetViewResult", False)

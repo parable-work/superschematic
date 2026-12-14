@@ -256,17 +256,21 @@ const (
 // rows that point at the row, Dependencies' blocked over its blockers'
 // statuses, and Blueprint's children; and the ones it computes from the
 // row and its own sub-tables (Behavior::read_fields_at, #587): Revisions'
-// pendingProposals and Derived's fields and stale. The read gives a
-// volatile field it computes from the row and its sub-tables too (Lease's
-// active, Comments' messages, Budget's meters), and no view serves it yet.
-// Per-behavior code, as tableLeavesOut is, until step 5 derives it from
-// the behavior's class (D103).
+// pendingProposals and Derived's fields and stale; and the volatile ones it
+// computes from the row and its sub-tables at the read's time, which no
+// column holds (#587): Lease's active, Comments' messages, beside each
+// reader's unread, and Budget's meters. Per-behavior code, as
+// tableLeavesOut is, until step 5 derives it from the behavior's class
+// (D103).
 var readComputes = map[string][]string{
 	"Rollups":      {"values"},
 	"Dependencies": {"blocked"},
 	"Blueprint":    {"children"},
 	"Revisions":    {"pendingProposals"},
 	"Derived":      {"fields", "stale"},
+	"Lease":        {"active"},
+	"Comments":     {"messages"},
+	"Budget":       {"meters"},
 }
 
 // ComputedAtRead reports whether the core's read of a row (the core's read

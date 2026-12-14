@@ -13,9 +13,9 @@ import (
 // A @behaviorOperations set serves view for every use whose behavior
 // computes a field at a read (#1008): the behaviors whose repositories hold
 // a view (registry.ComputedAtRead), a per-reader field or not, Revisions'
-// pendingProposals and Derived's fields and stale among them (#587), and no
-// other, a behavior whose volatile fields the core computes from the row
-// and its sub-tables among them (Lease's active, Budget's meters).
+// pendingProposals and Derived's fields and stale among them, and the
+// volatile fields the core computes from the row and its sub-tables at the
+// read's time, Lease's active and Budget's meters (#587), and no other.
 func TestHasViewIsEveryBehaviorThatComputesAtARead(t *testing.T) {
 	reg := registry.New(naming.Naming{})
 	for name, want := range map[string]bool{
@@ -26,8 +26,8 @@ func TestHasViewIsEveryBehaviorThatComputesAtARead(t *testing.T) {
 		"Revisions":    true,
 		"Derived":      true,
 		"Workflow":     false,
-		"Lease":        false,
-		"Budget":       false,
+		"Lease":        true,
+		"Budget":       true,
 		"Calendar":     false,
 	} {
 		declaration, ok := reg.Behavior(name)
@@ -212,5 +212,79 @@ func TestExpandServesTheViewsOfRevisionsAndDerived(t *testing.T) {
 	}
 	if got, want := members(views["derivedView"].TypeRef.Name), []string{"fields:PolicyDerivedViewResultFields", "stale:PolicyDerivedViewResultStale[]"}; !slices.Equal(got, want) {
 		t.Errorf("the Derived view = %v, want %v", got, want)
+	}
+}
+
+// The views of the volatile read fields (#587): the core's read gives what
+// each computes from its row and its sub-tables at the read's time, which
+// no column holds, so a set serves Lease's active, Budget's meters, each
+// meter's used, reserved, limit and remaining, and Comments' messages
+// beside each reader's unread.
+func TestExpandServesTheViewsOfTheVolatileReadFields(t *testing.T) {
+	reg := registry.New(naming.Naming{})
+	uuid := ir.TypeRef{Name: "Identity.UUID"}
+	db := ir.NewSchema("job-db", ir.SchemaKindDB)
+	db.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", TypeMappings: map[string]string{"go": "string", "json_schema": "string"}}
+	db.Types["Job"] = &ir.TypeDef{
+		Name: "Job",
+		Role: ir.RoleDBTable,
+		Behaviors: []ir.BehaviorRef{
+			{Name: "Lease", Implements: true, Config: []byte(`{"defaultTtlMs":60000}`)},
+			{Name: "Budget", Implements: true, Config: []byte(`{"meters":{"tokens":{"limit":1000}}}`)},
+			{Name: "Comments", Implements: true, Config: []byte(`{}`)},
+		},
+		Fields: []*ir.FieldDef{
+			{Name: "id", Key: true, Required: true, TypeRef: uuid},
+		},
+	}
+	api := ir.NewSchema("job-api", ir.SchemaKindAPI)
+	api.Dependencies = []ir.ServiceRef{{Name: "job-db", Kind: ir.SchemaKindDB}}
+	api.OperationSets = []*ir.OperationSet{
+		{Name: "JobActions", Auth: true, BehaviorOperations: &ir.BehaviorOperationsConfig{Type: "Job"}},
+	}
+	if _, err := behaviorops.Expand(api, db, reg); err != nil {
+		t.Fatal(err)
+	}
+	views := map[string]*ir.FieldDef{}
+	for _, set := range api.OperationSets {
+		for _, op := range set.Operations {
+			if op.BehaviorOperation != nil && op.BehaviorOperation.View {
+				views[op.Name] = op
+			}
+		}
+	}
+	members := func(typeName string) []string {
+		td := api.Types[typeName]
+		if td == nil {
+			t.Fatalf("the expansion adds no type %s", typeName)
+		}
+		var out []string
+		for _, fd := range td.Fields {
+			required := "?"
+			if fd.Required {
+				required = ""
+			}
+			out = append(out, fd.Name+required+":"+fd.TypeRef.Name)
+		}
+		return out
+	}
+	for name, want := range map[string]struct {
+		path    string
+		members []string
+	}{
+		"leaseView":    {"job/{id}/lease/view", []string{"active:boolean"}},
+		"budgetView":   {"job/{id}/budget/view", []string{"meters:JobBudgetViewResultMeters"}},
+		"commentsView": {"job/{id}/comments/view", []string{"messages:Generic.Int64", "unread:Generic.Int64"}},
+	} {
+		op := views[name]
+		if op == nil {
+			t.Fatalf("the expansion adds no %s: %v", name, views)
+		}
+		if op.HTTPMethod != "GET" || op.RestPath != want.path {
+			t.Errorf("%s = %s %s, want GET %s", name, op.HTTPMethod, op.RestPath, want.path)
+		}
+		if got := members(op.TypeRef.Name); !slices.Equal(got, want.members) {
+			t.Errorf("the %s = %v, want %v", name, got, want.members)
+		}
 	}
 }

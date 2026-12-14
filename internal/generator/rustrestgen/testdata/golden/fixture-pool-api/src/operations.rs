@@ -170,6 +170,22 @@ pub const ACCOUNT_BUDGET_SETTLE_FOR: OperationInfo = OperationInfo {
     service: None,
 };
 
+/// account.budgetView (`GET /api/account/{id}/budget/view`), which the behaviors'
+/// core runs: Account's Budget view, a Budget (D103).
+pub const ACCOUNT_BUDGET_VIEW: OperationInfo = OperationInfo {
+    namespace: "account",
+    name: "budgetView",
+    method: "GET",
+    path: "/api/account/{id}/budget/view",
+    requires_auth: true,
+    permissions: &[],
+    require_ownership: false,
+    manual: false,
+    rate_limit: None,
+    body_limit: None,
+    service: None,
+};
+
 /// account.poolMarkOut (`POST /api/account/{id}/pool/mark-out`), which the behaviors'
 /// core runs: Account's Pool markOut, a Pool (D103).
 pub const ACCOUNT_POOL_MARK_OUT: OperationInfo = OperationInfo {
@@ -214,6 +230,7 @@ pub const ALL: &[OperationInfo] = &[
     ACCOUNT_BUDGET_SET_LIMIT,
     ACCOUNT_BUDGET_SETTLE,
     ACCOUNT_BUDGET_SETTLE_FOR,
+    ACCOUNT_BUDGET_VIEW,
     ACCOUNT_POOL_MARK_OUT,
     ACCOUNT_POOL_REPORT_ROOM,
 ];

@@ -87,10 +87,22 @@ func generateAgentsFixture(t *testing.T) *APIOutput {
 // its router mounts Job's operations under the behaviors' members, each
 // handing the repository its parameters without the input's preconditions
 // and presenting them in the operation's options, Session's and Account's
-// beside them, and behavior-workers.ts exports JobDeadlines' and
+// beside them, the views of Lease's active and Budget's meters among them
+// (#587), and behavior-workers.ts exports JobDeadlines' and
 // SessionPresence's queues. Regenerate with
 // go test ./internal/generator/tsrestgen -run TestWriteAPIGoldenBehaviorAgents -update
 func TestWriteAPIGoldenBehaviorAgents(t *testing.T) {
+	fixture := agentsFixture(t)
+	var views []string
+	for _, ep := range fixture.endpoints.Endpoints {
+		if bo := ep.BehaviorOperation(); bo != nil && bo.View {
+			views = append(views, ep.Method+" "+ep.Path)
+		}
+	}
+	slices.Sort(views)
+	if want := []string{"GET /api/account/{id}/budget/view", "GET /api/job/{id}/lease/view"}; !slices.Equal(views, want) {
+		t.Errorf("the behavior views = %q, want %q", views, want)
+	}
 	output := generateAgentsFixture(t)
 	checkGolden(t, output, agentsAPI)
 	dir := t.TempDir()
@@ -259,6 +271,7 @@ func TestGeneratedAgentsAPICompiles(t *testing.T) {
 // heartbeat and of observe.
 var agentsCases = []string{
 	"a worker acquires a job's lease and gets its fencing token, and a heartbeat that presents it renews the lease",
+	"the lease's view answers active, which the core computes at the read: false before an acquire, true while the lease is held",
 	"under requireToken a write that presents no token is refused as token_required, and the holder's write that presents it is saved",
 	"a token a later lease replaced is refused as token_stale",
 	"another caller's acquire of a job whose lease is active is refused as held_by_another",
@@ -275,6 +288,7 @@ var agentsCases = []string{
 	"a beat recovers a missed session: missed clears and onBeat moves it back to idle",
 	"an update that changes a session's device is 409 principal_fixed",
 	"recordUsage charges the account's hourly meter and its workspace's through the to-one relation",
+	"the budget's view answers each meter's used, reserved, limit and remaining, which the core computes at the read",
 	"a reservation past the account's limit is 409 over_limit, and leaves the rows as they were",
 	"an hourly meter starts again at the next hour: its next write counts from zero",
 	"a rolling meter counts the last day's buckets: usage that left the window no longer counts",

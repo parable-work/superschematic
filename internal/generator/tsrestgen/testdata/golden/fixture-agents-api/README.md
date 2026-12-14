@@ -63,6 +63,7 @@ stack's build (or `build --scaffold`) writes once when it is missing. Its
 | `POST` | `/api/account/{id}/budget/set-limit` | `account.budgetSetLimit` (behavior: Account.Budget, a Budget) | authenticated |
 | `POST` | `/api/account/{id}/budget/settle` | `account.budgetSettle` (behavior: Account.Budget, a Budget) | authenticated |
 | `POST` | `/api/account/{id}/budget/settle-for` | `account.budgetSettleFor` (behavior: Account.Budget, a Budget) | authenticated |
+| `GET` | `/api/account/{id}/budget/view` | `account.budgetView` (behavior: Account.Budget, a Budget) | authenticated |
 | `POST` | `/api/account/{id}/status/transition` | `account.statusTransition` (behavior: Account.status, a Workflow) | authenticated |
 | `POST` | `/api/job/lease/expire-holder` | `job.leaseExpireHolder` (behavior: Job.Lease, a Lease) | authenticated |
 | `POST` | `/api/job/{id}/lease/acknowledge` | `job.leaseAcknowledge` (behavior: Job.Lease, a Lease) | authenticated |
@@ -72,6 +73,7 @@ stack's build (or `build --scaffold`) writes once when it is missing. Its
 | `POST` | `/api/job/{id}/lease/heartbeat` | `job.leaseHeartbeat` (behavior: Job.Lease, a Lease) | authenticated |
 | `POST` | `/api/job/{id}/lease/release` | `job.leaseRelease` (behavior: Job.Lease, a Lease) | authenticated |
 | `POST` | `/api/job/{id}/lease/reset-expiries` | `job.leaseResetExpiries` (behavior: Job.Lease, a Lease) | authenticated |
+| `GET` | `/api/job/{id}/lease/view` | `job.leaseView` (behavior: Job.Lease, a Lease) | authenticated |
 | `POST` | `/api/job/{id}/retries/record-attempt` | `job.retriesRecordAttempt` (behavior: Job.Retries, a Retries) | authenticated |
 | `POST` | `/api/job/{id}/status/transition` | `job.statusTransition` (behavior: Job.status, a Workflow) | authenticated |
 | `POST` | `/api/session/{id}/presence/beat` | `session.presenceBeat` (behavior: Session.Presence, a Presence) | authenticated |

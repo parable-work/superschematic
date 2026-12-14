@@ -815,6 +815,125 @@
       ],
       "origin": "behavior"
     },
+    "AccountBudgetViewResult": {
+      "name": "AccountBudgetViewResult",
+      "owner": "fixture-agents-api",
+      "comment": "What Account's budget view returns.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "meters",
+          "comment": "Each meter, by name: used, reserved (this instance's own reservation and what it holds for the instances inside it), limit and remaining (limit minus used and reserved), limit and remaining null when the meter has no limit. A daily meter whose day has passed shows used 0.",
+          "typeRef": {
+            "name": "AccountBudgetViewResultMeters"
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "AccountBudgetViewResultMeters": {
+      "name": "AccountBudgetViewResultMeters",
+      "owner": "fixture-agents-api",
+      "comment": "Each meter, by name: used, reserved (this instance's own reservation and what it holds for the instances inside it), limit and remaining (limit minus used and reserved), limit and remaining null when the meter has no limit. A daily meter whose day has passed shows used 0.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "questions",
+          "typeRef": {
+            "name": "AccountBudgetViewResultMetersQuestions"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
+          "name": "tokens",
+          "typeRef": {
+            "name": "AccountBudgetViewResultMetersTokens"
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "AccountBudgetViewResultMetersQuestions": {
+      "name": "AccountBudgetViewResultMetersQuestions",
+      "owner": "fixture-agents-api",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "limit",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "remaining",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "reserved",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
+          "name": "used",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "AccountBudgetViewResultMetersTokens": {
+      "name": "AccountBudgetViewResultMetersTokens",
+      "owner": "fixture-agents-api",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "limit",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "remaining",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "reserved",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
+          "name": "used",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
     "AccountStatusTransitionInput": {
       "name": "AccountStatusTransitionInput",
       "owner": "fixture-agents-api",
@@ -1375,6 +1494,24 @@
           "comment": "The count before the reset.",
           "typeRef": {
             "name": "Generic.Int64"
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "JobLeaseViewResult": {
+      "name": "JobLeaseViewResult",
+      "owner": "fixture-agents-api",
+      "comment": "What Job's lease view returns.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "active",
+          "comment": "Whether a lease is held and has not expired.",
+          "typeRef": {
+            "name": "boolean"
           },
           "required": true,
           "origin": "behavior"
@@ -2318,6 +2455,51 @@
           "origin": "behavior"
         },
         {
+          "name": "budgetView",
+          "comment": "Reads what budget computes at a read of the Account row, as the caller.",
+          "docs": {
+            "title": "Account budget: view",
+            "description": "Reads what budget computes at a read of the Account row, as the caller.",
+            "capability": "account.budget.view",
+            "lifecycle": "active",
+            "visibility": "public",
+            "mappingStatus": "mapped",
+            "replayMode": "read_only"
+          },
+          "mcp": {
+            "handle": "account_budget_view",
+            "hidden": false,
+            "invocationPolicy": "auto"
+          },
+          "typeRef": {
+            "name": "AccountBudgetViewResult"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "comment": "The key of the Account row to read the caller's view of.",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "behaviorOperation": {
+            "database": "fixture-agents-db",
+            "type": "Account",
+            "key": "id",
+            "use": "Budget",
+            "behavior": "Budget",
+            "operation": "view",
+            "view": true
+          },
+          "httpMethod": "GET",
+          "restPath": "account/{id}/budget/view",
+          "origin": "behavior"
+        },
+        {
           "name": "statusTransition",
           "comment": "Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it.",
           "docs": {
@@ -2792,6 +2974,51 @@
           },
           "httpMethod": "POST",
           "restPath": "job/{id}/lease/reset-expiries",
+          "origin": "behavior"
+        },
+        {
+          "name": "leaseView",
+          "comment": "Reads what lease computes at a read of the Job row, as the caller.",
+          "docs": {
+            "title": "Job lease: view",
+            "description": "Reads what lease computes at a read of the Job row, as the caller.",
+            "capability": "job.lease.view",
+            "lifecycle": "active",
+            "visibility": "public",
+            "mappingStatus": "mapped",
+            "replayMode": "read_only"
+          },
+          "mcp": {
+            "handle": "job_lease_view",
+            "hidden": false,
+            "invocationPolicy": "auto"
+          },
+          "typeRef": {
+            "name": "JobLeaseViewResult"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "comment": "The key of the Job row to read the caller's view of.",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "behaviorOperation": {
+            "database": "fixture-agents-db",
+            "type": "Job",
+            "key": "id",
+            "use": "Lease",
+            "behavior": "Lease",
+            "operation": "view",
+            "view": true
+          },
+          "httpMethod": "GET",
+          "restPath": "job/{id}/lease/view",
           "origin": "behavior"
         },
         {

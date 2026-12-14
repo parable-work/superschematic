@@ -18,6 +18,7 @@ import type {
   JobLeaseReleaseInput,
   JobLeaseResetExpiriesInput,
   JobLeaseResetExpiriesResult,
+  JobLeaseViewResult,
   JobRetriesRecordAttemptInput,
   JobRetriesRecordAttemptResult,
   JobStatusTransitionInput,
@@ -31,6 +32,7 @@ import {
   parseJobLeaseExpireResultFromJSON,
   parseJobLeaseHeartbeatResultFromJSON,
   parseJobLeaseResetExpiriesResultFromJSON,
+  parseJobLeaseViewResultFromJSON,
   parseJobRetriesRecordAttemptResultFromJSON,
   parseJobStatusTransitionResultFromJSON,
   validateJobLeaseAcknowledgeInput,
@@ -331,6 +333,28 @@ export class JobLeaseOperations {
       { ...toRequestOptions(signal) }
     );
     return parseJobLeaseResetExpiriesResultFromJSON(result);
+  }
+
+  /**
+   * Reads what lease computes at a read of the Job row, as the caller.
+   * @requires Authentication
+   * @param id - id parameter
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns JobLeaseViewResult
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async view(
+    id: string,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<JobLeaseViewResult> {
+    // Make GET request
+    const result = await this.client.get<JobLeaseViewResult>(
+      `/api/job/${encodeURIComponent(id)}/lease/view`,
+      { ...toRequestOptions(signal) }
+    );
+    return parseJobLeaseViewResultFromJSON(result);
   }
 }
 

@@ -786,7 +786,7 @@
         "hidden": false,
         "name": "Ticket comments: view",
         "handle": "ticket_comments_view",
-        "description": "Reads the caller's per-reader comments view on Ticket.",
+        "description": "Reads what comments computes at a read of the Ticket row, as the caller.",
         "invocationPolicy": "auto",
         "annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":false},
         "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
@@ -801,7 +801,7 @@
         "idempotencyKeyPointers": [],
         "expectedRevisionPointers": []
       },
-      "description": "Reads the caller's per-reader comments view on Ticket.",
+      "description": "Reads what comments computes at a read of the Ticket row, as the caller.",
       "namespace": "ticket-comments",
       "methodName": "comments.view",
       "httpMethod": "GET",

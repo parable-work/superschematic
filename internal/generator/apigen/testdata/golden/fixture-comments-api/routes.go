@@ -262,7 +262,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 			Path:    "/ticket/{id}/comments/unreact",
 			Handler: createTicketCommentsCommentsUnreactHandler(cfg.DB),
 		},
-		// Reads the caller's per-reader comments view on Ticket.
+		// Reads what comments computes at a read of the Ticket row, as the caller.
 		{
 			Method:  "GET",
 			Path:    "/ticket/{id}/comments/view",
@@ -1369,7 +1369,7 @@ func createTicketCommentsCommentsUnreactHandler(db orm.DatabaseInterface) gohttp
 
 // createTicketCommentsCommentsViewHandler creates a handler for GET /api/ticket/{id}/comments/view
 //
-// Reads the caller's per-reader comments view on Ticket.
+// Reads what comments computes at a read of the Ticket row, as the caller.
 //
 // It reads Ticket's Comments view, what a Comments computes at a read
 // (#713, #1008), through the ORM of fixture-comments-db, which runs it through the

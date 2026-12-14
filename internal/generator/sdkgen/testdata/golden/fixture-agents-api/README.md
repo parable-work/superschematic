@@ -106,6 +106,7 @@ const result = await sdk.account.budget.checkReserve({
 //   sdk.account.budget.setLimit
 //   sdk.account.budget.settle
 //   sdk.account.budget.settleFor
+//   sdk.account.budget.view
 // status: the operations of Account's status, a Workflow (D103)
 //   sdk.account.status.transition
 ```
@@ -126,6 +127,7 @@ const result = await sdk.job.lease.expireHolder({
 //   sdk.job.lease.heartbeat
 //   sdk.job.lease.release
 //   sdk.job.lease.resetExpiries
+//   sdk.job.lease.view
 // retries: the operations of the Retries Job implements (D103)
 //   sdk.job.retries.recordAttempt
 // status: the operations of Job's status, a Workflow (D103)

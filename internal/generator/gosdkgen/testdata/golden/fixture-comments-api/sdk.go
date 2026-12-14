@@ -28,7 +28,7 @@ type FixtureCommentsApiSDK struct {
 	// - Comments.Resolve: Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it, and leave it resolved unless the config sets reopenOnReply. A caller holding the config's importPermission may give resolvedAt, the time the thread was resolved at, as an import does; a resolve that gives it without the permission is refused and resolves nothing. Requires authentication.
 	// - Comments.Unpin: Unpins a pinned message. Needs pinPermission when the config names one. Requires authentication.
 	// - Comments.Unreact: Removes the caller's reaction from a posted or interrupted message. Requires authentication.
-	// - Comments.View: Reads the caller's per-reader comments view on Ticket. Requires authentication.
+	// - Comments.View: Reads what comments computes at a read of the Ticket row, as the caller. Requires authentication.
 	TicketCommentsNamespace *namespaces.TicketCommentsNamespace
 }
 

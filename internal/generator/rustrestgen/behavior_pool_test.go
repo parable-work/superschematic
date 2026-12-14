@@ -60,7 +60,8 @@ func poolDeps(t *testing.T) (*APIOutput, DepsInfo) {
 
 // TestWriteRustAPIGoldenPool pins the crate of fixture-pool-api (D104): the
 // router mounts each operation of Account's Pool and Budget, which the table
-// implements, each run through the behaviors' core; Pool's markOut and
+// implements, each run through the behaviors' core, Budget's view of its
+// meters among them (#587); Pool's markOut and
 // reportRoom under account/{id}/pool with run_operation, and its pick at
 // account/pool/pick, a route with no key whose handler calls
 // run_table_operation, a command without a row; the behavior worker
@@ -100,6 +101,7 @@ func TestWriteRustAPIGoldenPool(t *testing.T) {
 		"account.budgetSetLimit POST /api/account/{id}/budget/set-limit Account.Budget.setLimit",
 		"account.budgetSettle POST /api/account/{id}/budget/settle Account.Budget.settle",
 		"account.budgetSettleFor POST /api/account/{id}/budget/settle-for Account.Budget.settleFor",
+		"account.budgetView GET /api/account/{id}/budget/view Account.Budget.view",
 		"account.poolMarkOut POST /api/account/{id}/pool/mark-out Account.Pool.markOut",
 		"account.poolPick POST /api/account/pool/pick Account.Pool.pick",
 		"account.poolReportRoom POST /api/account/{id}/pool/report-room Account.Pool.reportRoom",

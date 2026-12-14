@@ -165,6 +165,11 @@ pub const BUDGET_SETTLE_FOR_HTTP_METHOD: &str = "POST";
 /// The path of `AccountBudgetOperations::settle_for` as the schema declares
 /// it, with a `{name}` placeholder for each path parameter.
 pub const BUDGET_SETTLE_FOR_PATH_TEMPLATE: &str = "/api/account/{id}/budget/settle-for";
+/// The HTTP method of `AccountBudgetOperations::view`.
+pub const BUDGET_VIEW_HTTP_METHOD: &str = "GET";
+/// The path of `AccountBudgetOperations::view` as the schema declares
+/// it, with a `{name}` placeholder for each path parameter.
+pub const BUDGET_VIEW_PATH_TEMPLATE: &str = "/api/account/{id}/budget/view";
 
 impl AccountBudgetOperations {
     pub(crate) fn new(client: HttpClient) -> Self {
@@ -357,6 +362,23 @@ impl AccountBudgetOperations {
         let body = Some(input_value);
         self.client
             .request_json("POST", &path, &query_params, body, options)
+            .await
+    }
+    /// Reads what budget computes at a read of the Account row, as the caller.
+    ///
+    /// Requires authentication.
+    ///
+    /// - `options.timeout_ms`: optional per-request timeout override.
+    /// - `options.request_hook`: optional request builder hook.
+    pub async fn view(
+        &self,
+        id: types::IdentityUUID,
+        options: Option<&runtime::RequestOptions>,
+    ) -> Result<types::AccountBudgetViewResult, SDKError> {
+        let path = format!("/api/account/{}/budget/view", runtime::path_segment(&id));
+        let query_params: Vec<(String, String)> = Vec::new();
+        self.client
+            .request_json("GET", &path, &query_params, None, options)
             .await
     }
 }

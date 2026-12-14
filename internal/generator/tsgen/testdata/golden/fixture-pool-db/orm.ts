@@ -62,7 +62,7 @@ takes no preconditions.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { BehaviorDeadlines, BehaviorEvents, DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { BehaviorDeadlines, BehaviorEvents, DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UseView, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -290,7 +290,16 @@ export interface AccountUses {
         used: number;
       };
     };
-  }, T.IdentityUUID>;
+  }, T.IdentityUUID> & UseView<"meters", T.IdentityUUID, {
+    readonly meters?: {
+      tokens: {
+        limit: number | null;
+        remaining: number | null;
+        reserved: number;
+        used: number;
+      };
+    };
+  }>;
 }
 
 /** The repository of Account, with no upserts: its behaviors keep sub-tables or arm deadlines, which an upsert's insert would leave unwritten (D103). */
@@ -676,6 +685,9 @@ export const fixturePoolDbRules: RulesLayout = {
                 }
               ]
             }
+          ],
+          "view": [
+            "meters"
           ]
         }
       ],

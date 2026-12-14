@@ -421,7 +421,7 @@
       "path": "/api/ticket/{id}/comments/view",
       "handle": "ticket_comments_view",
       "title": "Ticket comments: view",
-      "description": "Reads the caller's per-reader comments view on Ticket.",
+      "description": "Reads what comments computes at a read of the Ticket row, as the caller.",
       "icon": null,
       "hidden": false,
       "hiddenReason": "",
