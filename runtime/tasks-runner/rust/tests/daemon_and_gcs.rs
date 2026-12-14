@@ -878,8 +878,13 @@ async fn transfer_download_retries_transient_502_and_midstream_drop_cleanly() {
                     ("GET", "/api/v1/pods/pod-dl/transfers/tr-dl-1/content") => {
                         let attempt = get_c.fetch_add(1, Ordering::SeqCst) + 1;
                         if attempt == 1 {
-                            let resp = HttpResponse::json(502, json!({ "error": "bad gateway" }));
-                            write_http_response(&mut stream, resp).await;
+                            let after = httpdate::fmt_http_date(
+                                std::time::SystemTime::now() + Duration::from_secs(2),
+                            );
+                            let response = format!(
+                                "HTTP/1.1 502 Bad Gateway\r\nRetry-After: {after}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            );
+                            stream.write_all(response.as_bytes()).await.unwrap();
                         } else if attempt == 2 {
                             // Declare full Content-Length, send only half, then close connection.
                             let head = format!(
@@ -930,10 +935,13 @@ async fn transfer_download_retries_transient_502_and_midstream_drop_cleanly() {
         ]);
 
     let dest = dir.path().join("downloaded.bin");
+    let started = std::time::Instant::now();
     let (got_sha, got_len) = pods
         .download_file_to_path("pod-dl", "dist/out.tar.gz", &dest, None, 128)
         .await
         .expect("download succeeds after 502 and mid-stream drop");
+    // HTTP dates have second precision, so rounding down leaves at least one second.
+    assert!(started.elapsed() >= Duration::from_secs(1));
     assert_eq!(got_sha, expected_sha);
     assert_eq!(got_len, expected_len);
     assert_eq!(fs::read(&dest).unwrap(), payload);
@@ -1122,4 +1130,163 @@ async fn transfer_upload_does_not_arm_download_read_timeout() {
         msg.contains("timeout") || msg.contains("timed out"),
         "expected timeout diagnostic on stalled download, got: {dl_err}"
     );
+}
+
+async fn next_request(listener: &TcpListener) -> (tokio::net::TcpStream, HttpRequest) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut conn, _) = listener.accept().await.unwrap();
+        let request = read_http_request(&mut conn).await.unwrap();
+        (conn, request)
+    })
+    .await
+    .expect("timed out waiting for a request")
+}
+
+#[tokio::test]
+async fn persistent_rate_limit_has_one_bounded_retry_budget() {
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&count);
+    let url = start_server(move |req| {
+        assert_eq!(req.path, "/api/v1/pods/pod/transfers");
+        seen.fetch_add(1, Ordering::SeqCst);
+        HttpResponse::json(429, json!({"error":"busy"}))
+    })
+    .await;
+    let pods = PodsClient::new(url, None).unwrap();
+    let dir = TempDir::new("throttle-budget");
+    let src = dir.path().join("upload");
+    fs::write(&src, b"payload").unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(12),
+        pods.upload_file_from_path("pod", "x", &src, None, 0),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        result,
+        Err(superschematic_tasks_runner::Error::Http { status: 429, .. })
+    ));
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        7,
+        "one initial request and six retries"
+    );
+}
+
+#[tokio::test]
+async fn file_write_cooldown_survives_cancellation_and_does_not_block_reads() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let pods = PodsClient::new(format!("http://{}", listener.local_addr().unwrap()), None)
+        .unwrap()
+        .with_retry_delays(vec![Duration::from_millis(5)]);
+    let first = pods.clone();
+    let writer = tokio::spawn(async move { first.put_file("pod", "x", b"one", None).await });
+    let (mut conn, req) = next_request(&listener).await;
+    assert_eq!(req.method, "PUT");
+    let rejected_at = std::time::Instant::now();
+    conn.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+    conn.shutdown().await.unwrap();
+
+    // A different operation can finish while this write waits. A server
+    // error on this read can be retried, unlike an ambiguous write.
+    let other = pods.clone();
+    let reader = tokio::spawn(async move { other.get_file("pod", "x").await });
+    for status in [503, 200] {
+        let (mut conn, req) = next_request(&listener).await;
+        assert_eq!(req.method, "GET");
+        write_http_response(
+            &mut conn,
+            HttpResponse::json(
+                status,
+                json!({
+                    "data": {"contentBase64": BASE64.encode(b"old")}
+                }),
+            ),
+        )
+        .await;
+    }
+    assert_eq!(reader.await.unwrap().unwrap(), b"old");
+    writer.abort();
+    assert!(writer.await.unwrap_err().is_cancelled());
+
+    let second = tokio::spawn(async move { pods.put_file("pod", "x", b"two", None).await });
+    let (conn, req) = next_request(&listener).await;
+    assert_eq!(req.method, "PUT");
+    assert!(rejected_at.elapsed() >= Duration::from_secs(2));
+    // A dropped reply may mean the server already applied the write.
+    drop(conn);
+    tokio::select! {
+        result = second => assert!(result.unwrap().is_err()),
+        _ = listener.accept() => panic!("repeated an unconfirmed write"),
+    }
+}
+
+#[tokio::test]
+async fn transfer_reuses_key_and_body_on_429_and_a_lost_reply() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let pods = PodsClient::new(format!("http://{}", listener.local_addr().unwrap()), None)
+        .unwrap()
+        .with_retry_delays(vec![Duration::from_millis(5); 3]);
+    let dir = TempDir::new("transfer-throttled");
+    let src = dir.path().join("upload");
+    fs::write(&src, b"payload").unwrap();
+    let task =
+        tokio::spawn(async move { pods.upload_file_from_path("pod", "x", &src, None, 0).await });
+    let mut expected = None;
+    for attempt in 0..3 {
+        let (mut conn, req) = next_request(&listener).await;
+        assert_eq!(req.path, "/api/v1/pods/pod/transfers");
+        let key = req.headers["idempotency-key"].clone();
+        assert!(!key.is_empty());
+        let request = (key, req.body);
+        assert_eq!(&request, expected.get_or_insert(request.clone()));
+        match attempt {
+            0 => {
+                conn.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            }
+            1 => drop(conn),
+            _ => {
+                write_http_response(
+                    &mut conn,
+                    HttpResponse::json(
+                        201,
+                        json!({
+                            "data": {"id":"tr","direction":"upload","state":"completed"}
+                        }),
+                    ),
+                )
+                .await
+            }
+        }
+    }
+    assert_eq!(task.await.unwrap().unwrap(), hex_sha256(b"payload"));
+}
+
+#[tokio::test]
+async fn execution_log_read_restarts_only_at_the_last_complete_cursor() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let pods = PodsClient::new(format!("http://{}", listener.local_addr().unwrap()), None)
+        .unwrap()
+        .with_retry_delays(vec![Duration::from_millis(5)]);
+    let task =
+        tokio::spawn(async move { pods.read_execution_events_since("pod", "exec", 7).await });
+    for attempt in 0..2 {
+        let (mut conn, req) = next_request(&listener).await;
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.path, "/api/v1/pods/pod/executions/exec/events?cursor=7");
+        if attempt == 0 {
+            conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Last-Event-Seq: 9\r\nContent-Length: 500\r\nConnection: close\r\n\r\nid: 8\ndata: partial").await.unwrap();
+        } else {
+            write_http_response(
+                &mut conn,
+                HttpResponse::bytes(
+                    200,
+                    "text/event-stream",
+                    b"id: 8\ndata: complete\n\nid: 9\ndata: tail\n\n".to_vec(),
+                ),
+            )
+            .await;
+        }
+    }
+    assert_eq!(task.await.unwrap().unwrap(), ("complete\ntail\n".into(), 9));
 }

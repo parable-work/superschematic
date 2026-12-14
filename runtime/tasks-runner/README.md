@@ -191,13 +191,28 @@ Each check runs in a pod of the `tasks-sandbox-api` backend at `--pods-url`.
   or `lost`.
 - **Commands.** Checkout, restore, the task and output packing are separate
   shell executions in the workspace directory. `get_pod`, `get_execution`
-  and `delete_pod` are retried after 500 ms, 1.5 s and 3 s on `500`, `502`,
-  `503`, `504` and transport errors.
+  and `delete_pod` retry after 500 ms, 1.5 s and 3 s on `408`, `5xx`
+  and transport errors. When an event stream breaks, the runner retries
+  the log read from the last complete cursor. If the backend marks an
+  execution `lost`, the runner reports the check as `errored` and includes
+  the execution ID in the task summary. The command may have run. The
+  runner never starts it again to recover the stream.
 - **Files.** A file up to `--inline-file-limit-bytes` (1 MiB unless given)
   goes through `/files` as base64. A larger one streams through
   `/transfers` with a SHA-256 check, and falls back to `/files` when the
   backend answers `404`, `405` or `501`. The sandbox token is sent only to
   transfer URLs of the backend's own origin.
+- **Rate limits.** Inline reads, writes, transfer creation and transfer
+  completion each have a separate cooldown shared across checks in this
+  runner. After a `429` one caller tries the operation when the wait ends.
+  The other callers wait for that request to finish. The runner accepts
+  `Retry-After` in seconds or as an HTTP date, with the SDK's five-minute
+  cap. A `429` without a usable delay pauses the operation for one second.
+  Each call gets at most six retries in total. Reads and transfers with
+  an idempotency key can use up to three of those retries for transport
+  errors, `408` or `5xx`. An inline write retries only after a `429`,
+  which the backend returns before writing the file. Streaming transfers
+  keep their three retries and respect `Retry-After` on transient responses.
 - **Warm bases.** With `--pods-base-id` the checkout keeps an existing
   `repo` directory and checks the commit out in it, so unchanged files keep
   their mtimes.

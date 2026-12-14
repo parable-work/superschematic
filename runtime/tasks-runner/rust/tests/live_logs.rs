@@ -427,6 +427,15 @@ fn host_config(forge_url: String, store_dir: &Path, work_dir: &Path) -> RunnerCo
 
 #[tokio::test]
 async fn pod_executor_streams_incremental_sse_logs_live_before_termination() {
+    run_streaming_check(false).await;
+}
+
+#[tokio::test]
+async fn lost_execution_is_reported_with_logs_and_never_started_again() {
+    run_streaming_check(true).await;
+}
+
+async fn run_streaming_check(lost: bool) {
     let img = "sha256:5555555555555555555555555555555555555555555555555555555555555555";
     let sha = "abcdef0123456789abcdef0123456789abcdef01";
     let task_file_bytes = serde_json::to_vec(&json!({
@@ -518,6 +527,12 @@ async fn pod_executor_streams_incremental_sse_logs_live_before_termination() {
                 if t.is_none() {
                     *t = Some(Instant::now());
                 }
+                if lost {
+                    return HttpResponse::json(
+                        200,
+                        json!({"data": {"id": "exec-2", "state": "lost"}}),
+                    );
+                }
                 HttpResponse::json(
                     200,
                     json!({
@@ -585,6 +600,21 @@ async fn pod_executor_streams_incremental_sse_logs_live_before_termination() {
 
     {
         let st = forge_state.lock().unwrap();
+        assert_eq!(
+            exec_counter.load(Ordering::SeqCst),
+            2,
+            "one checkout and one task execution"
+        );
+        assert_eq!(st.reports.len(), 1);
+        let report = &st.reports[0].1;
+        if lost {
+            assert_eq!(report["result"], "errored");
+            let summary = report["summary"].as_str().unwrap();
+            assert!(summary.contains("state=lost"));
+            assert!(summary.contains("execution=exec-2 outcome=unknown replay_suppressed=true"));
+        } else {
+            assert_eq!(report["result"], "passed");
+        }
         assert!(
             st.log_chunks.len() >= 2,
             "expected incremental + final log chunks, got {:?}",

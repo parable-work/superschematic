@@ -1,12 +1,13 @@
 use std::future::Future;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use superschematic_tasks_sandbox_api_sdk::client::MAX_RATE_LIMIT_WAIT;
 use superschematic_tasks_sandbox_api_sdk::namespaces::executions::StreamExecutionEventsQueryParams;
 use superschematic_tasks_sandbox_api_sdk::namespaces::files::ReadFileQueryParams;
 use superschematic_tasks_sandbox_api_sdk::runtime::RequestOptions;
@@ -37,6 +38,10 @@ pub struct PodsClient {
     base_url: String,
     token: Option<String>,
     sdk: TasksSandboxApiSdk,
+    file_read: Arc<FileEndpoint>,
+    file_write: Arc<FileEndpoint>,
+    transfer_create: Arc<FileEndpoint>,
+    transfer_complete: Arc<FileEndpoint>,
     /// Streaming upload client: no `read_timeout` because HTTP/1.1 streaming
     /// `PUT` requests send zero response bytes until the full body finishes.
     http_upload: reqwest::Client,
@@ -45,6 +50,106 @@ pub struct PodsClient {
     http_download: reqwest::Client,
     poll_interval: Duration,
     retry_delays: Vec<Duration>,
+}
+
+// One endpoint per rate-limit bucket. Healthy requests run concurrently.
+// After a 429, one caller probes the endpoint while its peers wait. Keep
+// the pause on the shared client even if the caller is cancelled.
+struct FileEndpoint {
+    sdk: TasksSandboxApiSdk,
+    resume: Arc<Mutex<Option<tokio::time::Instant>>>,
+    probe: tokio::sync::Mutex<()>,
+}
+
+impl FileEndpoint {
+    fn new(sdk: &TasksSandboxApiSdk) -> Arc<Self> {
+        let resume = Arc::new(Mutex::new(None));
+        let deadline = Arc::clone(&resume);
+        // Own retries here. Otherwise each attempt can send four requests
+        // and other checks cannot see the rate limit until the last one.
+        let sdk = sdk
+            .with_max_rate_limit_retries(0)
+            .with_response_observer(Arc::new(move |status, headers| {
+                let wait = match status {
+                    429 => Some(retry_after(headers).unwrap_or(Duration::from_secs(1))),
+                    503 => retry_after(headers),
+                    _ => None,
+                };
+                if let Some(wait) = wait {
+                    let until = tokio::time::Instant::now() + wait;
+                    let mut current = deadline.lock().unwrap();
+                    *current = (*current).max(Some(until));
+                }
+            }));
+        Arc::new(Self {
+            sdk,
+            resume,
+            probe: tokio::sync::Mutex::new(()),
+        })
+    }
+
+    async fn after_cooldown(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        self.resume.lock().unwrap().as_ref()?;
+        let probe = self.probe.lock().await;
+        loop {
+            let until = (*self.resume.lock().unwrap())?;
+            if until <= tokio::time::Instant::now() {
+                return Some(probe);
+            }
+            tokio::time::sleep_until(until).await;
+        }
+    }
+
+    async fn send<T, F, Fut>(&self, transient_delays: &[Duration], mut op: F) -> Result<T, SDKError>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, SDKError>>,
+    {
+        const MAX_RETRIES: usize = 6;
+        let mut transient = transient_delays.iter();
+        let mut attempt = 0;
+        loop {
+            let probe = self.after_cooldown().await;
+            let result = op().await;
+            if probe.is_some() && result.is_ok() {
+                let mut resume = self.resume.lock().unwrap();
+                // A later 429 from an in-flight call can extend the pause.
+                if resume.is_some_and(|t| t <= tokio::time::Instant::now()) {
+                    *resume = None;
+                }
+            }
+            drop(probe);
+            let err = match result {
+                Err(err) if attempt < MAX_RETRIES => err,
+                result => return result,
+            };
+            attempt += 1;
+            if err.status_code() == Some(429) {
+                continue;
+            }
+            let Some(delay) = transient.next().filter(|_| is_transient_sdk_error(&err)) else {
+                return Err(err);
+            };
+            tokio::time::sleep(*delay).await;
+        }
+    }
+}
+
+// Match the SDK's wait limit for both forms of Retry-After.
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let value = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    let wait = match value.parse::<u64>() {
+        Ok(seconds) => Duration::from_secs(seconds),
+        Err(_) => httpdate::parse_http_date(value)
+            .ok()?
+            .duration_since(std::time::SystemTime::now())
+            .ok()?,
+    };
+    (!wait.is_zero()).then_some(wait.min(MAX_RATE_LIMIT_WAIT))
 }
 
 fn build_upload_http_client() -> Result<reqwest::Client, Error> {
@@ -82,6 +187,10 @@ impl PodsClient {
         Ok(Self {
             base_url,
             token,
+            file_read: FileEndpoint::new(&sdk),
+            file_write: FileEndpoint::new(&sdk),
+            transfer_create: FileEndpoint::new(&sdk),
+            transfer_complete: FileEndpoint::new(&sdk),
             sdk,
             http_upload,
             http_download,
@@ -341,24 +450,30 @@ impl PodsClient {
             cursor: Some(cursor),
             follow: None,
         };
-        let stream = self
-            .sdk
-            .executions
-            .stream_execution_events(pod_id.to_string(), exec_id.to_string(), Some(&query), None)
+        // Only retry this read. Until the entire response arrives the
+        // cursor still points at the previous complete poll.
+        let (body, header_cursor) = self
+            .retry_transient(|| async {
+                let stream = self
+                    .sdk
+                    .executions
+                    .stream_execution_events(
+                        pod_id.to_string(),
+                        exec_id.to_string(),
+                        Some(&query),
+                        None,
+                    )
+                    .await?;
+                let header_cursor = stream
+                    .response
+                    .headers()
+                    .get("x-last-event-seq")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<i64>().ok());
+                Ok((stream.response.text().await?, header_cursor))
+            })
             .await
             .map_err(|err| map_sdk_error("executions.stream_execution_events", err))?;
-        let header_cursor = stream
-            .response
-            .headers()
-            .get("x-last-event-seq")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<i64>().ok());
-        let body = stream.response.text().await.map_err(|err| {
-            Error::Pods(format!(
-                "reading execution events stream: {}",
-                format_reqwest_error(&err)
-            ))
-        })?;
         let (text, parsed_cursor) = parse_sse_output_with_cursor(&body, cursor);
         let next_cursor = header_cursor.map_or(parsed_cursor, |h| parsed_cursor.max(h));
         Ok((text, next_cursor))
@@ -388,10 +503,16 @@ impl PodsClient {
             mode: mode.map(str::to_string),
             expected_sha256: None,
         };
-        let _ = self
-            .sdk
-            .files
-            .write_file(pod_id.to_string(), input, None)
+        // A 429 rejects the request before the handler runs. There is
+        // no idempotency key for this write, so never repeat it after an
+        // ambiguous network failure or 5xx.
+        self.file_write
+            .send(&[], || {
+                self.file_write
+                    .sdk
+                    .files
+                    .write_file(pod_id.to_string(), input.clone(), None)
+            })
             .await
             .map_err(|err| map_sdk_error("files.write_file", err))?;
         Ok(())
@@ -403,9 +524,13 @@ impl PodsClient {
             path: path.to_string(),
         };
         let view = self
-            .sdk
-            .files
-            .read_file(pod_id.to_string(), Some(&query), None)
+            .file_read
+            .send(&self.retry_delays, || {
+                self.file_read
+                    .sdk
+                    .files
+                    .read_file(pod_id.to_string(), Some(&query), None)
+            })
             .await
             .map_err(|err| map_sdk_error("files.read_file", err))?;
         let content_base64 = view
@@ -424,22 +549,22 @@ impl PodsClient {
         idempotency_key: &str,
         req: CreateTransferInput,
     ) -> Result<TransferView, Error> {
-        let pod_id = pod_id.to_string();
-        let idempotency_key = idempotency_key.to_string();
-        self.retry_transient(|| {
-            let pod_id = pod_id.clone();
-            let req = req.clone();
-            let opts =
-                RequestOptions::with_header("Idempotency-Key", idempotency_key.clone(), None, None);
-            async move {
-                self.sdk
-                    .transfers
-                    .create_transfer(pod_id, req, Some(&opts))
-                    .await
-            }
-        })
-        .await
-        .map_err(|err| map_sdk_error("transfers.create_transfer", err))
+        let opts = RequestOptions::with_header("Idempotency-Key", idempotency_key, None, None);
+        let delays = if idempotency_key.trim().is_empty() {
+            &[][..]
+        } else {
+            &self.retry_delays
+        };
+        self.transfer_create
+            .send(delays, || {
+                self.transfer_create.sdk.transfers.create_transfer(
+                    pod_id.to_string(),
+                    req.clone(),
+                    Some(&opts),
+                )
+            })
+            .await
+            .map_err(|err| map_sdk_error("transfers.create_transfer", err))
     }
 
     /// Commits a streaming file transfer (`POST /api/v1/pods/{pod_id}/transfers/{transfer_id}/complete`),
@@ -451,30 +576,25 @@ impl PodsClient {
         transfer_id: &str,
         actual_sha256: &str,
     ) -> Result<TransferView, Error> {
-        let pod_id = pod_id.to_string();
-        let transfer_id = transfer_id.to_string();
-        let actual_sha256 = actual_sha256.to_string();
-        let idempotency_key = format!("complete-{transfer_id}");
-        self.retry_transient(|| {
-            let pod_id = pod_id.clone();
-            let transfer_id = transfer_id.clone();
-            let actual_sha256 = actual_sha256.clone();
-            let opts =
-                RequestOptions::with_header("Idempotency-Key", idempotency_key.clone(), None, None);
-            async move {
-                self.sdk
-                    .transfers
-                    .complete_transfer(
-                        pod_id,
-                        transfer_id,
-                        CompleteTransferInput { actual_sha256 },
-                        Some(&opts),
-                    )
-                    .await
-            }
-        })
-        .await
-        .map_err(|err| map_sdk_error("transfers.complete_transfer", err))
+        let opts = RequestOptions::with_header(
+            "Idempotency-Key",
+            format!("complete-{transfer_id}"),
+            None,
+            None,
+        );
+        self.transfer_complete
+            .send(&self.retry_delays, || {
+                self.transfer_complete.sdk.transfers.complete_transfer(
+                    pod_id.to_string(),
+                    transfer_id.to_string(),
+                    CompleteTransferInput {
+                        actual_sha256: actual_sha256.to_string(),
+                    },
+                    Some(&opts),
+                )
+            })
+            .await
+            .map_err(|err| map_sdk_error("transfers.complete_transfer", err))
     }
 
     /// Uploads a local file into the pod workspace. Files up to `inline_limit_bytes`
@@ -596,13 +716,13 @@ impl PodsClient {
                 .await
             {
                 Ok(()) => return Ok(()),
-                Err((err, true)) if attempt < self.retry_delays.len() => {
+                Err((err, Some(wait))) if attempt < self.retry_delays.len() => {
                     eprintln!(
                         "warning: transient transfer upload failure (attempt {}/{}): {err}; retrying",
                         attempt + 1,
                         self.retry_delays.len() + 1
                     );
-                    tokio::time::sleep(self.retry_delays[attempt]).await;
+                    tokio::time::sleep(self.retry_delays[attempt].max(wait)).await;
                     attempt += 1;
                 }
                 Err((err, _)) => return Err(err),
@@ -615,10 +735,10 @@ impl PodsClient {
         target_url: &str,
         local_path: &Path,
         size_bytes: u64,
-    ) -> Result<(), (Error, bool)> {
+    ) -> Result<(), (Error, Option<Duration>)> {
         let file = tokio::fs::File::open(local_path)
             .await
-            .map_err(|err| (Error::Io(err), false))?;
+            .map_err(|err| (Error::Io(err), None))?;
         let mut req = self
             .http_upload
             .put(target_url)
@@ -636,11 +756,12 @@ impl PodsClient {
                     "uploading transfer content to {target_url}: {}",
                     format_reqwest_error(&err)
                 )),
-                true,
+                Some(Duration::ZERO),
             )
         })?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
+            let wait = retry_after(resp.headers()).unwrap_or_default();
             let body = resp.text().await.unwrap_or_default();
             return Err((
                 Error::Http {
@@ -648,7 +769,7 @@ impl PodsClient {
                     url: target_url.to_string(),
                     message: body,
                 },
-                is_transient_http_status(status),
+                is_transient_http_status(status).then_some(wait),
             ));
         }
         Ok(())
@@ -747,13 +868,13 @@ impl PodsClient {
                 .await
             {
                 Ok(pair) => return Ok(pair),
-                Err((err, true)) if attempt < self.retry_delays.len() => {
+                Err((err, Some(wait))) if attempt < self.retry_delays.len() => {
                     eprintln!(
                         "warning: transient transfer download failure (attempt {}/{}): {err}; retrying",
                         attempt + 1,
                         self.retry_delays.len() + 1
                     );
-                    tokio::time::sleep(self.retry_delays[attempt]).await;
+                    tokio::time::sleep(self.retry_delays[attempt].max(wait)).await;
                     attempt += 1;
                 }
                 Err((err, _)) => return Err(err),
@@ -765,7 +886,7 @@ impl PodsClient {
         &self,
         download_url: &str,
         dest_path: &Path,
-    ) -> Result<(String, u64), (Error, bool)> {
+    ) -> Result<(String, u64), (Error, Option<Duration>)> {
         let mut req = self.http_download.get(download_url);
         if same_origin(&self.base_url, download_url) {
             if let Some(ref tok) = self.token {
@@ -778,11 +899,12 @@ impl PodsClient {
                     "downloading transfer content from {download_url}: {}",
                     format_reqwest_error(&err)
                 )),
-                true,
+                Some(Duration::ZERO),
             )
         })?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
+            let wait = retry_after(response.headers()).unwrap_or_default();
             let body = response.text().await.unwrap_or_default();
             return Err((
                 Error::Http {
@@ -790,18 +912,18 @@ impl PodsClient {
                     url: download_url.to_string(),
                     message: body,
                 },
-                is_transient_http_status(status),
+                is_transient_http_status(status).then_some(wait),
             ));
         }
 
         if let Some(parent) = dest_path.parent() {
             tokio::fs::create_dir_all(parent)
                 .await
-                .map_err(|err| (Error::Io(err), false))?;
+                .map_err(|err| (Error::Io(err), None))?;
         }
         let mut out = tokio::fs::File::create(dest_path)
             .await
-            .map_err(|err| (Error::Io(err), false))?;
+            .map_err(|err| (Error::Io(err), None))?;
         let mut hasher = Sha256::new();
         let mut total: u64 = 0;
         loop {
@@ -810,7 +932,7 @@ impl PodsClient {
                     hasher.update(&chunk);
                     out.write_all(&chunk)
                         .await
-                        .map_err(|err| (Error::Io(err), false))?;
+                        .map_err(|err| (Error::Io(err), None))?;
                     total = total.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
                 }
                 Ok(None) => break,
@@ -822,12 +944,12 @@ impl PodsClient {
                             "reading transfer download stream: {}",
                             format_reqwest_error(&err)
                         )),
-                        true,
+                        Some(Duration::ZERO),
                     ));
                 }
             }
         }
-        out.flush().await.map_err(|err| (Error::Io(err), false))?;
+        out.flush().await.map_err(|err| (Error::Io(err), None))?;
         Ok((hex_encode(&hasher.finalize()), total))
     }
 
@@ -939,7 +1061,8 @@ fn is_transient_http_status(status: u16) -> bool {
 fn is_transient_sdk_error(err: &SDKError) -> bool {
     match err {
         SDKError::Network(_) => true,
-        SDKError::Api { status_code, .. } => is_transient_http_status(*status_code),
+        // A 429 has its own retry owner (the SDK or FileEndpoint).
+        SDKError::Api { status_code, .. } => matches!(status_code, 408 | 500..=599),
         _ => false,
     }
 }
