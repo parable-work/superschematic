@@ -3306,9 +3306,18 @@ function placeholder(dialect: RulesDialect, n: number): string {
   return dialect === 'postgres' ? `$${n}` : `?${n}`;
 }
 
-/** A row key as its column binds it: a UUID's hyphenated text, any other key its text. */
+/**
+ * A row key as its column binds it: a UUID's hyphenated text, any other key
+ * its text. A key that is no UUID, for a UUID-keyed table, is the caller's:
+ * invalid_argument (400), worded as the Go and Rust adapters word it (#587),
+ * not a failure of the host's.
+ */
 function keyValue(table: RulesTable, key: string): unknown {
-  return UUID_TYPES.has(table.key.type) ? uuidToDb(key) : key;
+  if (!UUID_TYPES.has(table.key.type)) return key;
+  if (uuidValue(key) === undefined) {
+    throw new RulesRefusal({ code: 'invalid_argument', status: 400, class: 'EngineError', message: `${table.type}'s key ${JSON.stringify(key)} is no UUID, hyphenated or base62` });
+  }
+  return uuidToDb(key);
 }
 
 /** The IR type of a column that holds JSON (D103): JSONB on Postgres, its JSON text on SQLite. */

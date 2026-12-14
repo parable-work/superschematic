@@ -105,11 +105,13 @@ pub(crate) fn internal(text: impl std::fmt::Display) -> Refusal {
 }
 
 /// A row key as its column binds it: a UUID's hyphenated text, any other
-/// key its text.
+/// key its text. A key that is no UUID, for a UUID-keyed table, is the
+/// caller's: `invalid_argument` (400), worded as Go's and TypeScript's
+/// adapters word it (#587), not a failure of the host's.
 pub(crate) fn key_value(table: &Table, key: &str) -> Result<Bind, Refusal> {
     if UUID_TYPES.contains(&table.key.type_name.as_str()) {
         let n = uuid_value(key).ok_or_else(|| {
-            internal(format!(
+            Refusal::invalid_argument(format!(
                 "{}'s key {} is no UUID, hyphenated or base62",
                 table.type_name,
                 Value::from(key)
@@ -878,7 +880,14 @@ mod tests {
             key_value(&table, "6fe1XoZ0UJpMNNdUOSMC2X"),
             Ok(Bind::Text("db360f43-5530-c407-56da-9cd8e0c971dd".into()))
         );
-        assert!(key_value(&table, "o-1").is_err());
+        // A key that is no UUID is the caller's, a 400, worded as Go's and
+        // TypeScript's adapters word it (#587).
+        let refused = key_value(&table, "o-1").expect_err("o-1 is no UUID");
+        assert_eq!(
+            refused,
+            Refusal::invalid_argument("Order's key \"o-1\" is no UUID, hyphenated or base62")
+        );
+        assert_eq!(refused.status, 400);
     }
 
     #[test]

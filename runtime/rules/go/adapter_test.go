@@ -484,6 +484,36 @@ func TestACreateOfAHeldKeyIsAConflict(t *testing.T) {
 	})
 }
 
+// TestAKeyThatIsNoUUIDIsTheCallersInvalidArgument holds a row key the
+// caller gives that is no UUID, for a UUID-keyed table, to the caller's
+// refusal, a 400 worded as the Rust and TypeScript adapters word it
+// (#587), not a failure of the host's.
+func TestAKeyThatIsNoUUIDIsTheCallersInvalidArgument(t *testing.T) {
+	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
+		createOrders(t, db, "order")
+		want := rules.Refusal{Code: rules.CodeInvalidArgument, Status: 400, Class: "EngineError", Message: `Order's key "o-1" is no UUID, hyphenated or base62`}
+		layout := orderLayout("Identity.UUID", false)
+		err := inTx(t, db, coreHost(layout), nil, func(host rules.Host, _ *rulestest.Tx) error {
+			_, err := rules.ReadRow(context.Background(), host, "Order", "o-1")
+			return err
+		})
+		wantRefusal(t, err, want)
+		var rec *recorded
+		err = inTx(t, db, coreHost(layout), func(_ *rulestest.Tx, store rules.Store) rules.Store {
+			wrapped, r := record(store)
+			rec = r
+			return wrapped
+		}, func(host rules.Host, _ *rulestest.Tx) error {
+			_, err := rules.Execute(context.Background(), host, "Order", transition("o-1", "paid"), nil)
+			return err
+		})
+		wantRefusal(t, err, want)
+		if len(rec.applied) != 0 {
+			t.Errorf("applied %v, want nothing", rec.applied)
+		}
+	})
+}
+
 func TestATypeTheLayoutLacksIsInternal(t *testing.T) {
 	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
 		run := func(layout *rules.Layout) error {
