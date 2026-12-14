@@ -524,7 +524,7 @@ describe('the host loop on any core', () => {
       }
       throw new Error('not refused');
     };
-    expect((await refusalOf([{ read: [{ kind: 'count', type: 'Order' } as never] }])).message).toContain('answers no read of this kind');
+    expect((await refusalOf([{ read: [{ kind: 'sum', type: 'Order' } as never] }])).message).toContain('answers no read of this kind');
     expect((await refusalOf([{ wait: 1 } as never])).message).toContain("the core's step is of a kind");
     expect((await refusalOf([changed({ rows: [{ kind: 'touch', type: 'Order', key }] })])).message).toContain('takes no row write of this kind');
     // An event of a row whose table keeps no event queue (D104).

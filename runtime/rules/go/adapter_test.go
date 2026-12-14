@@ -1068,7 +1068,7 @@ func TestAKindTheAdapterDoesNotTakeIsInternal(t *testing.T) {
 			steps []string
 			want  string
 		}{
-			{[]string{`{"read":[{"kind":"count","type":"Order"}]}`}, `rules: the adapter answers no read of this kind: {"kind":"count","type":"Order"}`},
+			{[]string{`{"read":[{"kind":"sum","type":"Order"}]}`}, `rules: the adapter answers no read of this kind: {"kind":"sum","type":"Order"}`},
 			{[]string{`{"wait":1}`}, `rules: the core's step is of a kind the adapter does not take: {"wait":1}`},
 			{[]string{`{"done":{"postponed":true}}`}, `rules: the core's outcome is of a kind the adapter does not take: {"postponed":true}`},
 			{[]string{changed(`{"rows":[{"kind":"touch","type":"Order","key":"` + uuidKey + `"}]}`)}, `rules: the adapter takes no row write of this kind: {"kind":"touch","type":"Order","key":"` + uuidKey + `"}`},

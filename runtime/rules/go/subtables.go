@@ -55,6 +55,48 @@ func readSubRows(ctx context.Context, store Store, table *Table, key, useID, nam
 
 // readSubRowsRaw is readSubRows of the rows that meet a condition, when
 // one is given (#588), with each row's cells as the store gave them.
+// countStatement is the statement of a count read (#587): how many of a
+// use's sub-table rows of one row meet a condition, and its values, the
+// row's key first. A test of the condition the adapter cannot map refuses
+// the read as internal (countClauses).
+func countStatement(dialect Dialect, table *Table, key, useID, name string, where Condition) (string, []any, error) {
+	_, sub, err := subTableOf(table, useID, name)
+	if err != nil {
+		return "", nil, err
+	}
+	bound, err := keyValue(table, key)
+	if err != nil {
+		return "", nil, err
+	}
+	clauses, binds, err := countClauses(dialect, table, sub, where, 2)
+	if err != nil {
+		return "", nil, err
+	}
+	text := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE %s = %s%s", quote(sub.Table), quote(sub.Row), placeholder(dialect, 1), andClauses(clauses))
+	return text, append([]any{bound}, binds...), nil
+}
+
+// countSubRows is how many of a use's sub-table rows of one row meet a
+// condition (#587).
+func countSubRows(ctx context.Context, store Store, table *Table, key, useID, name string, where Condition) (uint64, error) {
+	text, values, err := countStatement(store.Dialect(), table, key, useID, name, where)
+	if err != nil {
+		return 0, err
+	}
+	rows, err := store.Query(ctx, text, values...)
+	if err != nil {
+		return 0, err
+	}
+	if len(rows) != 1 || len(rows[0]) != 1 {
+		return 0, Internal("a count of %s's sub-table %s read no count", table.Type, name)
+	}
+	count, err := int64Of(rows[0][0])
+	if err != nil || count < 0 {
+		return 0, Internal("a count of %s's sub-table %s read %v, which is no count", table.Type, name, rows[0][0])
+	}
+	return uint64(count), nil
+}
+
 func readSubRowsRaw(ctx context.Context, store Store, table *Table, key, useID, name string, where Condition) ([]SubRow, []rawSubRow, error) {
 	_, sub, err := subTableOf(table, useID, name)
 	if err != nil {

@@ -396,6 +396,24 @@ impl<'r, C> View<'r, C> {
             .sub_rows_where(self.frame, self.index, table, Some(condition))
     }
 
+    /// How many rows one of the use's own sub-tables holds on its row, with
+    /// the run's own writes applied (#587): the host's count, so a rule that
+    /// needs the number and none of the values (Stock's next sequence)
+    /// reads no row of the table. A row the run creates holds the rows the
+    /// run wrote of it. A table the declaration does not declare is a
+    /// defect, as for [`View::sub_rows`].
+    pub fn count_sub_rows(&self, table: &str) -> Hook<u64> {
+        self.run
+            .count_sub_rows_where(self.frame, self.index, table, None)
+    }
+
+    /// [`View::count_sub_rows`] of the rows that meet a condition (#587),
+    /// whose checks are [`View::sub_rows_where`]'s.
+    pub fn count_sub_rows_where(&self, table: &str, condition: &Condition) -> Hook<u64> {
+        self.run
+            .count_sub_rows_where(self.frame, self.index, table, Some(condition))
+    }
+
     /// The rows of one sub-table of a use of any row, as the run has them:
     /// the host's ([`ReadRequest::SubRows`]), with the run's own writes of
     /// that row's sub-table applied in order, in key order (by code point);

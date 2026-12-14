@@ -367,7 +367,10 @@ left out and a NULL column absent; with `where`, a `Condition`, those that
 meet it, #588: by field, the key's among them, each test's operand in the
 ORM's filter grammar, `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in` and
 `isNull`, every test holding. A host may answer more rows than meet it,
-never fewer: the core keeps those that do) and `Linked { type, field, key, after,
+never fewer: the core keeps those that do), `Count { type, key, use_id,
+table, where }` (`Answer::Count(u64)`, how many of those rows meet `where`,
+or how many there are without it, #587: the core cannot apply `where` to a
+number, so a host counts exactly the rows that meet all of it) and `Linked { type, field, key, after,
 limit, as_caller }` (`Answer::Linked(LinkedRows)`: `rows`, each a `KeyedRow` of its key
 and its `Row`, and `more`, whether rows follow), the rows of a type whose own
 field `field` holds `key`, in its key column's order, after the key `after`
@@ -414,7 +417,11 @@ no host; a table the declaration does not declare is a defect),
 condition, #588: the host is asked for those alone while the run has
 written none of the table's rows, and for every row once it has; a field
 the table does not declare, a test the grammar lacks or an operand that
-does not fit it is a defect), `ctx.read_linked(type, field, key, after)?` (one page of a linked read;
+does not fit it is a defect), `ctx.count_sub_rows(table)?` and
+`ctx.count_sub_rows_where(table, &condition)?` (how many of them there are,
+or meet a condition, #587: a `Count` read while the run has written none of
+the table's rows, and a count of the rows read once it has; Stock numbers
+its ledger so), `ctx.read_linked(type, field, key, after)?` (one page of a linked read;
 `read_linked_as_caller` the same as the command's caller, #1087),
 `ctx.read_holding(type, use_id, field, &value, after)?` (one page of a
 holding read), `ctx.read_rows(type, &equal, &tables, after)?` (one page of
@@ -973,7 +980,12 @@ owned column is. A read's condition (#588) adds a clause per test it maps
 onto a column: `eq`, `ne` and `in` on a string, number, timestamp, UUID or
 boolean column, the orders on a string (by code point), a number or a
 timestamp (by its instant, `strftime` on SQLite), and `isNull` on any. A
-test it cannot map is left out, for the core to apply. On a store whose locks are fenced (SQLite, D1) a
+test it cannot map is left out, for the core to apply. A `count` read
+(#587) is `SELECT COUNT(*)` with the same clauses, every test of its
+condition mapped or the read refused as `internal`, since the core has no
+rows to apply one to; on a fenced store one made under a lock is checked
+in the unit by counting again, so a sub-row another writer adds or removes
+moves the command whether or not it moved the row's version. On a store whose locks are fenced (SQLite, D1) a
 `subRows` read made while the command holds a lock is held to its row's
 version: a sub-table's rows change only with a write of their row, which
 moves the version, so the check of the row's own read under the lock

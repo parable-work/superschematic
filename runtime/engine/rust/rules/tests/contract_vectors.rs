@@ -219,6 +219,16 @@ fn read_requests() -> Vec<ReadRequest> {
                 object(json!({"gt": 1000})),
             )]))),
         },
+        ReadRequest::Count {
+            type_name: "Order".to_owned(),
+            key: "o1".to_owned(),
+            use_id: "Approvals".to_owned(),
+            table: "signOffs".to_owned(),
+            condition: Some(Condition(BTreeMap::from([(
+                "signedAt".to_owned(),
+                object(json!({"gt": 1000})),
+            )]))),
+        },
         ReadRequest::Linked {
             type_name: "Task".to_owned(),
             field: "projectId".to_owned(),
@@ -305,6 +315,7 @@ fn answers_of_each_kind() -> Vec<Answer> {
         Answer::HasRows(true),
         Answer::Spec(Some(type_spec())),
         Answer::SubRows(vec![sub_row()]),
+        Answer::Count(2),
         Answer::Linked(linked_rows()),
         Answer::SharedRow(Some(shared_row())),
         Answer::Specs(vec![type_spec()]),

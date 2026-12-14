@@ -1133,6 +1133,19 @@ func answerOf(ctx context.Context, host Host, request ReadRequest) (Answer, *raw
 			return Answer{}, nil, err
 		}
 		return Answer{Kind: ReadKindSubRows, SubRows: rows}, &rawSubRowsCapture{subRows: raw}, nil
+	case ReadKindCount:
+		// How many of a row's sub-table rows meet a condition (#587),
+		// counted in SQL: every test of the condition maps, since the core
+		// has no rows to apply one the adapter left out to.
+		table := host.Layout.Types[request.Type]
+		if table == nil {
+			return Answer{Kind: ReadKindCount}, nil, nil
+		}
+		count, err := countSubRows(ctx, host.Store, table, request.Key, request.UseID, request.Table, request.Where)
+		if err != nil {
+			return Answer{}, nil, err
+		}
+		return Answer{Kind: ReadKindCount, Count: count}, nil, nil
 	case ReadKindSharedRow:
 		// Each write of a shared row is held to the version it was read
 		// at, so the read needs no check of its own under a lock.
@@ -1285,6 +1298,17 @@ func fencesOf(host Host, reads []Answered) ([]Statement, error) {
 			if !rowHeld {
 				return nil, Internal("a read under a lock of sub-table rows of %s %s is held to its row's version, and the run read no row of it under the lock (D103)", read.Request.Type, read.Request.Key)
 			}
+		case read.Request.Kind == ReadKindCount && read.Answer.Kind == ReadKindCount:
+			// A count under a lock (#587) is held to the number it read: the
+			// unit's check counts the rows again, so a sub-row another writer
+			// added or took moves the command, whether or not the write moved
+			// its row's version.
+			text, values, err := countStatement(dialect, table, read.Request.Key, read.Request.UseID, read.Request.Table, read.Request.Where)
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, int64(read.Answer.Count))
+			fences = append(fences, Statement{Text: fmt.Sprintf("(%s) = %s", text, placeholder(dialect, len(values))), Values: values, Check: true})
 		case read.Request.Kind == ReadKindLinked && read.Answer.Kind == ReadKindLinked && read.Answer.Linked != nil:
 			var column *Column
 			for i := range table.Own {

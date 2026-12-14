@@ -45,7 +45,9 @@ const step = core.run(order, { caller: { subject: 'sam' }, now: Date.now(), requ
   type's spec (`spec`), a use's sub-table rows of a row (`subRows`:
   `{ kind: 'subRows', type, key, useId, table }`, answered `{ subRows:
   SubRow[] }`, each `{ key, values }` in key order, the key's field left
-  out and a NULL column absent) or one page of a type's rows whose own
+  out and a NULL column absent), how many of them meet a condition
+  (`count`: `{ kind: 'count', type, key, useId, table, where? }`, answered
+  `{ count }`, #587) or one page of a type's rows whose own
   field holds a key (`linked`: `{ kind: 'linked', type, field, key, after?,
   limit }`, answered `{ linked: { rows, more } }`, each row `{ key, row }`),
   or one page of a type's rows whose use's owned field holds a value
