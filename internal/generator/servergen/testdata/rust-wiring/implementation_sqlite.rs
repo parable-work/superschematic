@@ -4,7 +4,9 @@
 //! runtime parts are generated, and what is left to it is what only an
 //! app knows. Its authenticator takes the caller from two headers,
 //! `x-user` and `x-permissions`, which the generated server wraps in the
-//! grants' authenticator. Its seed applies the build's SQLite DDL, which
+//! grants' authenticator, and holds them to a permission rule of its own,
+//! root admitting everything, which the generated server hands the agent
+//! dispatcher (#587). Its seed applies the build's SQLite DDL, which
 //! WIRED_SQLITE_DDL names (the test's stand-in for the environment's
 //! migrations), writes the rows an app writes, and writes a customer's
 //! grant token to WIRED_GRANT_FILE. Its Wire watches a run's instance
@@ -29,7 +31,9 @@ use schemas_fixture_wired_api_api::types;
 use schemas_fixture_wired_api_api::{
     BoxError, Deps, Handlers, Wire, WiringDeps, WorkImplementation, WorkReviewArgs, Workers,
 };
-use superschematic_http_runtime::{ApiError, Authenticator, Principal, PrincipalKind, RequestContext};
+use superschematic_http_runtime::{
+    has_any_permission, ApiError, Authenticator, Principal, PrincipalKind, RequestContext,
+};
 
 /// The number Ann verified, which the notifier texts and her replies come
 /// from.
@@ -346,6 +350,16 @@ impl Authenticator for HeaderCaller {
             .map(str::to_owned)
             .collect();
         Ok(Some(Principal::new(user, permissions)))
+    }
+
+    /// The project's rule (#587): root admits everything, which the dotted
+    /// rule does not, and every other permission is held to the dotted rule.
+    fn permits(&self, held: &[String], required: &[String]) -> bool {
+        held.iter().any(|p| p == "root") || has_any_permission(held, required)
+    }
+
+    fn has_own_matcher(&self) -> bool {
+        true
     }
 }
 

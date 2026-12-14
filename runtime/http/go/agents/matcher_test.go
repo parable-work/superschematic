@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 	"github.com/parable-work/superschematic/runtime/schema/go/orchestration"
 )
@@ -63,5 +64,31 @@ func TestAdministeringAgentsAsksTheProjectsMatcher(t *testing.T) {
 	}
 	if plain.holdsPermission([]string{"root"}, PermissionIFCAdmin) || !plain.holdsPermission([]string{"agents"}, PermissionApprove) {
 		t.Errorf("holdsPermission without a matcher does not follow the dotted rule")
+	}
+}
+
+// The implementation's matcher a generated server hands over after its New
+// (SetPermissionMatcher, #587) decides the administration's checks as
+// Options.PermissionMatcher does, its roles one role holding the caller's
+// permissions; a matcher the project gave in Options wins over it.
+func TestTheImplementationsMatcherDecidesUnlessTheProjectGaveOne(t *testing.T) {
+	rootOnly := func(roles []session.Role, _ []string) bool {
+		return slices.ContainsFunc(roles, func(role session.Role) bool { return slices.Contains(role.Permissions, "root") })
+	}
+	handed := &Agents{}
+	handed.SetPermissionMatcher(rootOnly)
+	if !handed.holdsPermission([]string{"root"}, PermissionPause) || handed.holdsPermission([]string{"agents"}, PermissionPause) {
+		t.Errorf("the implementation's matcher does not decide: root holds %v, agents holds %v",
+			handed.holdsPermission([]string{"root"}, PermissionPause), handed.holdsPermission([]string{"agents"}, PermissionPause))
+	}
+	exact := func(granted, required []string) bool { return slices.Contains(granted, required[0]) }
+	own := &Agents{opts: Options{PermissionMatcher: exact}}
+	own.SetPermissionMatcher(rootOnly)
+	if own.holdsPermission([]string{"root"}, PermissionPause) || !own.holdsPermission([]string{"agents.pause"}, PermissionPause) {
+		t.Errorf("the implementation's matcher wins over Options.PermissionMatcher")
+	}
+	handed.SetPermissionMatcher(nil)
+	if !handed.holdsPermission([]string{"agents"}, PermissionPause) {
+		t.Errorf("a nil matcher does not leave the dotted rule")
 	}
 }

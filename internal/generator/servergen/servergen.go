@@ -612,7 +612,11 @@ type API struct {
 	// RegisterRoutes (D103): an API whose behavior caller names a
 	// permission (apigen.APIOutput.HasBehaviorPermissions).
 	PermissionMatcher bool
-	Tables            bool
+	// AgentsMatcher is true when Wire builds the API's agent dispatcher
+	// (apigen.APIOutput.HasWiredAgents): the server hands it the
+	// Implementations' PermissionMatcher after New (#587).
+	AgentsMatcher bool
+	Tables        bool
 	// Graphs is true when the API serves a version graph's operations,
 	// which read through the ORM of its database and run through each
 	// graph's facade, GraphsOf its ORM (D138).
@@ -1196,6 +1200,7 @@ func Plan(in Input) (*Server, error) {
 				apis[i].ManualRoutes = o.HasManualRoutes()
 				apis[i].Behaviors = o.HasBehaviorEndpoints()
 				apis[i].PermissionMatcher = o.HasBehaviorPermissions()
+				apis[i].AgentsMatcher = o.HasWiredAgents()
 				apis[i].Tables = o.HasTableEndpoints()
 				apis[i].Graphs = o.HasGraphEndpoints()
 				apis[i].RowFeatures = o.HasRowFeatureEndpoints()

@@ -2223,3 +2223,59 @@ async fn administering_agents_asks_the_projects_matcher() {
         .agents
         .holds_permission(&["root".to_owned()], "agents.ifcAdmin"));
 }
+
+/// An authenticator whose rule is the project's own: root admits
+/// everything, which the dotted rule does not.
+struct RootRule;
+
+#[async_trait]
+impl Authenticator for RootRule {
+    async fn authenticate(
+        &self,
+        _request: &http::request::Parts,
+    ) -> Result<Option<Principal>, ApiError> {
+        Ok(None)
+    }
+
+    fn permits(&self, held: &[String], required: &[String]) -> bool {
+        held.iter().any(|p| p == "root")
+            || superschematic_http_runtime::has_any_permission(held, required)
+    }
+
+    fn has_own_matcher(&self) -> bool {
+        true
+    }
+}
+
+/// The rule of the authenticator `Agents::authenticator` wraps, a
+/// generated server's implementation's (`Wired::wrap_authenticator`),
+/// decides the administration when it is the project's own (#587); one
+/// given to `with_permission_matcher` wins over it, and an authenticator
+/// with the default rule leaves the dotted rule.
+#[tokio::test]
+async fn administering_agents_follows_the_wrapped_authenticators_rule() {
+    let root = ["root".to_owned()];
+    let wrapped = setup_harness(|agents| agents);
+    assert!(!wrapped.agents.holds_permission(&root, "agents.pause"));
+    wrapped
+        .agents
+        .authenticator(Some(Arc::new(RootRule)))
+        .expect("the run authenticator");
+    assert!(wrapped.agents.holds_permission(&root, "agents.pause"));
+    assert!(wrapped
+        .agents
+        .holds_permission(&["agents".to_owned()], "agents.pause"));
+
+    let own = setup_harness(|agents| {
+        agents.with_permission_matcher(Arc::new(|held: &[String], required: &[String]| {
+            required.iter().any(|r| held.contains(r))
+        }))
+    });
+    own.agents
+        .authenticator(Some(Arc::new(RootRule)))
+        .expect("the run authenticator");
+    assert!(!own.agents.holds_permission(&root, "agents.pause"));
+    assert!(own
+        .agents
+        .holds_permission(&["agents.pause".to_owned()], "agents.pause"));
+}

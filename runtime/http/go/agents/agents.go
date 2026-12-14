@@ -383,8 +383,10 @@ type Options struct {
 	// route it decides would answer. It decides the administration's checks
 	// (agents.pause, agents.define, an approval's permission, steering and
 	// the rest), as TypeScript's AgentsOptions.permissionMatcher does
-	// (D103, #587). Nil, the dotted rule decides them
-	// (session.HasAnyPermission: agents covers agents.pause).
+	// (D103, #587). It wins over the implementation's matcher a generated
+	// server hands over (SetPermissionMatcher); with neither, the dotted
+	// rule decides them (session.HasAnyPermission: agents covers
+	// agents.pause).
 	PermissionMatcher func(granted, required []string) bool
 	// Now is the clock; time.Now unless set.
 	Now func() time.Time
@@ -416,7 +418,11 @@ type Agents struct {
 	mu       sync.RWMutex
 	notifier *notify.Notifier
 	inbound  *inbound.Inbound
-	mcp      func(ctx context.Context, principal RunPrincipal) (*ToolSet, error)
+	// matcher is the implementation's permission matcher, which a
+	// generated server hands over after the implementation's New
+	// (SetPermissionMatcher); Options.PermissionMatcher wins over it.
+	matcher session.Matcher
+	mcp     func(ctx context.Context, principal RunPrincipal) (*ToolSet, error)
 }
 
 // New is the orchestration over host, the generated ORM's
@@ -550,6 +556,26 @@ func (a *Agents) SetInbound(in *inbound.Inbound) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.inbound = in
+}
+
+// SetPermissionMatcher gives the dispatcher the implementation's own
+// permission matcher, the one its routes are held to
+// (session.WithMatcher), as TypeScript's entrypoint hands the dispatcher
+// matcherOptionsOf (D103, #587). A generated server calls it after the
+// implementation's New, which builds the matcher after Wire built the
+// dispatcher, as SetNotifier is called after the notifier is built. A
+// matcher the project gave in Options.PermissionMatcher wins over it; nil
+// leaves the dotted rule.
+func (a *Agents) SetPermissionMatcher(matcher session.Matcher) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.matcher = matcher
+}
+
+func (a *Agents) matcherOf() session.Matcher {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.matcher
 }
 
 func (a *Agents) notifierOf() *notify.Notifier {
@@ -2429,8 +2455,9 @@ func (a *Agents) need(as orchestration.Principal, permission string) error {
 
 // holdsPermission reports whether held grants permission, as a route the
 // project's matcher decides would answer (D103, #587): by
-// Options.PermissionMatcher when the project gives one, else by the dotted
-// rule. Every administration check asks it, as TypeScript's
+// Options.PermissionMatcher when the project gives one, else by the
+// implementation's (SetPermissionMatcher), whose roles are one role
+// holding held, else by the dotted rule. Every administration check asks it, as TypeScript's
 // holdsPermission is asked; an agent's own tools are held to the dotted
 // rule (holds), as TypeScript's are. An empty permission is held.
 func (a *Agents) holdsPermission(held []string, permission string) bool {
@@ -2439,6 +2466,9 @@ func (a *Agents) holdsPermission(held []string, permission string) bool {
 	}
 	if a.opts.PermissionMatcher != nil {
 		return a.opts.PermissionMatcher(held, []string{permission})
+	}
+	if matcher := a.matcherOf(); matcher != nil {
+		return matcher([]session.Role{{Permissions: held}}, []string{permission})
 	}
 	return session.HasAnyPermission(held, []string{permission})
 }
