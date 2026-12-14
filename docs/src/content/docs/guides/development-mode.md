@@ -40,7 +40,8 @@ published yet, so a server depends on them by path from a checkout.
   server you run.
 - `@superschematic/rules-handler` (`runtime/rules-handler/typescript`) is
   the request handler built for WebAssembly, with the host loop, the same
-  store over SQLite, the routes and the event stream in TypeScript. See
+  store over SQLite, in a Postgres schema and on Cloudflare D1, the routes
+  and the event stream in TypeScript. See
   [From TypeScript](#from-typescript).
 
 The libraries in Go and Python and the prebuilt image are later steps.
@@ -392,6 +393,56 @@ synchronous one, one transaction at a time, with `serveAsync` and
 layout in memory with no SQLite at all, for a test, a Worker or a
 browser.
 
+`@superschematic/rules-handler/postgres` keeps the store in a schema of a
+Postgres database, with the tables and the statements of
+`superschematic-rules-dev`'s `PgStore`, so a schema either host wrote, the
+other serves: `superschematic-dev --postgres URL --schema NAME` and the
+library can take turns on one. It connects with `pg`, an optional peer
+dependency, and runs in Bun and Node. Each request's transaction takes the
+schema's advisory lock first, the key `PgStore` takes, so a request of
+either host waits for the other's.
+
+```ts
+import { openDev } from '@superschematic/rules-handler/postgres';
+
+const dev = await openDev(process.env.DATABASE_URL!, { schema: 'superschematic_dev' });
+```
+
+`PostgresStore.open(connection, schema, layout)` takes a connection of
+your own, such as a `PoolClient` held for the store's life.
+
+`@superschematic/rules-handler/d1` keeps the store in a Cloudflare D1
+database, with the tables a SQLite file holds, and imports nothing, so a
+Worker bundles it. A Worker imports the handler's module, which it reads
+no file to find:
+
+```ts
+import handlerWasm from '@superschematic/rules-handler/superschematic_rules_handler_wasm.wasm';
+import { loadHandler, type AsyncDev } from '@superschematic/rules-handler';
+import { openDev } from '@superschematic/rules-handler/d1';
+
+let dev: Promise<AsyncDev> | undefined;
+const opened = (db: D1Database) => (dev ??= loadHandler(handlerWasm).then(handler => openDev(db, { handler })));
+
+export default {
+  async fetch(request: Request, env: { DB: D1Database }) {
+    return (await opened(env.DB)).http(request);
+  },
+  // A Cron Trigger runs the deadlines as they fall due.
+  async scheduled(_event: unknown, env: { DB: D1Database }) {
+    await (await opened(env.DB)).runDue();
+  },
+};
+```
+
+D1 has no interactive transaction, so a request on D1 holds no writer
+from its start. It runs as the behaviors' adapter runs on D1: its reads
+come first, and its unit is one batch, which begins by reading each of
+the request's reads again and fails whole when one answers otherwise,
+and holds each write that must change one row to having changed it. A
+request whose rows another request moved runs again from fresh reads,
+and after eight runs it is refused as `busy`.
+
 A read carries a column's JSON text into the handler as it is, so a number
 wider than a double reaches it unrounded. A write's values come back
 through `JSON.parse` unless you pass a `codec` that keeps them.
@@ -399,8 +450,10 @@ through `JSON.parse` unless you pass a `codec` that keeps them.
 `runtime/rules-handler/typescript/examples/serve.ts` is a server on
 `Bun.serve`. The package's tests replay every rules transcript through the
 library, run `superschematic-rules-dev`'s store session to the same
-answers, and read SQLite files across the library and `superschematic-dev`
-both ways.
+answers on SQLite, in memory, on D1 and on Postgres, and read SQLite files
+and Postgres schemas across the library and `superschematic-dev` both
+ways. A workerd fixture runs the session over `MemoryStore` and over
+workerd's own D1 in a Worker.
 
 ## The access policy
 
@@ -632,4 +685,5 @@ a row, `dev_shared` (the rows of the tables a use keeps for the type as a
 whole, such as Numbering's counts, each with a version of its own),
 `dev_deadlines`, `dev_events` and `dev_changes`. The crates' tests replay
 every recorded scenario of the ported behaviors over it, on SQLite, on
-Postgres and in memory.
+Postgres and in memory. The TypeScript library's stores keep the same
+tables: on SQLite and D1 SQLite's, in a Postgres schema `PgStore`'s.
