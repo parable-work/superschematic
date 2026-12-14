@@ -56,6 +56,10 @@ type view struct {
 	// column shows is in (D44, amended), before the view moves any field.
 	DetailLets []string
 	RowLets    []string
+	// Parts are the parts of the detail an item's page with behavior
+	// panels shows (#587): the record's own fields, then each panel's,
+	// each a description list of its own (panels.go).
+	Parts []viewPart
 	// moneyNotes say why an amount a component shows is a number, for the
 	// build log (the model's RecordField.Why).
 	moneyNotes []string

@@ -165,7 +165,7 @@ func TestHeldDatabaseGeneratesReachCheckedRunView(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	if !strings.Contains(text, "pub(crate) async fn run_view<K, R>(") || !strings.Contains(text, "reach_row(&tx, ctx, type_name, &key, false).await") {
+	if !strings.Contains(text, "pub async fn run_view<K, R>(") || !strings.Contains(text, "reach_row(&tx, ctx, type_name, &key, false).await") {
 		t.Errorf("held behaviors.rs missing reach-checked run_view:\n%s", text)
 	}
 	if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
