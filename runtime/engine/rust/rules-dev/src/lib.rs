@@ -447,6 +447,25 @@ impl<S: Store> Dev<S> {
             });
     }
 
+    /// What the host does once a unit it served commits: hands its signals
+    /// to the streams that deliver them, and wakes every event stream it
+    /// serves when the unit wrote or signalled, so a stream reads the event
+    /// queue at once rather than at its next poll (D117). The poll stays
+    /// for a write another process makes over the same Postgres schema.
+    pub(crate) fn committed(
+        &self,
+        wrote: bool,
+        signals: &[superschematic_rules_handler::HostSignal],
+    ) {
+        self.publish(signals);
+        if wrote || !signals.is_empty() {
+            self.hub
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .wake();
+        }
+    }
+
     /// The host with a clock of its own, in epoch milliseconds.
     pub fn with_clock(mut self, clock: impl Fn() -> i64 + Send + 'static) -> Self {
         self.clock = Box::new(clock);
@@ -536,7 +555,7 @@ impl<S: Store> Dev<S> {
             &mut fresh,
         )?;
         for one in &ran {
-            self.publish(&one.signals);
+            self.committed(one.wrote, &one.signals);
         }
         Ok(ran)
     }
@@ -577,6 +596,7 @@ mod jit_tests {
                 &Request::Publish {
                     type_name: "Task".into(),
                     discard: false,
+                    renames: Vec::new(),
                 },
             )
             .expect("publish");

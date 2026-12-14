@@ -48,7 +48,8 @@ export interface SqliteConnection {
   prepare(sql: string): SqliteStatement;
 }
 
-const TABLES = `CREATE TABLE IF NOT EXISTS dev_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+/** The fixed tables' DDL on SQLite, rules-dev's Layout::sqlite: the D1 store (./d1-store.ts) runs it a statement at a time. */
+export const TABLES = `CREATE TABLE IF NOT EXISTS dev_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS dev_schema_versions (
                namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, version INTEGER NOT NULL, document TEXT NOT NULL,
                PRIMARY KEY (namespace, schema, version));
@@ -75,7 +76,8 @@ const TABLES = `CREATE TABLE IF NOT EXISTS dev_meta (key TEXT PRIMARY KEY, value
                data TEXT NOT NULL, version INTEGER NOT NULL,
                PRIMARY KEY (namespace, schema, use_id, tbl, key));`;
 
-function subTableDdl(table: string): string {
+/** The DDL of a behavior's shared sub-table on SQLite. */
+export function subTableDdl(table: string): string {
   return `CREATE TABLE IF NOT EXISTS "${table}" (
                    namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, id TEXT NOT NULL, use_id TEXT NOT NULL, tbl TEXT NOT NULL,
                    key TEXT NOT NULL, data TEXT NOT NULL,
@@ -97,11 +99,12 @@ function failed(error: unknown): RefusalError {
   return new RefusalError(refusalOf('internal', `the development store failed: ${message}`));
 }
 
-// Why a write stopped short: a fence that did not hold.
-class Moved extends Error {}
+// Why a write stopped short: a fence that did not hold. The Postgres and D1
+// stores (./postgres-store.ts, ./d1-store.ts) stop on it too.
+export class Moved extends Error {}
 
 /** Code point order, as Rust and SQLite's BINARY collation order text. */
-function byCodePoint(a: string, b: string): number {
+export function byCodePoint(a: string, b: string): number {
   const left = [...a];
   const right = [...b];
   for (let i = 0; i < Math.min(left.length, right.length); i++) {

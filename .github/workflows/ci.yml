@@ -1,8 +1,8 @@
 name: ci
 
-# Gates for the superschematic repository: DCO sign-off, twenty-one Go
+# Gates for the superschematic repository: DCO sign-off, twenty-two Go
 # modules (Makefile's GO_MODULES: the compiler, the IR, the schema, http,
-# rules and version graph runtimes, the migration runner, the twelve official
+# rules, rules-handler and version graph runtimes, the migration runner, the twelve official
 # extensions, the installed binary, cmd/superschematic, and
 # cmd/superschematic-net-tailscale: build, vet, test
 # with the database tests against a Postgres container and the provisioner's
@@ -1154,7 +1154,11 @@ jobs:
         # transcript and rules-dev's store session replayed over bun:sqlite,
         # the routes and the event stream, and SQLite files read across this
         # host and superschematic-dev, which the tests build.
+        # Its Postgres store's tests, the cross-host one beside
+        # superschematic-dev included, use the job's Postgres.
         working-directory: runtime/rules-handler/typescript
+        env:
+          SUPERSCHEMATIC_RULES_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
         run: |
           bun install --frozen-lockfile
           bun run typecheck
@@ -1678,10 +1682,12 @@ jobs:
           cargo check -p superschematic-rules-behaviors -p superschematic-rules-handler --target wasm32-unknown-unknown --features jit
 
   rules-go:
-    name: rules-go (the behaviors' core's archive, Go binding, adapter, transcript replay and link check)
+    name: rules-go (the behaviors' core's archive, Go binding, adapter, transcript replay and link check; development mode's Go library)
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Two archives and superschematic-dev, which the Go library's
+    # cross-host test builds, are built from cold on a cache miss.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1702,6 +1708,7 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: |
             runtime/rules/go/go.sum
+            runtime/rules-handler/go/go.sum
             runtime/engine/testdata/linkcheck/go.sum
 
       - name: Cache Rust dependencies
@@ -1774,6 +1781,18 @@ jobs:
           cd runtime/rules/go
           go build ./... && go vet ./... && go test -race -count=1 ./...
 
+      - name: Development mode's handler archive and Go library (build / vet / test, the transcripts and rules-dev's session replayed, SQLite files read across superschematic-dev)
+        # superschematic-rules-handler-wasm's staticlib (D117), staged under
+        # runtime/rules-handler/go/lib, where the library links it through
+        # cgo. Its cross-host test builds superschematic-dev with cargo.
+        env:
+          GOTOOLCHAIN: go${{ env.GO_VERSION }}
+          CGO_ENABLED: "1"
+        run: |
+          scripts/rules-handler-archive.sh
+          cd runtime/rules-handler/go
+          go build ./... && go vet ./... && go test -count=1 -timeout 60m ./...
+
       - name: Link check (one binary over superscalar's, the version graph's and the rules' archives)
         # Builds the three archives a generated Go server can link, checks
         # each defines its own C functions alone, then builds
@@ -1792,6 +1811,14 @@ jobs:
         with:
           version: v${{ env.GOLANGCI_LINT_VERSION }}
           working-directory: runtime/rules/go
+
+      - name: golangci-lint (runtime/rules-handler/go)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        env:
+          GOTOOLCHAIN: go${{ env.GO_VERSION }}
+        with:
+          version: v${{ env.GOLANGCI_LINT_VERSION }}
+          working-directory: runtime/rules-handler/go
 
   versiongraph:
     name: versiongraph (core crate / Go binding / Rust engine / TypeScript package / Python engine)

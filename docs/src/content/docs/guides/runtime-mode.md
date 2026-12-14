@@ -97,7 +97,13 @@ runtime.publish(&Publish::of(documents).service("jobs-db"))?;
 
 The record keeps the documents as published, and the handler reads them
 as development mode does, so a type's fields, uses and operations are the
-same in both modes.
+same in both modes. A config names the Workflow as its field, `status`,
+in both: a Reactions change of `status` and a Reactions `status` of
+`status`. Lowering rewrites no config, and the qualified `Workflow.status`
+and the use `Workflow` are refused in development mode as in the plan.
+A `@display` that labels the Workflow's states and transitions, or lists
+`Workflow.status` among its summary fields, publishes on the table, and
+Rollups' `Workflow.status` reads the field.
 
 ## A publish is a migration
 
@@ -388,11 +394,9 @@ generated routes.
 - Runtime mode from TypeScript: `@superschematic/rules-handler`
   ([From TypeScript](/superschematic/guides/development-mode/#from-typescript))
   serves development mode alone, with no table store, record or publish.
-  The Go and Python libraries are later steps of both modes.
+  The Go library (`runtime/rules-handler/go`) serves development mode's
+  host loop and store alone so far; runtime mode in Go and the Python
+  library are later steps.
 - A move of rows into a database that holds rows, or of a behavior's
   state; a row of a cycle of relations, which is refused; and rows a
   create makes again beside the ones it made in development mode.
-- A lowered General document's configs that name its Workflow by a
-  qualified field (a Reactions change of `Workflow.status`) are not
-  rewritten to its field, and a `@display` that labels a Workflow's
-  states is refused on the lowered table.

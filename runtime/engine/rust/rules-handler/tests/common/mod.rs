@@ -71,6 +71,7 @@ impl Host {
         self.ok(&Request::Publish {
             type_name,
             discard: false,
+            renames: Vec::new(),
         })
     }
 

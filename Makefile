@@ -28,7 +28,7 @@ export RUSTUP_TOOLCHAIN ?= $(RUST_VERSION)
 # scripts/rules-archive.sh (make rules-archive) stages.
 export CGO_LDFLAGS := $(shell scripts/superscalar-dep.sh --print) $(shell scripts/versiongraph-archive.sh --print) $(shell scripts/rules-archive.sh --print)
 
-GO_MODULES := . ir runtime/schema/go runtime/http/go runtime/versiongraph/go runtime/rules/go runtime/migrate/go extensions/gcp extensions/cloudflare extensions/tailscale extensions/embedded extensions/resolvers extensions/keyauth extensions/lake extensions/oidc extensions/kubernetes extensions/workerd extensions/pulumi extensions/topcoat cmd/superschematic cmd/superschematic-net-tailscale
+GO_MODULES := . ir runtime/schema/go runtime/http/go runtime/versiongraph/go runtime/rules/go runtime/rules-handler/go runtime/migrate/go extensions/gcp extensions/cloudflare extensions/tailscale extensions/embedded extensions/resolvers extensions/keyauth extensions/lake extensions/oidc extensions/kubernetes extensions/workerd extensions/pulumi extensions/topcoat cmd/superschematic cmd/superschematic-net-tailscale
 
 # Two programs, one CLI (docs/stack-model.md, section 13). BIN is the binary
 # a release ships and a user installs: cmd/superschematic, a Go module of its
@@ -50,7 +50,7 @@ GO_BUILD_FLAGS := -trimpath -buildvcs=false
         go-goldens catalog-check schema-file-types schema-file-types-check behavior-config-types behavior-config-types-check \
         behaviors behaviors-check \
         gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check tailscale-schemas tailscale-schemas-check kubernetes-schemas kubernetes-schemas-check generic-schemas generic-schemas-check ts python rust rust-fast-dev rules-rust \
-        link-check rules-archive dataplane-archive \
+        link-check rules-archive rules-handler-archive dataplane-archive \
         versiongraph versiongraph-scenarios versiongraph-scenarios-ts versiongraph-scenarios-rust \
         versiongraph-scenarios-python docs cli-smoke example-migrations scrub versions clean
 
@@ -94,13 +94,13 @@ $(CORE_BIN): FORCE
 
 FORCE:
 
-go-build: versiongraph rules-archive
+go-build: versiongraph rules-archive rules-handler-archive
 	@for m in $(GO_MODULES); do echo "==> go build $$m"; (cd $$m && go build ./...) || exit 1; done
 
 go-vet:
 	@for m in $(GO_MODULES); do echo "==> go vet $$m"; (cd $$m && go vet ./...) || exit 1; done
 
-go-test: versiongraph rules-archive
+go-test: versiongraph rules-archive rules-handler-archive
 	@for m in $(GO_MODULES); do echo "==> go test $$m"; (cd $$m && go test -count=1 ./...) || exit 1; done
 
 go-fmt-check:
@@ -397,6 +397,12 @@ rust-fast-dev:
 # (runtime/rules/go/lib/<goos>_<goarch>).
 rules-archive:
 	scripts/rules-archive.sh >/dev/null
+
+# Development mode's handler's static archive (D117),
+# superschematic-rules-handler-wasm's native build, staged where its Go
+# library links it (runtime/rules-handler/go/lib/<goos>_<goarch>).
+rules-handler-archive:
+	scripts/rules-handler-archive.sh >/dev/null
 
 # The Cranelift data-plane static archive, staged where its Go CGO binding
 # links it (runtime/dataplane/go/lib/<goos>_<goarch>).

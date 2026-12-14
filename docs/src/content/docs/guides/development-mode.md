@@ -40,10 +40,16 @@ published yet, so a server depends on them by path from a checkout.
   server you run.
 - `@superschematic/rules-handler` (`runtime/rules-handler/typescript`) is
   the request handler built for WebAssembly, with the host loop, the same
-  store over SQLite, the routes and the event stream in TypeScript. See
+  store over SQLite, in a Postgres schema and on Cloudflare D1, the routes
+  and the event stream in TypeScript. See
   [From TypeScript](#from-typescript).
+- `runtime/rules-handler/go` (package `ruleshandler`) is the request
+  handler's static archive driven over the same C ABI from Go, with the
+  host loop (`Serve`, `RunDue`) and the same store over SQLite
+  (`OpenSqlite`); `scripts/rules-handler-archive.sh` builds the archive.
+  Its routes, event stream and tools are its next step.
 
-The libraries in Go and Python and the prebuilt image are later steps.
+The Python library and the prebuilt image are later steps.
 
 ```rust
 use serde_json::json;
@@ -272,7 +278,7 @@ refused with `400 bad_request`.
 | `POST` | `/namespaces/{namespace}/schemas` | Defines a type from a schema document in `{namespace}`. |
 | `GET` | `/namespaces/{namespace}/schemas/{type}` | The live version's document. |
 | `GET` | `/namespaces/{namespace}/schemas/{type}/describe` | The live version as development mode runs it. |
-| `POST` | `/namespaces/{namespace}/schemas/{type}/publish` | Publishes the draft. `?discard=true` deletes the rows it fails. |
+| `POST` | `/namespaces/{namespace}/schemas/{type}/publish` | Publishes the draft. `?discard=true` deletes the rows it fails; a body's `renames` names the field renames it means. |
 | `GET` | `/namespaces/{namespace}/schemas/{type}/instances` | A page of rows. |
 | `POST` | `/namespaces/{namespace}/schemas/{type}/instances` | A create: `{ "id"?, "data", "behaviors"? }`, `behaviors` being each use's create parameters. |
 | `GET` | `/namespaces/{namespace}/schemas/{type}/instances/{id}` | A row. |
@@ -392,6 +398,56 @@ synchronous one, one transaction at a time, with `serveAsync` and
 layout in memory with no SQLite at all, for a test, a Worker or a
 browser.
 
+`@superschematic/rules-handler/postgres` keeps the store in a schema of a
+Postgres database, with the tables and the statements of
+`superschematic-rules-dev`'s `PgStore`, so a schema either host wrote, the
+other serves: `superschematic-dev --postgres URL --schema NAME` and the
+library can take turns on one. It connects with `pg`, an optional peer
+dependency, and runs in Bun and Node. Each request's transaction takes the
+schema's advisory lock first, the key `PgStore` takes, so a request of
+either host waits for the other's.
+
+```ts
+import { openDev } from '@superschematic/rules-handler/postgres';
+
+const dev = await openDev(process.env.DATABASE_URL!, { schema: 'superschematic_dev' });
+```
+
+`PostgresStore.open(connection, schema, layout)` takes a connection of
+your own, such as a `PoolClient` held for the store's life.
+
+`@superschematic/rules-handler/d1` keeps the store in a Cloudflare D1
+database, with the tables a SQLite file holds, and imports nothing, so a
+Worker bundles it. A Worker imports the handler's module, which it reads
+no file to find:
+
+```ts
+import handlerWasm from '@superschematic/rules-handler/superschematic_rules_handler_wasm.wasm';
+import { loadHandler, type AsyncDev } from '@superschematic/rules-handler';
+import { openDev } from '@superschematic/rules-handler/d1';
+
+let dev: Promise<AsyncDev> | undefined;
+const opened = (db: D1Database) => (dev ??= loadHandler(handlerWasm).then(handler => openDev(db, { handler })));
+
+export default {
+  async fetch(request: Request, env: { DB: D1Database }) {
+    return (await opened(env.DB)).http(request);
+  },
+  // A Cron Trigger runs the deadlines as they fall due.
+  async scheduled(_event: unknown, env: { DB: D1Database }) {
+    await (await opened(env.DB)).runDue();
+  },
+};
+```
+
+D1 has no interactive transaction, so a request on D1 holds no writer
+from its start. It runs as the behaviors' adapter runs on D1: its reads
+come first, and its unit is one batch, which begins by reading each of
+the request's reads again and fails whole when one answers otherwise,
+and holds each write that must change one row to having changed it. A
+request whose rows another request moved runs again from fresh reads,
+and after eight runs it is refused as `busy`.
+
 A read carries a column's JSON text into the handler as it is, so a number
 wider than a double reaches it unrounded. A write's values come back
 through `JSON.parse` unless you pass a `codec` that keeps them.
@@ -399,8 +455,10 @@ through `JSON.parse` unless you pass a `codec` that keeps them.
 `runtime/rules-handler/typescript/examples/serve.ts` is a server on
 `Bun.serve`. The package's tests replay every rules transcript through the
 library, run `superschematic-rules-dev`'s store session to the same
-answers, and read SQLite files across the library and `superschematic-dev`
-both ways.
+answers on SQLite, in memory, on D1 and on Postgres, and read SQLite files
+and Postgres schemas across the library and `superschematic-dev` both
+ways. A workerd fixture runs the session over `MemoryStore` and over
+workerd's own D1 in a Worker.
 
 ## The access policy
 
@@ -474,6 +532,12 @@ Each event is one message: `id:` is its cursor and `data:` the event. Once
 the stream has caught up it sends a `ready` event, then each event as it
 is written, and a heartbeat comment while nothing comes. A client that
 reconnects sends `Last-Event-ID` and resumes after it.
+
+A write the server makes, a request's or its runner's, wakes its streams
+once it commits, so an event or a signal reaches them at once. A stream also reads the queue
+every 200 milliseconds (`Options::poll`), which finds what another
+process writes over the same Postgres schema. Runtime mode's server
+streams the same way.
 
 ### Signals
 
@@ -595,7 +659,7 @@ A publish in development mode may rename, retype, remove and tighten. The
 engine's rule that a new version may only add does not apply.
 
 - A field the version removes goes, and so do its values. A rename is a
-  removal and an addition.
+  removal and an addition unless the publish names it (below).
 - A use the version removes goes with its owned fields, its sub-table rows,
   its shared tables' rows and its deadlines. Numbering added again counts
   from 1.
@@ -621,6 +685,26 @@ Publish again with `discard: true` to delete those rows in the publish's
 transaction, with the rows their delete reaches through a relation. The
 answer lists what it discarded.
 
+### Renames
+
+Name the renames you mean, as runtime mode's publish and `--rename` take
+them, and a renamed field keeps its values. A field's rename is
+`Type.old=Type.new`, both sides the type published:
+
+```json
+{"kind": "publish", "type": "Note", "renames": ["Note.title=Note.summary"]}
+```
+
+Each row's `title` moves to `summary`, and the version holds it as it
+holds any value. The route takes the same `renames` in its body, and
+`publish_schema` as an argument. A rename is refused, with
+`invalid_argument`, where the live version has no field of the old name,
+the new version has no field of the new name, the new version still has
+the old one, or the live version already has the new one. A type's publish
+keeps its name, so the type itself cannot be renamed: a type of another
+name is another type. A rename names the type's own fields, not a
+behavior's.
+
 ## The layout
 
 The store creates its tables when it opens, and none after, each partitioned by
@@ -632,4 +716,5 @@ a row, `dev_shared` (the rows of the tables a use keeps for the type as a
 whole, such as Numbering's counts, each with a version of its own),
 `dev_deadlines`, `dev_events` and `dev_changes`. The crates' tests replay
 every recorded scenario of the ported behaviors over it, on SQLite, on
-Postgres and in memory.
+Postgres and in memory. The TypeScript library's stores keep the same
+tables: on SQLite and D1 SQLite's, in a Postgres schema `PgStore`'s.

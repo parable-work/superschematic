@@ -105,6 +105,7 @@ fn memory_store_isolates_types_rows_events_and_signals_per_namespace() {
             &Request::Publish {
                 type_name: "Task".into(),
                 discard: false,
+                renames: Vec::new(),
             },
             &ctx(&admin, ns, base + 1),
         )
@@ -205,6 +206,7 @@ fn memory_store_isolates_types_rows_events_and_signals_per_namespace() {
         &Request::Publish {
             type_name: "Task".into(),
             discard: false,
+            renames: Vec::new(),
         },
         &ctx(&admin, "tenant-b", 51),
     )
@@ -322,6 +324,7 @@ fn access_policy_and_bridge_enforce_namespace_isolation() {
             &Request::Publish {
                 type_name: name,
                 discard: false,
+                renames: Vec::new(),
             },
             &ctx(&admin, "tenant-a", 20 + idx as u128),
         )

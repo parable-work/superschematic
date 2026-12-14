@@ -92,6 +92,7 @@ fn a_development_file_moves_to_runtime_mode() {
             &Request::Publish {
                 type_name: "Note".into(),
                 discard: false,
+                renames: Vec::new(),
             },
         )
         .expect("published");

@@ -308,6 +308,7 @@ pub fn lists_answer_as_development_mode(open: Open<'_>, binaries: &Binaries) {
             &Request::Publish {
                 type_name: type_name.into(),
                 discard: false,
+                renames: Vec::new(),
             },
         )
         .expect("published");
@@ -579,6 +580,7 @@ pub fn targeted_behavior_reads_answer_as_development_mode(open: Open<'_>, binari
             &Request::Publish {
                 type_name: type_name.into(),
                 discard: false,
+                renames: Vec::new(),
             },
         )
         .expect("published");

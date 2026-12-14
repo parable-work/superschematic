@@ -81,8 +81,9 @@ impl<S: Store> Dev<S> {
         if matches!(request, Request::Publish { .. }) && published.response.is_ok() {
             self.warm_jit();
         }
-        // The unit committed: its signals reach the streams open on them.
-        self.publish(&published.signals);
+        // The unit committed: its signals reach the streams open on them,
+        // and its writes wake the event streams.
+        self.committed(published.wrote, &published.signals);
         if self.drain == crate::Drain::AfterEachRequest {
             self.run_due_in(context.namespace())?;
         }
