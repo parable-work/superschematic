@@ -1609,4 +1609,69 @@ func TestCoveringOverSchemaFamilyIncludesTransitiveSchemaDeps(t *testing.T) {
 			{Task: "schema-build-enums", Output: "generated"},
 		}, plan.Tasks["api-consumer"].Uses)
 	})
+
+	t.Run("sidecar deploy files importing a deploy carrier do not pull unrelated services into covering closure", func(t *testing.T) {
+		deployFiles := map[string]MemoryFile{
+			"schemas/superschematic.toml":                        {Data: []byte("npm_scope = \"@acme\"\n")},
+			"schemas/tsconfig.base.json":                         {Data: []byte(`{"compilerOptions":{"strict":true}}`)},
+			"schemas/services/svc-shared/package.json":           {Data: []byte(`{"name":"@acme/svc-shared"}`)},
+			"schemas/services/svc-shared/schema.config.ts":       {Data: []byte("export default defineConfig({ name: \"svc-shared\", kind: SchemaKind.General });\n")},
+			"schemas/services/svc-shared/src/shared.schema.ts":   {Data: []byte("export class SharedId { id: string; }\n")},
+			"schemas/services/svc-a/package.json":                {Data: []byte(`{"name":"@acme/svc-a"}`)},
+			"schemas/services/svc-a/tsconfig.json":               {Data: []byte(`{"extends":"../../tsconfig.base.json","include":["schema.config.ts","deploy.values.ts","src/**/*.ts"]}`)},
+			"schemas/services/svc-a/schema.config.ts":            {Data: []byte("export default defineConfig({ name: \"svc-a\", kind: SchemaKind.API, dependencies: [service({ name: \"svc-shared\", kind: SchemaKind.General })] });\n")},
+			"schemas/services/svc-a/src/a.schema.ts":             {Data: []byte("import { SharedId } from \"@acme/svc-shared\";\nexport class Record { ref: SharedId; }\n")},
+			"schemas/services/svc-a/deploy.values.ts":            {Data: []byte("import { workloads } from \"../deploy-model/model\";\nimport type { Record } from \"./src/a.schema\";\nexport default { workloads, config: service({ name: \"svc-a\", kind: SchemaKind.API }) };\n")},
+			"schemas/services/deploy-model/package.json":         {Data: []byte(`{"name":"@acme/deploy-model"}`)},
+			"schemas/services/deploy-model/schema.config.ts":     {Data: []byte("export default defineConfig({ name: \"deploy-model\", kind: SchemaKind.General, outputs: {} });\n")},
+			"schemas/services/deploy-model/argo.config.ts":       {Data: []byte("import { workloads } from \"./model\";\nexport default { workloads };\n")},
+			"schemas/services/deploy-model/model/index.ts":       {Data: []byte("export * from \"./workloads\";\n")},
+			"schemas/services/deploy-model/model/workloads.ts":   {Data: []byte("import unrelatedCfg from \"../../svc-unrelated/schema.config\";\nexport const workloads = [unrelatedCfg];\n")},
+			"schemas/services/svc-unrelated/package.json":        {Data: []byte(`{"name":"@acme/svc-unrelated"}`)},
+			"schemas/services/svc-unrelated/schema.config.ts":    {Data: []byte("export default defineConfig({ name: \"svc-unrelated\", kind: SchemaKind.API });\n")},
+			"schemas/services/svc-unrelated/src/other.schema.ts": {Data: []byte("export class Unrelated { id: string; }\n")},
+			"crates/app/Cargo.toml":                              {Data: []byte("[package]\nname = \"app\"\n")},
+		}
+		deployTree := MemoryTree(FormatSHA1, deployFiles)
+		file := &tasks.File{
+			Version:  tasks.FileVersion,
+			Image:    testImage,
+			Platform: "linux/amd64",
+			Families: map[string]tasks.Family{
+				"schema-build": {
+					Over: tasks.FamilyOver{
+						Kind: tasks.InputSchema,
+						Spec: json.RawMessage(`{"root":"schemas"}`),
+					},
+					Run: []string{"superschematic", "build", "{unit.dir}"},
+					Outputs: []tasks.Output{{
+						Name:  "generated",
+						Kind:  tasks.OutputPaths,
+						Paths: []string{"schemas/dist/types/rust/{unit}", "schemas/dist/deploy/*/{unit}"},
+						KeyBy: tasks.OutputKeyByContent,
+					}},
+					Hermetic: true,
+				},
+			},
+			Tasks: map[string]tasks.Task{
+				"app-check": {
+					Run: []string{"cargo", "check"},
+					Inputs: []tasks.Input{{
+						Kind: "fake-consumer",
+						Spec: json.RawMessage(`{"path":"crates/app/Cargo.toml","gen":"schemas/dist/types/rust/svc-a"}`),
+					}},
+					Uses:     []tasks.Use{{Family: "schema-build", Output: "generated", By: tasks.EdgeByCovering}},
+					Hermetic: true,
+				},
+			},
+		}
+
+		plan, err := Plan(PlanInput{Registry: reg, File: file, Tree: deployTree, Format: FormatSHA1, Commit: commitA})
+		require.NoError(t, err)
+
+		require.Equal(t, []tasks.Use{
+			{Task: "schema-build-svc-a", Output: "generated"},
+			{Task: "schema-build-svc-shared", Output: "generated"},
+		}, plan.Tasks["app-check"].Uses)
+	})
 }

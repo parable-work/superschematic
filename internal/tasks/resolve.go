@@ -386,17 +386,23 @@ func rootOf(tree registry.TaskTree, spec SchemaSpec) (SchemaRoot, error) {
 // static set that holds everything its build may read of the commit:
 //
 //   - its own directory;
-//   - the directory of every service of its schemas root that it names,
-//     and of every service those name in turn. A service names another by
-//     the other's directory name or package name, in its config, its
-//     schema files or a sidecar document: that is how a config lists a
-//     dependency, how a schema references a service, and how a document
-//     imports a file of another service. Comments in TypeScript,
-//     JavaScript, JSONC (including tsconfig*.json), YAML, and TOML files
-//     are stripped before matching (preserving strings, template
-//     literals, YAML block scalars, and TypeScript triple-slash
-//     directives), and Markdown files (.md, .mdx) name no service while
-//     remaining in their own service's set;
+//   - the directory of every service of its schemas root that its schema
+//     definition files (schema.config.*, package.json, tsconfig*.json, src/**,
+//     root *.schema.*/*.behavior.*, and any local helpers they import) name,
+//     and of every service those name in turn. A service names another by the
+//     other's directory name or package name, in its config or schema files:
+//     that is how a config lists a dependency and how a schema references a
+//     service. Comments in TypeScript, JavaScript, JSONC (including
+//     tsconfig*.json), YAML, and TOML files are stripped before matching
+//     (preserving strings, template literals, YAML block scalars, and
+//     TypeScript triple-slash directives), and Markdown files (.md, .mdx) name
+//     no service while remaining in their own service's set;
+//   - the exact files transitively imported by executable sidecar documents
+//     outside src/ (such as deploy.values.ts and deploy-carrier helper
+//     modules), crawled at module-file granularity so authoring imports stay
+//     tracked in the build input set without turning a file import (for
+//     example importing another service's schema.config) into a whole-service
+//     schema dependency;
 //   - root-level workspace configuration files of the schemas root
 //     (package.json, lockfiles, tsconfig*.json, and any file they extend),
 //     plus any non-service file under the schemas root that a reached
@@ -574,6 +580,7 @@ type preparedSchemaRoot struct {
 	rootSharedSeen  map[string]bool
 	otherNonService []registry.TaskTreeEntry
 	otherIdx        *nonServiceIndex
+	allIdx          *nonServiceIndex
 	pathRules       []tsconfigPathRule
 	allOther        bool
 	namingFile      string
@@ -586,6 +593,7 @@ func prepareSchemaRoot(tree registry.TaskTree, root SchemaRoot) (*preparedSchema
 	byService := map[string][]registry.TaskTreeEntry{}
 	var rootShared []registry.TaskTreeEntry
 	var otherNonService []registry.TaskTreeEntry
+	allRootFiles := make([]registry.TaskTreeEntry, 0, len(rootFiles))
 	servicesDir := path.Join(root.Dir, "services") + "/"
 	known := map[string]bool{}
 	for _, service := range root.Services {
@@ -619,6 +627,7 @@ func prepareSchemaRoot(tree registry.TaskTree, root SchemaRoot) (*preparedSchema
 		if skipped(root.Dir, entry.Path) || entry.Path == depsCopy || entry.Path == namingFile {
 			continue
 		}
+		allRootFiles = append(allRootFiles, entry)
 		rest, inServices := strings.CutPrefix(entry.Path, servicesDir)
 		if service, _, ok := strings.Cut(rest, "/"); inServices && ok && known[service] {
 			byService[service] = append(byService[service], entry)
@@ -635,6 +644,7 @@ func prepareSchemaRoot(tree registry.TaskTree, root SchemaRoot) (*preparedSchema
 	if err != nil {
 		return nil, err
 	}
+	allIdx := buildRootFileIndex(root.Dir, path.Join(root.Dir, "services"), allRootFiles)
 
 	// Parse root-level tsconfig*.json files for shared `extends` targets and
 	// `compilerOptions.paths` rules, plus files/directories the naming file
@@ -706,6 +716,7 @@ func prepareSchemaRoot(tree registry.TaskTree, root SchemaRoot) (*preparedSchema
 		rootSharedSeen:  rootSharedSeen,
 		otherNonService: otherNonService,
 		otherIdx:        otherIdx,
+		allIdx:          allIdx,
 		pathRules:       pathRules,
 		allOther:        allOther,
 		namingFile:      namingFile,
@@ -714,16 +725,69 @@ func prepareSchemaRoot(tree registry.TaskTree, root SchemaRoot) (*preparedSchema
 	}, nil
 }
 
-func (p *preparedSchemaRoot) reach(tree registry.TaskTree, name string) (map[string]bool, map[string]registry.TaskTreeEntry, error) {
-	// Unified fixpoint over services and referenced non-service files under
-	// root.Dir: each reached service may name other services and/or reference
-	// shared non-service files; each referenced non-service file may in turn
-	// reference additional non-service files or services.
+// isSchemaDefinitionFile reports whether entryPath (under serviceDir) is one
+// of a service's own schema-definition or manifest files loaded by the schema
+// frontend: schema.config.{ts,json,yaml}, package.json, tsconfig*.json, files
+// under src/, or root-level *.schema.{json,yaml,yml} / *.behavior.{json,yaml,yml}.
+//
+// Files outside this set (such as executable sidecar documents like
+// deploy.values.ts or non-src authoring libraries) do not define Schema IR
+// types or generated-code dependencies.
+func isSchemaDefinitionFile(serviceDir, entryPath string) bool {
+	rel, ok := strings.CutPrefix(entryPath, serviceDir+"/")
+	if !ok || rel == "" {
+		return false
+	}
+	if strings.HasPrefix(rel, "src/") {
+		return true
+	}
+	if strings.Contains(rel, "/") {
+		return false
+	}
+	for _, cfg := range schemaconfig.FileNames {
+		if rel == cfg {
+			return true
+		}
+	}
+	if rel == "package.json" || isTSConfig(rel) {
+		return true
+	}
+	lower := strings.ToLower(rel)
+	for _, suffix := range []string{
+		".schema.json", ".schema.yaml", ".schema.yml",
+		".behavior.json", ".behavior.yaml", ".behavior.yml",
+	} {
+		if strings.HasSuffix(lower, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// reachSchemaDeps returns the transitive set of schema services that name's
+// schema-definition files depend on. Sidecar documents outside src/ (such as
+// deploy.values.ts) and non-src authoring libraries are excluded so
+// by:"covering" closure wires only generated-code schema dependencies.
+func (p *preparedSchemaRoot) reachSchemaDeps(tree registry.TaskTree, name string) (map[string]bool, error) {
+	reached, _, _, _, err := p.reachSchemaDepsWithState(tree, name)
+	return reached, err
+}
+
+func (p *preparedSchemaRoot) reachSchemaDepsWithState(
+	tree registry.TaskTree,
+	name string,
+) (map[string]bool, map[string]registry.TaskTreeEntry, []tsconfigPathRule, map[string]bool, error) {
+	// Unified fixpoint over schema-definition files of reached services and
+	// referenced non-service files under root.Dir. Any intra-service helper
+	// outside src/ that is explicitly imported by a service's schema files is
+	// followed into that service's local scan queue, while unimported sidecar
+	// documents (such as deploy.values.ts) are left out of schema-dep closure.
 	pathRules := append([]tsconfigPathRule(nil), p.pathRules...)
 	allOther := p.allOther
 	reached := map[string]bool{name: true}
 	svcQueue := []string{name}
 	reachedOther := map[string]registry.TaskTreeEntry{}
+	schemaFilesVisited := map[string]bool{}
 	var otherQueue []registry.TaskTreeEntry
 	addOther := func(entry registry.TaskTreeEntry) {
 		if p.rootSharedSeen[entry.Path] {
@@ -744,12 +808,23 @@ func (p *preparedSchemaRoot) reach(tree registry.TaskTree, name string) (map[str
 		for len(svcQueue) > 0 {
 			service := svcQueue[0]
 			svcQueue = svcQueue[1:]
+			svcDir := p.root.ServiceDir(service)
+			svcPrefix := svcDir + "/"
 			files := p.byService[service]
+
+			var localQueue []registry.TaskTreeEntry
+			localSeen := map[string]bool{}
 			for _, f := range files {
+				if !isSchemaDefinitionFile(svcDir, f.Path) {
+					continue
+				}
+				localSeen[f.Path] = true
+				schemaFilesVisited[f.Path] = true
+				localQueue = append(localQueue, f)
 				if isTSConfig(f.Path) {
 					_, rules, oversized, err := parseTSConfig(tree, f)
 					if err != nil {
-						return nil, nil, err
+						return nil, nil, nil, nil, err
 					}
 					if oversized {
 						allOther = true
@@ -757,25 +832,43 @@ func (p *preparedSchemaRoot) reach(tree registry.TaskTree, name string) (map[str
 					pathRules = append(pathRules, rules...)
 				}
 			}
-			named, err := namedServices(tree, files, service, p.root.Dir, p.idents, p.pkgNames, pathRules)
-			if err != nil {
-				return nil, nil, err
-			}
-			for _, other := range named {
-				if !reached[other] {
-					reached[other] = true
-					svcQueue = append(svcQueue, other)
+
+			for len(localQueue) > 0 {
+				entry := localQueue[0]
+				localQueue = localQueue[1:]
+				named, err := namedServices(tree, []registry.TaskTreeEntry{entry}, service, p.root.Dir, p.idents, p.pkgNames, pathRules)
+				if err != nil {
+					return nil, nil, nil, nil, err
 				}
-			}
-			refs, oversized, err := collectNonServiceRefs(tree, files, p.otherIdx, pathRules)
-			if err != nil {
-				return nil, nil, err
-			}
-			if oversized {
-				allOther = true
-			}
-			for _, hit := range refs {
-				addOther(hit)
+				for _, other := range named {
+					if !reached[other] {
+						reached[other] = true
+						svcQueue = append(svcQueue, other)
+					}
+				}
+				refs, oversized, err := collectNonServiceRefs(tree, []registry.TaskTreeEntry{entry}, p.otherIdx, pathRules)
+				if err != nil {
+					return nil, nil, nil, nil, err
+				}
+				if oversized {
+					allOther = true
+				}
+				for _, hit := range refs {
+					addOther(hit)
+				}
+				// Follow intra-service JS/TS imports into helper files outside
+				// src/ so local schema helpers still contribute schema deps.
+				localHits, err := collectIntraServiceJSRefs(tree, entry, svcPrefix, p.allIdx, pathRules)
+				if err != nil {
+					return nil, nil, nil, nil, err
+				}
+				for _, hit := range localHits {
+					if !localSeen[hit.Path] {
+						localSeen[hit.Path] = true
+						schemaFilesVisited[hit.Path] = true
+						localQueue = append(localQueue, hit)
+					}
+				}
 			}
 		}
 		for len(otherQueue) > 0 {
@@ -784,7 +877,7 @@ func (p *preparedSchemaRoot) reach(tree registry.TaskTree, name string) (map[str
 			if isTSConfig(entry.Path) {
 				_, rules, oversized, err := parseTSConfig(tree, entry)
 				if err != nil {
-					return nil, nil, err
+					return nil, nil, nil, nil, err
 				}
 				if oversized {
 					allOther = true
@@ -793,7 +886,7 @@ func (p *preparedSchemaRoot) reach(tree registry.TaskTree, name string) (map[str
 			}
 			named, err := namedServices(tree, []registry.TaskTreeEntry{entry}, "", p.root.Dir, p.idents, p.pkgNames, pathRules)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 			for _, other := range named {
 				if !reached[other] {
@@ -803,7 +896,7 @@ func (p *preparedSchemaRoot) reach(tree registry.TaskTree, name string) (map[str
 			}
 			refs, oversized, err := collectNonServiceRefs(tree, []registry.TaskTreeEntry{entry}, p.otherIdx, pathRules)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 			if oversized {
 				allOther = true
@@ -818,7 +911,264 @@ func (p *preparedSchemaRoot) reach(tree registry.TaskTree, name string) (map[str
 			}
 		}
 	}
-	return reached, reachedOther, nil
+	return reached, reachedOther, pathRules, schemaFilesVisited, nil
+}
+
+// collectIntraServiceJSRefs returns tracked files inside svcPrefix referenced
+// via JS/TS module specifiers from entry. Oversized files are already handled
+// fail-safe by namedServices/collectNonServiceRefs.
+func collectIntraServiceJSRefs(
+	tree registry.TaskTree,
+	entry registry.TaskTreeEntry,
+	svcPrefix string,
+	allIdx *nonServiceIndex,
+	pathRules []tsconfigPathRule,
+) ([]registry.TaskTreeEntry, error) {
+	if (entry.Mode != ModeFile && entry.Mode != ModeExecutable) || !isJSSourceFile(entry.Path) || isJSTestFile(entry.Path) {
+		return nil, nil
+	}
+	data, err := tree.Read(entry.Path)
+	var tooLarge *TooLargeError
+	if errors.As(err, &tooLarge) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if bytes.IndexByte(data, 0) >= 0 {
+		return nil, nil
+	}
+	cleaned := stripComments(entry.Path, data)
+	specifiers, _ := extractJSRefs(cleaned)
+	dir := parentDir(entry.Path)
+	var out []registry.TaskTreeEntry
+	seen := map[string]bool{}
+	add := func(hit registry.TaskTreeEntry) {
+		if strings.HasPrefix(hit.Path, svcPrefix) && !seen[hit.Path] {
+			seen[hit.Path] = true
+			out = append(out, hit)
+		}
+	}
+	for _, spec := range specifiers {
+		if strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") {
+			for _, hit := range allIdx.resolvePathTarget(path.Join(dir, spec)) {
+				add(hit)
+			}
+			continue
+		}
+		for _, rule := range pathRules {
+			for _, target := range matchTSConfigPathRule(rule, spec) {
+				for _, hit := range allIdx.resolvePathTarget(target) {
+					add(hit)
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+func (p *preparedSchemaRoot) reach(tree registry.TaskTree, name string) (map[string]bool, map[string]registry.TaskTreeEntry, error) {
+	reached, reachedExtra, pathRules, schemaFilesVisited, err := p.reachSchemaDepsWithState(tree, name)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// Crawl executable sidecar documents (files outside schema-definition
+	// files, such as deploy.values.ts) at module-file granularity so build
+	// inputs stay sound for every authoring import without dragging unrelated
+	// services' full directories into reached or set.Paths.
+	inReachedService := func(filePath string) bool {
+		if svc := serviceFromPath(p.root.Dir, filePath, p.idents); svc != "" {
+			return reached[svc]
+		}
+		return false
+	}
+
+	authoringSeen := map[string]bool{}
+	var authoringQueue []registry.TaskTreeEntry
+	parsedSvcTSConfig := map[string]bool{}
+	reachedNames := slices.Sorted(maps.Keys(reached))
+	for _, svc := range reachedNames {
+		parsedSvcTSConfig[svc] = true
+		for _, f := range p.byService[svc] {
+			if schemaFilesVisited[f.Path] {
+				continue
+			}
+			if (f.Mode != ModeFile && f.Mode != ModeExecutable) || isMarkdown(f.Path) || isJSTestFile(f.Path) {
+				continue
+			}
+			if !authoringSeen[f.Path] {
+				authoringSeen[f.Path] = true
+				authoringQueue = append(authoringQueue, f)
+			}
+		}
+	}
+
+	addAuthoring := func(hit registry.TaskTreeEntry) error {
+		if !p.rootSharedSeen[hit.Path] && !inReachedService(hit.Path) {
+			reachedExtra[hit.Path] = hit
+		}
+		if authoringSeen[hit.Path] || schemaFilesVisited[hit.Path] {
+			return nil
+		}
+		authoringSeen[hit.Path] = true
+		authoringQueue = append(authoringQueue, hit)
+		if svc := serviceFromPath(p.root.Dir, hit.Path, p.idents); svc != "" && !parsedSvcTSConfig[svc] {
+			parsedSvcTSConfig[svc] = true
+			for _, f := range p.byService[svc] {
+				if isTSConfig(f.Path) {
+					_, rules, _, err := parseTSConfig(tree, f)
+					if err != nil {
+						return err
+					}
+					pathRules = append(pathRules, rules...)
+				}
+			}
+		}
+		return nil
+	}
+
+	failSafeAll := func() {
+		for _, svc := range p.root.Services {
+			reached[svc] = true
+		}
+		for _, entry := range p.otherNonService {
+			if !p.rootSharedSeen[entry.Path] {
+				reachedExtra[entry.Path] = entry
+			}
+		}
+	}
+
+	addServiceSchemaFiles := func(svc string) error {
+		if reached[svc] {
+			return nil
+		}
+		svcDir := p.root.ServiceDir(svc)
+		for _, f := range p.byService[svc] {
+			if !isSchemaDefinitionFile(svcDir, f.Path) || isJSTestFile(f.Path) {
+				continue
+			}
+			if err := addAuthoring(f); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	for len(authoringQueue) > 0 {
+		entry := authoringQueue[0]
+		authoringQueue = authoringQueue[1:]
+		if (entry.Mode != ModeFile && entry.Mode != ModeExecutable) || isMarkdown(entry.Path) || isJSTestFile(entry.Path) {
+			continue
+		}
+		data, err := tree.Read(entry.Path)
+		var tooLarge *TooLargeError
+		if errors.As(err, &tooLarge) {
+			failSafeAll()
+			break
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if bytes.IndexByte(data, 0) >= 0 {
+			continue
+		}
+		cleaned := stripComments(entry.Path, data)
+		dir := parentDir(entry.Path)
+
+		if isJSSourceFile(entry.Path) {
+			specifiers, _ := extractJSRefs(cleaned)
+			for _, spec := range specifiers {
+				if strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") {
+					for _, hit := range p.allIdx.resolvePathTarget(path.Join(dir, spec)) {
+						if err := addAuthoring(hit); err != nil {
+							return nil, nil, err
+						}
+					}
+					continue
+				}
+				for _, rule := range pathRules {
+					for _, target := range matchTSConfigPathRule(rule, spec) {
+						for _, hit := range p.allIdx.resolvePathTarget(target) {
+							if err := addAuthoring(hit); err != nil {
+								return nil, nil, err
+							}
+						}
+					}
+				}
+				for svc, pkgs := range p.pkgNames {
+					for _, pkg := range pkgs {
+						if spec == pkg {
+							if err := addServiceSchemaFiles(svc); err != nil {
+								return nil, nil, err
+							}
+							break
+						}
+						if sub, ok := strings.CutPrefix(spec, pkg+"/"); ok {
+							hits := p.allIdx.resolvePathTarget(path.Join(p.root.ServiceDir(svc), sub))
+							if len(hits) > 0 {
+								for _, hit := range hits {
+									if err := addAuthoring(hit); err != nil {
+										return nil, nil, err
+									}
+								}
+							} else if err := addServiceSchemaFiles(svc); err != nil {
+								return nil, nil, err
+							}
+							break
+						}
+					}
+				}
+				for _, pkgDir := range p.otherIdx.pkgDirs {
+					for _, pkgName := range p.otherIdx.pkgNames[pkgDir] {
+						if spec == pkgName || strings.HasPrefix(spec, pkgName+"/") {
+							for _, hit := range p.otherIdx.byDir[pkgDir] {
+								if err := addAuthoring(hit); err != nil {
+									return nil, nil, err
+								}
+							}
+							break
+						}
+					}
+				}
+			}
+			continue
+		}
+
+		for _, tok := range extractPathTokens(entry.Path, cleaned) {
+			if strings.HasPrefix(tok, "./") || strings.HasPrefix(tok, "../") {
+				for _, hit := range p.allIdx.resolvePathTarget(path.Join(dir, tok)) {
+					if err := addAuthoring(hit); err != nil {
+						return nil, nil, err
+					}
+				}
+				continue
+			}
+			for _, rule := range pathRules {
+				for _, target := range matchTSConfigPathRule(rule, tok) {
+					for _, hit := range p.allIdx.resolvePathTarget(target) {
+						if err := addAuthoring(hit); err != nil {
+							return nil, nil, err
+						}
+					}
+				}
+			}
+		}
+		for _, pkgDir := range p.otherIdx.pkgDirs {
+			for _, pkgName := range p.otherIdx.pkgNames[pkgDir] {
+				if holdsName(cleaned, pkgName) {
+					for _, hit := range p.otherIdx.byDir[pkgDir] {
+						if err := addAuthoring(hit); err != nil {
+							return nil, nil, err
+						}
+					}
+					break
+				}
+			}
+		}
+	}
+
+	return reached, reachedExtra, nil
 }
 
 // SchemaInputSet computes the static input set of the root's service
