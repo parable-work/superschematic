@@ -277,7 +277,7 @@ func (s *SqliteStore) all(ctx context.Context, query string, args ...any) ([]cel
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	columns, err := rows.Columns()
 	if err != nil {
 		return nil, err
