@@ -1055,6 +1055,10 @@ func (p *preparedSchemaRoot) reach(tree registry.TaskTree, name string) (map[str
 		return nil
 	}
 
+	// Walk package names in service order so the first failing service's
+	// error, and the order authoring files are queued, do not depend on map
+	// iteration (D94).
+	pkgServices := slices.Sorted(maps.Keys(p.pkgNames))
 	for len(authoringQueue) > 0 {
 		entry := authoringQueue[0]
 		authoringQueue = authoringQueue[1:]
@@ -1096,8 +1100,8 @@ func (p *preparedSchemaRoot) reach(tree registry.TaskTree, name string) (map[str
 						}
 					}
 				}
-				for svc, pkgs := range p.pkgNames {
-					for _, pkg := range pkgs {
+				for _, svc := range pkgServices {
+					for _, pkg := range p.pkgNames[svc] {
 						if spec == pkg {
 							if err := addServiceSchemaFiles(svc); err != nil {
 								return nil, nil, err
