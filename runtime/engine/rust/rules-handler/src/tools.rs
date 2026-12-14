@@ -415,9 +415,17 @@ impl Handler<'_> {
                 policy,
                 "publish_schema".into(),
                 "Publish schema".into(),
-                "Makes a type's draft its next version. With no compatibility rule: stored rows the version no longer describes are refused unless discard deletes them.".into(),
+                "Makes a type's draft its next version. With no compatibility rule: stored rows the version no longer describes are refused unless discard deletes them, and a renamed field's values carry over when renames names it.".into(),
                 input(
-                    json!({"type": {"type": "string"}, "discard": {"type": "boolean"}}),
+                    json!({
+                        "type": {"type": "string"},
+                        "discard": {"type": "boolean"},
+                        "renames": {
+                            "type": "array",
+                            "description": "The field renames the publish means, as Type.old=Type.new.",
+                            "items": {"type": "string"}
+                        }
+                    }),
                     &["type"],
                 ),
                 false,
@@ -622,6 +630,12 @@ pub fn request_of(call: &Value, arguments: &Map<String, Value>) -> Result<Reques
         "publish" => Request::Publish {
             type_name: type_of()?,
             discard: argument(arguments, "discard").and_then(Value::as_bool) == Some(true),
+            renames: match argument(arguments, "renames") {
+                None => Vec::new(),
+                Some(renames) => serde_json::from_value(renames.clone()).map_err(|_| {
+                    Refusal::invalid_argument("renames is an array of Type.old=Type.new")
+                })?,
+            },
         },
         "create" => Request::Create {
             type_name: type_of()?,
@@ -807,6 +821,7 @@ mod tests {
             &Request::Publish {
                 type_name: "Task".into(),
                 discard: false,
+                renames: Vec::new(),
             },
             &context,
         )
@@ -932,6 +947,7 @@ mod tests {
             Request::Publish {
                 type_name: "Product".into(),
                 discard: false,
+                renames: Vec::new(),
             },
         ] {
             serve(&handler, &mut store, &request, &context).expect("served");

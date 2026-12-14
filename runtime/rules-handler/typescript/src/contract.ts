@@ -75,7 +75,7 @@ export interface RowChange {
  */
 export type HandlerRequest =
   | { kind: 'define'; document: Document }
-  | { kind: 'publish'; type: string; discard?: boolean }
+  | { kind: 'publish'; type: string; discard?: boolean; renames?: string[] }
   | { kind: 'describe'; type: string }
   | { kind: 'get'; type: string; id: string }
   | { kind: 'create'; type: string; data?: Fields; params?: Fields }

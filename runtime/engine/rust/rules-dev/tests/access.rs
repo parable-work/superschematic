@@ -250,6 +250,7 @@ impl Replay {
             "schemas.publish" => Request::Publish {
                 type_name: text(args, 0),
                 discard: false,
+                renames: Vec::new(),
             },
             "schemas.live" => Request::Describe {
                 type_name: text(args, 0),

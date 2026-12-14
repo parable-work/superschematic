@@ -272,7 +272,7 @@ refused with `400 bad_request`.
 | `POST` | `/namespaces/{namespace}/schemas` | Defines a type from a schema document in `{namespace}`. |
 | `GET` | `/namespaces/{namespace}/schemas/{type}` | The live version's document. |
 | `GET` | `/namespaces/{namespace}/schemas/{type}/describe` | The live version as development mode runs it. |
-| `POST` | `/namespaces/{namespace}/schemas/{type}/publish` | Publishes the draft. `?discard=true` deletes the rows it fails. |
+| `POST` | `/namespaces/{namespace}/schemas/{type}/publish` | Publishes the draft. `?discard=true` deletes the rows it fails; a body's `renames` names the field renames it means. |
 | `GET` | `/namespaces/{namespace}/schemas/{type}/instances` | A page of rows. |
 | `POST` | `/namespaces/{namespace}/schemas/{type}/instances` | A create: `{ "id"?, "data", "behaviors"? }`, `behaviors` being each use's create parameters. |
 | `GET` | `/namespaces/{namespace}/schemas/{type}/instances/{id}` | A row. |
@@ -595,7 +595,7 @@ A publish in development mode may rename, retype, remove and tighten. The
 engine's rule that a new version may only add does not apply.
 
 - A field the version removes goes, and so do its values. A rename is a
-  removal and an addition.
+  removal and an addition unless the publish names it (below).
 - A use the version removes goes with its owned fields, its sub-table rows,
   its shared tables' rows and its deadlines. Numbering added again counts
   from 1.
@@ -620,6 +620,26 @@ fails:
 Publish again with `discard: true` to delete those rows in the publish's
 transaction, with the rows their delete reaches through a relation. The
 answer lists what it discarded.
+
+### Renames
+
+Name the renames you mean, as runtime mode's publish and `--rename` take
+them, and a renamed field keeps its values. A field's rename is
+`Type.old=Type.new`, both sides the type published:
+
+```json
+{"kind": "publish", "type": "Note", "renames": ["Note.title=Note.summary"]}
+```
+
+Each row's `title` moves to `summary`, and the version holds it as it
+holds any value. The route takes the same `renames` in its body, and
+`publish_schema` as an argument. A rename is refused, with
+`invalid_argument`, where the live version has no field of the old name,
+the new version has no field of the new name, the new version still has
+the old one, or the live version already has the new one. A type's publish
+keeps its name, so the type itself cannot be renamed: a type of another
+name is another type. A rename names the type's own fields, not a
+behavior's.
 
 ## The layout
 

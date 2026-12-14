@@ -577,6 +577,7 @@ mod jit_tests {
                 &Request::Publish {
                     type_name: "Task".into(),
                     discard: false,
+                    renames: Vec::new(),
                 },
             )
             .expect("publish");

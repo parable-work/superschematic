@@ -48,7 +48,7 @@
 //! let order = json!({"name": "Order", "fields": [{"name": "title", "typeRef": {"name": "string"}, "required": true}],
 //!     "behaviors": [{"name": "Workflow", "field": "status", "config": {"states": ["draft", "paid"], "transitions": [{"from": "draft", "to": "paid"}]}}]});
 //! serve(&handler, &mut store, &Request::Define { document: order }, &context).unwrap();
-//! serve(&handler, &mut store, &Request::Publish { type_name: "Order".into(), discard: false }, &context).unwrap();
+//! serve(&handler, &mut store, &Request::Publish { type_name: "Order".into(), discard: false, renames: vec![] }, &context).unwrap();
 //! let row = serve(&handler, &mut store, &Request::Create {
 //!     type_name: "Order".into(),
 //!     data: json!({"title": "Desk"}).as_object().cloned().unwrap(),
