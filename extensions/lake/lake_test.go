@@ -9,6 +9,8 @@ import (
 
 	"github.com/parable-work/superschematic/extensions/lake"
 	"github.com/parable-work/superschematic/generator"
+	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
+	"github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -171,5 +173,55 @@ func TestEndToEndGenerateLakeArtifacts(t *testing.T) {
 	}
 	if !strings.Contains(string(rsBytes), "pub fn app_lake_router") || !strings.Contains(string(rsBytes), "superschematic_http_runtime::lake") {
 		t.Fatalf("unexpected lake.rs:\n%s", string(rsBytes))
+	}
+}
+
+func TestDirsWithoutLoadedSchema(t *testing.T) {
+	naming, err := registry.ParseNaming([]byte("[extension.lake]\nenabled = true\n"), "superschematic.toml")
+	if err != nil {
+		t.Fatalf("ParseNaming: %v", err)
+	}
+	reg, err := generator.Assemble(naming, lake.Extension{})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+
+	var spec *registry.GeneratorSpec
+	for i := range reg.Pipeline(string(ir.SchemaKindDB)) {
+		s := reg.Pipeline(string(ir.SchemaKindDB))[i]
+		if s.Name == lake.Name {
+			spec = &s
+			break
+		}
+	}
+	if spec == nil || spec.Dirs == nil {
+		t.Fatalf("lake generator spec or Dirs callback not registered on DB pipeline")
+	}
+
+	outRoot := t.TempDir()
+	// ExpectedOutputDirs invokes Dirs with Schema == nil and Config populated.
+	gotFromConfig := spec.Dirs(registry.GenerateContext{
+		Config:  &schemaconfig.SchemaConfig{Name: "billing-db", Kind: ir.SchemaKindDB},
+		Options: registry.Options{OutputRoot: outRoot},
+	})
+	want := filepath.Join(outRoot, "lake", "billing-db")
+	if len(gotFromConfig) != 1 || gotFromConfig[0] != want {
+		t.Fatalf("Dirs(Schema=nil, Config=billing-db) = %v, want [%s]", gotFromConfig, want)
+	}
+
+	// Schema name takes precedence when both are present.
+	gotFromSchema := spec.Dirs(registry.GenerateContext{
+		Schema:  &ir.Schema{Name: "orders-db"},
+		Config:  &schemaconfig.SchemaConfig{Name: "billing-db", Kind: ir.SchemaKindDB},
+		Options: registry.Options{OutputRoot: outRoot},
+	})
+	wantSchema := filepath.Join(outRoot, "lake", "orders-db")
+	if len(gotFromSchema) != 1 || gotFromSchema[0] != wantSchema {
+		t.Fatalf("Dirs(Schema=orders-db) = %v, want [%s]", gotFromSchema, wantSchema)
+	}
+
+	// Neither Schema nor Config set returns nil without panicking.
+	if gotEmpty := spec.Dirs(registry.GenerateContext{Options: registry.Options{OutputRoot: outRoot}}); gotEmpty != nil {
+		t.Fatalf("Dirs(Schema=nil, Config=nil) = %v, want nil", gotEmpty)
 	}
 }
