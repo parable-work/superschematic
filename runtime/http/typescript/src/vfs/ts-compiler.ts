@@ -1454,7 +1454,7 @@ function unquoteString(raw: string): string {
   return raw;
 }
 
-function transformModuleExports(jsCode: string, isEntry: boolean): string {
+function rewriteModuleExports(jsCode: string, isEntry: boolean): string {
   const rawTokens = tokenize(jsCode);
   const tokens = rawTokens.filter(t => t.kind !== 'comment');
   const replacements: { start: number; end: number; text: string }[] = [];
@@ -1656,7 +1656,7 @@ export function createPortableTsCompiler(): VfsTsCompiler {
 
         const stripped = stripTypeScriptTypes(rewritten, modPath);
         for (const d of stripped.diagnostics) diagnostics.push(d);
-        return transformModuleExports(stripped.code, isEntry);
+        return rewriteModuleExports(stripped.code, isEntry);
       };
 
       visiting.add(request.entryPath);
