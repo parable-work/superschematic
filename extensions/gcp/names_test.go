@@ -8,6 +8,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 func TestKebab(t *testing.T) {
@@ -27,14 +28,14 @@ func TestKebab(t *testing.T) {
 
 func TestSuffixed(t *testing.T) {
 	env := registry.StackEnvironment{Parameters: []string{"pr", "run"}}
-	got, err := json.Marshal(suffixed(env, "shop_db", "_"))
+	got, err := json.Marshal(resname.Suffixed(env, "shop_db", "_"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := `{"$concat":["shop_db_pr",{"$parameter":"pr"},"_run",{"$parameter":"run"}]}`; string(got) != want {
 		t.Errorf("suffixed = %s, want %s", got, want)
 	}
-	if got := suffixed(registry.StackEnvironment{}, "shop-api", "-"); got != "shop-api" {
+	if got := resname.Suffixed(registry.StackEnvironment{}, "shop-api", "-"); got != "shop-api" {
 		t.Errorf("suffixed without parameters = %v", got)
 	}
 }
@@ -68,18 +69,18 @@ func TestSecretName(t *testing.T) {
 // same each time and apart from every other name's, starting with the
 // name's letter and ending with a letter or a digit (D97).
 func TestShorten(t *testing.T) {
-	if got := shorten("finances-api-sync-items", 30, "-"); got != "finances-api-sync-items" {
+	if got := resname.Shorten("finances-api-sync-items", 30, "-"); got != "finances-api-sync-items" {
 		t.Errorf("a name that fits = %s", got)
 	}
-	if got := shorten(strings.Repeat("a", 30), 30, "-"); got != strings.Repeat("a", 30) {
+	if got := resname.Shorten(strings.Repeat("a", 30), 30, "-"); got != strings.Repeat("a", 30) {
 		t.Errorf("a name of the limit = %s", got)
 	}
 	long := "finances-api-sync-all-plaid-items"
-	got := shorten(long, 30, "-")
+	got := resname.Shorten(long, 30, "-")
 	if !regexp.MustCompile(`^finances-api-sync-all-[0-9a-f]{7}$`).MatchString(got) {
-		t.Errorf("shorten(%s) = %s, want its prefix, less the hyphen it ends with, a hyphen and seven hex digits", long, got)
+		t.Errorf("resname.Shorten(%s) = %s, want its prefix, less the hyphen it ends with, a hyphen and seven hex digits", long, got)
 	}
-	if again := shorten(long, 30, "-"); again != got {
+	if again := resname.Shorten(long, 30, "-"); again != got {
 		t.Errorf("shorten is not stable: %s, then %s", got, again)
 	}
 	account := regexp.MustCompile(`^[a-z]([-a-z0-9]*[a-z0-9])$`)
@@ -92,49 +93,49 @@ func TestShorten(t *testing.T) {
 		"orders-fulfillment-and-invoicing-api",
 		strings.Repeat("x", 200),
 	} {
-		short := shorten(name, 30, "-")
+		short := resname.Shorten(name, 30, "-")
 		if len(short) > 30 || !account.MatchString(short) {
-			t.Errorf("shorten(%s) = %s, which is no service account id", name, short)
+			t.Errorf("resname.Shorten(%s) = %s, which is no service account id", name, short)
 		}
 		if other, ok := seen[short]; ok {
 			t.Errorf("%s and %s both shorten to %s", name, other, short)
 		}
 		seen[short] = name
 	}
-	if got := shorten("finances_db_line_item_embeddings_by_model_and_text_of_the_ledger", 63, "_"); len(got) != 63 || !strings.HasPrefix(got, "finances_db_line_item_") || strings.Contains(got, "-") {
+	if got := resname.Shorten("finances_db_line_item_embeddings_by_model_and_text_of_the_ledger", 63, "_"); len(got) != 63 || !strings.HasPrefix(got, "finances_db_line_item_") || strings.Contains(got, "-") {
 		t.Errorf("a database's name = %s, want underscores within 63 characters", got)
 	}
 }
 
 // TestFitted: a deployable's name is shortened only where it is refused
-// without, and under a parameter leaves parameterRoom characters for the
+// without, and under a parameter leaves resname.ParameterRoom characters for the
 // values; a parameter whose name leaves no room keeps the name, which
 // checkLength refuses (D97).
 func TestFitted(t *testing.T) {
 	plain := registry.StackEnvironment{}
-	if got, short := fitted(plain, "shop-orders-ship-orders", "-", 30); got != "shop-orders-ship-orders" || short {
+	if got, short := resname.Fitted(plain, "shop-orders-ship-orders", "-", 30); got != "shop-orders-ship-orders" || short {
 		t.Errorf("a name that fits = %v, %v", got, short)
 	}
-	got, short := fitted(plain, "finances-api-sync-all-plaid-items", "-", 30)
+	got, short := resname.Fitted(plain, "finances-api-sync-all-plaid-items", "-", 30)
 	if name, _ := got.(string); !short || len(name) > 30 || checkLength("id", got, 6, 30, "") != nil {
 		t.Errorf("a long name = %v, %v", got, short)
 	}
 
 	pr := registry.StackEnvironment{Parameters: []string{"pr"}}
-	if got, short := fitted(pr, strings.Repeat("a", 26), "-", 30); short || mustJSON(t, got) != `{"$concat":["`+strings.Repeat("a", 26)+`-pr",{"$parameter":"pr"}]}` {
+	if got, short := resname.Fitted(pr, strings.Repeat("a", 26), "-", 30); short || mustJSON(t, got) != `{"$concat":["`+strings.Repeat("a", 26)+`-pr",{"$parameter":"pr"}]}` {
 		t.Errorf("a member's name that checkLength passes = %s, %v", mustJSON(t, got), short)
 	}
-	got, short = fitted(pr, "finances-api-sync-all-plaid-items", "-", 30)
-	n, refs := literalLength(got)
-	if !short || !refs || n+parameterRoom > 30 || checkLength("id", got, 6, 30, "") != nil {
+	got, short = resname.Fitted(pr, "finances-api-sync-all-plaid-items", "-", 30)
+	n, refs := resname.LiteralLength(got)
+	if !short || !refs || n+resname.ParameterRoom > 30 || checkLength("id", got, 6, 30, "") != nil {
 		t.Errorf("a member's long name = %s, %v: %d characters before the values", mustJSON(t, got), short, n)
 	}
-	if again, _ := fitted(pr, "finances-api-sync-all-plaid-items", "-", 30); mustJSON(t, again) != mustJSON(t, got) {
+	if again, _ := resname.Fitted(pr, "finances-api-sync-all-plaid-items", "-", 30); mustJSON(t, again) != mustJSON(t, got) {
 		t.Error("fitted is not stable under a parameter")
 	}
 
 	long := registry.StackEnvironment{Parameters: []string{"pullrequestnumber", "attempt"}}
-	got, short = fitted(long, "finances-api-sync-all-plaid-items", "-", 30)
+	got, short = resname.Fitted(long, "finances-api-sync-all-plaid-items", "-", 30)
 	if short || checkLength("id", got, 6, 30, "the job's class or its API") == nil {
 		t.Errorf("parameters that leave no room = %s, %v, want the name kept and refused", mustJSON(t, got), short)
 	}
@@ -204,7 +205,7 @@ func TestCIAccountNames(t *testing.T) {
 
 // TestCheckPostgresUser: an IAM database user (<account>@<project>.iam) is
 // allowed up to Postgres's 63-byte identifier limit, and under a parameter
-// must also leave parameterRoom bytes for parameter values (D97).
+// must also leave resname.ParameterRoom bytes for parameter values (D97).
 func TestCheckPostgresUser(t *testing.T) {
 	project := "a-thirty-character-gcp-project"
 	if len(project) != 30 {
@@ -213,11 +214,11 @@ func TestCheckPostgresUser(t *testing.T) {
 	account28 := strings.Repeat("a", 28) // 28 + 1 + 30 + 4 = 63
 	account29 := strings.Repeat("a", 29) // 29 + 1 + 30 + 4 = 64
 	account30 := strings.Repeat("a", 30) // 30 + 1 + 30 + 4 = 65
-	if err := checkPostgresUser("user", join(account28, "@", project, ".iam"), account28, project, "the deployable"); err != nil {
+	if err := checkPostgresUser("user", resname.Join(account28, "@", project, ".iam"), account28, project, "the deployable"); err != nil {
 		t.Errorf("63-byte plain user refused: %v", err)
 	}
 	for _, acct := range []string{account29, account30} {
-		err := checkPostgresUser("user", join(acct, "@", project, ".iam"), acct, project, "the deployable")
+		err := checkPostgresUser("user", resname.Join(acct, "@", project, ".iam"), acct, project, "the deployable")
 		if err == nil || !strings.Contains(err.Error(), acct) || !strings.Contains(err.Error(), project) || !strings.Contains(err.Error(), "Postgres allows at most 63") {
 			t.Errorf("plain user for %d-char account = %v, want refusal naming account, project and 63-byte Postgres limit", len(acct), err)
 		}
@@ -225,18 +226,18 @@ func TestCheckPostgresUser(t *testing.T) {
 
 	// Parameterized: 19 + 3 ("-pr") + 1 + 30 + 4 = 57; 57 + 6 = 63 (ok).
 	paramAccount19 := ir.Concat{strings.Repeat("a", 19) + "-pr", ir.Parameter("pr")}
-	if err := checkPostgresUser("user", join(paramAccount19, "@", project, ".iam"), paramAccount19, project, "the deployable"); err != nil {
+	if err := checkPostgresUser("user", resname.Join(paramAccount19, "@", project, ".iam"), paramAccount19, project, "the deployable"); err != nil {
 		t.Errorf("57-byte parameterized user (63 with room) refused: %v", err)
 	}
 	// 20 + 3 + 1 + 30 + 4 = 58; 58 + 6 = 64 > 63 (refused).
 	paramAccount20 := ir.Concat{strings.Repeat("a", 20) + "-pr", ir.Parameter("pr")}
-	err := checkPostgresUser("user", join(paramAccount20, "@", project, ".iam"), paramAccount20, project, "the deployable")
+	err := checkPostgresUser("user", resname.Join(paramAccount20, "@", project, ".iam"), paramAccount20, project, "the deployable")
 	if err == nil || !strings.Contains(err.Error(), strings.Repeat("a", 20)+"-pr<pr>") || !strings.Contains(err.Error(), project) || !strings.Contains(err.Error(), "Postgres allows at most 63") {
 		t.Errorf("58-byte parameterized user = %v, want refusal naming account, project and 63-byte Postgres limit", err)
 	}
 	// 25 + 3 + 1 + 30 + 4 = 63 >= 63 (refused).
 	paramAccount25 := ir.Concat{strings.Repeat("a", 25) + "-pr", ir.Parameter("pr")}
-	err = checkPostgresUser("user", join(paramAccount25, "@", project, ".iam"), paramAccount25, project, "the deployable")
+	err = checkPostgresUser("user", resname.Join(paramAccount25, "@", project, ".iam"), paramAccount25, project, "the deployable")
 	if err == nil || !strings.Contains(err.Error(), "63 bytes before its parameter values") || !strings.Contains(err.Error(), "Postgres allows at most 63") {
 		t.Errorf("63-byte parameterized user = %v, want refusal before parameter values", err)
 	}

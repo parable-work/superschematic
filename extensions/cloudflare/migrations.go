@@ -18,6 +18,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/migraterunner"
 )
 
 // The migration runner (docs/stack-model.md, section 18.6, D64). Each phase
@@ -57,13 +58,13 @@ import (
 // the connection string in DATABASE_URL, which no file and no command line
 // holds. `stack queue` reaches the origin the same way (queues.go, D96).
 
-// The runner, as the local target finds it.
+// The runner, as the local target finds it (migraterunner).
 const (
 	// MigrateBinary is the runner's name on PATH.
-	MigrateBinary = "superschematic-migrate"
+	MigrateBinary = migraterunner.Binary
 
 	// MigrateEnv names the runner when it is not on PATH.
-	MigrateEnv = "SUPERSCHEMATIC_MIGRATE"
+	MigrateEnv = migraterunner.Env
 )
 
 // D1URL is the URL the runner's D1 driver reaches a database at:
@@ -428,14 +429,9 @@ func withVariable(env []string, name, value string) []string {
 // migrateBinary finds the runner: where SUPERSCHEMATIC_MIGRATE says, else
 // on PATH.
 func (e Extension) migrateBinary() (string, error) {
-	if path := e.getenv(MigrateEnv); path != "" {
-		return path, nil
-	}
-	path, err := exec.LookPath(MigrateBinary)
+	path, err := migraterunner.FindWith(e.getenv, nil, "the cloudflare target migrates D1 and a Postgres on Hyperdrive from this machine with it, and runs stack queue with it there")
 	if err != nil {
-		return "", fmt.Errorf("cloudflare: %s is not on PATH, and %s names no runner; the cloudflare target migrates D1 and a Postgres on Hyperdrive from this machine with it, and runs stack queue with it there: "+
-			"install it from a release, checked against SHA256SUMS, or build it (cd runtime/migrate/go && go build -o \"$(go env GOPATH)/bin/%s\" ./cmd/%s): %w",
-			MigrateBinary, MigrateEnv, MigrateBinary, MigrateBinary, err)
+		return "", fmt.Errorf("cloudflare: %w", err)
 	}
 	return path, nil
 }

@@ -3,6 +3,7 @@ package gcp
 import (
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // The Cloud SQL platform (section 7.2): a database is a Cloud SQL Postgres
@@ -101,7 +102,7 @@ func lowerDatabase(ctx registry.PlatformContext) (registry.Lowered, error) {
 	for _, svc := range d.Services {
 		// A database is named after its DB service, shortened when over
 		// Postgres's 63 characters (D97).
-		name, _ := fitted(env, snake(svc.Name), "_", postgresIdentifierMax)
+		name, _ := resname.Fitted(env, snake(svc.Name), "_", postgresIdentifierMax)
 		if err := checkLength("the database name of "+svc.Name, name, 1, postgresIdentifierMax, "the DB service"); err != nil {
 			return registry.Lowered{}, err
 		}

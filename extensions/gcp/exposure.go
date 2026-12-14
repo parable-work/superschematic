@@ -3,6 +3,7 @@ package gcp
 import (
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // Exposure under a domain (section 7.2): a global external Application
@@ -60,7 +61,7 @@ func (lb loadBalancer) out(part, name string) ir.Output {
 
 func (lb loadBalancer) node(part, typ, suffix string, props map[string]any) *ir.Resource {
 	props["project"] = lb.v.project
-	props["name"] = join(lb.d.ResourceName, "-", suffix)
+	props["name"] = resname.Join(lb.d.ResourceName, "-", suffix)
 	return &ir.Resource{ID: lb.id(part), Type: typ, Phase: ir.PhaseExposure, Properties: props}
 }
 
@@ -96,10 +97,10 @@ func (lb loadBalancer) frontend(env registry.StackEnvironment, backends []*ir.Re
 		)
 		return nodes, nil
 	}
-	host := join(lb.d.ResourceName, ".", env.Domain)
+	host := resname.Join(lb.d.ResourceName, ".", env.Domain)
 	proxy := lb.node("https-proxy", TypeHTTPSProxy, "https", map[string]any{
 		"urlMap":         lb.out("url-map", "id"),
-		"certificateMap": join("//certificatemanager.googleapis.com/", lb.out("certificate-map", "id")),
+		"certificateMap": resname.Join("//certificatemanager.googleapis.com/", lb.out("certificate-map", "id")),
 	})
 	proxy.DependsOn = []string{lb.id("certificate-map-entry")}
 	nodes = append(nodes,
@@ -123,7 +124,7 @@ func (lb loadBalancer) frontend(env registry.StackEnvironment, backends []*ir.Re
 	)
 	records := []*ir.DNSRecord{
 		{Name: host, Type: "A", Value: lb.out("address", "address")},
-		{Name: join(acmeChallenge, host), Type: "CNAME", Value: lb.out("dns-authorization", "dnsResourceRecords[0].data")},
+		{Name: resname.Join(acmeChallenge, host), Type: "CNAME", Value: lb.out("dns-authorization", "dnsResourceRecords[0].data")},
 	}
 	return nodes, records
 }

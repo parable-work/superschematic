@@ -15,6 +15,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // The site platform (section 18.8, D55, D64): a static site is a Worker,
@@ -254,7 +255,7 @@ func siteConfig(d ir.ResolvedDeployable) (any, error) {
 		parts = append(parts, `"}`)
 	}
 	parts = append(parts, "}}")
-	return join(parts...), nil
+	return resname.Join(parts...), nil
 }
 
 // siteOrigin returns the text of a site's SITE_ORIGIN binding and the
@@ -322,7 +323,7 @@ func siteOrigin(d ir.ResolvedDeployable) (any, []any, error) {
 		}
 	}
 	parts = append(parts, "]")
-	return join(parts...), services, nil
+	return resname.Join(parts...), services, nil
 }
 
 // siteURL is the URL a site edge's derived value gives.

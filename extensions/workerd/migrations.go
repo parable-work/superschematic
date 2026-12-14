@@ -15,16 +15,17 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/migraterunner"
 )
 
 // Environment variables controlling `stack deploy` migrations on the `workerd`
 // target.
 const (
 	// MigrateBinary is the SQL migration runner binary name on PATH.
-	MigrateBinary = "superschematic-migrate"
+	MigrateBinary = migraterunner.Binary
 
 	// MigrateBinaryEnv overrides the path to superschematic-migrate.
-	MigrateBinaryEnv = "SUPERSCHEMATIC_MIGRATE"
+	MigrateBinaryEnv = migraterunner.Env
 
 	// EnvAdminURL is the base URL of the running workerd cluster/instance
 	// exposing the authenticated `POST /__superschematic/admin/d1-migrate` hook.
@@ -80,12 +81,9 @@ func (e Extension) httpClient() *http.Client {
 }
 
 func (e Extension) migrateBinary() (string, error) {
-	if p := strings.TrimSpace(e.getenv(MigrateBinaryEnv)); p != "" {
-		return p, nil
-	}
-	p, err := exec.LookPath(MigrateBinary)
+	p, err := migraterunner.FindWith(e.getenv, nil, "the workerd target migrates its Postgres databases, and single-node SQLite offline, with it")
 	if err != nil {
-		return "", fmt.Errorf("workerd migrations: %s not found on PATH (install it or set %s)", MigrateBinary, MigrateBinaryEnv)
+		return "", fmt.Errorf("workerd migrations: %w", err)
 	}
 	return p, nil
 }

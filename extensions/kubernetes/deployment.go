@@ -9,6 +9,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // The Deployment platform (section 21.2): a server is a Deployment of its
@@ -81,7 +82,7 @@ const (
 // CronJob, its Service, ServiceAccount and pods, after the deployable:
 // `shop-api`, or `shop-api-pr` and the pr under a parameter.
 func deploymentName(ctx registry.PlatformContext) any {
-	return suffixed(ctx.Environment, kebab(ctx.Deployable.Name), "-")
+	return resname.Suffixed(ctx.Environment, kebab(ctx.Deployable.Name), "-")
 }
 
 // deploymentAddress is the server's Service's in-cluster DNS name, where
@@ -89,7 +90,7 @@ func deploymentName(ctx registry.PlatformContext) any {
 // `http://shop-api.shop.svc.cluster.local`.
 func deploymentAddress(ctx registry.PlatformContext) any {
 	v := valuesOf(ctx.Environment)
-	return join("http://", ctx.Deployable.ResourceName, ".", v.namespace, ".svc.", v.clusterDomain)
+	return resname.Join("http://", ctx.Deployable.ResourceName, ".", v.namespace, ".svc.", v.clusterDomain)
 }
 
 // selector is the labels that select a deployable's pods.
@@ -343,7 +344,7 @@ func ingressPolicy(env registry.StackEnvironment, v values, d ir.ResolvedDeploya
 		policy["ingress"] = []any{map[string]any{}}
 	}
 	return &ir.Resource{ID: d.Name + ".ingress", Type: TypeNetworkPolicy, Phase: ir.PhaseInfrastructure, Properties: map[string]any{
-		"metadata": metadata(env, v, d, join(d.ResourceName, "-ingress")),
+		"metadata": metadata(env, v, d, resname.Join(d.ResourceName, "-ingress")),
 		"spec":     policy,
 	}}
 }
@@ -420,7 +421,7 @@ func secretMemberNode(env registry.StackEnvironment, v values, d ir.ResolvedDepl
 		Phase: ir.PhaseInfrastructure,
 		Properties: map[string]any{
 			"metadata": map[string]any{
-				"name":      join(d.ResourceName, "-", kebab(strings.ToLower(variable.Name))),
+				"name":      resname.Join(d.ResourceName, "-", kebab(strings.ToLower(variable.Name))),
 				"namespace": v.namespace,
 				"labels":    labels(env, d),
 			},

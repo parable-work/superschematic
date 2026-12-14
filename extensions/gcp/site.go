@@ -19,6 +19,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // The site platform (docs/stack-model.md, section 7.2, D55): a site's
@@ -84,9 +85,9 @@ const siteUploads = 8
 func sitePublicAddress(ctx registry.PlatformContext) any {
 	d := ctx.Deployable
 	if ctx.Environment.Domain != "" {
-		return join("https://", d.ResourceName, ".", ctx.Environment.Domain)
+		return resname.Join("https://", d.ResourceName, ".", ctx.Environment.Domain)
 	}
-	return join("http://", ir.Output{Resource: d.Name + ".address", Name: "address"})
+	return resname.Join("http://", ir.Output{Resource: d.Name + ".address", Name: "address"})
 }
 
 // siteBucket names a site's bucket: the project, then the site's resource
@@ -95,7 +96,7 @@ func sitePublicAddress(ctx registry.PlatformContext) any {
 // over a bucket's 63 characters is shortened (D97), and the second result
 // says so.
 func siteBucket(env registry.StackEnvironment, v values, d ir.ResolvedDeployable) (any, bool) {
-	return fitted(env, v.project+"-"+kebab(d.Name), "-", 63)
+	return resname.Fitted(env, v.project+"-"+kebab(d.Name), "-", 63)
 }
 
 // lowerSite lowers a site to:
@@ -308,9 +309,9 @@ func lowerOrigin(lb loadBalancer, v values, d ir.ResolvedDeployable, first int) 
 		// The nodes are named after the site and the API; a name over 63
 		// characters keeps the site's part and shortens the API's (D97),
 		// and the node's description names both.
-		service, short := fit(join(d.ResourceName, "-", kebab(api.Service), "-neg"), kebab(api.Service), "-", 63)
+		service, short := resname.Fit(resname.Join(d.ResourceName, "-", kebab(api.Service), "-neg"), kebab(api.Service), "-", 63)
 		for _, suffix := range []string{"-neg", "-api"} {
-			if err := checkLength("the load balancer's "+suffix[1:]+" of "+api.Service+" on site "+d.Name, join(d.ResourceName, "-", service, suffix), 1, 63, "the site or the API"); err != nil {
+			if err := checkLength("the load balancer's "+suffix[1:]+" of "+api.Service+" on site "+d.Name, resname.Join(d.ResourceName, "-", service, suffix), 1, 63, "the site or the API"); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -533,11 +534,11 @@ func parseOriginUpstream(site, service, server string, upstream any) (originUpst
 			fqdnParts[i] = strings.ToLower(s)
 		}
 	}
-	fqdn := join(fqdnParts...)
+	fqdn := resname.Join(fqdnParts...)
 	if fqdn == "" {
 		return fail("has no host")
 	}
-	if n, refs := literalLength(fqdn); (!refs && n > 253) || (refs && n >= 253) {
+	if n, refs := resname.LiteralLength(fqdn); (!refs && n > 253) || (refs && n >= 253) {
 		return fail("has an FQDN over 253 characters")
 	}
 	return originUpstream{fqdn: fqdn, port: port, protocol: protocol}, nil

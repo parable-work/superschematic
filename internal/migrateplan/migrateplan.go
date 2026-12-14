@@ -17,7 +17,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -37,6 +36,7 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/migraterunner"
 )
 
 // sqlGenerator is the core generator that writes create.sql: a kind whose
@@ -673,14 +673,11 @@ func verifyPostgresQueries(schema *ir.Schema, deps map[string]*ir.Schema, env En
 	} else {
 		runner := env.QueryCheck.Runner
 		if runner == "" {
-			if path := os.Getenv(local.MigrateEnv); path != "" {
-				runner = path
-			} else if path, err := exec.LookPath(local.MigrateBinary); err != nil {
-				return fmt.Errorf("%s is not on PATH, and %s names no runner; it prepares the queries on Postgres: %w",
-					local.MigrateBinary, local.MigrateEnv, err)
-			} else {
-				runner = path
+			path, err := migraterunner.Find("it prepares the queries on Postgres")
+			if err != nil {
+				return err
 			}
+			runner = path
 		}
 		url := env.QueryCheck.DatabaseURL
 		if url == "" {

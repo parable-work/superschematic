@@ -11,6 +11,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // The Cloud Run worker pool platform (docs/stack-model.md, sections 7.2
@@ -197,7 +198,7 @@ func scalerNodes(ctx registry.PlatformContext, v values, pool *ir.Resource) ([]*
 	tables, _ := json.Marshal(run.Tables)
 	worker, _ := json.Marshal(d.Name)
 	user, _ := json.Marshal(migratorUser(env.Stack, v.project))
-	pool.Properties["annotations"] = map[string]any{scaleAnnotation: join(
+	pool.Properties["annotations"] = map[string]any{scaleAnnotation: resname.Join(
 		fmt.Sprintf(`{"version":%d,"worker":%s,"instances":%d,"maxInstances":%d,"concurrency":%d,"cloudSql":{"instance":"`,
 			scaleVersion, worker, run.Instances, run.MaxInstances, run.Concurrency),
 		instance, `","user":`+string(user)+`},"database":"`, database, `","tables":`+string(tables)+`}`,
@@ -449,7 +450,7 @@ func tickNodes(env registry.StackEnvironment, v values, d ir.ResolvedDeployable,
 				"timeZone":    "Etc/UTC",
 				"httpTarget": map[string]any{
 					"httpMethod": "POST",
-					"uri":        join("https://run.googleapis.com/v2/projects/", v.project, "/locations/", v.region, "/jobs/", job, ":run"),
+					"uri":        resname.Join("https://run.googleapis.com/v2/projects/", v.project, "/locations/", v.region, "/jobs/", job, ":run"),
 					"oauthToken": map[string]any{"serviceAccountEmail": ir.Output{Resource: account, Name: "email"}},
 				},
 			},
@@ -517,7 +518,7 @@ func wakesEnv(v values, d ir.ResolvedDeployable) map[string]any {
 		parts = append(parts, "]")
 	}
 	parts = append(parts, "}")
-	return map[string]any{"name": ir.QueueWakesVariable, "value": join(parts...)}
+	return map[string]any{"name": ir.QueueWakesVariable, "value": resname.Join(parts...)}
 }
 
 // lowerDeriver lowers a deriver (D74) to what lowerWorkload makes of it and

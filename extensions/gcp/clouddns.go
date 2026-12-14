@@ -6,6 +6,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // lowerRecords is the Cloud DNS platform (section 6.9): it writes each
@@ -35,7 +36,7 @@ func lowerRecords(ctx registry.DNSContext) ([]*ir.Resource, error) {
 		out = append(out, &ir.Resource{ID: id, Type: TypeRecordSet, Properties: map[string]any{
 			"project":     project,
 			"managedZone": zone,
-			"name":        join(rec.Name, "."),
+			"name":        resname.Join(rec.Name, "."),
 			"type":        rec.Type,
 			"ttl":         recordTTL,
 			"rrdatas":     []any{rec.Value},

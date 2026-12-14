@@ -6,6 +6,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // The Memorystore platform (D75): a memory store is a Memorystore for
@@ -70,7 +71,7 @@ const memoryStoreSettings = `{
 // environment shares its parent's instance, so the name holds no
 // parameter.
 func memoryStoreName(ctx registry.PlatformContext) any {
-	return shorten(memoryStoreFullName(ctx.Environment, ctx.Deployable), 63, "-")
+	return resname.Shorten(memoryStoreFullName(ctx.Environment, ctx.Deployable), 63, "-")
 }
 
 // memoryStoreFullName is a store's instance's name before memoryStoreName
@@ -99,7 +100,7 @@ const (
 // workload the store's edges connect waits for the instance.
 func memoryStoreAddress(ctx registry.PlatformContext) any {
 	instance := ctx.Deployable.Name + ".instance"
-	return join(
+	return resname.Join(
 		"rediss://",
 		ir.Output{Resource: instance, Name: memoryStoreIPOutput},
 		":",
@@ -215,8 +216,8 @@ func connectMemoryStore(ctx registry.ConnectorContext) (registry.Connected, erro
 				"role":    memoryStoreConnectionRole,
 				"member":  ir.Output{Resource: from.Name + ".account", Name: "member"},
 				"condition": map[string]any{
-					"title": join("Memorystore instance ", to.ResourceName),
-					"expression": join(
+					"title": resname.Join("Memorystore instance ", to.ResourceName),
+					"expression": resname.Join(
 						`resource.type == "memorystore.googleapis.com/Instance" && resource.name == "projects/`,
 						v.project, "/locations/", v.region, "/instances/", to.ResourceName, `"`,
 					),
@@ -242,7 +243,7 @@ func memoryStoreMember(env registry.StackEnvironment) any {
 		}
 		parts = append(parts, param, ir.Parameter(param))
 	}
-	return join(parts...)
+	return resname.Join(parts...)
 }
 
 // checkMemoryStores refuses a Memorystore instance that a client could

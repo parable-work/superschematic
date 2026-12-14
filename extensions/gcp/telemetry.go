@@ -8,6 +8,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // A deployable's trace export on gcp (D67, amended; docs/stack-model.md,
@@ -154,7 +155,7 @@ func telemetryEnv(env registry.StackEnvironment, v values, d ir.ResolvedDeployab
 		}
 	}
 	var attributes ir.Concat
-	switch prefix := join("deployment.environment.name=", suffixed(env, env.Name, "-"),
+	switch prefix := resname.Join("deployment.environment.name=", resname.Suffixed(env, env.Name, "-"),
 		",gcp.project_id=", v.project, ",cloud.provider=gcp,cloud.region=", v.region, ",service.version=").(type) {
 	case ir.Concat:
 		attributes = append(attributes, prefix...)

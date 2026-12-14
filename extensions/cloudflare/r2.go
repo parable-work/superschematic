@@ -13,6 +13,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // Buckets on R2 (docs/stack-model.md, sections 18.2 and 18.7, D54, D64): a
@@ -311,7 +312,7 @@ func wholeNumber(v any) (int64, bool) {
 // a hyphen, or a hyphen at an end; or the name of a bucket bootstrap makes
 // in every account. parts are what the name joins.
 func checkBucketName(bucket string, name any, parts []namePart) error {
-	n, refs := literalLength(name)
+	n, refs := resname.LiteralLength(name)
 	switch {
 	case !refs && n > maxBucketName:
 		return registry.Unrealizable("the R2 bucket of %s would be named %q, %d characters, and R2 takes a name of %d to %d: %s", bucket, name, n, minBucketName, maxBucketName, shortenHint(parts))
@@ -373,7 +374,7 @@ func connectR2(ctx registry.ConnectorContext) (registry.Connected, error) {
 	if scope == "" {
 		scope = defaultJurisdiction
 	}
-	resources := join(`{"`+R2BucketScope+".", v.accountID, "_", scope, "_", to.Address, `":"*"}`)
+	resources := resname.Join(`{"`+R2BucketScope+".", v.accountID, "_", scope, "_", to.Address, `":"*"}`)
 	credential := &ir.R2Credential{
 		Account:     v.accountID,
 		AccessKeyID: ir.Output{Resource: token, Name: "id"},

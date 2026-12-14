@@ -25,14 +25,15 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/stack/migraterunner"
 )
 
 // MigrateEnv names the environment variable that locates the migration
 // runner, `superschematic-migrate` (runtime/migrate/README.md), when it is
-// not on PATH as MigrateBinary.
+// not on PATH as MigrateBinary. Both are migraterunner's.
 const (
-	MigrateEnv    = "SUPERSCHEMATIC_MIGRATE"
-	MigrateBinary = "superschematic-migrate"
+	MigrateEnv    = migraterunner.Env
+	MigrateBinary = migraterunner.Binary
 
 	// RustCodegenEnv selects the Rust codegen backend for local stack dev
 	// builds when Provisioner.RustCodegen is unset ("llvm" or "cranelift").
