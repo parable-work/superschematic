@@ -94,7 +94,7 @@ func TestCommentsSDKGolden(t *testing.T) {
 // fixture-comments-api over the types crates of the API and its database,
 // with clippy's warnings denied, and runs a test in it against a local
 // server: comments.view gets the route under the key, sends no body, and
-// returns the caller's unread, typed.
+// returns the caller's unread and the row's messages, typed.
 func TestCommentsSDKCrateBuildsAndViews(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping cargo build in -short mode")
@@ -185,7 +185,7 @@ fn serve() -> (String, mpsc::Receiver<(String, String, usize)>) {
         let mut body = vec![0u8; length];
         reader.read_exact(&mut body).unwrap();
         sender.send((method, path, body.len())).unwrap();
-        let payload = json!({"data": {"unread": 3}, "meta": {"requestId": "req-1"}}).to_string();
+        let payload = json!({"data": {"unread": 3, "messages": 5}, "meta": {"requestId": "req-1"}}).to_string();
         write!(
             stream,
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -209,5 +209,6 @@ async fn the_view_gets_the_callers_fields_of_the_row() {
     assert_eq!(path, format!("/api/ticket/{}/comments/view", id));
     assert_eq!(length, 0);
     assert_eq!(view.unread, 3);
+    assert_eq!(view.messages, 5);
 }
 `
