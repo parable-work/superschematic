@@ -289,17 +289,43 @@ pub fn translate_plan(
             ))
         })?;
 
+        let platform = resolve_task_platform(plan_task, file, name);
+        let (image_digest, toolchain) =
+            resolve_task_env(plan_task, file, name, platform.as_deref(), claim, cfg);
+
+        let source_task = file.tasks.get(name).or_else(|| {
+            (!plan_task.source_task.is_empty())
+                .then(|| file.tasks.get(&plan_task.source_task))
+                .flatten()
+        });
+        let source_family = (!plan_task.family.is_empty())
+            .then(|| file.families.get(&plan_task.family))
+            .flatten();
+
         let mut meta = base_meta.clone();
-        if let Some(file_task) = file.tasks.get(name) {
+        if let Some(ref plat) = platform {
+            if let Some(prof) = file.platforms.get(plat) {
+                if let Some(sec) = prof.sections.get(&cfg.section) {
+                    meta.apply_section(sec);
+                }
+            }
+        }
+        if let Some(file_task) = source_task {
             if let Some(sec) = file_task.sections.get(&cfg.section) {
+                meta.apply_section(sec);
+            }
+        } else if let Some(fam) = source_family {
+            if let Some(sec) = fam.sections.get(&cfg.section) {
                 meta.apply_section(sec);
             }
         }
         if let Some(sec) = plan_task.sections.get(&cfg.section) {
             meta.apply_section(sec);
         }
-        if let Some(file_task) = file.tasks.get(name) {
+        if let Some(file_task) = source_task {
             merge_task_services(&mut meta.services, &file_task.services);
+        } else if let Some(fam) = source_family {
+            merge_task_services(&mut meta.services, &fam.services);
         }
 
         let work_hash = if !plan_task.work_hash.is_empty() {
@@ -323,9 +349,6 @@ pub fn translate_plan(
                 files: i64::try_from(inp.files).unwrap_or(i64::MAX),
             })
             .collect();
-
-        let platform = resolve_task_platform(plan_task, file, name);
-        let (image_digest, toolchain) = resolve_task_env(plan_task, file, name, claim, cfg);
 
         let uses = plan_task
             .uses
@@ -391,6 +414,7 @@ fn resolve_task_env(
     plan_task: &PlanTask,
     file: &File,
     name: &str,
+    platform: Option<&str>,
     claim: &CheckClaim,
     cfg: &RunnerConfig,
 ) -> (Option<String>, Option<String>) {
@@ -403,6 +427,29 @@ fn resolve_task_env(
     }
     if !plan_task.image.is_empty() {
         return (Some(plan_task.image.clone()), None);
+    }
+    if let Some(plat) = platform {
+        let (own_img, own_tc) = if let Some(t) = file.tasks.get(name).or_else(|| {
+            (!plan_task.source_task.is_empty())
+                .then(|| file.tasks.get(&plan_task.source_task))
+                .flatten()
+        }) {
+            (t.image.as_str(), t.toolchain.as_str())
+        } else if let Some(fam) = (!plan_task.family.is_empty())
+            .then(|| file.families.get(&plan_task.family))
+            .flatten()
+        {
+            (fam.image.as_str(), fam.toolchain.as_str())
+        } else {
+            ("", "")
+        };
+        let (img, tc) = file.resolve_env(plat, own_img, own_tc);
+        if !tc.is_empty() {
+            return (None, Some(tc.to_string()));
+        }
+        if !img.is_empty() {
+            return (Some(img.to_string()), None);
+        }
     }
     let file_tc = file.toolchain_of(name);
     if !file_tc.is_empty() {
