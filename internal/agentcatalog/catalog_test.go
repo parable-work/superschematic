@@ -83,7 +83,7 @@ func TestEveryBehaviorIsListed(t *testing.T) {
 		switch {
 		case verify.IsFoldedBehavior(beh.Name):
 			folded++
-		case !registry.EngineImplements(beh):
+		case !registry.GeneralSchemaComposes(beh):
 			coreOnly++
 			if listed {
 				t.Errorf("behavior %s, which only a table composes, has an entry", beh.Name)
