@@ -168,6 +168,24 @@ export class DynamicLazyFs extends ReadOnlyFs {
     return false;
   }
 
+  /** Clears a previously materialized dynamic path (or all materialized paths when omitted) so the next read re-loads fresh data. */
+  async invalidate(path?: string): Promise<void> {
+    if (path !== undefined) {
+      const norm = normalizePath(path);
+      this.materialized.delete(norm);
+      if (await this.mem.exists(norm)) {
+        await this.mem.rm(norm, { force: true }).catch(() => undefined);
+      }
+      return;
+    }
+    for (const norm of [...this.materialized]) {
+      this.materialized.delete(norm);
+      if (await this.mem.exists(norm)) {
+        await this.mem.rm(norm, { force: true }).catch(() => undefined);
+      }
+    }
+  }
+
   override async exists(path: string): Promise<boolean> {
     if (await this.mem.exists(path)) return true;
     return this.ensureMaterialized(path);

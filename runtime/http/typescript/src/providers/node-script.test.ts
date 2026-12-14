@@ -18,6 +18,7 @@ import {
   type SandboxSpec,
 } from './index.js';
 import {
+  createNodeIpcCodeExecutor,
   createNodeScriptSandboxTool,
   createNodeScriptVfsCommand,
   isNodeScriptProfileAllowed,
@@ -949,6 +950,59 @@ node /tmp/analyze.mjs && cat /tmp/sum.txt`
       expect(packOut.stdout.trim()).toBe('4');
     } finally {
       rmSync(workdir, { recursive: true, force: true });
+    }
+  });
+
+  test('createNodeIpcCodeExecutor executes TS Code Mode scripts over node --permission IPC and enforces bash_secret_wall', async () => {
+    const toolSet: McpToolSet = {
+      list: () => [
+        {
+          name: 'list_orders',
+          description: 'Lists orders',
+          annotations: { readOnlyHint: true },
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ],
+      call: async name => {
+        if (name === 'list_orders') return { result: { items: [{ id: 'a', cents: 400 }, { id: 'b', cents: 600 }] } };
+        return { problem: { type: 'about:blank', title: 'Not Found', status: 404 } };
+      },
+    };
+
+    // Allowed on readonly profile
+    const session = await createVfsSession({
+      toolSet,
+      codeMode: { executor: createNodeIpcCodeExecutor({ capabilityProfile: 'readonly' }) },
+    });
+    try {
+      const res = await session.callTool('run_ts', {
+        code: [
+          'const data = await api.list_orders({}) as { items: Array<{ cents: number }> };',
+          'const sum = data.items.reduce((a: number, r: { cents: number }) => a + r.cents, 0);',
+          'await vfs.writeText("/tmp/ipc-sum.txt", String(sum));',
+          'console.log("sum=" + sum);',
+          'return sum;',
+        ].join('\n'),
+      });
+      expect(res.ok).toBe(true);
+      expect(res.text).toContain('sum=1000');
+      const saved = await session.exec('cat /tmp/ipc-sum.txt');
+      expect(saved.stdout.trim()).toBe('1000');
+    } finally {
+      await session.close();
+    }
+
+    // Refused on credentialed profile (bash_secret_wall)
+    const blockedSession = await createVfsSession({
+      toolSet,
+      codeMode: { executor: createNodeIpcCodeExecutor({ capabilityProfile: 'credentialed' }) },
+    });
+    try {
+      const blocked = await blockedSession.callTool('run_ts', { code: 'return 1;' });
+      expect(blocked.ok).toBe(false);
+      expect(blocked.text).toContain('bash_secret_wall');
+    } finally {
+      await blockedSession.close();
     }
   });
 });

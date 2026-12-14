@@ -212,6 +212,7 @@ export {
   type AgentToolContext,
   type AgentToolSurface,
   type AgentTrigger,
+  type AgentVfsCodeModeConfig,
   type AgentVfsConfig,
   type Agents,
   type AgentsOptions,
