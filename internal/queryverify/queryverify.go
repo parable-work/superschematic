@@ -1,7 +1,6 @@
 package queryverify
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/procexec"
 )
 
 // The describe document and its result, as the migration runner reads and
@@ -121,13 +121,12 @@ func Describe(ctx context.Context, runner, url string, doc Document) (*Result, e
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, runner, "describe", "--statements", path, "--database-url", url)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("the migration runner could not describe the queries: %v: %s", err, strings.TrimSpace(stderr.String()))
+	stdout, err := procexec.Output(cmd)
+	if err != nil {
+		return nil, fmt.Errorf("the migration runner could not describe the queries: %w", err)
 	}
 	var result Result
-	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+	if err := json.Unmarshal(stdout, &result); err != nil {
 		return nil, fmt.Errorf("the migration runner's description: %w", err)
 	}
 	if result.Version != DescribeVersion {

@@ -14,6 +14,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"github.com/parable-work/superschematic/procexec"
 )
 
 // ProtocolVersion is the current SandboxProvider / RemoteAgentLauncher wire
@@ -105,7 +107,7 @@ type ExecProvider struct {
 // OpenExecProvider launches path as a black-box conformance provider subprocess.
 func OpenExecProvider(path string, args ...string) (*ExecProvider, error) {
 	cmd := exec.Command(path, args...)
-	configureProcessGroup(cmd)
+	procexec.SetGroup(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -248,7 +250,7 @@ func (e *ExecProvider) Close() error {
 	e.rpcMu.Unlock()
 	_ = e.stdin.Close()
 	if e.cmd.Process != nil {
-		killProcessGroup(e.cmd.Process.Pid)
+		_ = procexec.KillGroup(e.cmd.Process.Pid)
 	}
 	_ = e.cmd.Wait()
 	return nil

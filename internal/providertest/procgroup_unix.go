@@ -6,25 +6,8 @@ import (
 	"bytes"
 	"fmt"
 	"os"
-	"os/exec"
 	"syscall"
 )
-
-func configureProcessGroup(cmd *exec.Cmd) {
-	if cmd.SysProcAttr == nil {
-		cmd.SysProcAttr = &syscall.SysProcAttr{}
-	}
-	cmd.SysProcAttr.Setpgid = true
-}
-
-func killProcessGroup(pid int) {
-	if pid <= 0 {
-		return
-	}
-	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
-		_ = syscall.Kill(pid, syscall.SIGKILL)
-	}
-}
 
 // processAlive reports whether pid still runs. A zombie, killed but not yet
 // reaped, answers signal 0 yet runs nothing, so it counts as gone.

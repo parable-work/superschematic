@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/parable-work/superschematic/procexec"
 )
 
 // Runner is what the provisioner does to the machine: it runs commands to
@@ -117,19 +119,12 @@ func (execRunner) Run(ctx context.Context, c Command) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, c.Path, c.Args...)
 	cmd.Dir = c.Dir
 	cmd.Env = environ(c)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if c.Stdout != nil {
-		cmd.Stdout = io.MultiWriter(&stdout, c.Stdout)
+	cmd.Stdout, cmd.Stderr = c.Stdout, c.Stderr
+	out, err := procexec.Output(cmd)
+	if failed, ok := errors.AsType[*procexec.Error](err); ok {
+		return out, &RunError{Command: c.String(), Err: failed.Err, Stderr: failed.Stderr}
 	}
-	if c.Stderr != nil {
-		cmd.Stderr = io.MultiWriter(&stderr, c.Stderr)
-	}
-	if err := cmd.Run(); err != nil {
-		return stdout.Bytes(), &RunError{Command: c.String(), Err: err, Stderr: strings.TrimSpace(stderr.String())}
-	}
-	return stdout.Bytes(), nil
+	return out, err
 }
 
 func (execRunner) Start(c Command) (Process, error) {
@@ -141,7 +136,7 @@ func (execRunner) Start(c Command) (Process, error) {
 	// A child that keeps the output pipes open after the process exits
 	// does not hold Wait up for long.
 	cmd.WaitDelay = 2 * time.Second
-	setProcessGroup(cmd)
+	procexec.SetGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		return nil, &RunError{Command: c.String(), Err: err}
 	}
@@ -247,22 +242,5 @@ func (p *execProcess) Err() error {
 }
 
 func (p *execProcess) Stop(timeout time.Duration) error {
-	select {
-	case <-p.done:
-		return nil
-	default:
-	}
-	if err := terminate(p.cmd); err != nil {
-		return err
-	}
-	select {
-	case <-p.done:
-		return nil
-	case <-time.After(timeout):
-	}
-	if err := kill(p.cmd); err != nil {
-		return err
-	}
-	<-p.done
-	return nil
+	return procexec.StopGroup(p.cmd.Process.Pid, p.done, timeout)
 }

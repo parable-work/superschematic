@@ -10,17 +10,15 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/BurntSushi/toml"
 
-	"github.com/parable-work/superschematic/childenv"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/stackdeploy"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/procexec"
 )
 
 // RunCommand runs name with args in dir, with its output on log, and its
@@ -155,18 +153,8 @@ func targetDirectory(ctx context.Context, run RunCommand, dir string, log io.Wri
 // it runs with no credential in its environment and a scratch home, the
 // toolchains' homes kept (childenv, D47).
 func execCommand(ctx context.Context, dir string, out, log io.Writer, name string, args ...string) error {
-	env, cleanup, err := childenv.Environ()
-	if err != nil {
-		return err
+	if out == nil {
+		out = log
 	}
-	defer cleanup()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir, cmd.Stdout, cmd.Stderr, cmd.Env = dir, log, log, env
-	if out != nil {
-		cmd.Stdout = out
-	}
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%s %s in %s: %w", name, strings.Join(args, " "), dir, err)
-	}
-	return nil
+	return procexec.RunProject(ctx, dir, out, log, name, args...)
 }

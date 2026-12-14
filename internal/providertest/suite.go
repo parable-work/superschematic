@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/parable-work/superschematic/procexec"
 )
 
 // Test names for the 7 mandatory SandboxProvider / RemoteAgentLauncher invariants (#930).
@@ -260,7 +262,7 @@ func runProcessTreeContainmentTest(ctx context.Context, target Target, opts Suit
 		_ = target.Cancel(ctx, inst.ID)
 		return fmt.Errorf("grandchild pid not written: %w", err)
 	}
-	defer killProcessGroup(grandPID)
+	defer func() { _ = procexec.KillGroup(grandPID) }()
 
 	if _, err := waitSettled(ctx, target, inst.ID, time.Duration(opts.WallTimeoutSeconds+4)*time.Second); err != nil {
 		_ = target.Cancel(ctx, inst.ID)
@@ -286,7 +288,7 @@ func runProcessTreeContainmentTest(ctx context.Context, target Target, opts Suit
 		_ = target.Cancel(ctx, inst2.ID)
 		return fmt.Errorf("cancel grandchild pid not written: %w", err)
 	}
-	defer killProcessGroup(cancelGrandPID)
+	defer func() { _ = procexec.KillGroup(cancelGrandPID) }()
 
 	if err := target.Cancel(ctx, inst2.ID); err != nil {
 		return fmt.Errorf("Cancel failed: %w", err)
@@ -481,7 +483,7 @@ func runIdleSelfReapingTest(ctx context.Context, target Target, opts SuiteOption
 		return fmt.Errorf("remote body did not release Presence (%v) and Lease (%v) on idle self-reap", presenceLeft.Load(), leaseReleased.Load())
 	}
 	if processAlive(pid) {
-		killProcessGroup(pid)
+		_ = procexec.KillGroup(pid)
 		return fmt.Errorf("remote body pid %d still alive after idleShutdownSeconds", pid)
 	}
 	return nil
@@ -521,12 +523,12 @@ func runSubstrateTTLBackstopTest(ctx context.Context, target Target, opts SuiteO
 	if err != nil {
 		return fmt.Errorf("wedged payload did not start: %w", err)
 	}
-	defer killProcessGroup(pid)
+	defer func() { _ = procexec.KillGroup(pid) }()
 	grandPID, err := waitForPIDFile(ctx, grandFile, 3*time.Second)
 	if err != nil {
 		return fmt.Errorf("wedged grandchild did not start: %w", err)
 	}
-	defer killProcessGroup(grandPID)
+	defer func() { _ = procexec.KillGroup(grandPID) }()
 
 	deadline := time.Now().Add(time.Duration(opts.TTLBackstopSeconds+4) * time.Second)
 	for time.Now().Before(deadline) {

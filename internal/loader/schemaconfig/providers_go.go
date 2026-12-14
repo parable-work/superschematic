@@ -1,14 +1,14 @@
 package schemaconfig
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
+
+	"github.com/parable-work/superschematic/procexec"
 )
 
 // A runtime provider listed by its Go module path (D184) resolves as the
@@ -37,19 +37,20 @@ var listGoModule = func(dir, path string) (goListedModule, error) {
 	cmd := exec.Command("go", "list", "-m", "-json", "-mod=readonly", path)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOPROXY=off")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
+	stdout, err := procexec.Output(cmd)
+	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return goListedModule{}, fmt.Errorf("the go command resolves a provider listed by its Go module path, and there is none on PATH: %w", err)
 		}
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return goListedModule{}, errors.New(msg)
+		// go list's own message says what is wrong, and alone.
+		var failed *procexec.Error
+		if errors.As(err, &failed) && failed.Stderr != "" {
+			return goListedModule{}, errors.New(failed.Stderr)
 		}
 		return goListedModule{}, err
 	}
 	var m goListedModule
-	if err := json.Unmarshal(stdout.Bytes(), &m); err != nil {
+	if err := json.Unmarshal(stdout, &m); err != nil {
 		return goListedModule{}, fmt.Errorf("go list -m -json %s: %w", path, err)
 	}
 	return m, nil
