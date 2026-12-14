@@ -1,7 +1,6 @@
 package pygen
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"sort"
@@ -27,90 +26,30 @@ type resolvedImports struct {
 }
 
 // resolveImports classifies every named import in the schema against its
-// dependency schema.
+// dependency schema (codegen.ClassifyImports).
 func resolveImports(schema *ir.Schema, opts Options) (*resolvedImports, error) {
 	result := &resolvedImports{enumNames: map[string]bool{}}
-	if len(schema.Imports) == 0 {
-		return result, nil
+	deps, err := codegen.ClassifyImports("pygen", schema, opts.Dependencies, nil)
+	if err != nil {
+		return nil, err
 	}
-
-	imports := append([]ir.Import{}, schema.Imports...)
-	sort.Slice(imports, func(i, j int) bool {
-		return imports[i].Package < imports[j].Package
-	})
-
-	moduleToTypeSet := map[string]map[string]struct{}{}
-	localSymbols := codegen.LocalSchemaSymbols(schema)
-	seenSymbols := map[string]struct{}{}
-
-	for _, imp := range imports {
-		depName := codegen.DependencyServiceName(imp.Package)
-		depSchema, ok := opts.Dependencies[depName]
-		if !ok || depSchema == nil {
-			return nil, fmt.Errorf("pygen: dependency schema %q (package %q) not loaded", depName, imp.Package)
-		}
-
-		moduleName := opts.Naming.PythonTypesModule(moduleStem(depName))
-		symbols := codegen.ImportSymbols(imp, depSchema)
-		sort.Strings(symbols)
-
-		for _, symbol := range symbols {
-			if _, ok := depSchema.Scalars[symbol]; ok {
-				continue
+	byModule := map[string][]string{}
+	for _, dep := range deps {
+		moduleName := opts.Naming.PythonTypesModule(moduleStem(dep.Name))
+		for _, symbol := range dep.Symbols {
+			if symbol.Enum != nil {
+				result.enumNames[symbol.Name] = true
 			}
-			// Locally defined types shadow dependency types of the same
-			// name; emitting both would redeclare the symbol in models.
-			if _, collides := localSymbols[symbol]; collides {
-				continue
-			}
-			if _, seen := seenSymbols[symbol]; seen {
-				continue
-			}
-
-			switch {
-			case depSchema.Enums[symbol] != nil:
-				result.enumNames[symbol] = true
-			case depSchema.Unions[symbol] != nil:
-				// Bound by name like enums; no extra metadata needed.
-			case depSchema.Types[symbol] != nil:
-				typeDef := depSchema.Types[symbol]
-				// Traits are flattened into tables and are not emitted as
-				// Python types in the dependency package.
-				if typeDef.IsTrait || typeDef.Role == ir.RoleTrait {
-					continue
-				}
-			default:
-				return nil, fmt.Errorf("pygen: imported symbol %q not found in dependency schema %q", symbol, depName)
-			}
-
-			seenSymbols[symbol] = struct{}{}
-			result.types = append(result.types, ImportedTypeInfo{
-				Name:       symbol,
-				ModuleName: moduleName,
-			})
-			if _, ok := moduleToTypeSet[moduleName]; !ok {
-				moduleToTypeSet[moduleName] = map[string]struct{}{}
-			}
-			moduleToTypeSet[moduleName][symbol] = struct{}{}
+			result.types = append(result.types, ImportedTypeInfo{Name: symbol.Name, ModuleName: moduleName})
+			byModule[moduleName] = append(byModule[moduleName], symbol.Name)
 		}
 	}
-
 	sort.Slice(result.types, func(i, j int) bool { return result.types[i].Name < result.types[j].Name })
-
-	moduleNames := slices.Sorted(maps.Keys(moduleToTypeSet))
-
-	for _, moduleName := range moduleNames {
-		typeSet := moduleToTypeSet[moduleName]
-		typeNames := make([]string, 0, len(typeSet))
-		for typeName := range typeSet {
-			typeNames = append(typeNames, typeName)
-		}
-		sort.Strings(typeNames)
+	for _, moduleName := range slices.Sorted(maps.Keys(byModule)) {
 		result.imports = append(result.imports, TypeImport{
 			ModuleName: moduleName,
-			TypeNames:  typeNames,
+			TypeNames:  slices.Sorted(slices.Values(byModule[moduleName])),
 		})
 	}
-
 	return result, nil
 }

@@ -94,3 +94,83 @@ func TestTypeDependencies(t *testing.T) {
 		})
 	}
 }
+
+// TestClassifyImports: every import is kept, sorted by package, with the
+// symbols a type generator aliases: a DB dependency's named ones, another
+// kind's whole catalog, without scalars, traits, a type skipType reports,
+// a symbol a local definition shadows, or one an earlier import brought in.
+func TestClassifyImports(t *testing.T) {
+	db := &ir.Schema{
+		Name:    "shop-db",
+		Kind:    ir.SchemaKindDB,
+		Scalars: map[string]*ir.ScalarDef{"Identity.UUID": {Name: "Identity.UUID"}},
+		Enums:   map[string]*ir.EnumDef{"OrderStatus": {Name: "OrderStatus"}, "Unnamed": {Name: "Unnamed"}},
+		Types: map[string]*ir.TypeDef{
+			"Order":     {Name: "Order", Role: ir.RoleDBTable},
+			"OrderRow":  {Name: "OrderRow", Role: ir.RoleProjection},
+			"Auditable": {Name: "Auditable", Role: ir.RoleTrait, IsTrait: true},
+			"Cart":      {Name: "Cart", Role: ir.RoleDBTable},
+		},
+	}
+	common := &ir.Schema{
+		Name:    "shop-common",
+		Kind:    ir.SchemaKindGeneral,
+		Scalars: map[string]*ir.ScalarDef{"Money.Cents": {Name: "Money.Cents"}},
+		Enums:   map[string]*ir.EnumDef{"Currency": {Name: "Currency"}, "OrderStatus": {Name: "OrderStatus"}},
+		Unions:  map[string]*ir.UnionDef{"Payment": {Name: "Payment"}},
+	}
+	empty := &ir.Schema{Name: "shop-empty", Kind: ir.SchemaKindGeneral}
+	deps := map[string]*ir.Schema{"shop-db": db, "shop-common": common, "shop-empty": empty}
+	schema := &ir.Schema{
+		Name:  "shop-api",
+		Kind:  ir.SchemaKindAPI,
+		Types: map[string]*ir.TypeDef{"Cart": {Name: "Cart", Role: ir.RoleEmbeddedStruct}},
+		Imports: []ir.Import{
+			{Package: "@schemas/shop-empty"},
+			{Package: "@schemas/shop-db", Types: []string{"Order", "OrderStatus", "OrderRow", "Auditable", "Cart", "Identity.UUID"}},
+			{Package: "@schemas/shop-common"},
+		},
+	}
+	got, err := ClassifyImports("gen", schema, deps, func(td *ir.TypeDef) bool { return td.Role == ir.RoleProjection })
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := map[string][]string{}
+	var order []string
+	for _, dep := range got {
+		order = append(order, dep.Name)
+		names := []string{}
+		for _, s := range dep.Symbols {
+			kinds := 0
+			for _, set := range []bool{s.Enum != nil, s.Union != nil, s.Type != nil} {
+				if set {
+					kinds++
+				}
+			}
+			if kinds != 1 {
+				t.Errorf("%s.%s: %d kinds set", dep.Name, s.Name, kinds)
+			}
+			names = append(names, s.Name)
+		}
+		summary[dep.Name] = names
+	}
+	if want := []string{"shop-common", "shop-db", "shop-empty"}; !reflect.DeepEqual(order, want) {
+		t.Errorf("imports in order %v, want %v", order, want)
+	}
+	want := map[string][]string{
+		"shop-common": {"Currency", "OrderStatus", "Payment"},
+		"shop-db":     {"Order"},
+		"shop-empty":  {},
+	}
+	if !reflect.DeepEqual(summary, want) {
+		t.Errorf("symbols %v, want %v", summary, want)
+	}
+
+	if _, err := ClassifyImports("gen", schema, map[string]*ir.Schema{"shop-db": db}, nil); err == nil || err.Error() != `gen: dependency schema "shop-common" (package "@schemas/shop-common") not loaded` {
+		t.Errorf("missing dependency: %v", err)
+	}
+	missing := &ir.Schema{Name: "shop-api", Imports: []ir.Import{{Package: "@schemas/shop-db", Types: []string{"Nope"}}}}
+	if _, err := ClassifyImports("gen", missing, deps, nil); err == nil || err.Error() != `gen: imported symbol "Nope" not found in dependency schema "shop-db"` {
+		t.Errorf("missing symbol: %v", err)
+	}
+}

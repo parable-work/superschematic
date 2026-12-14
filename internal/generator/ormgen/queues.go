@@ -5,9 +5,9 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/queueplan"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
-	"github.com/parable-work/superschematic/registry"
 )
 
 // Queue is a queue of the schema (docs/stack-model.md, section 8.8, D53):
@@ -109,44 +109,42 @@ type SQLiteQueueField struct {
 // a native array, which the TypeScript and Rust clients leave out too.
 // Locations and durations, single or in a list, it holds (D53, amended).
 func queuesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames, enumNames map[string]bool, sqlite bool, shapes codegen.GoOptionalShapes) ([]Queue, error) {
+	plans, err := queueplan.Plan(schema, sqlite)
+	if err != nil {
+		return nil, err
+	}
 	sqlTypes := sqlutil.ScalarSQLTypes(schema)
-	var queues []Queue
-	for _, td := range schema.Queues() {
-		if err := registry.CheckQueue(td.Queue); err != nil {
-			return nil, fmt.Errorf("queue %s: %w", td.Name, err)
-		}
-		settings := registry.QueueSettingsOf(td.Queue)
-		table := sqlutil.QueueTableName(td)
+	queues := make([]Queue, 0, len(plans))
+	for _, p := range plans {
 		q := Queue{
-			Name:              td.Name,
-			DocLines:          docLines(codegen.DocText(td.Description, td.Comment)),
-			TableName:         table,
-			QuotedTableName:   sqlutil.QuoteIdentifier(table),
-			Retries:           settings.Retries,
-			BackoffSeconds:    settings.BackoffSeconds,
-			MaxBackoffSeconds: settings.MaxBackoffSeconds,
-			LeaseSeconds:      settings.LeaseSeconds,
-			RetainSeconds:     settings.RetainSeconds,
-			TenantScoped:      td.TenantScoped && schema.HasTenancy(),
+			Name:              p.Name,
+			DocLines:          docLines(p.Doc),
+			TableName:         p.TableName,
+			QuotedTableName:   p.Table,
+			Retries:           p.Settings.Retries,
+			BackoffSeconds:    p.Settings.BackoffSeconds,
+			MaxBackoffSeconds: p.Settings.MaxBackoffSeconds,
+			LeaseSeconds:      p.Settings.LeaseSeconds,
+			RetainSeconds:     p.Settings.RetainSeconds,
+			Statements:        p.Statements,
+			TenantScoped:      p.TenantScoped,
 		}
-		for _, f := range td.Fields {
-			if f == nil {
-				continue
-			}
+		for _, pf := range p.Fields {
+			f := pf.Def
 			field := extractField(f, schema, scalars, unionNames, shapes)
 			if enumNames[field.IRType] && field.IsRequired && !field.IsArray && f.Default != nil {
 				field.EnumDefault = *f.Default
 			}
 			switch {
 			case field.IsUnion:
-				return nil, fmt.Errorf("queue %s: field %s is a union, which a queue's message does not hold yet; hold it in a @jsonField type", td.Name, f.Name)
+				return nil, fmt.Errorf("queue %s: field %s is a union, which a queue's message does not hold yet; hold it in a @jsonField type", p.Name, f.Name)
 			case field.NativeGenericJSONList():
-				return nil, fmt.Errorf("queue %s: field %s is a list of Generic.JSON values, which a queue's message does not hold yet; hold it in a @jsonField type", td.Name, f.Name)
+				return nil, fmt.Errorf("queue %s: field %s is a list of Generic.JSON values, which a queue's message does not hold yet; hold it in a @jsonField type", p.Name, f.Name)
 			}
 			q.Fields = append(q.Fields, field)
-			colType := sqlutil.ColumnType(schema, f, sqlTypes)
 			kind := ""
 			if !field.IsJSONField {
+				colType := sqlutil.ColumnType(schema, f, sqlTypes)
 				kind = sqlutil.QueueKindOf(colType)
 				if refusal := sqlutil.SQLiteQueueRefusal(colType); refusal != "" && q.SQLiteUnsupported == "" {
 					q.SQLiteUnsupported = fmt.Sprintf("field %s %s", f.Name, refusal)
@@ -166,19 +164,16 @@ func queuesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames, en
 				Numeric:    field.IsDecimal,
 			})
 		}
-		columns := make([]string, len(q.Fields))
-		for i, f := range q.Fields {
-			columns[i] = f.QuotedDBName
-		}
-		spec := sqlutil.QueueSpecOf(td, q.QuotedTableName, columns, q.RetainSeconds > 0)
-		q.Statements = sqlutil.PostgresQueueStatements(spec)
+		// The Go ORM classifies a field by its own rules (an encrypted
+		// field is its ciphertext's TEXT), so it decides on SQLite itself
+		// rather than taking the plan's SQLiteUnsupported.
 		switch {
 		case !sqlite:
 			q.SQLiteFields, q.SQLiteUnsupported = nil, ""
 		case q.SQLiteUnsupported != "":
 			q.SQLiteFields = nil
 		default:
-			statements := sqlutil.SQLiteQueueStatements(spec)
+			statements := sqlutil.SQLiteQueueStatements(p.Spec)
 			q.SQLiteStatements = &statements
 		}
 		queues = append(queues, q)

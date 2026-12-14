@@ -1,7 +1,6 @@
 package rustgen
 
 import (
-	"fmt"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -47,120 +46,71 @@ type resolvedImports struct {
 // aliases are regenerated locally.
 func resolveImports(schema *ir.Schema, opts Options) (*resolvedImports, error) {
 	result := &resolvedImports{enumNames: map[string]bool{}, objectValidators: map[string]string{}, unionValidators: map[string]string{}}
-	if len(schema.Imports) == 0 {
-		return result, nil
+	// Projections are emitted only as ORM row types, so the dependency
+	// crate's types.rs has none to alias.
+	deps, err := codegen.ClassifyImports("rustgen", schema, opts.Dependencies, func(td *ir.TypeDef) bool { return td.Role == ir.RoleProjection })
+	if err != nil {
+		return nil, err
 	}
-
 	usedAliases := map[string]struct{}{}
 	aliasByDep := map[string]string{}
 	crateByDep := map[string]string{}
-	localSymbols := codegen.LocalSchemaSymbols(schema)
-	seenSymbols := map[string]struct{}{}
-
-	imports := append([]ir.Import{}, schema.Imports...)
-	sort.Slice(imports, func(i, j int) bool {
-		return imports[i].Package < imports[j].Package
-	})
-
-	for _, imp := range imports {
-		depName := codegen.DependencyServiceName(imp.Package)
-		depSchema, ok := opts.Dependencies[depName]
-		if !ok || depSchema == nil {
-			return nil, fmt.Errorf("rustgen: dependency schema %q (package %q) not loaded", depName, imp.Package)
-		}
-
-		crateName := opts.DependencyCrates[depName]
+	for _, dep := range deps {
+		crateName := opts.DependencyCrates[dep.Name]
 		if crateName == "" {
-			crateName = opts.Naming.RustTypesCrate(depName)
+			crateName = opts.Naming.RustTypesCrate(dep.Name)
 		}
-
-		alias, assigned := aliasByDep[depName]
+		alias, assigned := aliasByDep[dep.Name]
 		if !assigned {
-			alias = codegen.UniqueImportAlias(codegen.SanitizeImportAlias(depName, rustutil.IsRustKeyword), usedAliases)
-			aliasByDep[depName] = alias
+			alias = codegen.UniqueImportAlias(codegen.SanitizeImportAlias(dep.Name, rustutil.IsRustKeyword), usedAliases)
+			aliasByDep[dep.Name] = alias
 		}
-
-		symbols := codegen.ImportSymbols(imp, depSchema)
-		sort.Strings(symbols)
-
-		usedDep := false
-		for _, symbol := range symbols {
-			if _, ok := depSchema.Scalars[symbol]; ok {
-				continue
-			}
-			// Locally defined types shadow dependency types of the same
-			// name; emitting both would redeclare the symbol in types.rs.
-			if _, collides := localSymbols[symbol]; collides {
-				continue
-			}
-			if _, seen := seenSymbols[symbol]; seen {
-				continue
-			}
-
-			var doc string
+		validators := rustutil.CrateNameToModulePath(crateName) + "::validators"
+		for _, symbol := range dep.Symbols {
 			switch {
-			case depSchema.Enums[symbol] != nil:
-				enumDef := depSchema.Enums[symbol]
-				doc = codegen.DocText(enumDef.Description, enumDef.Comment)
-				result.enumNames[symbol] = true
-				result.enums = append(result.enums, importedEnumInfo(enumDef))
-			case depSchema.Unions[symbol] != nil:
-				unionDef := depSchema.Unions[symbol]
-				doc = codegen.DocText(unionDef.Description, unionDef.Comment)
+			case symbol.Enum != nil:
+				result.enumNames[symbol.Name] = true
+				result.enums = append(result.enums, importedEnumInfo(symbol.Enum))
+			case symbol.Union != nil:
 				// The dependency crate validates a union whose members it
 				// emits as structs with validators.
-				validated := len(unionDef.Types) > 0
-				for _, member := range unionDef.Types {
-					typeDef := depSchema.Types[member]
+				validated := len(symbol.Union.Types) > 0
+				for _, member := range symbol.Union.Types {
+					typeDef := dep.Schema.Types[member]
 					if typeDef == nil || typeDef.IsTrait || (!slices.Contains(localObjectRoles, typeDef.Role) && typeDef.Role != ir.RoleAPIInput) {
 						validated = false
 					}
 				}
 				if validated {
-					result.unionValidators[symbol] = rustutil.CrateNameToModulePath(crateName) + "::validators"
+					result.unionValidators[symbol.Name] = validators
 				}
-			case depSchema.Types[symbol] != nil:
-				typeDef := depSchema.Types[symbol]
-				// Traits are flattened into tables, and projections are
-				// emitted only as ORM row types, so neither is emitted in
-				// types.rs of the dependency crate.
-				if typeDef.IsTrait || typeDef.Role == ir.RoleTrait || typeDef.Role == ir.RoleProjection {
-					continue
-				}
-				doc = codegen.DocText(typeDef.Description, typeDef.Comment)
+			case symbol.Type != nil:
 				// The dependency crate generates validators for the roles
 				// it emits as structs, and for its inputs.
-				if slices.Contains(localObjectRoles, typeDef.Role) || typeDef.Role == ir.RoleAPIInput {
-					result.objectValidators[symbol] = rustutil.CrateNameToModulePath(crateName) + "::validators"
+				if slices.Contains(localObjectRoles, symbol.Type.Role) || symbol.Type.Role == ir.RoleAPIInput {
+					result.objectValidators[symbol.Name] = validators
 				}
-			default:
-				return nil, fmt.Errorf("rustgen: imported symbol %q not found in dependency schema %q", symbol, depName)
 			}
-
-			seenSymbols[symbol] = struct{}{}
 			result.types = append(result.types, ImportedTypeInfo{
-				Name:        symbol,
-				Doc:         doc,
+				Name:        symbol.Name,
+				Doc:         symbol.Doc(),
 				ImportAlias: alias,
 			})
-			usedDep = true
 		}
-
-		if usedDep {
-			if _, ok := crateByDep[depName]; !ok {
-				crateByDep[depName] = crateName
-				result.imports = append(result.imports, TypeImport{
-					Alias:          alias,
-					CrateName:      crateName,
-					CrateModule:    rustutil.CrateNameToModulePath(crateName),
-					DependencyName: depName,
-				})
-				result.cargoDependencies = append(result.cargoDependencies, CargoDependency{
-					Name:         crateName,
-					RelativePath: filepath.ToSlash(filepath.Join("..", depName)),
-				})
-			}
+		if _, ok := crateByDep[dep.Name]; ok || len(dep.Symbols) == 0 {
+			continue
 		}
+		crateByDep[dep.Name] = crateName
+		result.imports = append(result.imports, TypeImport{
+			Alias:          alias,
+			CrateName:      crateName,
+			CrateModule:    rustutil.CrateNameToModulePath(crateName),
+			DependencyName: dep.Name,
+		})
+		result.cargoDependencies = append(result.cargoDependencies, CargoDependency{
+			Name:         crateName,
+			RelativePath: filepath.ToSlash(filepath.Join("..", dep.Name)),
+		})
 	}
 
 	sort.Slice(result.enums, func(i, j int) bool { return result.enums[i].Name < result.enums[j].Name })
@@ -169,7 +119,6 @@ func resolveImports(schema *ir.Schema, opts Options) (*resolvedImports, error) {
 	sort.Slice(result.cargoDependencies, func(i, j int) bool {
 		return result.cargoDependencies[i].Name < result.cargoDependencies[j].Name
 	})
-
 	return result, nil
 }
 
