@@ -7,10 +7,10 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/queueplan"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
-	"github.com/parable-work/superschematic/registry"
 )
 
 // The queues of a DB schema in Rust (D53, D65; docs/stack-model.md,
@@ -119,59 +119,10 @@ type QueueDescriptor struct {
 	SQLiteAtStatements *QueueStatements `json:"sqliteAtStatements,omitempty"`
 }
 
-// QueueField is a field of a queue's message and its column.
-type QueueField struct {
-	// Name is the message's member, as its type serializes it, and Column
-	// its column, quoted for SQL where it must be, as the Go ORM quotes it.
-	Name   string `json:"name"`
-	Column string `json:"column"`
-
-	// JSON is a value the column holds as JSON: a @jsonField type, a map,
-	// a list of lists, or a JSON scalar, as the Go ORM marshals each.
-	JSON bool `json:"json,omitempty"`
-
-	// Shape is the kind of JSON value a JSON column holds for the field's
-	// type (sqlutil.QueueJSONShape), as queues.ts marks it: "object" or
-	// "list", or empty for a JSON scalar. The Rust client's types hold a
-	// claimed row to it already.
-	Shape string `json:"shape,omitempty"`
-
-	// List is a list the column holds as a Postgres array.
-	List bool `json:"list,omitempty"`
-
-	// Default is the schema's default of an enum field, which a message
-	// that leaves the field unset writes, as the Go ORM writes it.
-	Default string `json:"default,omitempty"`
-
-	// DefaultNow is true for a required date, time or timestamp field that
-	// declares Default<T, "now"> (D88), whose column the database fills in
-	// when an enqueue leaves the member absent, null or empty.
-	DefaultNow bool `json:"defaultNow,omitempty"`
-
-	// Point is a location, or each element of a list, the column holds as a
-	// POINT or POINT[], and Interval a duration, or each element of a list,
-	// it holds as an INTERVAL or INTERVAL[], as queues.ts marks them. The
-	// Rust client writes and reads each by the column's type.
-	Point    bool `json:"point,omitempty"`
-	Interval bool `json:"interval,omitempty"`
-
-	// UUID, Timestamp and Boolean mark a column, or each element of a
-	// list, that holds a UUID, a timestamp or a boolean, which the client
-	// converts on SQLite, as queues.ts marks them.
-	UUID      bool `json:"uuid,omitempty"`
-	Timestamp bool `json:"timestamp,omitempty"`
-	Boolean   bool `json:"boolean,omitempty"`
-
-	// Numeric marks a column, or each element of a list, that holds a
-	// NUMERIC decimal (Generic.Decimal), whose value crosses as canonical
-	// decimal text.
-	Numeric bool `json:"numeric,omitempty"`
-
-	// Vector marks a column, or each element of a list, that holds
-	// pgvector's vector(n) (Embedding.Vector), of Dimensions numbers.
-	Vector     bool `json:"vector,omitempty"`
-	Dimensions int  `json:"dimensions,omitempty"`
-}
+// QueueField is a field of a queue's message and its column, as the
+// shared plan classifies it for every language (queueplan.Field), whose
+// JSON members are the TypeScript QueueDefinition's.
+type QueueField = queueplan.Field
 
 // QueueStatements are a queue's statements on Postgres
 // (sqlutil.QueueStatements), by the names queues.ts gives them.
@@ -244,56 +195,37 @@ func QueueConst(name string) string {
 // service lists the sqlite dialect, whose statements each descriptor then
 // carries beside Postgres's (D53, amended).
 func RustQueues(schema *ir.Schema, sqlite bool) ([]QueueInfo, error) {
-	sqlTypes := sqlutil.ScalarSQLTypes(schema)
-	var queues []QueueInfo
-	for _, td := range schema.Queues() {
-		if err := registry.CheckQueue(td.Queue); err != nil {
-			return nil, fmt.Errorf("queue %s: %w", td.Name, err)
-		}
-		settings := registry.QueueSettingsOf(td.Queue)
+	plans, err := queueplan.Plan(schema, sqlite)
+	if err != nil {
+		return nil, err
+	}
+	queues := make([]QueueInfo, 0, len(plans))
+	for _, p := range plans {
 		q := QueueInfo{
-			Name:     td.Name,
-			Fn:       codegen.ToSnakeCase(td.Name),
-			Const:    QueueConst(td.Name),
-			DocLines: queueDocLines(codegen.DocText(td.Description, td.Comment)),
+			Name:              p.Name,
+			Fn:                codegen.ToSnakeCase(p.Name),
+			Const:             QueueConst(p.Name),
+			DocLines:          queueDocLines(p.Doc),
+			Unsupported:       p.Unsupported,
+			SQLiteUnsupported: p.SQLiteUnsupported,
 			Descriptor: QueueDescriptor{
-				Name:              td.Name,
+				Name:              p.Name,
 				Database:          schema.Name,
-				Table:             sqlutil.QuoteIdentifier(sqlutil.QueueTableName(td)),
-				TenantScoped:      td.TenantScoped,
-				Retries:           settings.Retries,
-				BackoffSeconds:    settings.BackoffSeconds,
-				MaxBackoffSeconds: settings.MaxBackoffSeconds,
-				LeaseSeconds:      settings.LeaseSeconds,
-				RetainSeconds:     settings.RetainSeconds,
-				Fields:            []QueueField{},
+				Table:             p.Table,
+				TenantScoped:      p.TenantScoped,
+				Retries:           p.Settings.Retries,
+				BackoffSeconds:    p.Settings.BackoffSeconds,
+				MaxBackoffSeconds: p.Settings.MaxBackoffSeconds,
+				LeaseSeconds:      p.Settings.LeaseSeconds,
+				RetainSeconds:     p.Settings.RetainSeconds,
+				Fields:            p.Fields,
+				Statements:        queueStatements(p.Statements),
 			},
 		}
-		var columns []string
-		for _, f := range td.Fields {
-			if f == nil {
-				continue
-			}
-			field, unsupported := queueField(schema, f, sqlTypes)
-			if unsupported != "" && q.Unsupported == "" {
-				q.Unsupported = fmt.Sprintf("field %s %s", f.Name, unsupported)
-			}
-			if !field.JSON && q.SQLiteUnsupported == "" {
-				if refusal := sqlutil.SQLiteQueueRefusal(sqlutil.ColumnType(schema, f, sqlTypes)); refusal != "" {
-					q.SQLiteUnsupported = fmt.Sprintf("field %s %s", f.Name, refusal)
-				}
-			}
-			q.Descriptor.Fields = append(q.Descriptor.Fields, field)
-			columns = append(columns, field.Column)
-		}
-		spec := sqlutil.QueueSpecOf(td, q.Descriptor.Table, columns, q.Descriptor.RetainSeconds > 0)
-		q.Descriptor.Statements = queueStatements(sqlutil.PostgresQueueStatements(spec))
-		if !sqlite {
-			q.SQLiteUnsupported = ""
-		} else if q.SQLiteUnsupported == "" {
-			statements := queueStatements(sqlutil.SQLiteQueueStatements(spec))
+		if p.SQLiteStatements != nil {
+			statements := queueStatements(*p.SQLiteStatements)
 			q.Descriptor.SQLiteStatements = &statements
-			at := queueStatements(sqlutil.SQLiteQueueStatementsAt(spec))
+			at := queueStatements(sqlutil.SQLiteQueueStatementsAt(p.Spec))
 			q.Descriptor.SQLiteAtStatements = &at
 		}
 		if q.Unsupported == "" {
@@ -306,52 +238,6 @@ func RustQueues(schema *ir.Schema, sqlite bool) ([]QueueInfo, error) {
 		queues = append(queues, q)
 	}
 	return queues, nil
-}
-
-// queueField is a field of a queue's message as queues.rs writes it, or
-// why the Rust queue client cannot hold it yet. It classifies the field as
-// the Go ORM (ormgen's extractField) and the TypeScript types (tsgen's
-// queueField) do, so the three write each column alike, which
-// TestQueuesDescribeWhatTypeScriptWrites holds it to.
-func queueField(schema *ir.Schema, f *ir.FieldDef, sqlTypes map[string]string) (QueueField, string) {
-	ref := f.TypeRef
-	field := QueueField{
-		Name:   f.Name,
-		Column: sqlutil.QuoteIdentifier(sqlutil.ColumnName(f)),
-	}
-	if _, union := schema.Unions[ref.Name]; union {
-		return field, "is a union, which a queue's message does not hold yet"
-	}
-	sqlType := strings.ToUpper(sqlTypes[ref.Name])
-	target := schema.Types[ref.Name]
-	anyJSON := sqlType == "JSON" || sqlType == "JSONB"
-	field.JSON = f.JsonField || ref.IsMap || ref.IsArrayOfArrays || (target != nil && target.JsonField) || (anyJSON && !ref.IsArray)
-	field.List = ref.IsArray && !field.JSON
-	if field.JSON {
-		field.Shape = sqlutil.QueueJSONShape(ref, target != nil)
-	}
-	if field.List && anyJSON {
-		return field, "is a list of JSON values, which a queue's message does not hold yet; hold it in a @jsonField type"
-	}
-	colType := sqlutil.ColumnType(schema, f, sqlTypes)
-	field.Point = !field.JSON && sqlType == "POINT"
-	field.Interval = !field.JSON && sqlType == "INTERVAL"
-	field.Numeric = !field.JSON && (sqlType == "NUMERIC" || sqlType == "DECIMAL")
-	field.Vector = !field.JSON && (sqlutil.IsVectorType(colType) || sqlutil.IsVectorArrayType(colType))
-	if field.Vector {
-		field.Dimensions = sqlutil.VectorDimensions(colType)
-	}
-	if !field.JSON {
-		kind := sqlutil.QueueKindOf(sqlType)
-		field.UUID = kind == sqlutil.QueueKindUUID
-		field.Timestamp = kind == sqlutil.QueueKindTimestamp
-		field.Boolean = kind == sqlutil.QueueKindBoolean
-	}
-	if enum := schema.Enums[ref.Name]; enum != nil && f.Required && !ref.IsArray && !ref.IsMap && f.Default != nil {
-		field.Default = *f.Default
-	}
-	field.DefaultNow = f.Required && !ref.IsArray && !ref.IsMap && codegen.IsDefaultNow(ref.Name, f.Default)
-	return field, ""
 }
 
 // attachQueueEnqueueFields populates EnqueueFields on each written queue
