@@ -1689,3 +1689,21 @@ core = { path = "../core" }
 		t.Errorf("workspace root missing member dev-dependency crates/dev-only/src/lib.rs: %v", res.Paths)
 	}
 }
+
+// TestImageIgnorePrecedence covers siblings that inherit opposite decisions
+// and multiple COPY instructions that revisit the same parent directory.
+func TestImageIgnorePrecedence(t *testing.T) {
+	files := map[string]string{
+		"Dockerfile":             "FROM scratch\nCOPY src /app\nCOPY src/open/deep /other\n",
+		".dockerignore":          "!src/hidden/early.txt\nsrc\n!src/open\nsrc/open/deep\n!src/open/deep/keep.txt\nsrc/open/omit.txt\n",
+		"src/hidden/early.txt":   "a",
+		"src/open/first.txt":     "a",
+		"src/open/omit.txt":      "a",
+		"src/open/deep/keep.txt": "a",
+		"src/open/deep/drop.txt": "a",
+		"src/open/last.txt":      "a",
+		"src/else/drop.txt":      "a",
+	}
+	res := mustResolve(t, files, resolvers.Image, `{"dockerfile":"Dockerfile"}`)
+	wantPaths(t, res, "Dockerfile", ".dockerignore", "src/open/first.txt", "src/open/last.txt", "src/open/deep/keep.txt")
+}
