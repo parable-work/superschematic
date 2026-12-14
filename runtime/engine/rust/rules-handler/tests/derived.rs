@@ -361,6 +361,7 @@ fn invalid_and_secret_linked_inputs_are_refused_at_define_and_publish() {
         let refusal = host.refused(&Request::Publish {
             type_name: "Ticket".into(),
             discard: false,
+            renames: Vec::new(),
         });
         assert_eq!(refusal.code, Code::InvalidSchema, "{from}");
         assert!(

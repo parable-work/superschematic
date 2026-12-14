@@ -95,6 +95,7 @@ fn script() -> Vec<Request> {
     let publish = |type_name: &str, discard: bool| Request::Publish {
         type_name: type_name.into(),
         discard,
+        renames: Vec::new(),
     };
     let transition = |to: &str| Request::Operation {
         type_name: "Task".into(),

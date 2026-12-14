@@ -279,7 +279,7 @@ impl Runtime {
                 serve_publishing(&handler, &mut empty, request, &context)?
             }
         };
-        self.publish_signals(&published.signals);
+        self.committed(published.wrote, &published.signals);
         if self.drain == crate::Drain::AfterEachRequest {
             self.run_due_in(&ns)?;
         }

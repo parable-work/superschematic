@@ -37,13 +37,16 @@ pub fn serve<S: Store>(
     serve_publishing(handler, store, request, context)?.response
 }
 
-/// What a request served to its response came to: the response, and the
+/// What a request served to its response came to: the response, the
 /// signals its committed unit sent (D77's primitive 2), which the host
-/// publishes to its streams; none when it rolled back.
+/// publishes to its streams, none when it rolled back, and whether its
+/// committed unit wrote, so the host wakes the event streams it serves,
+/// which may find what the unit appended to the event queue (D117).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Published {
     pub response: Result<Value, Refusal>,
     pub signals: Vec<crate::signals::HostSignal>,
+    pub wrote: bool,
 }
 
 /// Runs one request as [`serve`] does, and answers the signals its unit
@@ -60,9 +63,13 @@ pub fn serve_publishing<S: Store>(
     for _ in 0..MAX_ATTEMPTS {
         store.begin()?;
         match attempt(handler, store, request, context) {
-            Ok(Some((response, signals))) => {
+            Ok(Some((response, signals, wrote))) => {
                 store.commit()?;
-                return Ok(Published { response, signals });
+                return Ok(Published {
+                    response,
+                    signals,
+                    wrote,
+                });
             }
             Ok(None) => store.rollback()?,
             Err(refusal) => {
@@ -80,16 +87,23 @@ pub fn serve_publishing<S: Store>(
     ))
 }
 
-// attempt runs a request once in the store's transaction: its response and
-// the signals its unit sent when its unit applied, `None` when a fence did
-// not hold.
+// attempt runs a request once in the store's transaction: its response, the
+// signals its unit sent and whether it wrote, when its unit applied, `None`
+// when a fence did not hold.
 #[allow(clippy::type_complexity)]
 fn attempt<S: Store>(
     handler: &Handler<'_>,
     store: &mut S,
     request: &Request,
     context: &Context,
-) -> Result<Option<(Result<Value, Refusal>, Vec<crate::signals::HostSignal>)>, Refusal> {
+) -> Result<
+    Option<(
+        Result<Value, Refusal>,
+        Vec<crate::signals::HostSignal>,
+        bool,
+    )>,
+    Refusal,
+> {
     let mut answers = StoreAnswers::new();
     for _ in 0..MAX_READ_ROUNDS {
         match handler.run(request, context, &answers) {
@@ -100,8 +114,9 @@ fn attempt<S: Store>(
                 }
             }
             HandlerStep::Done(Done { response, unit }) => {
-                if unit.is_empty() || store.apply(&unit)? {
-                    return Ok(Some((response, unit.signals)));
+                let wrote = !unit.is_empty();
+                if !wrote || store.apply(&unit)? {
+                    return Ok(Some((response, unit.signals, wrote)));
                 }
                 return Ok(None);
             }
@@ -120,13 +135,15 @@ fn kind_of(request: &Request) -> String {
         .unwrap_or_default()
 }
 
-/// One change or deadline the runner ran, what it came to, and the signals
-/// it sent, which the host publishes.
+/// One change or deadline the runner ran, what it came to, the signals it
+/// sent, which the host publishes, and whether its unit wrote, as
+/// [`Published`] has it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ran {
     pub request: Request,
     pub outcome: Result<Value, Refusal>,
     pub signals: Vec<crate::signals::HostSignal>,
+    pub wrote: bool,
 }
 
 // served is a runner's request served, its signals beside its outcome.
@@ -136,14 +153,19 @@ fn served<S: Store>(
     request: Request,
     context: &Context,
 ) -> Ran {
-    let (outcome, signals) = match serve_publishing(handler, store, &request, context) {
-        Ok(Published { response, signals }) => (response, signals),
-        Err(refusal) => (Err(refusal), Vec::new()),
+    let (outcome, signals, wrote) = match serve_publishing(handler, store, &request, context) {
+        Ok(Published {
+            response,
+            signals,
+            wrote,
+        }) => (response, signals, wrote),
+        Err(refusal) => (Err(refusal), Vec::new(), false),
     };
     Ran {
         request,
         outcome,
         signals,
+        wrote,
     }
 }
 

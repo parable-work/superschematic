@@ -13,8 +13,10 @@
 //!
 //! A stream reads the queue from its cursor each time it is pulled: what it
 //! holds after the cursor, the `ready` event once it has caught up, then a
-//! read each [`Options::poll`] and a heartbeat comment each
-//! [`Options::heartbeat`] while nothing comes. A refusal of a read (the
+//! read each time a unit the host serves commits, which wakes it through
+//! the hub ([`crate::hub::Watch`]), or each [`Options::poll`], which finds
+//! another process's writes over the same Postgres schema, and a heartbeat
+//! comment each [`Options::heartbeat`] while nothing comes. A refusal of a read (the
 //! policy changed) ends it. A stream opened with `signals=1` subscribes to
 //! the host's signals as it opens, before its first read, and once it has
 //! caught up sends what it holds of them at each pull, each `event: signal`
@@ -71,7 +73,9 @@ pub const PERMISSIONS_HEADER: &str = "x-superschematic-permissions";
 #[derive(Clone)]
 pub struct Options {
     pub authenticate: Authenticate,
-    /// How long a waiting stream goes between reads of the queue.
+    /// How long a waiting stream goes between reads of the queue when
+    /// nothing wakes it: a unit the host serves wakes it once it commits,
+    /// so the poll finds the writes of another process (D117).
     pub poll: Duration,
     /// How long a waiting stream goes between heartbeats.
     pub heartbeat: Duration,
@@ -294,6 +298,10 @@ struct Pull {
     /// The stream's signals, when it was opened with them; closed when the
     /// stream goes.
     signals: Option<crate::hub::Subscription>,
+    /// Notified once a unit this process served commits, which ends the
+    /// wait for the next poll; forgotten when the stream goes.
+    wake: Arc<tokio::sync::Notify>,
+    _watch: Option<crate::hub::Watch>,
 }
 
 async fn stream<S: Store + Send + 'static>(
@@ -301,18 +309,24 @@ async fn stream<S: Store + Send + 'static>(
     query: EventsQuery,
     caller: Caller,
 ) -> Response {
-    // A stream with signals subscribes before its first read, so a reader
-    // that opens it and then reads misses no signal sent between.
+    // A stream keeps its wake, and with signals subscribes, before its
+    // first read, so a reader that opens it and then writes misses neither
+    // the wake nor a signal sent between (D117).
+    let hub = {
+        let dev = Arc::clone(&routes.dev);
+        tokio::task::spawn_blocking(move || {
+            let guard = dev.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(guard.hub())
+        })
+        .await
+        .ok()
+    };
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let watch = hub.as_ref().map(|hub| {
+        let wake = Arc::clone(&wake);
+        crate::hub::Watch::open(hub, Arc::new(move || wake.notify_one()))
+    });
     let signals = if query.signals {
-        let hub = {
-            let dev = Arc::clone(&routes.dev);
-            tokio::task::spawn_blocking(move || {
-                let guard = dev.lock().unwrap_or_else(PoisonError::into_inner);
-                Arc::clone(guard.hub())
-            })
-            .await
-            .ok()
-        };
         hub.map(|hub| crate::hub::Subscription::open(&hub, &caller, &query))
     } else {
         None
@@ -335,6 +349,8 @@ async fn stream<S: Store + Send + 'static>(
         beat: Instant::now(),
         done: false,
         signals,
+        wake,
+        _watch: watch,
     };
     let frames = futures_util::stream::unfold(state, move |mut state| {
         let routes = routes.clone();
@@ -388,7 +404,10 @@ async fn stream<S: Store + Send + 'static>(
                     state.beat = Instant::now();
                     return Some((Ok(Bytes::from_static(events::HEARTBEAT.as_bytes())), state));
                 }
-                tokio::time::sleep(routes.options.poll).await;
+                // A commit in this process wakes the stream at once; the
+                // poll finds another process's (a notify_one before the
+                // wait leaves a permit, so none is missed).
+                let _ = tokio::time::timeout(routes.options.poll, state.wake.notified()).await;
             }
         }
     });

@@ -252,6 +252,75 @@ fn runtime_http_plans_publishes_enforces_policy_if_match_acting_for_and_mcp_tool
     assert_runtime_tools(&mut runtime, &admin, &reader, &id);
 }
 
+#[test]
+fn a_unit_the_host_commits_wakes_its_event_streams() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let mut runtime = Runtime::open(file("wake"))
+        .expect("sqlite opens")
+        .with_binaries(binaries)
+        .with_clock(|| 1_767_225_600_000);
+    let admin = Caller::new("admin", Vec::<String>::new());
+    let published = call(
+        &mut runtime,
+        Some(&admin),
+        "POST",
+        "/publish",
+        Some((JSON, json!({"documents": [task_service()]}))),
+        &[],
+    );
+    assert_eq!(published.status, 200, "{:?}", published.json());
+
+    // A stream's wake, as the axum binding keeps one per stream.
+    let woken = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let watch = {
+        let woken = std::sync::Arc::clone(&woken);
+        superschematic_rules_runtime::hub::Watch::open(
+            runtime.hub(),
+            std::sync::Arc::new(move || {
+                woken.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }),
+        )
+    };
+    let count = || woken.load(std::sync::atomic::Ordering::SeqCst);
+
+    // A read commits nothing and wakes none; a create does.
+    let listed = call(
+        &mut runtime,
+        Some(&admin),
+        "GET",
+        "/schemas/Task/instances",
+        None,
+        &[],
+    );
+    assert_eq!(listed.status, 200, "{:?}", listed.json());
+    assert_eq!(count(), 0);
+    let created = call(
+        &mut runtime,
+        Some(&admin),
+        "POST",
+        "/schemas/Task/instances",
+        Some((JSON, json!({"data": {"title": "Desk"}}))),
+        &[],
+    );
+    assert_eq!(created.status, 201, "{:?}", created.json());
+    assert_eq!(count(), 1);
+
+    // A stream gone is woken no more.
+    drop(watch);
+    let again = call(
+        &mut runtime,
+        Some(&admin),
+        "POST",
+        "/schemas/Task/instances",
+        Some((JSON, json!({"data": {"title": "Chair"}}))),
+        &[],
+    );
+    assert_eq!(again.status, 201, "{:?}", again.json());
+    assert_eq!(count(), 1);
+}
+
 fn assert_runtime_tools(runtime: &mut Runtime, admin: &Caller, reader: &Caller, id: &str) {
     // MCP tools: admin sees plan, publish, list_schemas, describe_schema, and
     // Task CRUD/transition, NOT single-type define_schema / publish_schema.
