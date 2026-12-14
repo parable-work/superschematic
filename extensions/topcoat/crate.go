@@ -520,11 +520,21 @@ func newCrate(c registry.GenerateContext, api *generator.RustAPI, cfg Config, ta
 		}
 		fromBrowser = append(fromBrowser, declared{endpoint, op})
 	}
+	// The behavior operations an item's page shows in its panels (#587):
+	// the behaviors' core runs them, so they have no call, and the panels
+	// call them as the router's handlers do. Their results are records and
+	// their inputs forms, as an in-process call's are.
+	var panelReads, panelWrites []declared
+	if cfg.WritesPages() {
+		if panelReads, panelWrites, err = panelOps(api, schemas, c.Logf); err != nil {
+			return nil, err
+		}
+	}
 	// A procedure's arguments and result are records, so procedures need
 	// them.
 	if cfg.WritesRecords() {
 		records := newRecordBuilder(schemas)
-		if err := records.addResults(inProcess); err != nil {
+		if err := records.addResults(slices.Concat(inProcess, panelReads)); err != nil {
 			return nil, fmt.Errorf("topcoat: records of %s: %w", service, err)
 		}
 		if cfg.WritesProcedures() {
@@ -541,7 +551,7 @@ func newCrate(c registry.GenerateContext, api *generator.RustAPI, cfg Config, ta
 		}
 	}
 	if cfg.WritesForms() {
-		if out.Forms, out.FormStructs, err = formsOf(schemas, inProcess, c.Logf); err != nil {
+		if out.Forms, out.FormStructs, err = formsOf(schemas, slices.Concat(inProcess, panelWrites), c.Logf); err != nil {
 			return nil, err
 		}
 		inputs := map[string]*formStruct{}
@@ -567,7 +577,7 @@ func newCrate(c registry.GenerateContext, api *generator.RustAPI, cfg Config, ta
 	}
 	if site != nil {
 		title := uimodel.Humanize(strings.ReplaceAll(service, "-", " "))
-		if out.Pages, err = pagesOf(out, schemas, site, cfg.PagesPrefix(), title, cfg.PagesLive(), hasCommentsEndpoints(api), c.Logf); err != nil {
+		if out.Pages, err = pagesOf(out, schemas, site, cfg.PagesPrefix(), title, cfg.PagesLive(), hasCommentsEndpoints(api), panelReads, panelWrites, c.Logf); err != nil {
 			return nil, err
 		}
 	}

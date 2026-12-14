@@ -584,17 +584,17 @@ walks through a sale.
 
 ## The back office
 
-The Topcoat extension renders no panel of a table's behaviors yet but a
-Comments conversation ([Pages with Topcoat](/superschematic/guides/topcoat/)),
-and its crate makes no in-process call of a behavior's operation, so the
-acme shop serves its staff's commerce from APIs it builds no Topcoat
-crate for, and from Topcoat pages of its own operations: staff book a
-delivery in on a product's stock page in `shop-stock`'s Backoffice
-(`/stock/stock/<product id>`), whose form `receiveStock`'s `@docs`
-titles, and sign refunds off through `shop-api`'s routes. Pages of a
-table's behaviors, the stock's ledger, a counter's week and bookings, a
-checkout's holds and payment as money and a refund's sign-offs, wait for
-behavior panels on tables.
+The Topcoat extension renders a table's behaviors as generic panels on
+an item's page, and Comments as a conversation ([Pages with
+Topcoat](/superschematic/guides/topcoat/)), for an API that serves them
+as behavior operations. The acme shop serves its staff's commerce from
+APIs it builds no Topcoat crate for, and from Topcoat pages of its own
+operations: staff book a delivery in on a product's stock page in
+`shop-stock`'s Backoffice (`/stock/stock/<product id>`), whose form
+`receiveStock`'s `@docs` titles, and sign refunds off through
+`shop-api`'s routes. Panels made for a behavior, the stock's ledger, a
+counter's week and bookings, a checkout's holds and payment as money and
+a refund's sign-offs, are a decision still to make.
 
 ## Where to go next
 

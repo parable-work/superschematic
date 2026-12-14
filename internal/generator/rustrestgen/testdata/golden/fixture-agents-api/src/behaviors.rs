@@ -1534,8 +1534,9 @@ where
 /// use's entry by its use id (`{"Lease": {"token": 3}}`), taken out of the
 /// parameters and handed to the core with the command, which checks each
 /// against its use's behavior before it reads the row and hands it to that
-/// use's guard, a malformed one refused as `invalid_argument`.
-pub(crate) async fn run_operation_with_preconditions<K, P, R>(
+/// use's guard, a malformed one refused as `invalid_argument`. Public, as
+/// `run_operation` is, so a Topcoat crate's behavior panels run it (#587).
+pub async fn run_operation_with_preconditions<K, P, R>(
     behaviors: &Behaviors,
     ctx: &RequestContext,
     type_name: &str,

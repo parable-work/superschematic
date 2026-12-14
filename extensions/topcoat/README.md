@@ -1466,8 +1466,9 @@ pages](#route-controls-of-the-pages)).
   by the query, and the build log says so: `topcoat: orders sorts by
   totalCents, which its table shows no column of`.
 - **An item's page** renders `<type>_detail`, headed by its title, links
-  to its edit and delete pages, a form per action and a section per
-  resource under it, each only when the caller may.
+  to its edit and delete pages, a form per action, a [behavior
+  panel](#behavior-panels) per use of its table's behaviors and a section
+  per resource under it, each only when the caller may.
 - **The new and edit pages** render their form, the edit form filled
   from the item: each field the update's input and the item's type share
   by JSON name and kind; any other starts as the form's `new()`.
@@ -1495,6 +1496,50 @@ a conflict's (409) message the form's own. A row button renders the form
 again with 200. A refused caller keeps the route's status on a page of
 its own: 401 with a link to sign in, 403, and 404 for an item that is not
 there.
+
+### Behavior panels
+
+When the item is a row of a table and the API serves its behaviors'
+operations (`@behaviorOperations(T)`, D103), the item's page shows a
+panel per use of the table's behaviors, in the order the table lists
+them, after its actions (#587). Each is a `<section class="ss-section
+ss-panel" data-behavior="Stock" data-use="Stock">`, headed by the use's
+id in words, and holds:
+
+- **The fields the use owns**, read-only, as the item's read gave them:
+  the item's own detail (`<type>_own_detail`) shows the rest, and each
+  use's part is `<type>_<use>_fields` in `views`.
+- **Its views**: the use's `view` and each read of it that asks for no
+  argument but the row, each `<div class="ss-panel-view"
+  data-operation="...">` rendered by its result type's `<type>_detail`,
+  as any record is. A view the core refuses says why in its place; one
+  whose route refuses the caller is left out.
+- **A form per operation that writes**, the input form of its input, or a
+  button when it has none, for a caller its route admits. It posts to
+  `<prefix>/C/{p}/<use>/<verb>`, `/console/items/{id}/stock/receive-stock`,
+  which runs the operation through the same guard and the behaviors'
+  core as its route, then goes back to the item's page (303), which reads
+  the panel again. A refusal renders the item's page again with the form
+  as sent, its errors and its status, as an action's does; a button's
+  refusal renders on its own.
+
+A panel without owned fields renders only when the caller may read a
+view or run an operation of it. Comments has no panel: its thread is the
+item's conversation, its own components. A read that asks for arguments, or
+whose result is no object, has no view, and the build log says why:
+`topcoat: no panel view for item-behaviors.stockCheckHold: it asks for
+arguments, and a panel reads it with none`. Operations of the table
+(`@tableOperation`) have none either.
+
+The panels are generic: every behavior's is rendered from the typed
+shapes of its fields and operations. Where that reads poorly, a panel
+made for the behavior is a decision still to make: a computed value
+whose type is JSON (Rollups' values) renders as JSON text; a paged read
+(Stock's movements) shows its first page and its `next` cursor as text;
+a contract's operations (Supply's `holdFor`, `commitFor`, `releaseFor`,
+`returnFor`) get forms, though they are the engine's to run on a hold;
+and a field the core computes but no column holds (Stock's available)
+does not show.
 
 ### Layout, nav and index
 

@@ -1,0 +1,11 @@
+# The table whose behaviors the panels fixture's detail page shows (#587):
+# its Rust types and its SQLite and Postgres DDL, which the crate test
+# runs over.
+name: fixture-panels-db
+kind: DB
+outputs:
+  types:
+    rust: { enabled: true }
+    go: { enabled: true }
+  sql:
+    dialects: [sqlite, postgres]

@@ -165,6 +165,47 @@ pub async fn {{ .Detail }}(cx: &Cx, record: {{ .Record }}, #[default] choices: C
     }{{ if .Boxed }}
     .boxed(){{ end }})
 }
+{{- range .Parts }}
+{{- if .Own }}
+
+/// `{{ $view.Record }}`'s own fields as a description list, the item's page shows
+/// beside its behavior panels, which show the fields each use owns (#587).
+/// `choices` labels the values they name.
+{{- else }}
+
+/// The fields the use {{ .Use }} owns of `{{ $view.Record }}` as a description list,
+/// read-only, which its behavior panel shows (#587). `choices` labels the
+/// values they name.
+{{- end }}
+#[component]
+pub async fn {{ .Name }}(cx: &Cx, record: {{ $view.Record }}, #[default] choices: Choices) -> topcoat::Result<impl View> {
+{{- if not .Fields }}
+    let _ = record;
+{{- end }}
+{{- if not .Choices }}
+    let _ = choices;
+{{- end }}
+{{- if and .Own $view.LabelLet }}
+    {{ $view.LabelLet }}
+{{- end }}
+{{- range .Lets }}
+    {{ . }}
+{{- end }}
+    Ok(view! {
+{{- if .Own }}
+        <div class="ss-detail" data-type={{ rustString $view.TypeName }} role="group"{{ $view.LabelAttr }}>
+{{- else }}
+        <div class="ss-detail ss-panel-fields" data-type={{ rustString $view.TypeName }} data-use={{ rustString .Use }}>
+{{- end }}
+            <dl>
+{{- range .Fields }}
+{{ .Entry }}
+{{- end }}
+            </dl>
+        </div>
+    })
+}
+{{- end }}
 
 /// `{{ .Record }}`s as a table: a column per {{ if eq (len .Columns) (len .Fields) }}field{{ else }}summary field{{ end }} and a row per record.
 /// `choices` labels the values they name. `hrefs` links each row to a
