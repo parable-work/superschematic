@@ -504,8 +504,10 @@ users or the app's config asks for one. acme's console is at
 A [site](/superschematic/guides/static-sites/#sign-in-and-admin-pages)
 gets the same pages as React components in the API's `-ui` package,
 `SignIn`, `SignUp`, `SignOut`, `Account`, `Users`, `UserDetail`, `Roles`
-and `RoleForm`. These call the routes through the SDK, so only the routes
-the API serves have a page.
+and `RoleForm`, and three a Topcoat app has not: `OAuthConsent`, a
+consent page for `consentPath`; `ConfirmEmail`; and `RoleProposals`,
+where a reviewer approves and denies role edits. These call the routes
+through the SDK, so only the routes the API serves have a page.
 
 ## API keys
 

@@ -25,7 +25,12 @@ import (
 //     without one, an upsert) its edit form;
 //   - a delete, a merge, an add and a remove are actions on an item, and
 //     so is each behavior operation that writes: on an item, or on the
-//     table for one of the table as a whole (D104).
+//     table for one of the table as a whole (D104);
+//   - a use's view operation (#713, #1008), which reads the fields the
+//     behaviors' core computes at a read (registry.ComputedAtRead:
+//     Rollups' values, Dependencies' blocked, Revisions'
+//     pendingProposals), is a read-only view of an item, which its detail
+//     shows beside the item's own fields.
 //
 // One operation takes each of the list, the detail, the new form and the
 // edit form, the first the schema declares; a note names the others,
@@ -53,6 +58,17 @@ type Resource struct {
 	Update string
 	// Actions are the resource's other operations.
 	Actions []Action
+	// Views are its behaviors' views of an item, in the order the API
+	// serves them.
+	Views []View
+}
+
+// View is one use's view of a resource's item: its operation model, the
+// use's id on the table, and the label its part of the detail takes.
+type View struct {
+	Operation string
+	Use       string
+	Label     string
 }
 
 // List is a resource's list: its operation, and the page, the sort, the
@@ -154,7 +170,20 @@ func (g *generator) resources() error {
 				g.tableOperation(r, op, m)
 				continue
 			}
-			if bop := op.BehaviorOperation; bop != nil && bop.Type != "" && bop.Writes && !bop.View {
+			if bop := op.BehaviorOperation; bop != nil && bop.Type != "" && bop.View {
+				// A view reads; it is shown, never taken, so it is
+				// no action.
+				r, err := resourceOf(bop.Type)
+				if err != nil {
+					return err
+				}
+				if r.Key == "" {
+					r.Key = bop.Key
+				}
+				r.Views = append(r.Views, View{Operation: m.op.Const, Use: bop.Use, Label: uimodel.Humanize(bop.Use)})
+				continue
+			}
+			if bop := op.BehaviorOperation; bop != nil && bop.Type != "" && bop.Writes {
 				r, err := resourceOf(bop.Type)
 				if err != nil {
 					return err
@@ -363,6 +392,15 @@ func (r *Resource) ListLiteral(indent string) string {
 	}
 	b.WriteString(indent + "}")
 	return b.String()
+}
+
+// ViewLiterals are the views as TypeScript literals.
+func (r *Resource) ViewLiterals() []string {
+	out := make([]string, len(r.Views))
+	for i, v := range r.Views {
+		out[i] = fmt.Sprintf("{ operation: %s, use: %s, label: %s }", v.Operation, tsutil.Quote(v.Use), tsutil.Quote(v.Label))
+	}
+	return out
 }
 
 // ActionLiterals are the actions as TypeScript literals.

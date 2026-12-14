@@ -13,8 +13,10 @@
 # takes an image as a file. A ticket is a row of fixture-ui-db's table,
 # which the TicketOperations list a page at a time (searched, sorted and
 # filtered), read, create, update, delete, and watch and unwatch for the
-# caller. Account serves the user model's session routes, registration and
-# API keys among them, and Admin its users and roles.
+# caller, and whose Rollups' view TicketBehaviors serves. Account serves
+# the user model's session routes, registration, API keys, OAuth's consent
+# and connected apps and email confirmation among them, and Admin its
+# users, roles and the role proposals a reviewer decides.
 name: fixture-ui-api
 kind: API
 imports:
@@ -412,10 +414,14 @@ operationSets:
             typeRef: { name: AvatarInput }
             required: true
   - name: Account
-    userSessions: { register: true, apiKeys: true }
+    userSessions: { register: true, apiKeys: true, oauth: {}, emailConfirmation: code }
     operations: []
   - name: Admin
-    userAdministration: { apiKeys: true }
+    userAdministration: { apiKeys: true, oauth: true, review: { permission: identity.roles.review } }
+    operations: []
+  - name: TicketBehaviors
+    behaviorOperations:
+      type: Ticket
     operations: []
   - name: TicketOperations
     operations:

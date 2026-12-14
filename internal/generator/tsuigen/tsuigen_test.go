@@ -235,7 +235,8 @@ func operationNamed(t *testing.T, schema *ir.Schema, name string) (*ir.Operation
 // TestAResourceIsItsTablesOperations: the fixture's ticket operations are
 // one resource, by the kinds the loader gave them: a list with its page,
 // sort, filters and search, a detail, a create, an edit, and a delete, an
-// add and a remove as actions on an item; GET auth/me is the source of
+// add and a remove as actions on an item, and its Rollups' view (#713,
+// #1008), which reads and so is no action; GET auth/me is the source of
 // the caller's permissions.
 func TestAResourceIsItsTablesOperations(t *testing.T) {
 	f := loadFixture(t)
@@ -268,6 +269,59 @@ func TestAResourceIsItsTablesOperations(t *testing.T) {
 	}
 	if strings.Join(actions, "|") != strings.Join(want, "|") {
 		t.Errorf("actions %q, want %q", actions, want)
+	}
+	if len(r.Views) != 1 || r.Views[0] != (View{Operation: "ticketBehaviorsRollupsViewOperation", Use: "Rollups", Label: "Rollups"}) {
+		t.Errorf("views %+v, want the Rollups view", r.Views)
+	}
+}
+
+// TestABehaviorsViewIsAReadOnlyViewOfItsTable: every view a
+// @behaviorOperations set serves (the IR's BehaviorOperation.View, which
+// Rollups, Dependencies, Blueprint, Revisions and Derived give) is a view
+// of its table's resource, labeled by its use, and never an action, even
+// on a table no @tableOperations serve, whose resource the view alone
+// makes and whose key the view gives.
+func TestABehaviorsViewIsAReadOnlyViewOfItsTable(t *testing.T) {
+	f := loadFixture(t, func(schema *ir.Schema) {
+		set, _ := operationNamed(t, schema, "listTickets")
+		id := &ir.ArgumentDef{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true}
+		blocked := &ir.FieldDef{
+			Name: "dependenciesView", HTTPMethod: "GET", RestPath: "tickets/{id}/dependencies/view", Required: true,
+			TypeRef: ir.TypeRef{Name: "TicketView"}, Arguments: []*ir.ArgumentDef{id},
+			BehaviorOperation: &ir.BehaviorOperation{Type: "Ticket", Key: "id", Use: "Dependencies", Operation: "view", View: true},
+		}
+		taskID := &ir.ArgumentDef{Name: "taskId", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true}
+		lease := &ir.FieldDef{
+			Name: "leaseView", HTTPMethod: "GET", RestPath: "tasks/{taskId}/lease/view", Required: true,
+			TypeRef: ir.TypeRef{Name: "TicketView"}, Arguments: []*ir.ArgumentDef{taskID},
+			BehaviorOperation: &ir.BehaviorOperation{Type: "Task", Key: "taskId", Use: "Lease", Operation: "view", View: true},
+		}
+		set.Operations = append(set.Operations, blocked, lease)
+	})
+	byTable := map[string]*Resource{}
+	for _, r := range f.pkg.Resources {
+		byTable[r.Table] = r
+	}
+	ticket := byTable["Ticket"]
+	var uses []string
+	for _, v := range ticket.Views {
+		uses = append(uses, v.Use+" "+v.Label)
+	}
+	if strings.Join(uses, "|") != "Rollups Rollups|Dependencies Dependencies" {
+		t.Errorf("Ticket's views %q", uses)
+	}
+	for _, a := range ticket.Actions {
+		if a.Kind == actionBehavior {
+			t.Errorf("a view is an action: %+v", a)
+		}
+	}
+	task := byTable["Task"]
+	if task == nil || task.Key != "taskId" || len(task.Views) != 1 || task.Views[0].Operation != "ticketLeaseViewOperation" || len(task.Actions) != 0 {
+		t.Fatalf("Task's resource %+v", task)
+	}
+	note := "the resource Task has no list and no detail: its views show none of its items"
+	if !slices.Contains(f.notes, note) {
+		t.Errorf("notes %q lack %q", f.notes, note)
 	}
 }
 
@@ -392,6 +446,20 @@ func TestTheUserModelsOperationsAreTheIdentityModel(t *testing.T) {
 		"grantRole":       "adminGrantRoleOperation",
 		"deleteRole":      "adminDeleteRoleOperation",
 		"listUserApiKeys": "adminListUserApiKeysOperation",
+		// OAuth's consent and connected apps (#695), email confirmation
+		// (#815) and reviewed role edits (#625).
+		"getOAuthRequest":       "accountGetOAuthRequestOperation",
+		"approveOAuthRequest":   "accountApproveOAuthRequestOperation",
+		"denyOAuthRequest":      "accountDenyOAuthRequestOperation",
+		"listOAuthGrants":       "accountListOAuthGrantsOperation",
+		"revokeOAuthGrant":      "accountRevokeOAuthGrantOperation",
+		"sendEmailConfirmation": "accountSendEmailConfirmationOperation",
+		"confirmEmail":          "accountConfirmEmailOperation",
+		"listUserOAuthGrants":   "adminListUserOAuthGrantsOperation",
+		"revokeUserOAuthGrant":  "adminRevokeUserOAuthGrantOperation",
+		"listRoleProposals":     "adminListRoleProposalsOperation",
+		"approveRoleProposal":   "adminApproveRoleProposalOperation",
+		"denyRoleProposal":      "adminDenyRoleProposalOperation",
 	} {
 		if got[key] != want {
 			t.Errorf("identity.%s is %q, want %q", key, got[key], want)
