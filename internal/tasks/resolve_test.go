@@ -533,6 +533,104 @@ func TestSchemaResolverIgnoresEnumStringLiteralsAndFollowsRealRefs(t *testing.T)
 	})
 }
 
+func TestSchemaResolverSeparatesSchemaDepsFromSidecarAuthoringImports(t *testing.T) {
+	f := func(s string) MemoryFile { return MemoryFile{Data: []byte(s)} }
+	baseFiles := func() map[string]MemoryFile {
+		return map[string]MemoryFile{
+			"schemas/superschematic.toml":                        f("npm_scope = \"@acme\"\n"),
+			"schemas/tsconfig.base.json":                         f(`{"compilerOptions":{"strict":true}}`),
+			"schemas/services/svc-shared/package.json":           f(`{"name":"@acme/svc-shared"}`),
+			"schemas/services/svc-shared/schema.config.ts":       f("export default defineConfig({ name: \"svc-shared\", kind: SchemaKind.General });\n"),
+			"schemas/services/svc-shared/src/shared.schema.ts":   f("export class SharedId { id: string; }\n"),
+			"schemas/services/svc-helper-dep/package.json":       f(`{"name":"@acme/svc-helper-dep"}`),
+			"schemas/services/svc-helper-dep/schema.config.ts":   f("export default defineConfig({ name: \"svc-helper-dep\", kind: SchemaKind.General });\n"),
+			"schemas/services/svc-helper-dep/src/dep.schema.ts":  f("export class HelperDep { id: string; }\n"),
+			"schemas/services/svc-a/package.json":                f(`{"name":"@acme/svc-a"}`),
+			"schemas/services/svc-a/tsconfig.json":               f(`{"extends":"../../tsconfig.base.json","include":["schema.config.ts","deploy.values.ts","src/**/*.ts"]}`),
+			"schemas/services/svc-a/schema.config.ts":            f("export default defineConfig({ name: \"svc-a\", kind: SchemaKind.API, dependencies: [service({ name: \"svc-shared\", kind: SchemaKind.General })] });\n"),
+			"schemas/services/svc-a/src/a.schema.ts":             f("import { SharedId } from \"@acme/svc-shared\";\nexport class Record { ref: SharedId; }\n"),
+			"schemas/services/svc-a/deploy.values.ts":            f("import { workloads } from \"../deploy-model/model\";\nexport default { workloads, config: service({ name: \"svc-a\", kind: SchemaKind.API }) };\n"),
+			"schemas/services/deploy-model/package.json":         f(`{"name":"@acme/deploy-model"}`),
+			"schemas/services/deploy-model/schema.config.ts":     f("export default defineConfig({ name: \"deploy-model\", kind: SchemaKind.General, outputs: {} });\n"),
+			"schemas/services/deploy-model/argo.config.ts":       f("import { workloads } from \"./model\";\nexport default { workloads };\n"),
+			"schemas/services/deploy-model/model/index.ts":       f("export * from \"./workloads\";\n"),
+			"schemas/services/deploy-model/model/workloads.ts":   f("import unrelatedCfg from \"../../svc-unrelated/schema.config\";\nexport const workloads = [unrelatedCfg];\n"),
+			"schemas/services/svc-unrelated/package.json":        f(`{"name":"@acme/svc-unrelated"}`),
+			"schemas/services/svc-unrelated/schema.config.ts":    f("export default defineConfig({ name: \"svc-unrelated\", kind: SchemaKind.API });\n"),
+			"schemas/services/svc-unrelated/src/other.schema.ts": f("export class Unrelated { id: string; }\n"),
+			"schemas/services/svc-unrelated/deploy.values.ts":    f("import { workloads } from \"../deploy-model/model\";\nexport default { workloads };\n"),
+			"schemas/shared/unused-deploy-note.ts":               f("export const unused = true;\n"),
+		}
+	}
+
+	t.Run("sidecar deploy imports stay tracked at file granularity without dragging unrelated service schemas", func(t *testing.T) {
+		tree := MemoryTree(FormatSHA1, baseFiles())
+		root := SchemaRoots(tree)[0]
+		set, err := SchemaInputSet(tree, root, "svc-a", nil)
+		require.NoError(t, err)
+
+		// Schema service dependencies cover only real schema deps, not deploy carriers or unrelated services.
+		require.Equal(t, []string{"svc-a", "svc-shared"}, set.Services)
+
+		// Authoring-imported files stay in set.Paths so deploy generation never misses an edit.
+		require.Contains(t, set.Paths, "schemas/services/svc-a/deploy.values.ts")
+		require.Contains(t, set.Paths, "schemas/services/deploy-model/model/index.ts")
+		require.Contains(t, set.Paths, "schemas/services/deploy-model/model/workloads.ts")
+		require.Contains(t, set.Paths, "schemas/services/svc-unrelated/schema.config.ts")
+
+		// Unrelated service schema sources and unrelated sidecar documents stay out of set.Paths.
+		require.NotContains(t, set.Paths, "schemas/services/svc-unrelated/src/other.schema.ts")
+		require.NotContains(t, set.Paths, "schemas/services/svc-unrelated/deploy.values.ts")
+		require.NotContains(t, set.Paths, "schemas/services/deploy-model/argo.config.ts")
+		require.NotContains(t, set.Paths, "schemas/shared/unused-deploy-note.ts")
+
+		// The deploy carrier's own build still tracks its model and imported schema configs, not unrelated src/*.schema.ts.
+		carrierSet, err := SchemaInputSet(tree, root, "deploy-model", nil)
+		require.NoError(t, err)
+		require.Equal(t, []string{"deploy-model"}, carrierSet.Services)
+		require.Contains(t, carrierSet.Paths, "schemas/services/deploy-model/argo.config.ts")
+		require.Contains(t, carrierSet.Paths, "schemas/services/deploy-model/model/index.ts")
+		require.Contains(t, carrierSet.Paths, "schemas/services/deploy-model/model/workloads.ts")
+		require.Contains(t, carrierSet.Paths, "schemas/services/svc-unrelated/schema.config.ts")
+		require.NotContains(t, carrierSet.Paths, "schemas/services/svc-unrelated/src/other.schema.ts")
+	})
+
+	t.Run("intra-service helper outside src imported by a schema file still contributes schema dependencies", func(t *testing.T) {
+		files := baseFiles()
+		files["schemas/services/svc-a/local-helper.ts"] = f("import { HelperDep } from \"@acme/svc-helper-dep\";\nexport type LocalRef = HelperDep;\n")
+		files["schemas/services/svc-a/src/a.schema.ts"] = f("import { SharedId } from \"@acme/svc-shared\";\nimport type { LocalRef } from \"../local-helper\";\nexport class Record { ref: SharedId; h: LocalRef; }\n")
+
+		tree := MemoryTree(FormatSHA1, files)
+		root := SchemaRoots(tree)[0]
+		set, err := SchemaInputSet(tree, root, "svc-a", nil)
+		require.NoError(t, err)
+
+		require.Equal(t, []string{"svc-a", "svc-helper-dep", "svc-shared"}, set.Services)
+		require.Contains(t, set.Paths, "schemas/services/svc-helper-dep/src/dep.schema.ts")
+		require.NotContains(t, set.Paths, "schemas/services/svc-unrelated/src/other.schema.ts")
+	})
+
+	t.Run("oversized sidecar document fails safe in SchemaInputSet without polluting schema-dep closure", func(t *testing.T) {
+		files := baseFiles()
+		files["schemas/services/svc-a/deploy.values.ts"] = MemoryFile{Data: bytes.Repeat([]byte("x"), ManifestLimit+1)}
+
+		tree := MemoryTree(FormatSHA1, files)
+		root := SchemaRoots(tree)[0]
+		set, err := SchemaInputSet(tree, root, "svc-a", nil)
+		require.NoError(t, err)
+		require.Contains(t, set.Paths, "schemas/services/svc-unrelated/src/other.schema.ts")
+
+		prep, err := prepareSchemaRoot(tree, root)
+		require.NoError(t, err)
+		deps, err := prep.reachSchemaDeps(tree, "svc-a")
+		require.NoError(t, err)
+		require.True(t, deps["svc-a"])
+		require.True(t, deps["svc-shared"])
+		require.False(t, deps["svc-unrelated"])
+		require.False(t, deps["deploy-model"])
+	})
+}
+
 func slicesContains(xs []string, want string) bool {
 	for _, x := range xs {
 		if x == want {

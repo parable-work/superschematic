@@ -51,26 +51,30 @@ type tsconfigPathRule struct {
 }
 
 type nonServiceIndex struct {
-	rootDir  string
-	entries  []registry.TaskTreeEntry
-	byPath   map[string]registry.TaskTreeEntry
-	byDir    map[string][]registry.TaskTreeEntry
-	pkgDirs  []string
-	pkgNames map[string][]string // pkgDir -> [pkgName]
+	rootDir     string
+	servicesDir string
+	entries     []registry.TaskTreeEntry
+	byPath      map[string]registry.TaskTreeEntry
+	byDir       map[string][]registry.TaskTreeEntry
+	pkgDirs     []string
+	pkgNames    map[string][]string // pkgDir -> [pkgName]
 }
 
-func buildNonServiceIndex(tree registry.TaskTree, rootDir string, entries []registry.TaskTreeEntry) (*nonServiceIndex, error) {
+// buildRootFileIndex builds a path/directory lookup index over all non-skipped
+// tracked files under rootDir (both service and non-service files) without
+// reading file contents. servicesDir is excluded from directory-level wildcard
+// resolution so a bare ".." from a service directory never sweeps every
+// service under services/.
+func buildRootFileIndex(rootDir, servicesDir string, entries []registry.TaskTreeEntry) *nonServiceIndex {
 	idx := &nonServiceIndex{
-		rootDir:  rootDir,
-		entries:  entries,
-		byPath:   make(map[string]registry.TaskTreeEntry, len(entries)),
-		byDir:    map[string][]registry.TaskTreeEntry{},
-		pkgNames: map[string][]string{},
+		rootDir:     rootDir,
+		servicesDir: servicesDir,
+		entries:     entries,
+		byPath:      make(map[string]registry.TaskTreeEntry, len(entries)),
+		byDir:       map[string][]registry.TaskTreeEntry{},
 	}
 	for _, entry := range entries {
 		idx.byPath[entry.Path] = entry
-		// Index under every ancestor directory up to rootDir so directory
-		// references resolve cleanly.
 		dir := parentDir(entry.Path)
 		for {
 			idx.byDir[dir] = append(idx.byDir[dir], entry)
@@ -79,6 +83,14 @@ func buildNonServiceIndex(tree registry.TaskTree, rootDir string, entries []regi
 			}
 			dir = parentDir(dir)
 		}
+	}
+	return idx
+}
+
+func buildNonServiceIndex(tree registry.TaskTree, rootDir string, entries []registry.TaskTreeEntry) (*nonServiceIndex, error) {
+	idx := buildRootFileIndex(rootDir, "", entries)
+	idx.pkgNames = map[string][]string{}
+	for _, entry := range entries {
 		if path.Base(entry.Path) == "package.json" && (entry.Mode == ModeFile || entry.Mode == ModeExecutable) {
 			data, err := tree.Read(entry.Path)
 			var tooLarge *TooLargeError
@@ -105,16 +117,17 @@ func buildNonServiceIndex(tree registry.TaskTree, rootDir string, entries []regi
 }
 
 // resolvePathTarget maps a repository-relative candidate path (from a relative
-// import or tsconfig path target) to the non-service tracked files it names.
+// import or tsconfig path target) to the tracked files it names.
 func (idx *nonServiceIndex) resolvePathTarget(candidate string) []registry.TaskTreeEntry {
 	candidate = strings.TrimSuffix(path.Clean(candidate), "/")
 	if candidate == "." || candidate == ".." || strings.HasPrefix(candidate, "../") {
 		return nil
 	}
-	// Never sweep the entire schemas root directory when a relative reference
-	// walks up to rootDir (for example "../.."). Root workspace configs are
-	// already handled separately by isRootWorkspaceConfig.
-	if candidate == idx.rootDir {
+	// Never sweep the entire schemas root or services/ directory when a
+	// relative reference walks up to rootDir or servicesDir (for example
+	// "../.."). Root workspace configs are already handled separately by
+	// isRootWorkspaceConfig.
+	if candidate == idx.rootDir || (idx.servicesDir != "" && candidate == idx.servicesDir) {
 		return nil
 	}
 	if idx.rootDir != "" && !strings.HasPrefix(candidate, idx.rootDir+"/") {

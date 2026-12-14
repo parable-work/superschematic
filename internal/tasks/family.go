@@ -1434,7 +1434,7 @@ func (c *schemaDepsCache) reachedServices(rootDir, service string) ([]string, er
 		}
 		c.preparedByDir[rootDir] = prep
 	}
-	reached, _, err := prep.reach(c.tree, service)
+	reached, err := prep.reachSchemaDeps(c.tree, service)
 	if err != nil {
 		return nil, err
 	}
