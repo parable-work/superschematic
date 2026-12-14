@@ -115,7 +115,16 @@ func generatorSpec(base Config) registry.GeneratorSpec {
 		OutputSchema:          outputJSONSchema,
 		RendersFieldBehaviors: true,
 		Dirs: func(ctx registry.GenerateContext) []string {
-			return []string{filepath.Join(ctx.Options.OutputRoot, "lake", ctx.Schema.Name)}
+			name := ""
+			if ctx.Schema != nil {
+				name = ctx.Schema.Name
+			} else if ctx.Config != nil {
+				name = ctx.Config.Name
+			}
+			if name == "" {
+				return nil
+			}
+			return []string{filepath.Join(ctx.Options.OutputRoot, "lake", name)}
 		},
 		Enabled: func(ctx registry.GenerateContext) (bool, string) {
 			_, enabled, err := resolveRunConfig(base, ctx)
