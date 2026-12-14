@@ -134,6 +134,13 @@ type Host struct {
 	// an independent audit transaction when a gate vetoes with recordRefusals
 	// enabled (#925).
 	PersistRefusalReceipt func(ctx context.Context, receipt DecisionReceiptRecord) error
+	// Signals hears the signals a command's unit sent (D77's primitive 2),
+	// once the unit has applied, before the caller's transaction commits,
+	// as the TypeScript adapter's onSignals does: the host holds them and
+	// publishes them once the transaction commits, and drops them when it
+	// rolls back (#1169). Layout.SignalRow names each one's row as a
+	// subscription notice does. Nil drops them.
+	Signals func(signals []Signal)
 }
 
 // WakeHorizon is how far ahead of a command's time a deadline it arms
@@ -368,6 +375,9 @@ func execute(ctx context.Context, host Host, typeName string, command Command, o
 				}
 			}
 			wakeQueues(host, changes, run.Now)
+			if host.Signals != nil && len(changes.Signals) > 0 {
+				host.Signals(changes.Signals)
+			}
 			result := changes.Result
 			if len(result) == 0 {
 				result = json.RawMessage(`null`)

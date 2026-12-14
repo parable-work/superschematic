@@ -56,7 +56,7 @@ import (
 // Postgres. tx begins IMMEDIATE (SQLiteDSN), so two commands on one file
 // run one after the other.
 func sqliteRulesHost(tx *sql.Tx) rules.Host {
-	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewStore(tx), Wake: wakeQueue, ReadFilter: sqliteRulesReadFilter}
+	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewStore(tx), Wake: wakeQueue, ReadFilter: sqliteRulesReadFilter, Signals: signalsIn(tx)}
 }
 
 // sqliteRulesReadFilter restricts caller-scoped linked reads (such as Rollups'
@@ -202,6 +202,12 @@ func (db *SQLiteDatabase) withinCommitting(ctx context.Context, commit *txCommit
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
+	// The transaction holds the signals its commands send, and reports
+	// them once it commits (#1169).
+	if commit == nil {
+		commit = &txCommit{}
+	}
+	defer holdSignals(tx, commit)()
 	defer func() {
 		if p := recover(); p != nil {
 			_ = tx.Rollback()
@@ -220,6 +226,7 @@ func (db *SQLiteDatabase) withinCommitting(ctx context.Context, commit *txCommit
 	}
 	if commit != nil {
 		commit.duration = time.Since(started)
+		reportBehaviorSignals(ctx, commit)
 		for _, fn := range commit.after {
 			fn(ctx)
 		}
@@ -339,10 +346,14 @@ func (tx *SQLiteTx) Transaction(ctx context.Context, fn func(TxInterface) error)
 	if _, err := tx.tx.ExecContext(ctx, fmt.Sprintf("SAVEPOINT %s", savepoint)); err != nil {
 		return fmt.Errorf("failed to begin savepoint: %w", err)
 	}
+	held := len(tx.commit.signals)
 	if err := fn(tx.db.txOf(tx.tx, tx.depth+1, tx.commit)); err != nil {
 		if _, rbErr := tx.tx.ExecContext(ctx, fmt.Sprintf("ROLLBACK TO SAVEPOINT %s", savepoint)); rbErr != nil {
 			return fmt.Errorf("failed to roll back to savepoint: %w (original error: %v)", rbErr, err)
 		}
+		// The signals the savepoint's commands sent roll back with it
+		// (#1169), as the TypeScript repositories drop them.
+		tx.commit.signals = tx.commit.signals[:held]
 		if _, rlErr := tx.tx.ExecContext(ctx, fmt.Sprintf("RELEASE SAVEPOINT %s", savepoint)); rlErr != nil {
 			return fmt.Errorf("failed to release savepoint: %w (original error: %v)", rlErr, err)
 		}

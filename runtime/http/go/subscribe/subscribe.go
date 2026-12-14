@@ -67,6 +67,23 @@ type Notice struct {
 	Origin  string             `json:"origin,omitempty"`
 	ScopeID string             `json:"scopeId,omitempty"`
 	EventID string             `json:"eventId,omitempty"`
+	// Signal is the behavior signal the notice carries (D77's primitive 2,
+	// #697): a stream open on its row is sent it as a signal frame, and one
+	// that is not Ephemeral runs again as for a change. Nil for a change
+	// notice.
+	Signal *Signal `json:"signal,omitempty"`
+}
+
+// Signal is a behavior signal a notice carries to the streams open on its
+// row (D77's primitive 2, #697), in the shape the TypeScript runtime's
+// SubscriptionSignal has: the use whose behavior declares it, its name, its
+// data, and whether it is ephemeral (presence, typing, viewing), sent to a
+// stream with no run of its read.
+type Signal struct {
+	UseID     string          `json:"useId"`
+	Name      string          `json:"name"`
+	Data      json.RawMessage `json:"data"`
+	Ephemeral bool            `json:"ephemeral,omitempty"`
 }
 
 // WatchFilter narrows a subscription watch by a path parameter (Param != "") or
@@ -714,6 +731,26 @@ func ParseNotice(payload string) (Notice, bool) {
 	origin, _ := obj["origin"].(string)
 	scopeID, _ := obj["scopeId"].(string)
 	eventID, _ := obj["eventId"].(string)
+	var signal *Signal
+	if rawSignal, exists := obj["signal"]; exists {
+		// A signal a memory store carries between replicas (#696, #1169),
+		// read as the TypeScript runtime's parseSubscriptionNotice reads it.
+		sig, ok := rawSignal.(map[string]any)
+		if !ok {
+			return Notice{}, false
+		}
+		useID, okUse := sig["useId"].(string)
+		name, okName := sig["name"].(string)
+		if !okUse || !okName {
+			return Notice{}, false
+		}
+		data, err := json.Marshal(sig["data"])
+		if err != nil {
+			return Notice{}, false
+		}
+		ephemeral, _ := sig["ephemeral"].(bool)
+		signal = &Signal{UseID: useID, Name: name, Data: data, Ephemeral: ephemeral}
+	}
 	return Notice{
 		Table:   table,
 		Key:     key,
@@ -722,6 +759,7 @@ func ParseNotice(payload string) (Notice, bool) {
 		Origin:  origin,
 		ScopeID: scopeID,
 		EventID: eventID,
+		Signal:  signal,
 	}, true
 }
 
@@ -1204,6 +1242,14 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 	// Buffered signal channels so hub notifications never block.
 	wakeCh := make(chan struct{}, 1)
 	closeCh := make(chan struct{}, 1)
+	// signalCh tells the loop that behavior signals wait in signals (#697,
+	// #1169), which the loop writes, so every frame of a stream is written
+	// by the one goroutine.
+	signalCh := make(chan struct{}, 1)
+	var (
+		signalsMu sync.Mutex
+		signals   []string
+	)
 
 	signalWake := func() {
 		select {
@@ -1245,6 +1291,23 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 			return
 		}
 		bufMu.Unlock()
+		if notice != nil && notice.Signal != nil {
+			// A behavior signal is sent to the stream as it is, and one
+			// that is ephemeral runs no read, as the TypeScript runtime
+			// sends it (#697).
+			if payload, err := json.Marshal(notice.Signal); err == nil {
+				signalsMu.Lock()
+				signals = append(signals, string(payload))
+				signalsMu.Unlock()
+				select {
+				case signalCh <- struct{}{}:
+				default:
+				}
+			}
+			if notice.Signal.Ephemeral {
+				return
+			}
+		}
 		signalWake()
 	}
 
@@ -1605,10 +1668,29 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 		writeFrame("reconnect", "{}", "")
 	}
 
+	// flushSignals writes the behavior signals the hub handed the stream,
+	// in the order it heard them, before the run they may ask for. It
+	// reports false when the stream ended.
+	flushSignals := func() bool {
+		signalsMu.Lock()
+		pending := signals
+		signals = nil
+		signalsMu.Unlock()
+		for _, payload := range pending {
+			if !writeFrame("signal", payload, "") {
+				return false
+			}
+		}
+		return true
+	}
+
 	// wake asks for a run, a notice's or the clock's: at once when
 	// MinInterval has passed since the last run, and at its end otherwise.
 	// It reports false when the stream ended.
 	wake := func() bool {
+		if !flushSignals() {
+			return false
+		}
 		if minInterval == 0 {
 			return execute(false)
 		}
@@ -1636,6 +1718,10 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 		case <-lifetimeTimer.C:
 			writeCloseFrame("max_lifetime")
 			return
+		case <-signalCh:
+			if !flushSignals() {
+				return
+			}
 		case <-wakeCh:
 			if !wake() {
 				return

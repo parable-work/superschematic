@@ -905,6 +905,14 @@ type Database struct {
 	SubscriptionsStore   *MemoryStore
 	SubscriptionsChannel string
 	SubscriptionsDetach  string
+
+	// Signals is true when a table of the database composes a behavior
+	// that declares signals (D77's primitive 2): with SubscriptionsHub set,
+	// the entrypoint gives its ORM's OnBehaviorSignals the hub's publish,
+	// so the signals a committed transaction sent reach the streams open on
+	// their rows, and through SubscriptionsStore the other replicas'
+	// (#1169), as a TypeScript server's onBehaviorSignals does.
+	Signals bool
 }
 
 // Client is an SDK client of an API called, built once for every API
@@ -1279,6 +1287,7 @@ func Plan(in Input) (*Server, error) {
 					d.FieldKeys = api.Var + "Config." + keys
 				}
 				d.Queues = o.Deps.Queues
+				d.Signals = o.Deps.Signals
 				if o.Deps.SQLite {
 					// A Go server, job and worker open the SQLite file
 					// (D116), and a worker claims its queue there (#717),
