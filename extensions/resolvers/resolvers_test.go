@@ -1581,3 +1581,111 @@ shared = { path = "../../crates/shared" }
 		registry.TaskGeneratedPath{Path: "schemas/dist/ws-gen", From: "Cargo.toml"},
 	)
 }
+
+func TestRustCrateStandaloneWorkspaceSkipsTransitiveDevDepsAndOuterSiblings(t *testing.T) {
+	files := map[string]string{
+		"Cargo.toml": `
+[workspace]
+members = ["crates/core", "crates/used-dep", "crates/unrelated-a", "crates/unrelated-b"]
+exclude = ["crates/standalone"]
+
+[workspace.dependencies]
+used-dep = { path = "crates/used-dep" }
+dev-only = { path = "crates/dev-only" }
+`,
+		"Cargo.lock": "# root lock\n",
+		"crates/core/Cargo.toml": `
+[package]
+name = "core"
+version = "0.1.0"
+
+[dependencies]
+used-dep = { path = "../used-dep" }
+
+[dev-dependencies]
+dev-only = { workspace = true }
+`,
+		"crates/core/src/lib.rs": "pub fn core_fn() {}\n",
+		"crates/used-dep/Cargo.toml": `
+[package]
+name = "used-dep"
+version = "0.1.0"
+`,
+		"crates/used-dep/src/lib.rs": "pub fn used() {}\n",
+		"crates/dev-only/Cargo.toml": `
+[package]
+name = "dev-only"
+version = "0.1.0"
+
+[dependencies]
+dev-gen = { path = "../../schemas/dist/dev-only-gen" }
+`,
+		"crates/dev-only/src/lib.rs": "pub fn dev_helper() {}\n",
+		"crates/unrelated-a/Cargo.toml": `
+[package]
+name = "unrelated-a"
+version = "0.1.0"
+
+[dependencies]
+gen-a = { path = "../../schemas/dist/gen-a" }
+`,
+		"crates/unrelated-a/src/lib.rs": "\n",
+		"crates/unrelated-b/Cargo.toml": `
+[package]
+name = "unrelated-b"
+version = "0.1.0"
+`,
+		"crates/unrelated-b/src/lib.rs": "\n",
+		"crates/standalone/Cargo.toml": `
+[workspace]
+
+[package]
+name = "standalone"
+version = "0.1.0"
+
+[dependencies]
+core = { path = "../core" }
+`,
+		"crates/standalone/Cargo.lock": "# standalone lock\n",
+		"crates/standalone/src/lib.rs": "pub fn entry() { core::core_fn(); }\n",
+	}
+
+	// Standalone crate depends on crates/core -> crates/used-dep. Because
+	// crates/core only uses workspace = true in [dev-dependencies] (which Cargo
+	// never compiles for a transitive dependency), resolving crates/standalone
+	// must NOT pull root Cargo.toml, Cargo.lock, crates/dev-only,
+	// crates/unrelated-a, crates/unrelated-b, or any unrelated generated paths.
+	res := mustResolve(t, files, resolvers.RustCrate, `{"dir":"crates/standalone"}`)
+	wantPaths(t, res,
+		"crates/standalone/Cargo.toml",
+		"crates/standalone/Cargo.lock",
+		"crates/standalone/src/lib.rs",
+		"crates/core/Cargo.toml",
+		"crates/core/src/lib.rs",
+		"crates/used-dep/Cargo.toml",
+		"crates/used-dep/src/lib.rs",
+	)
+	wantGenerated(t, res)
+
+	// Resolving crates/core directly DOES walk its own [dev-dependencies]
+	// (crates/dev-only) and its workspace root.
+	res = mustResolve(t, files, resolvers.RustCrate, `{"dir":"crates/core"}`)
+	for _, want := range []string{
+		"Cargo.toml",
+		"Cargo.lock",
+		"crates/core/src/lib.rs",
+		"crates/used-dep/src/lib.rs",
+		"crates/dev-only/src/lib.rs",
+	} {
+		if !contains(res.Paths, want) {
+			t.Errorf("crates/core missing %s: %v", want, res.Paths)
+		}
+	}
+
+	// Resolving the root workspace itself walks [dev-dependencies] for all
+	// workspace members (even if a member was first reached as a transitive dep).
+	res = mustResolve(t, files, resolvers.RustCrate, `{"dir":"."}`)
+	if !contains(res.Paths, "crates/dev-only/src/lib.rs") {
+		t.Errorf("workspace root missing member dev-dependency crates/dev-only/src/lib.rs: %v", res.Paths)
+	}
+}
