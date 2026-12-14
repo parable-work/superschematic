@@ -984,3 +984,82 @@ fn test_reports_roundtrip_and_work_hash() {
     assert_eq!(reps.len(), 1);
     assert_eq!(reps[0].paths, vec!["reports/api/junit.xml"]);
 }
+
+#[test]
+fn decode_file_rejects_empty_and_duplicate_platforms() {
+    let img = "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918";
+
+    let empty_task = format!(
+        r#"{{
+  "version": 2,
+  "image": "{img}",
+  "tasks": {{
+    "build": {{
+      "run": ["make", "build"],
+      "platforms": [],
+      "hermetic": true
+    }}
+  }}
+}}"#
+    );
+    let err = decode_file(empty_task.as_bytes()).expect_err("empty task platforms must fail");
+    assert!(
+        err.to_string().contains("empty platforms"),
+        "unexpected error: {err}"
+    );
+
+    let dup_task = format!(
+        r#"{{
+  "version": 2,
+  "image": "{img}",
+  "tasks": {{
+    "build": {{
+      "run": ["make", "build"],
+      "platforms": ["linux/amd64", "linux/amd64"],
+      "hermetic": true
+    }}
+  }}
+}}"#
+    );
+    let err = decode_file(dup_task.as_bytes()).expect_err("duplicate task platforms must fail");
+    assert!(err.to_string().contains("twice"), "unexpected error: {err}");
+
+    let empty_family = format!(
+        r#"{{
+  "version": 2,
+  "image": "{img}",
+  "tasks": {{}},
+  "families": {{
+    "test": {{
+      "over": {{ "kind": "go-module" }},
+      "run": ["go", "test", "./..."],
+      "platforms": [],
+      "hermetic": true
+    }}
+  }}
+}}"#
+    );
+    let err = decode_file(empty_family.as_bytes()).expect_err("empty family platforms must fail");
+    assert!(
+        err.to_string().contains("empty platforms"),
+        "unexpected error: {err}"
+    );
+
+    let dup_family = format!(
+        r#"{{
+  "version": 2,
+  "image": "{img}",
+  "tasks": {{}},
+  "families": {{
+    "test": {{
+      "over": {{ "kind": "go-module" }},
+      "run": ["go", "test", "./..."],
+      "platforms": ["darwin/arm64", "linux/arm64", "darwin/arm64"],
+      "hermetic": true
+    }}
+  }}
+}}"#
+    );
+    let err = decode_file(dup_family.as_bytes()).expect_err("duplicate family platforms must fail");
+    assert!(err.to_string().contains("twice"), "unexpected error: {err}");
+}

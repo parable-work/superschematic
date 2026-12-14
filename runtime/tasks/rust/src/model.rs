@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
@@ -834,18 +834,30 @@ fn validate_file(f: &File, raw: &Value) -> Result<(), Error> {
         validate_sections(&prof.sections, &format!("task file: platforms[{plat:?}]"))?;
     }
 
+    let raw_tasks = raw_obj.get("tasks").and_then(Value::as_object);
     for (name, t) in &f.tasks {
-        validate_file_task(name, t)?;
+        let raw_task = raw_tasks
+            .and_then(|m| m.get(name))
+            .and_then(Value::as_object);
+        validate_file_task(name, t, raw_task)?;
     }
 
+    let raw_families = raw_obj.get("families").and_then(Value::as_object);
     for (name, fam) in &f.families {
-        validate_file_family(name, fam)?;
+        let raw_fam = raw_families
+            .and_then(|m| m.get(name))
+            .and_then(Value::as_object);
+        validate_file_family(name, fam, raw_fam)?;
     }
 
     Ok(())
 }
 
-fn validate_file_task(name: &str, t: &Task) -> Result<(), Error> {
+fn validate_file_task(
+    name: &str,
+    t: &Task,
+    raw_task: Option<&serde_json::Map<String, Value>>,
+) -> Result<(), Error> {
     if !is_valid_name(name) {
         return Err(Error::invalid(format!(
             "task file: invalid task name {name:?}"
@@ -873,6 +885,11 @@ fn validate_file_task(name: &str, t: &Task) -> Result<(), Error> {
             t.toolchain
         )));
     }
+    if raw_task.is_some_and(|m| m.contains_key("platforms")) && t.platforms.is_empty() {
+        return Err(Error::invalid(format!(
+            "task file: task {name:?} has empty platforms; omit platforms or name at least one"
+        )));
+    }
     if !t.platform.is_empty() && !t.platforms.is_empty() {
         return Err(Error::invalid(format!(
             "task file: task {name:?} sets both platform and platforms; name one"
@@ -884,10 +901,16 @@ fn validate_file_task(name: &str, t: &Task) -> Result<(), Error> {
             t.platform
         )));
     }
+    let mut seen_platforms = BTreeSet::new();
     for p in &t.platforms {
         if !is_valid_platform(p) {
             return Err(Error::invalid(format!(
                 "task file: task {name:?} invalid platform {p:?}"
+            )));
+        }
+        if !seen_platforms.insert(p.as_str()) {
+            return Err(Error::invalid(format!(
+                "task file: task {name:?} names platform {p:?} twice"
             )));
         }
     }
@@ -918,7 +941,11 @@ fn validate_file_task(name: &str, t: &Task) -> Result<(), Error> {
     validate_sections(&t.sections, &ctx)
 }
 
-fn validate_file_family(name: &str, fam: &Family) -> Result<(), Error> {
+fn validate_file_family(
+    name: &str,
+    fam: &Family,
+    raw_fam: Option<&serde_json::Map<String, Value>>,
+) -> Result<(), Error> {
     if !is_valid_name(name) {
         return Err(Error::invalid(format!(
             "task file: invalid family name {name:?}"
@@ -961,6 +988,11 @@ fn validate_file_family(name: &str, fam: &Family) -> Result<(), Error> {
             fam.toolchain
         )));
     }
+    if raw_fam.is_some_and(|m| m.contains_key("platforms")) && fam.platforms.is_empty() {
+        return Err(Error::invalid(format!(
+            "task file: family {name:?} has empty platforms; omit platforms or name at least one"
+        )));
+    }
     if !fam.platform.is_empty() && !fam.platforms.is_empty() {
         return Err(Error::invalid(format!(
             "task file: family {name:?} sets both platform and platforms; name one"
@@ -972,10 +1004,16 @@ fn validate_file_family(name: &str, fam: &Family) -> Result<(), Error> {
             fam.platform
         )));
     }
+    let mut seen_platforms = BTreeSet::new();
     for p in &fam.platforms {
         if !is_valid_platform(p) {
             return Err(Error::invalid(format!(
                 "task file: family {name:?} invalid platform {p:?}"
+            )));
+        }
+        if !seen_platforms.insert(p.as_str()) {
+            return Err(Error::invalid(format!(
+                "task file: family {name:?} names platform {p:?} twice"
             )));
         }
     }
