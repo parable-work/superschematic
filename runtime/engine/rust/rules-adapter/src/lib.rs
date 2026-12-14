@@ -74,7 +74,12 @@
 
 #[cfg(any(feature = "postgres", feature = "sqlite", test))]
 mod condition;
-#[cfg(any(feature = "postgres", feature = "sqlite", test))]
+// Built with no store too: Layout::signal_row names a signal's row with its
+// UUID helpers (#1169), and the stores use the rest.
+#[cfg_attr(
+    not(any(feature = "postgres", feature = "sqlite", test)),
+    allow(dead_code)
+)]
 mod convert;
 mod host;
 mod layout;
