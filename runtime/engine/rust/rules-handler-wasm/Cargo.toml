@@ -12,9 +12,11 @@ publish.workspace = true
 name = "superschematic_rules_handler_wasm"
 # cdylib for the wasm32-unknown-unknown module @superschematic/rules-handler
 # (runtime/rules-handler/typescript) loads, built with plain cargo as
-# rules-wasm's is; rlib for this crate's tests and docs. A static archive
-# for a Go or Python library over the same C ABI is a crate type away.
-crate-type = ["cdylib", "rlib"]
+# rules-wasm's is; staticlib for the Go library (runtime/rules-handler/go,
+# cgo), which scripts/rules-handler-archive.sh stages as
+# libsuperschematic_rules_handler.a, and for a Python library over the same
+# C ABI later; rlib for this crate's tests and docs.
+crate-type = ["cdylib", "rlib", "staticlib"]
 
 # Like the handler and the core, nothing here does I/O (D103): the module
 # imports nothing from its host, reads no clock and draws no random number.

@@ -61,6 +61,7 @@ fn a_type_is_defined_published_and_its_rows_written_read_listed_and_deleted() {
     let published = host.ok(&Request::Publish {
         type_name: "Order".into(),
         discard: false,
+        renames: Vec::new(),
     });
     assert_eq!(
         published,
@@ -292,6 +293,7 @@ fn a_relation_refuses_an_id_no_row_has_and_its_targets_delete_cascades() {
     let unpublished = host.refused(&Request::Publish {
         type_name: "Task".into(),
         discard: false,
+        renames: Vec::new(),
     });
     assert_eq!(unpublished.code, Code::InvalidSchema);
     host.publish(project());
@@ -492,6 +494,7 @@ fn a_publish_renames_retypes_removes_and_tightens_with_no_compatibility_rule() {
     let refused = host.refused(&Request::Publish {
         type_name: "Note".into(),
         discard: false,
+        renames: Vec::new(),
     });
     assert_eq!(refused.code, Code::Conflict);
     assert_eq!(refused.class, "StoredRowsError");
@@ -531,6 +534,7 @@ fn a_publish_renames_retypes_removes_and_tightens_with_no_compatibility_rule() {
     let discarded = host.ok(&Request::Publish {
         type_name: "Note".into(),
         discard: true,
+        renames: Vec::new(),
     });
     assert_eq!(discarded["version"], 4);
     assert_eq!(discarded["discarded"].as_array().map(Vec::len), Some(2));
@@ -559,6 +563,7 @@ fn a_publish_that_adds_a_unique_field_fails_the_later_holders() {
     let refused = host.refused(&Request::Publish {
         type_name: "Note".into(),
         discard: false,
+        renames: Vec::new(),
     });
     let rows = refused.details.as_ref().expect("details")["rows"]
         .as_array()
@@ -574,6 +579,7 @@ fn a_publish_that_adds_a_unique_field_fails_the_later_holders() {
     host.ok(&Request::Publish {
         type_name: "Note".into(),
         discard: true,
+        renames: Vec::new(),
     });
     assert!(host
         .get("Note", first["id"].as_str().expect("an id"))
@@ -608,6 +614,7 @@ fn a_publish_that_adds_a_use_fails_rows_without_its_value_and_removing_one_drops
     let refused = host.refused(&Request::Publish {
         type_name: "Ticket".into(),
         discard: false,
+        renames: Vec::new(),
     });
     assert!(
         refused.message.contains("status is Workflow's value"),
@@ -617,6 +624,7 @@ fn a_publish_that_adds_a_use_fails_rows_without_its_value_and_removing_one_drops
     host.ok(&Request::Publish {
         type_name: "Ticket".into(),
         discard: true,
+        renames: Vec::new(),
     });
 
     // Timers on the type arms a deadline per row; removing it drops the
@@ -643,6 +651,95 @@ fn a_publish_that_adds_a_use_fails_rows_without_its_value_and_removing_one_drops
         .sub_rows("Ticket", &id, "Timers", "deadlines")
         .is_empty());
     assert_eq!(host.get("Ticket", &id).expect("kept")["status"], "open");
+}
+
+#[test]
+fn a_rename_the_publish_names_keeps_its_values() {
+    let mut host = Host::new();
+    host.publish(note(json!([
+        {"name": "title", "typeRef": {"name": "string"}, "required": true},
+        {"name": "body", "typeRef": {"name": "string"}}
+    ])));
+    let first = host
+        .create("Note", json!({"title": "Hi", "body": "x"}))
+        .expect("created");
+    let second = host
+        .create("Note", json!({"title": "Yo"}))
+        .expect("created");
+    let renamed = note(json!([
+        {"name": "summary", "typeRef": {"name": "string"}, "required": true},
+        {"name": "body", "typeRef": {"name": "string"}}
+    ]));
+    host.ok(&Request::Define {
+        document: renamed.clone(),
+    });
+    let publish = |renames: &[&str]| Request::Publish {
+        type_name: "Note".into(),
+        discard: false,
+        renames: renames.iter().map(|rename| (*rename).to_owned()).collect(),
+    };
+
+    // Unnamed, the rename is a removal and an addition, and the required
+    // summary fails each row.
+    let refused = host.refused(&publish(&[]));
+    assert_eq!(refused.class, "StoredRowsError");
+
+    // A rename it cannot be is refused before any row is read, as the
+    // planner refuses a column's.
+    for (rename, reason) in [
+        ("title=summary", "want Note.old=Note.new"),
+        ("Task.title=Task.summary", "want Note.old=Note.new"),
+        ("Note=Memo", "want Note.old=Note.new"),
+        ("Note.subject=Note.summary", "no field Note.subject"),
+        (
+            "Note.title=Note.heading",
+            "the new version has no field Note.heading",
+        ),
+        ("Note.body=Note.summary", "still has a field Note.body"),
+        ("Note.title=Note.body", "already has a field Note.body"),
+    ] {
+        let refused = host.refused(&publish(&[rename]));
+        assert_eq!(refused.code, Code::InvalidArgument, "{rename}");
+        assert!(
+            refused.message.contains(reason),
+            "{rename}: {}",
+            refused.message
+        );
+    }
+    let twice = host.refused(&publish(&[
+        "Note.title=Note.summary",
+        "Note.title=Note.summary",
+    ]));
+    assert!(twice.message.contains("renamed twice"), "{}", twice.message);
+
+    // Named, the values move to the new field, held to it.
+    let published = host.ok(&publish(&["Note.title=Note.summary"]));
+    assert_eq!(published["version"], 2);
+    assert_eq!(published["rewritten"], 2);
+    let id = |row: &Value| row["id"].as_str().expect("an id").to_owned();
+    assert_eq!(
+        host.get("Note", &id(&first)).expect("kept"),
+        json!({"id": first["id"], "summary": "Hi", "body": "x", "_version": 1})
+    );
+    assert_eq!(
+        host.get("Note", &id(&second)).expect("kept")["summary"],
+        "Yo"
+    );
+
+    // A type's first publish has no field to rename.
+    host.ok(&Request::Define {
+        document: json!({"name": "Memo", "fields": [{"name": "title", "typeRef": {"name": "string"}}]}),
+    });
+    let first_publish = host.refused(&Request::Publish {
+        type_name: "Memo".into(),
+        discard: false,
+        renames: vec!["Memo.name=Memo.title".into()],
+    });
+    assert!(
+        first_publish.message.contains("no published version"),
+        "{}",
+        first_publish.message
+    );
 }
 
 fn invoice(behaviors: Value) -> Value {
@@ -887,6 +984,7 @@ fn a_define_is_held_to_the_cores_check_of_its_configs() {
     let none = host.refused(&Request::Publish {
         type_name: "Ticket".into(),
         discard: false,
+        renames: Vec::new(),
     });
     assert_eq!(none.code, Code::NotFound);
 }

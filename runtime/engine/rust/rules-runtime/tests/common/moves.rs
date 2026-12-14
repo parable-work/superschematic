@@ -152,6 +152,7 @@ pub fn sample_rows<S: Store>(dev: &mut Dev<S>) {
             Request::Publish {
                 type_name: name,
                 discard: false,
+                renames: Vec::new(),
             },
         );
     }
@@ -432,6 +433,7 @@ pub fn a_create_makes_its_rows_again<S: Store>(
             Request::Publish {
                 type_name: name,
                 discard: false,
+                renames: Vec::new(),
             },
         );
     }

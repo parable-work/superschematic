@@ -49,6 +49,7 @@ fn handler_with_jit_matches_interpreter_across_crud_and_list_filters() {
         Request::Publish {
             type_name: "Order".into(),
             discard: false,
+            renames: Vec::new(),
         },
         Request::Create {
             type_name: "Order".into(),

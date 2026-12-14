@@ -486,9 +486,17 @@ the run may call `web_search` and the internet is not turned off,
 `fetch-text` when `enableInternet` is on and `limits.vfs.enableFetchText`
 is not `false`, and `node` with [isolated scripts](#isolated-scripts).
 `limits.vfs` may also set `mode`, `maxInlineChars`, `maxTmpBytes`,
-`maxOutputChars` and `checklist`, and `runPiAgentInstance` takes `vfs`
-(with its own `commands`, `skills` and `contextApp`) and `toolSurface`
-over the definition's.
+`maxOutputChars`, `checklist`, and `codeMode` (`true` or `{ maxApiCalls, maxWriteCalls, maxConcurrentApiCalls, timeoutMs, memoryLimitMb, enableScripts }`),
+and `runPiAgentInstance` takes `vfs`
+(with its own `commands`, `skills`, `contextApp`, `codeMode`, `codeExecutor`, `tsCompiler`, and `scripts`) and `toolSurface`
+over the definition's. When `codeMode` is enabled, the workspace defaults to a
+QuickJS-WASM capability sandbox (`@superschematic/http-runtime/vfs-codemode`,
+safe even on `credentialed` and `browser` profiles), exposes `read_file`,
+`write_file`, `edit_file`, and `run_ts` (prefixed `vfs_*` when host coding
+write tools collide), and mounts durable cross-run `/scripts/` backed by
+`script_list`/`script_get`/`script_save`/`script_delete` (with automatic HTTP
+`428` human-approval escalation on `script_save`/`script_delete` whenever the
+run has touched untrusted data or `entered` trust).
 
 The workspace's prompt reaches the turn as a `virtual-workspace` section
 of at most 16,384 characters, after the definition's instructions. Browser

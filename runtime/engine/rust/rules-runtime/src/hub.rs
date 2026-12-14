@@ -20,11 +20,17 @@ struct Subscriber {
     queue: VecDeque<HostSignal>,
 }
 
-/// The streams open with signals, by the id each was given.
+/// What wakes a waiting stream: a stream's own, which the host calls once a
+/// unit it served commits.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// The streams open with signals, by the id each was given, and every open
+/// stream's [`Wake`], by the id each was given.
 #[derive(Default)]
 pub struct Hub {
     next: u64,
     open: BTreeMap<u64, Subscriber>,
+    waking: BTreeMap<u64, Wake>,
 }
 
 /// The hub as the host and its transport share it.
@@ -49,6 +55,29 @@ impl Hub {
     /// Closes a subscription; its queue goes with it.
     pub fn unsubscribe(&mut self, id: u64) {
         self.open.remove(&id);
+    }
+
+    /// Keeps a stream's wake, which [`Hub::wake`] calls: its id, which the
+    /// stream forgets it by.
+    pub fn watch(&mut self, wake: Wake) -> u64 {
+        self.next += 1;
+        self.waking.insert(self.next, wake);
+        self.next
+    }
+
+    /// Forgets a stream's wake.
+    pub fn unwatch(&mut self, id: u64) {
+        self.waking.remove(&id);
+    }
+
+    /// Wakes every stream waiting on the event queue: a unit committed in
+    /// this process, so a stream reads the queue now rather than at its
+    /// next poll (D117). A write of another process over the same database
+    /// wakes none, and its streams find it at their poll.
+    pub fn wake(&self) {
+        for wake in self.waking.values() {
+            wake();
+        }
     }
 
     /// What a subscription holds, in the order it was sent, taken.
@@ -125,5 +154,35 @@ impl Drop for Subscription {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .unsubscribe(self.id);
+    }
+}
+
+/// A stream's wake kept on a hub: forgotten when the stream drops it, the
+/// client gone.
+pub struct Watch {
+    hub: SharedHub,
+    id: u64,
+}
+
+impl Watch {
+    /// Keeps `wake` on a shared hub.
+    pub fn open(hub: &SharedHub, wake: Wake) -> Self {
+        let id = hub
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .watch(wake);
+        Watch {
+            hub: Arc::clone(hub),
+            id,
+        }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.hub
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .unwatch(self.id);
     }
 }

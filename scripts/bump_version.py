@@ -170,6 +170,7 @@ GO_MODULES = [
     "runtime/http/go",
     "runtime/versiongraph/go",
     "runtime/rules/go",
+    "runtime/rules-handler/go",
     "runtime/migrate/go",
     "",
     "extensions/gcp",

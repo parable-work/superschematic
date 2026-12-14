@@ -643,10 +643,24 @@ fn route_inner(request: &HttpRequest, request_id: &str) -> Result<Routed, HttpRe
                 .iter()
                 .any(|(key, value)| key == "discard" && value == "true")
                 || given.get("discard") == Some(&Value::Bool(true));
+            // The renames the publish means, as runtime mode's publish body
+            // carries them (D117).
+            let renames = match given.get("renames") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(renames) => {
+                    serde_json::from_value::<Vec<String>>(renames.clone()).map_err(|_| {
+                        bad_request(
+                            "A publish's renames are an array of Type.old=Type.new",
+                            request_id,
+                        )
+                    })?
+                }
+            };
             handle(
                 Request::Publish {
                     type_name: (*name).to_owned(),
                     discard,
+                    renames,
                 },
                 Answer::Data,
             )

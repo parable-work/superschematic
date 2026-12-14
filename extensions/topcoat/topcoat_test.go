@@ -339,7 +339,7 @@ func skipped(result *registry.Result, reason string) bool {
 // testdata/golden/<service>; -update rewrites them. A path to the
 // repository, as the scalar crate's path is, is written <repo>.
 func TestGolden(t *testing.T) {
-	for _, service := range []string{"fixture-api", "fixture-nested-arrays-api", formsService, controlsService, viewsService, userRoutesService, argsService, pagesService, consoleService, identityPagesService, pagedService} {
+	for _, service := range []string{"fixture-api", "fixture-nested-arrays-api", formsService, controlsService, viewsService, userRoutesService, argsService, pagesService, consoleService, identityPagesService, pagedService, panelsService} {
 		root := testpaths.TempDir(t)
 		if _, err := buildService(t, service, root, outputsOf(service)); err != nil {
 			t.Fatalf("build %s: %v", service, err)
@@ -1164,7 +1164,7 @@ func outputsOf(service string) map[string]any {
 	switch service {
 	case pagesService, consoleService:
 		return livePagesOutputs()
-	case identityPagesService, pagedService:
+	case identityPagesService, pagedService, panelsService:
 		return pagesOutputs()
 	}
 	return rustOutputs()

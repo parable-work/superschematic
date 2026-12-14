@@ -1,0 +1,8 @@
+# The behavior panels fixture (#587): an item's list and detail, and the
+# operations of its behaviors, from fixture-panels-db.
+name: fixture-panels-api
+kind: API
+dependencies:
+  - name: fixture-panels-db
+    kind: DB
+outputs: {}

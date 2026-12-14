@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -41,20 +42,7 @@ func TypeDependencies(schema *ir.Schema, deps map[string]*ir.Schema) []string {
 // importsTypes reports whether imp brings a generated type of dep into
 // schema.
 func importsTypes(schema *ir.Schema, imp ir.Import, dep *ir.Schema) bool {
-	symbols := append([]string{}, imp.Types...)
-	if dep.Kind != ir.SchemaKindDB {
-		for name := range dep.Enums {
-			symbols = append(symbols, name)
-		}
-		for name := range dep.Unions {
-			symbols = append(symbols, name)
-		}
-		for name := range dep.Types {
-			symbols = append(symbols, name)
-		}
-		sort.Strings(symbols)
-	}
-	for _, symbol := range symbols {
+	for _, symbol := range ImportSymbols(imp, dep) {
 		if schema.Enums[symbol] != nil || schema.Unions[symbol] != nil || schema.Types[symbol] != nil {
 			continue
 		}
@@ -102,7 +90,9 @@ func LocalSchemaSymbols(schema *ir.Schema) map[string]struct{} {
 // names, any other kind those and its whole catalog.
 func ImportSymbols(imp ir.Import, depSchema *ir.Schema) []string {
 	if depSchema.Kind == ir.SchemaKindDB {
-		return append([]string{}, imp.Types...)
+		symbols := append([]string{}, imp.Types...)
+		sort.Strings(symbols)
+		return symbols
 	}
 	symbolSet := map[string]struct{}{}
 	for _, symbol := range imp.Types {
@@ -123,4 +113,95 @@ func ImportSymbols(imp ir.Import, depSchema *ir.Schema) []string {
 	}
 	sort.Strings(symbols)
 	return symbols
+}
+
+// ImportedSymbol is a symbol a schema imports from a dependency: exactly
+// one of Enum, Union and Type is set.
+type ImportedSymbol struct {
+	Name  string
+	Enum  *ir.EnumDef
+	Union *ir.UnionDef
+	Type  *ir.TypeDef
+}
+
+// Doc is the symbol's definition's comment (DocText).
+func (s ImportedSymbol) Doc() string {
+	switch {
+	case s.Enum != nil:
+		return DocText(s.Enum.Description, s.Enum.Comment)
+	case s.Union != nil:
+		return DocText(s.Union.Description, s.Union.Comment)
+	case s.Type != nil:
+		return DocText(s.Type.Description, s.Type.Comment)
+	}
+	return ""
+}
+
+// DependencyImport is one import of a schema and the symbols it brings in
+// that a type generator aliases.
+type DependencyImport struct {
+	// Name is the dependency's service name, Package the import's package,
+	// and Schema the dependency's loaded schema.
+	Name    string
+	Package string
+	Schema  *ir.Schema
+
+	// Symbols are the imported enums, unions and types, sorted by name.
+	Symbols []ImportedSymbol
+}
+
+// ClassifyImports classifies every import of schema against its
+// dependency's schema in deps, as the four type generators alias them
+// (TypeDependencies decides the same without the dependencies loaded). It
+// returns one DependencyImport per import, sorted by package, so each
+// generator assigns its aliases in the same order; an import that brings
+// in nothing is kept for that reason.
+//
+// A DB dependency contributes the symbols the import names, any other kind
+// its whole catalog too (ImportSymbols). A symbol is left out when it is a
+// scalar, which each generator regenerates locally; when a local
+// definition of the same name shadows it; when an earlier import already
+// brought it in; and when it is a trait, which is flattened into tables, or
+// a type skipType reports (nil skips none). generator prefixes the errors:
+// a dependency missing from deps, and a symbol its schema does not define.
+func ClassifyImports(generator string, schema *ir.Schema, deps map[string]*ir.Schema, skipType func(*ir.TypeDef) bool) ([]DependencyImport, error) {
+	imports := append([]ir.Import{}, schema.Imports...)
+	sort.SliceStable(imports, func(i, j int) bool { return imports[i].Package < imports[j].Package })
+	local := LocalSchemaSymbols(schema)
+	seen := map[string]bool{}
+	out := make([]DependencyImport, 0, len(imports))
+	for _, imp := range imports {
+		name := DependencyServiceName(imp.Package)
+		dep := deps[name]
+		if dep == nil {
+			return nil, fmt.Errorf("%s: dependency schema %q (package %q) not loaded", generator, name, imp.Package)
+		}
+		di := DependencyImport{Name: name, Package: imp.Package, Schema: dep}
+		for _, symbol := range ImportSymbols(imp, dep) {
+			if _, scalar := dep.Scalars[symbol]; scalar {
+				continue
+			}
+			if _, shadowed := local[symbol]; shadowed || seen[symbol] {
+				continue
+			}
+			s := ImportedSymbol{Name: symbol}
+			switch {
+			case dep.Enums[symbol] != nil:
+				s.Enum = dep.Enums[symbol]
+			case dep.Unions[symbol] != nil:
+				s.Union = dep.Unions[symbol]
+			case dep.Types[symbol] != nil:
+				s.Type = dep.Types[symbol]
+				if s.Type.IsTrait || s.Type.Role == ir.RoleTrait || (skipType != nil && skipType(s.Type)) {
+					continue
+				}
+			default:
+				return nil, fmt.Errorf("%s: imported symbol %q not found in dependency schema %q", generator, symbol, name)
+			}
+			seen[symbol] = true
+			di.Symbols = append(di.Symbols, s)
+		}
+		out = append(out, di)
+	}
+	return out, nil
 }

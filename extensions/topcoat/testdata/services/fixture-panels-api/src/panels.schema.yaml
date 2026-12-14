@@ -1,0 +1,39 @@
+# Items, listed and read by the service, and the operations of each
+# item's behaviors (D103), which the detail page shows as a panel per use
+# (#587): Stock's counts, movements and receipts, Rollups' view, and
+# Workflow's transition.
+name: fixture-panels-api
+kind: API
+imports:
+  - package: "@schemas/fixture-panels-db"
+    types: [Item]
+scalars:
+  Identity.UUID:
+    name: Identity.UUID
+    languagePrimitive: string
+operationSets:
+  - name: Items
+    operations:
+      - name: listItems
+        typeRef: { name: Item, isArray: true }
+        required: true
+        auth: true
+        permissions: ["items.read"]
+        httpMethod: GET
+        restPath: items
+      - name: getItem
+        typeRef: { name: Item }
+        required: true
+        auth: true
+        permissions: ["items.read"]
+        httpMethod: GET
+        restPath: items/{id}
+        arguments:
+          - name: id
+            typeRef: { name: Identity.UUID }
+            required: true
+  - name: ItemBehaviors
+    behaviorOperations:
+      type: Item
+    auth: true
+    operations: []

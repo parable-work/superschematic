@@ -1,0 +1,184 @@
+{{- /*
+A behavior panel on an item's page (#587, panels.go): the calls of its
+use's operations, its component, and a page per operation that writes.
+pages.tmpl renders it after the item's component, with the panel as dot.
+*/ -}}
+{{- define "panel" }}
+{{- $p := . }}
+{{- $r := .Res }}
+{{- range .Reads }}
+
+{{ doc (printf "Reads %s's %s %s (D103) for the row whose key is `key`, as the caller, as its route reads it: the route's guard, then the behaviors' core." $p.Type $p.Use .Operation) }}
+async fn call_{{ .Snake }}(cx: &Cx, key: &str) -> Result<crate::api::{{ .Output }}, crate::api::runtime::ApiError> {
+    let caller = operations::can_{{ .Snake }}(cx).await?;
+    let ctx = crate::api::operations::{{ .Const }}.context(caller);
+{{- if .View }}
+    crate::api::behaviors::run_view(&crate::setup(cx)?.implementations.behaviors, &ctx, {{ rustString $p.Type }}, key, {{ rustString $p.Use }}).await
+{{- else }}
+    crate::api::behaviors::run_operation(
+        &crate::setup(cx)?.implementations.behaviors,
+        &ctx,
+        {{ rustString $p.Type }},
+        key,
+        {{ rustString $p.Use }},
+        {{ rustString .Operation }},
+        &serde_json::Value::Object(Default::default()),
+    )
+    .await
+{{- end }}
+}
+{{- end }}
+{{- range .Writes }}
+
+{{ doc (printf "Runs %s's %s %s (D103) on the row whose key is `key`, as the caller, as its route runs it: the route's guard, then the behaviors' core%s." $p.Type $p.Use .Operation (or (and .Preconditions ", with the preconditions its input carries (D16, D104)") "")) }}
+async fn call_{{ .Snake }}(cx: &Cx, key: &str{{ if .Form }}, input: &crate::api::types::{{ .Form.TypeName }}{{ end }}) -> Result<serde_json::Value, crate::api::runtime::ApiError> {
+    let caller = operations::can_{{ .Snake }}(cx).await?;
+    let ctx = crate::api::operations::{{ .Const }}.context(caller);
+    crate::api::behaviors::{{ .Run }}(
+        &crate::setup(cx)?.implementations.behaviors,
+        &ctx,
+        {{ rustString $p.Type }},
+        key,
+        {{ rustString $p.Use }},
+        {{ rustString .Operation }},
+{{- if .Form }}
+        input,
+{{- else }}
+        &serde_json::Value::Object(Default::default()),
+{{- end }}
+    )
+    .await
+}
+{{- end }}
+
+{{ doc (printf "The %s panel of one of the %s (#587): %s, each when the caller may. A refused view says why in its place." $p.Title $r.PluralLower $p.Contents) }}
+#[component]
+async fn {{ .Ident }}_panel(
+    cx: &Cx,
+{{- range $r.ItemParams }}
+    {{ . }}: String,
+{{- end }}
+{{- if .Fields }}
+    record: {{ $r.DetailRecord }},
+{{- end }}
+    choices: Choices,
+{{- range .Writes }}
+{{- if .Form }}
+    #[default] {{ .Field }}: Option<({{ .Form.Name }}, FormErrors)>,
+{{- end }}
+{{- end }}
+) -> topcoat::Result<impl View> {
+    // Boxed, the future and its view: the item's page holds a panel per
+    // use, each its reads' calls and a form's fields per write, which
+    // inline overflow a 2 MiB thread's stack in a debug build (#587).
+    Box::pin(async move {
+{{- if not .UsesChoices }}
+    let _ = choices;
+{{- end }}
+{{- if .Writes }}
+    let href = {{ $r.ItemExpr }};
+{{- end }}
+{{- range .UnusedParams }}
+    let _ = {{ . }};
+{{- end }}
+{{- range .Reads }}
+    let {{ .Field }} = match operations::can_{{ .Snake }}(cx).await {
+        Ok(_) => Some(call_{{ .Snake }}(cx, &{{ $p.KeyParam }}).await.map({{ .Record }}::from).map_err(|err| Refusal::from_api(&err))),
+        Err(_) => None,
+    };
+{{- end }}
+{{- range .Writes }}
+{{- if .Form }}
+    let {{ .Field }} = match {{ .Field }} {
+        Some(sent) => Some(sent),
+        None => operations::can_{{ .Snake }}(cx).await.is_ok().then(|| ({{ .Form.Name }}::new(), FormErrors::default())),
+    };
+{{- if .ChoicesFn }}
+    let {{ .Field }}_choices = match &{{ .Field }} {
+        Some((form, _)) => references::{{ .ChoicesFn }}(cx, form, choices.clone()).await,
+        None => choices.clone(),
+    };
+{{- end }}
+{{- else }}
+    let {{ .Field }} = operations::can_{{ .Snake }}(cx).await.is_ok();
+{{- end }}
+{{- end }}
+    topcoat::Result::Ok(view! {
+{{- if not .Shown }}
+        if {{ .Visible }} {
+{{- end }}
+        <section class="ss-section ss-panel" data-behavior={{ rustString .Behavior }} data-use={{ rustString .Use }}>
+            <h2>{{ rustString .Title }}</h2>
+{{- if .Fields }}
+            {{ .Fields }}(record: record, choices: choices.clone())
+{{- end }}
+{{- range .Reads }}
+            match {{ .Field }} {
+                Some(Ok(read)) => {
+                    <div class="ss-panel-view" data-operation={{ rustString .Operation }}>
+                        <h3>{{ rustString .Label }}</h3>
+                        {{ .Detail }}(record: read, choices: choices.clone())
+                    </div>
+                },
+                Some(Err(refusal)) => <p class="ss-refused" data-operation={{ rustString .Operation }}>(messages(&refusal).join(" "))</p>,
+                None => "",
+            }
+{{- end }}
+{{- range .Writes }}
+{{- if .Form }}
+            if let Some((form, errors)) = {{ .Field }} {
+                <form method="post" action=(format!("{href}/{{ $p.Slug }}/{{ .Verb }}")) class="ss-action" data-operation={{ rustString .Operation }}>
+                    {{ .Form.Component }}(form: form, errors: errors, choices: {{ if .ChoicesFn }}{{ .Field }}_choices{{ else }}choices.clone(){{ end }})
+                    <button type="submit">{{ rustString .Label }}</button>
+                </form>
+            }
+{{- else }}
+            if {{ .Field }} {
+                <form method="post" action=(format!("{href}/{{ $p.Slug }}/{{ .Verb }}")) class="ss-action" data-operation={{ rustString .Operation }}>
+                    <button type="submit">{{ rustString .Label }}</button>
+                </form>
+            }
+{{- end }}
+{{- end }}
+        </section>
+{{- if not .Shown }}
+        }
+{{- end }}
+    }
+    .boxed())
+    })
+    .await
+}
+{{- range .Writes }}
+
+{{ doc (printf "%s: runs %s's %s %s (D103) on the item from its panel's form, then goes back to the item's page (303), which reads the panel again; a refusal %s." .Label $p.Type $p.Use .Operation (or (and .Form "renders the item's page again with the form as sent, its errors and its status") "renders on its own")) }}
+#[page(POST {{ rustString .Path }}{{ $p.With "POST" .Path }})]
+pub async fn {{ $r.Ident }}_{{ .Field }}_page(cx: &Cx{{ if .Form }}, Form(form): Form<{{ .Form.Name }}>{{ end }}) -> topcoat::Result<impl View> {
+{{ reads $r.ItemParams }}    let item = {{ $r.ItemExpr }};
+{{- if .Form }}
+    let sent = match form.parse() {
+        Ok(input) => match call_{{ .Snake }}(cx, &{{ $p.KeyParam }}, &input).await {
+            Ok(_) => return Err(see_other(item).into()),
+            Err(err) => Refusal::from_api(&err),
+        },
+        Err(errors) => Refusal::from(errors),
+    };
+    Ok(view! {
+        match sent {
+            sent if alone(&sent, &[]) => refused(refusal: page_refusal(sent, &[]), next: item),
+            sent => {
+                (sent.status)
+                {{ $r.Ident }}_item({{ props $r.ItemParams }}{{ .Field }}: Some((form, sent.errors)))
+            },
+        }
+    })
+{{- else }}
+    let refusal = match call_{{ .Snake }}(cx, &{{ $p.KeyParam }}).await {
+        Ok(_) => return Err(see_other(item).into()),
+        Err(err) => Refusal::from_api(&err),
+    };
+    Ok(view! { refused(refusal: refusal, next: item) })
+{{- end }}
+}
+{{- end }}
+{{- end }}

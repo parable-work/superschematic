@@ -355,6 +355,12 @@ type pageResource struct {
 	// ActivityFeedFn is the activity.rs component rendering a semantic
 	// Activity Feed with Polished/Raw toggle on an @agents("runs") detail page (#943).
 	ActivityFeedFn string
+	// Panels are the behavior panels the item's page shows, one per use of
+	// its table's behaviors (#587, panels.go), and OwnDetail the component
+	// that renders the fields of the item's record no panel shows, empty
+	// when the page shows the whole record.
+	Panels    []*behaviorPanel
+	OwnDetail string
 }
 
 // NeedsHref reports whether pages.rs writes <ident>_href.
@@ -559,7 +565,7 @@ func siteOf(c *crate, schemas schemaSet, inProcess []declared) *pageSite {
 // from the crate's records, views and forms. It logs each operation left
 // out, and is nil when neither a resource nor a Comments behavior thread
 // has a page.
-func pagesOf(c *crate, schemas schemaSet, site *pageSite, prefix, title string, live, hasComments bool, logf func(format string, args ...any)) (*pagesModel, error) {
+func pagesOf(c *crate, schemas schemaSet, site *pageSite, prefix, title string, live, hasComments bool, panelReads, panelWrites []declared, logf func(format string, args ...any)) (*pagesModel, error) {
 	forms, roots, out := site.forms, site.roots, site.out
 	m := &pagesModel{
 		Prefix:  prefix,
@@ -646,6 +652,9 @@ func pagesOf(c *crate, schemas schemaSet, site *pageSite, prefix, title string, 
 		m.Prefills = append(m.Prefills, b.prefills[name])
 	}
 	m.Tree = b.tree(roots, 0)
+	if err := b.panels(c, panelReads, panelWrites); err != nil {
+		return nil, err
+	}
 	b.controls()
 	b.finish()
 	return m, nil
@@ -731,7 +740,24 @@ func (b *pageBuilder) controls() {
 			}
 		}
 		if r.Detail != nil {
-			add("GET", r.ItemPath, r.Detail, slices.Concat(item, through)...)
+			page := add("GET", r.ItemPath, r.Detail, slices.Concat(item, through)...)
+			// The item's page reads its panels' views (#587).
+			for _, p := range r.Panels {
+				for _, read := range p.Reads {
+					own := controlsOf(read.endpoint)
+					i := place(own.key(), own)
+					if i < 0 {
+						continue
+					}
+					if page == nil {
+						m.Controlled = append(m.Controlled, controlledPage{Method: "GET", Path: r.ItemPath, Own: -1})
+						page = &m.Controlled[len(m.Controlled)-1]
+					}
+					if i != page.Own && !slices.Contains(page.Called, i) {
+						page.Called = append(page.Called, i)
+					}
+				}
+			}
 		}
 		if r.Create != nil {
 			add("GET", r.Path+"/new", nil, slices.Concat([]string{r.Create.ChoicesFn}, above)...)
@@ -747,6 +773,15 @@ func (b *pageBuilder) controls() {
 		}
 		for _, o := range r.Actions {
 			add("POST", r.ItemPath+"/"+o.Verb, o, slices.Concat(item, through)...)
+		}
+		// A panel's post meets its operation's controls (#587).
+		for _, p := range r.Panels {
+			for _, w := range p.Writes {
+				own := controlsOf(w.endpoint)
+				if i := place(own.key(), own); i >= 0 {
+					m.Controlled = append(m.Controlled, controlledPage{Method: "POST", Path: w.Path, Own: i})
+				}
+			}
 		}
 	}
 	if len(m.Controlled) > 0 {

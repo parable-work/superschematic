@@ -120,7 +120,7 @@ use topcoat::runtime::{Event, Signal, shard, signal};
 {{- else if .Pages.Live }}
 use topcoat::runtime::{Event, shard, signal};
 {{- end }}
-use topcoat::view::{View, component, view};
+use topcoat::view::{View, {{ if .Pages.HasPanels }}ViewExt, {{ end }}component, view};
 
 /// Where the pages are served: every page's path begins with it.
 pub const PREFIX: &str = {{ rustString .Pages.Prefix }};
@@ -1633,7 +1633,7 @@ pub async fn {{ $r.Ident }}_item_page(cx: &Cx) -> topcoat::Result<impl View> {
 {{ reads $r.ItemParams }}    Ok(view! { {{ $r.Ident }}_item({{ args $r.ItemParams }}) })
 }
 
-{{ doc (printf "One of the %s: its detail%s%s%s%s, each when the caller may.%s" $r.PluralLower (or (and $r.Update ", a link to edit it") "") (or (and $r.Delete ", a link to delete it") "") (or (and $r.Actions ", a form per action") "") (or (and $r.Sections ", the sections under it") "") (or (and $r.Actions " A refused action renders its form again as sent, with its errors.") "")) }}
+{{ doc (printf "One of the %s: its detail%s%s%s%s%s, each when the caller may.%s" $r.PluralLower (or (and $r.Update ", a link to edit it") "") (or (and $r.Delete ", a link to delete it") "") (or (and $r.Actions ", a form per action") "") (or (and $r.Panels ", a panel per use of its table's behaviors (#587)") "") (or (and $r.Sections ", the sections under it") "") (or (and (or $r.Actions $r.PanelForms) " A refused action renders its form again as sent, with its errors.") "")) }}
 #[component]
 async fn {{ $r.Ident }}_item(
     cx: &Cx,
@@ -1642,6 +1642,9 @@ async fn {{ $r.Ident }}_item(
 {{- end }}
 {{- range $r.Actions }}
     #[default] {{ .Field }}: Option<({{ .ArgForm.Name }}, FormErrors)>,
+{{- end }}
+{{- range $r.PanelForms }}
+    #[default] {{ .Field }}: Option<({{ .Form.Name }}, FormErrors)>,
 {{- end }}
 ) -> topcoat::Result<impl View> {
     let href = {{ $r.ItemExpr }};
@@ -1685,9 +1688,9 @@ async fn {{ $r.Ident }}_item(
 {{- if $r.TriageCardFn }}
                 conversations::{{ $r.TriageCardFn }}(record: record.clone())
 {{- end }}
-                {{ $r.DetailView }}(record: {{ if $r.ActivityFeedFn }}record.clone(){{ else }}record{{ end }}, choices: {{ if $r.DetailLabels }}labels{{ else }}choices.clone(){{ end }})
+                {{ $r.ItemView }}(record: {{ if or $r.ActivityFeedFn $r.PanelsRead }}record.clone(){{ else }}record{{ end }}, choices: {{ if $r.DetailLabels }}labels{{ else }}choices.clone(){{ end }})
 {{- if $r.ActivityFeedFn }}
-                activity::{{ $r.ActivityFeedFn }}(record: record)
+                activity::{{ $r.ActivityFeedFn }}(record: {{ if $r.PanelsRead }}record.clone(){{ else }}record{{ end }})
 {{- end }}
 {{- if or $r.Update $r.Delete }}
                 if {{ if and $r.Update $r.Delete }}edits || deletes{{ else if $r.Update }}edits{{ else }}deletes{{ end }} {
@@ -1713,6 +1716,9 @@ async fn {{ $r.Ident }}_item(
                     </form>
                 }
 {{- end }}
+{{- range $r.Panels }}
+                {{ .Ident }}_panel({{ cloned $r.ItemParams }}{{ if .Fields }}, record: record.clone(){{ end }}, choices: choices.clone(){{ range .Writes }}{{ if .Form }}, {{ .Field }}: {{ .Field }}{{ end }}{{ end }})
+{{- end }}
 {{- range $r.Sections }}
                 {{ .Ident }}_section({{ cloned .ColParams }})
 {{- end }}
@@ -1723,6 +1729,9 @@ async fn {{ $r.Ident }}_item(
         }
     })
 }
+{{- range $r.Panels }}
+{{- template "panel" . }}
+{{- end }}
 {{- end }}
 {{- with .Create }}
 

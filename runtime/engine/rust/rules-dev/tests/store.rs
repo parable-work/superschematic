@@ -99,6 +99,7 @@ fn script() -> Vec<Request> {
         Request::Publish {
             type_name: "Project".into(),
             discard: false,
+            renames: Vec::new(),
         },
         Request::Define {
             document: task(None),
@@ -106,6 +107,7 @@ fn script() -> Vec<Request> {
         Request::Publish {
             type_name: "Task".into(),
             discard: false,
+            renames: Vec::new(),
         },
         create("Project", json!({"id": "p1", "name": "Launch"})),
         create("Project", json!({"id": "p2", "name": "Launch"})),
@@ -183,10 +185,12 @@ fn script() -> Vec<Request> {
         Request::Publish {
             type_name: "Task".into(),
             discard: false,
+            renames: Vec::new(),
         },
         Request::Publish {
             type_name: "Task".into(),
             discard: true,
+            renames: Vec::new(),
         },
         list(Value::Null, Vec::new()),
         Request::TableOperation {
@@ -199,6 +203,7 @@ fn script() -> Vec<Request> {
         Request::Publish {
             type_name: "Invoice".into(),
             discard: false,
+            renames: Vec::new(),
         },
         create("Invoice", json!({"id": "i1", "title": "a"})),
         create("Invoice", json!({"id": "i2", "title": "b"})),
@@ -213,6 +218,7 @@ fn script() -> Vec<Request> {
         Request::Publish {
             type_name: "Policy".into(),
             discard: false,
+            renames: Vec::new(),
         },
         create("Policy", json!({"id": "y1", "title": "Travel"})),
         revisions("propose", json!({"patch": {"title": "Trips"}})),
@@ -360,6 +366,7 @@ fn a_file_keeps_its_versions_and_rows_across_opens() {
             &Request::Publish {
                 type_name: "Note".into(),
                 discard: false,
+                renames: Vec::new(),
             },
         )
         .expect("published");
@@ -602,6 +609,7 @@ fn the_host_runs_its_queues_after_each_request_and_a_deadline_when_it_falls_due(
         &Request::Publish {
             type_name: "Ticket".into(),
             discard: false,
+            renames: Vec::new(),
         },
     )
     .expect("published");
@@ -664,6 +672,7 @@ fn the_host_runs_its_queues_after_each_request_and_a_deadline_when_it_falls_due(
             &Request::Publish {
                 type_name: "Ticket".into(),
                 discard: false,
+                renames: Vec::new(),
             },
         )
         .expect("published");

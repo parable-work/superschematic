@@ -15,7 +15,10 @@
 //!
 //! A row a rename leaves holds the old field's values under no field, so
 //! they go: a rename is a removal and an addition, and the new field's
-//! required check holds the row to it. A behavior's config may change in
+//! required check holds the row to it, unless the publish names the rename
+//! as runtime mode's does (`Type.old=Type.new`, `--rename`'s form, D117).
+//! Then the row's value moves to the new name and is held to the new
+//! field as any value is. A behavior's config may change in
 //! any way the core's define check takes, as no behavior's config-change
 //! rule is asked; a row's owned state stays as it was, and its behaviors
 //! answer from it at its next command.
@@ -44,6 +47,7 @@ pub(crate) fn publish(
     context: &Context,
     type_name: &str,
     discard: bool,
+    renames: &[String],
     reads: &mut Reads<'_>,
 ) -> Result<HandlerStep, Refusal> {
     let live = handler.live(reads)?;
@@ -67,6 +71,7 @@ pub(crate) fn publish(
     }
     derived_linked_check(&model, &live.models)?;
     let old = live.models.get(type_name).cloned();
+    let renamed = field_renames(type_name, renames, old.as_ref(), &model)?;
     let version = live.versions.get(type_name).copied().unwrap_or(0) + 1;
     live.install(handler.core(), model);
     let model = live.model(type_name)?.clone();
@@ -121,6 +126,10 @@ pub(crate) fn publish(
         let data: Map<String, Value> = row
             .data
             .iter()
+            .map(|(name, value)| {
+                let name = renamed.get(name).unwrap_or(name);
+                (name, value)
+            })
             .filter(|(name, _)| model.field(name).is_some())
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
@@ -310,10 +319,19 @@ pub(crate) fn publish(
         .collect();
     for (row, before) in migrated.iter().zip(rows) {
         if let Some(after) = nulled_here.get(row.id.as_str()) {
+            // after is the stored row, under the old version's names.
+            let was: BTreeMap<&str, &str> = renamed
+                .iter()
+                .map(|(from, to)| (to.as_str(), from.as_str()))
+                .collect();
             let data: Map<String, Value> = row
                 .data
                 .iter()
-                .filter(|(name, _)| after.data.contains_key(name.as_str()))
+                .filter(|(name, _)| {
+                    after
+                        .data
+                        .contains_key(was.get(name.as_str()).copied().unwrap_or(name))
+                })
                 .map(|(name, value)| (name.clone(), value.clone()))
                 .collect();
             writes.push(StoreWrite::Update {
@@ -386,6 +404,81 @@ pub(crate) fn publish(
         })),
         unit: Unit::of(writes),
     }))
+}
+
+/// The field renames a publish of `type_name` means, old name to new, from
+/// runtime mode's form (`--rename`'s, D117): `Type.old=Type.new`, both
+/// sides the type published. A type's publish keeps its name, so a rename
+/// of the type (`Old=New`) is refused: a type of another name is another
+/// type. Each is checked as the planner checks a column's
+/// (`sqlmigrate.resolveRenames`): the live version has the old field and
+/// not the new, and the draft the new and not the old.
+fn field_renames(
+    type_name: &str,
+    renames: &[String],
+    old: Option<&Model>,
+    model: &Model,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    let mut renamed = BTreeMap::new();
+    for rename in renames {
+        let refuse = |reason: String| {
+            Refusal::invalid_argument(format!("type {type_name}: rename {rename:?}: {reason}"))
+        };
+        let forms = || {
+            refuse(format!(
+                "want {type_name}.old={type_name}.new for a field of the type published"
+            ))
+        };
+        let (from, to) = rename.split_once('=').ok_or_else(forms)?;
+        fn side<'a>(side: &'a str, type_name: &str) -> Option<&'a str> {
+            side.rsplit_once('.')
+                .filter(|(of, name)| {
+                    *of == type_name && !name.is_empty() && !name.contains(char::is_whitespace)
+                })
+                .map(|(_, name)| name)
+        }
+        let (Some(from), Some(to)) = (side(from, type_name), side(to, type_name)) else {
+            return Err(forms());
+        };
+        let Some(old) = old else {
+            return Err(refuse(format!(
+                "{type_name} has no published version whose field it renames"
+            )));
+        };
+        if from == to {
+            return Err(refuse(format!("renames {from} to itself")));
+        }
+        if old.field(from).is_none() {
+            return Err(refuse(format!(
+                "the previous version has no field {type_name}.{from}"
+            )));
+        }
+        if model.field(to).is_none() {
+            return Err(refuse(format!(
+                "the new version has no field {type_name}.{to}"
+            )));
+        }
+        if model.field(from).is_some() {
+            return Err(refuse(format!(
+                "the new version still has a field {type_name}.{from}"
+            )));
+        }
+        if old.field(to).is_some() {
+            return Err(refuse(format!(
+                "the previous version already has a field {type_name}.{to}"
+            )));
+        }
+        if renamed.contains_key(from) {
+            return Err(refuse(format!("field {type_name}.{from} is renamed twice")));
+        }
+        if renamed.values().any(|named| named == to) {
+            return Err(refuse(format!(
+                "two fields are renamed to {type_name}.{to}"
+            )));
+        }
+        renamed.insert(from.to_owned(), to.to_owned());
+    }
+    Ok(renamed)
 }
 
 fn waiting(reads: &mut Reads<'_>) -> HandlerStep {

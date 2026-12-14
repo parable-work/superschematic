@@ -183,12 +183,15 @@ type EnvValueOf<F> = (F extends string ? F | `${F}` | PeerRef : F) | Parameter;
 
 /**
  * The `env` of a server whose config, its `@envVars` class, is C: each
- * field but a `Secret<T>` one, with `Default<T, V>` unwrapped to T. A handle
- * with no config type (C unknown) takes any field.
+ * field but a `Secret<T>` one, with `Default<T, V>` unwrapped to T, plus
+ * the built-in `MIN_CLIENT_VERSIONS` setting for APIs with `clientVersions`.
+ * A handle with no config type (C unknown) takes any field.
  */
 export type EnvOf<C> = unknown extends C
   ? { readonly [field: string]: EnvLiteral | Parameter | PeerRef }
-  : { readonly [K in SettableField<C>]?: EnvValueOf<Unwrap<NonNullable<C[K]>>> };
+  : { readonly [K in SettableField<C>]?: EnvValueOf<Unwrap<NonNullable<C[K]>>> } & {
+      readonly MIN_CLIENT_VERSIONS?: string | Parameter;
+    };
 
 /**
  * The settings a target gives a deployable kind. With no target named, as

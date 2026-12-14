@@ -40,8 +40,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 # The modules beside the root one, as the Makefile's GO_MODULES has them
-# less the two that link an archive of their own, which have jobs of
-# their own (versiongraph, rules-go).
+# less the three that link an archive of their own, which have jobs of
+# their own (versiongraph; rules-go runs runtime/rules/go and
+# runtime/rules-handler/go).
 MODULES="ir runtime/schema/go runtime/http/go runtime/migrate/go extensions/gcp extensions/cloudflare extensions/embedded extensions/resolvers extensions/keyauth extensions/lake extensions/oidc extensions/kubernetes extensions/workerd extensions/pulumi extensions/topcoat cmd/superschematic"
 
 # The full tier's generator tests compile and run generated Go, Rust and

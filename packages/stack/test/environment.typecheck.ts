@@ -802,3 +802,30 @@ export abstract class NetworkPeerOnNumberField {}
   },
 })
 export abstract class ManagedHostMesh {}
+
+// Built-in MIN_CLIENT_VERSIONS is allowed on APIs with a concrete @envVars config class.
+@environment({
+  target: "fake",
+  fake: { project: "acme-prod", region: "us-east1" },
+  parameters: ["minVersions"],
+  settings: [
+    { of: ShopApi, env: { LOG_LEVEL: "info", MIN_CLIENT_VERSIONS: "cli=1.0.0" } },
+    { of: ShopApi, env: { MIN_CLIENT_VERSIONS: { parameter: "minVersions" } } },
+  ],
+})
+export abstract class ClientVersionsEnv {}
+
+@environment({
+  target: "fake",
+  fake: { project: "acme-prod", region: "us-east1" },
+  settings: [
+    {
+      of: ShopApi,
+      env: {
+        // @ts-expect-error MIN_CLIENT_VERSIONS must be a string or Parameter
+        MIN_CLIENT_VERSIONS: 42,
+      },
+    },
+  ],
+})
+export abstract class ClientVersionsBadType {}

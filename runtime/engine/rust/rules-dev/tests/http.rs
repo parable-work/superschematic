@@ -83,6 +83,55 @@ fn published(dev: &mut Dev) {
 }
 
 #[test]
+fn a_publish_body_names_the_renames_it_means() {
+    let mut dev = dev();
+    let me = alice();
+    published(&mut dev);
+    let created = call(
+        &mut dev,
+        Some(&me),
+        "POST",
+        "/schemas/Task/instances",
+        Some((JSON, json!({"id": "t1", "data": {"title": "Desk"}}))),
+    );
+    assert_eq!(created.status, 201, "{:?}", created.json());
+    let mut renamed = task();
+    renamed["fields"][0]["name"] = json!("summary");
+    let defined = call(
+        &mut dev,
+        Some(&me),
+        "POST",
+        "/schemas",
+        Some((JSON, renamed)),
+    );
+    assert_eq!(defined.status, 200, "{:?}", defined.json());
+    let wrong = call(
+        &mut dev,
+        Some(&me),
+        "POST",
+        "/schemas/Task/publish",
+        Some((JSON, json!({"renames": "Task.title=Task.summary"}))),
+    );
+    assert_eq!(wrong.status, 400, "{:?}", wrong.json());
+    let published = call(
+        &mut dev,
+        Some(&me),
+        "POST",
+        "/schemas/Task/publish",
+        Some((JSON, json!({"renames": ["Task.title=Task.summary"]}))),
+    );
+    assert_eq!(published.status, 200, "{:?}", published.json());
+    let read = call(
+        &mut dev,
+        Some(&me),
+        "GET",
+        "/schemas/Task/instances/t1",
+        None,
+    );
+    assert_eq!(read.json()["data"]["summary"], "Desk", "{:?}", read.json());
+}
+
+#[test]
 fn a_row_is_written_read_listed_and_deleted_over_the_engines_paths() {
     let mut dev = dev();
     let me = alice();

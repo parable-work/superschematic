@@ -66,7 +66,7 @@ func TestWriteRustAPIGoldenComments(t *testing.T) {
 			`pub const RULES_LAYOUT: &str = r#"{`,
 			`"ticket_comments_messages"`,
 			`"ticket_comments_conversations"`,
-			"pub(crate) async fn run_view<K, R>(",
+			"pub async fn run_view<K, R>(",
 		},
 	} {
 		for _, text := range want {

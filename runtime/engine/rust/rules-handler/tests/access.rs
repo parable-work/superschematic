@@ -96,6 +96,7 @@ fn each_request_asks_the_policy_before_anything_is_read() {
     let publish = Request::Publish {
         type_name: "Task".into(),
         discard: false,
+        renames: Vec::new(),
     };
     assert_eq!(
         host.as_(&reader, &publish).unwrap_err().code,
@@ -200,6 +201,7 @@ fn the_permission_shorthand_asks_for_the_types_action() {
         &Request::Publish {
             type_name: "Task".into(),
             discard: false,
+            renames: Vec::new(),
         },
     )
     .expect("published");
@@ -417,6 +419,7 @@ fn seed_ticket_and_note(host: &mut Guarded, admin: &Caller) {
             &Request::Publish {
                 type_name: schema.into(),
                 discard: false,
+                renames: Vec::new(),
             },
         )
         .expect("publish");
@@ -695,6 +698,7 @@ fn blueprint_child_create_checks_write_access_on_child_type() {
             &Request::Publish {
                 type_name: name.into(),
                 discard: false,
+                renames: Vec::new(),
             },
         )
         .expect("publish");

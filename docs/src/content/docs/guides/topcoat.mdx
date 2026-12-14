@@ -722,6 +722,19 @@ timeline of inbound and outbound messages. An agent run's page
 call or an API operation and its outcome, a mark of the state the run
 is in, and a `?view=raw` switch to the raw steps.
 
+Every other behavior of such a table gets a panel on the item's page
+(#587): a section per use, with the fields the use owns, read-only, its
+views (the use's `view` and each read that asks for nothing but the
+row), each rendered from its result's type as any record is, and a form
+per operation that writes, for a caller its route admits. A form posts
+to `<item>/<use>/<verb>`, which runs the operation through its route's
+guard and the behaviors' core, then goes back to the item's page, which
+reads the panel again; a refusal renders the page again with the form
+as sent and its errors. The panels are generic: one made for a
+behavior, Stock's levels or a Calendar's window, is a decision still to
+make, and the extension's README lists where the generic one reads
+poorly.
+
 The crate reads the resources from the operations' REST paths and
 results. A GET of a collection that returns a list is its list, and a GET
 of an item that returns one record its item's page; either makes the

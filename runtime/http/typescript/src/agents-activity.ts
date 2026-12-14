@@ -176,8 +176,26 @@ export const DEFAULT_MAX_ACTIVITY_DETAIL_BYTES = 8192;
 const textEncoder = new TextEncoder();
 
 const MESSAGE_TOOLS = new Set(['message_party', 'message_user', 'comments_post', 'reply', 'ask_principal', 'report_to_coordinator']);
-const FILE_EDIT_TOOLS = new Set(['file_attachment', 'write', 'edit', 'write_file', 'edit_file', 'memory_set', 'memory_patch', 'memory_delete']);
+const FILE_EDIT_TOOLS = new Set([
+  'file_attachment',
+  'write',
+  'edit',
+  'write_file',
+  'edit_file',
+  'vfs_write_file',
+  'vfs_edit_file',
+  'save_script',
+  'delete_script',
+  'vfs_save_script',
+  'vfs_delete_script',
+  'script_save',
+  'script_delete',
+  'memory_set',
+  'memory_patch',
+  'memory_delete',
+]);
 const BASH_TOOLS = new Set(['bash', 'vfs_bash', 'shell', 'exec', 'terminal']);
+const CODE_RUN_TOOLS = new Set(['run_ts', 'vfs_run_ts']);
 const PLAN_TOOLS = new Set(['todo', 'todo_write', 'update_plan', 'checklist']);
 const READ_ONLY_BUILTIN_TOOLS = new Set([
   'search',
@@ -185,6 +203,10 @@ const READ_ONLY_BUILTIN_TOOLS = new Set([
   'places_search',
   'list_attachments',
   'read_attachment',
+  'read_file',
+  'vfs_read_file',
+  'script_list',
+  'script_get',
   'memory_list',
   'memory_get',
   'search_tools',
@@ -622,9 +644,11 @@ export function projectRunActivity(input: ProjectRunActivityInput): ProjectRunAc
     byId.set(item.id, item);
   };
 
-  // Track VFS API calls index cursor so bash calls that executed `api <handle>` correlate cleanly.
+  // Track VFS API calls & Code Mode execution cursors so bash and run_ts calls correlate cleanly.
   const vfsApiCalls = input.vfsMetrics?.apiCalls ?? [];
   let vfsApiCursor = 0;
+  const vfsCodeExecs = input.vfsMetrics?.codeExecutions ?? [];
+  let vfsCodeCursor = 0;
 
   let roundIndex = 0;
   for (let idx = 0; idx < input.transcript.length; idx++) {
@@ -888,6 +912,57 @@ export function projectRunActivity(input: ProjectRunActivityInput): ProjectRunAc
           continue;
         }
 
+        if (CODE_RUN_TOOLS.has(toolName)) {
+          const execRec = vfsCodeExecs[vfsCodeCursor++];
+          const scriptTarget =
+            typeof inputObj.path === 'string' && inputObj.path.trim()
+              ? inputObj.path.trim()
+              : execRec?.entryPath ?? '<inline>.ts';
+          const checkOnly = inputObj.checkOnly === true || execRec?.checkOnly === true;
+          const verb = checkOnly ? 'Checked' : 'Ran';
+          const childApiOps =
+            execRec && execRec.apiCallCount > 0
+              ? vfsApiCalls.slice(vfsApiCursor, vfsApiCursor + execRec.apiCallCount).map(r => ({
+                  handle: r.tool,
+                  ok: r.ok,
+                  ...(r.status !== undefined ? { status: r.status } : {}),
+                  durationMs: r.durationMs,
+                }))
+              : [];
+          if (execRec && execRec.apiCallCount > 0) {
+            vfsApiCursor += execRec.apiCallCount;
+          }
+          upsert({
+            id: callId,
+            class: 'bash',
+            salience: checkOnly ? 'quiet' : 'normal',
+            status: 'running',
+            headline: formatHeadline(verb, scriptTarget, 'running'),
+            verb,
+            object: { label: scriptTarget },
+            outcome: 'running',
+            startedAt: at,
+            detail: capDetail(
+              {
+                tool: toolName,
+                transport: 'vfs-codemode',
+                entryPath: scriptTarget,
+                ...(execRec
+                  ? {
+                      executor: execRec.executor,
+                      apiCallCount: execRec.apiCallCount,
+                      writeCallCount: execRec.writeCallCount,
+                      ...(execRec.mutations.length > 0 ? { mutations: redactFn(execRec.mutations) } : {}),
+                    }
+                  : {}),
+                ...(childApiOps.length > 0 ? { childApiOps } : {}),
+              },
+              maxDetailBytes
+            ),
+          });
+          continue;
+        }
+
         if (MESSAGE_TOOLS.has(toolName)) {
           const target = typeof inputObj.to === 'string' ? inputObj.to : typeof inputObj.party === 'string' ? inputObj.party : 'recipient';
           upsert({
@@ -907,7 +982,15 @@ export function projectRunActivity(input: ProjectRunActivityInput): ProjectRunAc
 
         if (FILE_EDIT_TOOLS.has(toolName)) {
           const target = String(inputObj.slug ?? inputObj.path ?? inputObj.filename ?? inputObj.name ?? 'file');
-          const verb = toolName === 'memory_delete' ? 'Deleted' : 'Edited';
+          const verb =
+            toolName === 'memory_delete' ||
+            toolName === 'delete_script' ||
+            toolName === 'vfs_delete_script' ||
+            toolName === 'script_delete'
+              ? 'Deleted'
+              : toolName === 'save_script' || toolName === 'vfs_save_script' || toolName === 'script_save'
+                ? 'Saved'
+                : 'Edited';
           upsert({
             id: callId,
             class: 'file_edit',

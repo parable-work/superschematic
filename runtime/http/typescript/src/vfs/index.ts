@@ -34,6 +34,27 @@ import {
 } from './artifacts-projection.js';
 import { createVfsChecklist, type VfsTodoItem } from './checklist.js';
 import {
+  createVfsCodeRunner,
+  type VfsCodeConfirmationRequired,
+  type VfsCodeExecuteRequest,
+  type VfsCodeExecutionRecord,
+  type VfsCodeExecutor,
+  type VfsCodeExecutorResult,
+  type VfsCodeHostBridge,
+  type VfsCodeMutationRecord,
+  type VfsCodeRunner,
+  type VfsCodeRunRequest,
+  type VfsCodeRunResult,
+} from './code-runner.js';
+import {
+  createTsCommand,
+  createVfsCodeTools,
+  resolveVfsCodeToolNames,
+  type BuiltVfsCodeTools,
+  type VfsCodeToolNames,
+  type VfsToolCallResult,
+} from './code-tools.js';
+import {
   wrapVfsVirtualCommand,
   type VfsCommandCallRecord,
   type VfsVirtualCommand,
@@ -54,13 +75,41 @@ import {
   defaultToolArea,
   extractOpenApiResponseShapes,
   formatToolManPage,
+  jsonSchemaToTsType,
   projectMcpOps,
+  renderRuntimeDeclarations,
   summarizeOutputSchema,
   summarizeToolParams,
   type OpsProjectionOptions,
   type ProjectedOps,
 } from './ops-projection.js';
 import { DynamicLazyFs, ReadOnlyFs, type DynamicFileRule } from './readonly-fs.js';
+import {
+  createMemoryScriptStore,
+  createVfsScriptsFs,
+  DEFAULT_SCRIPT_MAX_BYTES,
+  formatScriptsIndexTsv,
+  InMemoryVfsScriptStore,
+  isReservedScriptMemorySlug,
+  SCRIPT_MEMORY_SLUG_PREFIX,
+  validateScriptSlug,
+  VfsScriptError,
+  type BuiltVfsScriptsFs,
+  type VfsScriptMeta,
+  type VfsScriptRecord,
+  type VfsScriptSaveInput,
+  type VfsScriptsConfig,
+  type VfsScriptScope,
+  type VfsScriptStore,
+} from './scripts-projection.js';
+import {
+  createPortableTsCompiler,
+  stripTypeScriptTypes,
+  type VfsTsCompileRequest,
+  type VfsTsCompiler,
+  type VfsTsCompileResult,
+  type VfsTypeCheckDiagnostic,
+} from './ts-compiler.js';
 import {
   byteLengthUtf8,
   DEFAULT_MAX_SPILL_BYTES,
@@ -108,6 +157,27 @@ export interface VfsBashExecMetrics {
   readonly untrusted: boolean;
 }
 
+export interface VfsCodeModeConfig {
+  /** Pluggable sandbox executor (e.g. QuickJS-WASM via `@superschematic/http-runtime/vfs-codemode`). */
+  readonly executor: VfsCodeExecutor;
+  /** Optional custom TypeScript compiler/typechecker (defaults to built-in portable line-preserving stripper + VFS bundler). */
+  readonly compiler?: VfsTsCompiler;
+  /** Maximum total `api.*` calls per script execution (default: `50`). */
+  readonly maxApiCalls?: number;
+  /** Maximum non-read-only `api.*` write calls per script execution (default: `20`). */
+  readonly maxWriteCalls?: number;
+  /** Maximum concurrent in-flight `api.*` calls per script execution (default: `6`). */
+  readonly maxConcurrentApiCalls?: number;
+  /** Wall-clock execution timeout per script in ms (default: `30_000`). */
+  readonly timeoutMs?: number;
+  /** Sandbox VM memory limit in bytes (default: `64 MiB`). */
+  readonly memoryLimitBytes?: number;
+  /** Optional prefix applied to VFS Code Mode tools (`read_file`, `write_file`, `edit_file`, `run_ts`, `save_script`, `delete_script`), e.g. `'vfs_'` when host coding tools collide. */
+  readonly toolPrefix?: string;
+  /** Virtual bash CLI command name for running TS scripts (defaults to `'ts'`; pass `false` to disable the bash command). */
+  readonly tsCommandName?: string | false;
+}
+
 export interface VfsSessionMetrics {
   readonly mode: VfsMode;
   readonly bashCalls: readonly VfsBashExecMetrics[];
@@ -115,6 +185,7 @@ export interface VfsSessionMetrics {
   readonly commandCalls: readonly VfsCommandCallRecord[];
   readonly dataReads: readonly VfsDataReadRecord[];
   readonly artifactReads: readonly VfsArtifactReadRecord[];
+  readonly codeExecutions?: readonly VfsCodeExecutionRecord[];
 }
 
 export interface VfsExecResult {
@@ -221,6 +292,10 @@ export interface CreateVfsSessionOptions {
   readonly commands?: readonly VfsVirtualCommand[];
   /** Default prompt style used by `systemPrompt()` (`'standard'` unless set to `'minimal'`). */
   readonly promptStyle?: VfsPromptStyle;
+  /** Enable TypeScript Code Mode with a pluggable `VfsCodeExecutor`, generated `/ops/<area>/types.d.ts` declarations, `ts` CLI command, and file/exec tools. */
+  readonly codeMode?: VfsCodeModeConfig;
+  /** Optional durable cross-run `/scripts/` mount backed by a `VfsScriptStore`. */
+  readonly scripts?: VfsScriptsConfig;
 }
 
 export interface VfsSystemPromptOptions {
@@ -239,12 +314,22 @@ export interface VfsSession {
   readonly ops: ProjectedOps;
   readonly dataPaths: readonly string[];
   readonly memoryPaths: readonly string[];
+  readonly scriptPaths: readonly string[];
   readonly contextPaths: readonly string[];
+  readonly typeFiles: readonly string[];
   readonly hasArtifacts: boolean;
+  readonly hasCodeMode: boolean;
+  readonly hasScripts: boolean;
   readonly memoryHydration?: CoreMemoryHydrationResult;
   readonly bashTool: ModelTool;
+  /** All ModelTools exposed by this VFS session (`[bashTool]` normally, or `[bashTool, read_file, write_file, edit_file, run_ts, ...]` in Code Mode). */
+  readonly tools: readonly ModelTool[];
   exec(command: string): Promise<VfsExecResult>;
-  /** Marks the currently executing `exec()` call as untrusted (no-op if no `exec()` is active). */
+  /** Dispatches any tool listed in `session.tools` (including `bash` and Code Mode tools). */
+  callTool(name: string, input: Readonly<Record<string, unknown>>): Promise<VfsToolCallResult>;
+  /** Executes or checks a TypeScript script directly when `codeMode` is enabled. */
+  runCode?(request: VfsCodeRunRequest): Promise<VfsCodeRunResult>;
+  /** Marks the currently executing `exec()` or Code Mode call as untrusted. */
   markUntrusted(): void;
   /** Invokes hidden lifecycle hooks (`_Stop`, `_PostCompact`) registered by `./vfs` (e.g. checklist) and `toolSet` (#941). */
   callHook(hookName: LifecycleHookName, payload?: Readonly<Record<string, unknown>>): Promise<string>;
@@ -263,6 +348,8 @@ export interface VfsSession {
   restoreTmpSnapshot(files: readonly VfsTmpSnapshotFile[]): Promise<void>;
   systemPrompt(options?: VfsSystemPromptOptions): string;
   metrics(): VfsSessionMetrics;
+  /** Releases any underlying sandbox resources (e.g. QuickJS worker threads). */
+  close(): Promise<void>;
 }
 
 const DEFAULT_MAX_OUTPUT_CHARS = 24_000;
@@ -332,6 +419,8 @@ function buildDefaultReadme(options: {
   readonly dataPaths: readonly string[];
   readonly contextPaths: readonly string[];
   readonly hasArtifacts: boolean;
+  readonly hasCodeMode: boolean;
+  readonly hasScripts: boolean;
   readonly commands: readonly VfsVirtualCommand[];
 }): string {
   const lines: string[] = [`# ${options.title}`, ''];
@@ -352,12 +441,17 @@ function buildDefaultReadme(options: {
     lines.push(`- \`/skills/\` — domain guides (${options.skills.map(s => `\`${s.slug}.md\``).join(', ')})`);
   }
   lines.push(
-    '- `/ops/` — auto-generated docs for every authorized API operation (`INDEX.tsv` with `params` column, `<area>/<handle>.md`)'
+    options.hasCodeMode
+      ? '- `/ops/` — auto-generated docs & TypeScript declarations (`INDEX.tsv`, `<area>/<handle>.md`, `<area>/types.d.ts`, `api.d.ts`, `runtime.d.ts`)'
+      : '- `/ops/` — auto-generated docs for every authorized API operation (`INDEX.tsv` with `params` column, `<area>/<handle>.md`)'
   );
   if (options.mode === 'full' && options.dataPaths.length > 0) {
     lines.push('- `/data/` — lazy, live, permission-scoped JSON/JSONL snapshots (read-only; fetched on first read)');
   }
-  lines.push('- `/tmp/` — writable scratchpad for intermediate files during this session');
+  if (options.hasScripts) {
+    lines.push('- `/scripts/` — durable, versioned TypeScript scripts persisted across runs (`/scripts/INDEX.tsv`, `/scripts/<slug>.ts`)');
+  }
+  lines.push('- `/tmp/` — writable scratchpad for intermediate files and TypeScript scripts during this session');
   lines.push(
     '',
     '## Calling API Operations',
@@ -457,11 +551,13 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
     ...[...extras.values()].map(e => e.tool).filter(t => !toolsByName.has(t.name)),
   ];
 
+  const hasCodeMode = Boolean(options.codeMode);
   const openAPI = options.openAPI ?? options.toolSet.openAPI;
   const ops = projectMcpOps(allDocumentedTools, {
     ...(options.areaOf ? { areaOf: options.areaOf } : {}),
     cliName: commandName,
     ...(openAPI !== undefined ? { openAPI } : {}),
+    includeTypes: hasCodeMode,
   });
 
   const bashCalls: VfsBashExecMetrics[] = [];
@@ -469,6 +565,7 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
   const commandCalls: VfsCommandCallRecord[] = [];
   const dataReads: VfsDataReadRecord[] = [];
   const artifactReads: VfsArtifactReadRecord[] = [];
+  const codeExecutions: VfsCodeExecutionRecord[] = [];
 
   const tmpFs = new InMemoryFs();
   const spillManager = new VfsSpillManager(tmpFs, {
@@ -478,6 +575,7 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
   });
 
   let activeExecState: { untrusted: boolean; spillPaths: string[] } | null = null;
+  const activeTaintListeners = new Set<() => void>();
   let execQueue: Promise<void> = Promise.resolve();
 
   const markUntrusted = (): void => {
@@ -486,6 +584,9 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
       for (const p of activeExecState.spillPaths) {
         spillManager.markUntrustedPath(p);
       }
+    }
+    for (const listener of activeTaintListeners) {
+      listener();
     }
   };
 
@@ -527,23 +628,71 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
 
   let rootFsRef: MountableFs | null = null;
 
-  const readFileForCommand = async (rawPath: string): Promise<string | undefined> => {
-    if (!rootFsRef || typeof rawPath !== 'string' || !rawPath.trim()) return undefined;
+  const isPathTrackedUntrusted = (normalized: string): boolean => {
+    if (normalized.startsWith('/artifacts/') || normalized === '/artifacts') return true;
+    if (normalized === '/context/task.md' && options.context?.untrustedTask === true) return true;
+    if (normalized.startsWith('/tmp/')) {
+      if (spillManager.getUntrustedPaths().has(normalized) || /^\/tmp\/_?untrusted(?:\/|$)/iu.test(normalized)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const readFileWithTaint = async (
+    rawPath: string
+  ): Promise<{ readonly content?: string; readonly untrusted: boolean }> => {
+    if (!rootFsRef || typeof rawPath !== 'string' || !rawPath.trim()) {
+      return { untrusted: false };
+    }
     const normalized = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
     if (normalized.includes('\0') || normalized.includes('\\') || normalized.split('/').some(seg => seg === '..')) {
-      return undefined;
+      return { untrusted: false };
     }
     if (normalized.startsWith('/tmp/') && isSecretTmpPath(normalized)) {
-      return undefined;
+      return { untrusted: false };
     }
+    let readTainted = false;
+    const onTaint = (): void => {
+      readTainted = true;
+    };
+    activeTaintListeners.add(onTaint);
     try {
       const content = await rootFsRef.readFile(normalized);
-      if (normalized.startsWith('/tmp/') && spillManager.getUntrustedPaths().has(normalized)) {
+      if (isPathTrackedUntrusted(normalized)) {
+        readTainted = true;
         markUntrusted();
       }
-      return content;
+      return { content, untrusted: readTainted };
     } catch {
-      return undefined;
+      return { untrusted: readTainted };
+    } finally {
+      activeTaintListeners.delete(onTaint);
+    }
+  };
+
+  const readFileForCommand = async (rawPath: string): Promise<string | undefined> => {
+    const res = await readFileWithTaint(rawPath);
+    return res.content;
+  };
+
+  const listDirForCode = async (rawDir: string): Promise<string[]> => {
+    if (!rootFsRef) return [];
+    const normalized = rawDir.startsWith('/') ? rawDir : `/${rawDir}`;
+    try {
+      return await rootFsRef.readdir(normalized);
+    } catch {
+      return [];
+    }
+  };
+
+  const existsForCode = async (rawPath: string): Promise<boolean> => {
+    if (!rootFsRef) return false;
+    const normalized = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+    try {
+      return await rootFsRef.exists(normalized);
+    } catch {
+      return false;
     }
   };
 
@@ -588,7 +737,72 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
     await restoreTmpSnapshotIntoFs(tmpFs, [{ path: fullPath, content, bytes: byteLengthUtf8(content) }]);
   };
 
-  const registeredCommands: readonly VfsVirtualCommand[] = options.commands ?? [];
+  const scriptsMount: BuiltVfsScriptsFs | null = options.scripts ? createVfsScriptsFs(options.scripts) : null;
+  const hasScripts = scriptsMount !== null;
+  const scriptPaths = scriptsMount?.advertisedPaths ?? [];
+
+  const codeToolNames: VfsCodeToolNames = resolveVfsCodeToolNames(options.codeMode?.toolPrefix ?? '');
+  const codeRunner: VfsCodeRunner | null = options.codeMode
+    ? createVfsCodeRunner({
+        executor: options.codeMode.executor,
+        ...(options.codeMode.compiler ? { compiler: options.codeMode.compiler } : {}),
+        toolSet: options.toolSet,
+        toolsByName,
+        extraTools: extras,
+        ...(options.normalizeArgs ? { normalizeArgs: options.normalizeArgs } : {}),
+        ...(options.enrichResult ? { enrichResult: options.enrichResult } : {}),
+        readVfsFile: readFileForCommand,
+        listVfsDir: listDirForCode,
+        existsVfsPath: existsForCode,
+        writeTmpFile: writeTmpFileForCommand,
+        markUntrusted,
+        markUntrustedTmpPath: p => spillManager.markUntrustedPath(p),
+        isPathUntrusted: isPathTrackedUntrusted,
+        ...(options.codeMode.maxApiCalls !== undefined ? { maxApiCalls: options.codeMode.maxApiCalls } : {}),
+        ...(options.codeMode.maxWriteCalls !== undefined ? { maxWriteCalls: options.codeMode.maxWriteCalls } : {}),
+        ...(options.codeMode.maxConcurrentApiCalls !== undefined
+          ? { maxConcurrentApiCalls: options.codeMode.maxConcurrentApiCalls }
+          : {}),
+        ...(options.codeMode.timeoutMs !== undefined ? { timeoutMs: options.codeMode.timeoutMs } : {}),
+        ...(options.codeMode.memoryLimitBytes !== undefined
+          ? { memoryLimitBytes: options.codeMode.memoryLimitBytes }
+          : {}),
+        onApiCall: rec => {
+          apiCalls.push(rec);
+          if (rec.untrusted === true) {
+            markUntrusted();
+          }
+        },
+        onExecution: rec => {
+          codeExecutions.push(rec);
+          if (rec.untrusted) {
+            markUntrusted();
+          }
+        },
+      })
+    : null;
+
+  const builtCodeTools: BuiltVfsCodeTools | null = codeRunner
+    ? createVfsCodeTools({
+        runner: codeRunner,
+        toolNames: codeToolNames,
+        readFile: readFileWithTaint,
+        writeTmpFile: writeTmpFileForCommand,
+        maxOutputChars,
+        ...(options.scripts && scriptsMount ? { scripts: { config: options.scripts, mount: scriptsMount } } : {}),
+      })
+    : null;
+
+  const callerCommands: readonly VfsVirtualCommand[] = options.commands ?? [];
+  const callerCommandNames = new Set(callerCommands.map(c => c.name));
+  const tsCommandName =
+    codeRunner && options.codeMode?.tsCommandName !== false ? (options.codeMode?.tsCommandName ?? 'ts') : null;
+  const registeredCommands: readonly VfsVirtualCommand[] = [
+    ...(codeRunner && tsCommandName && !callerCommandNames.has(tsCommandName)
+      ? [createTsCommand(codeRunner, { name: tsCommandName })]
+      : []),
+    ...callerCommands,
+  ];
   const reservedCommandNames = new Set<string>([commandName, ...(options.checklist ? ['todo'] : [])]);
   const wrappedCommands: CustomCommand[] = [];
   for (const cmd of registeredCommands) {
@@ -696,6 +910,8 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
         dataPaths,
         contextPaths,
         hasArtifacts,
+        hasCodeMode,
+        hasScripts,
         commands: registeredCommands,
       }),
   };
@@ -714,6 +930,7 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
     ...(artifactsMount ? [{ mountPoint: '/artifacts', filesystem: artifactsMount.fs }] : []),
     ...(dataMount ? [{ mountPoint: '/data', filesystem: dataMount.fs }] : []),
     ...(memoryMount ? [{ mountPoint: '/memory', filesystem: memoryMount.fs }] : []),
+    ...(scriptsMount ? [{ mountPoint: '/scripts', filesystem: scriptsMount.fs }] : []),
     { mountPoint: '/tmp', filesystem: tmpFs },
   ];
 
@@ -972,6 +1189,20 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
           ]
         : [];
 
+    const scriptsLines = hasScripts
+      ? [
+          `- \`/scripts/\` — durable TypeScript scripts persisted across runs (read-only mount; test in \`/tmp/\` then use \`${codeToolNames.saveScript}\` / \`${codeToolNames.deleteScript}\`):`,
+          '  - `/scripts/INDEX.tsv` — saved script index (`slug`, `version`, `bytes`, `updatedAt`, `verified`, `description`)',
+          '  - `/scripts/<slug>.ts` — reusable TypeScript automation (run via `' + codeToolNames.runTs + '` or `' + (tsCommandName ?? 'ts') + ' /scripts/<slug>.ts`)',
+        ]
+      : [];
+
+    const codeModeLines = hasCodeMode
+      ? [
+          `- **TypeScript Code Mode:** Author scripts under \`/tmp/\` with \`${codeToolNames.writeFile}\` / \`${codeToolNames.editFile}\`, read types from \`/ops/<area>/types.d.ts\` & \`/ops/runtime.d.ts\` via \`${codeToolNames.readFile}\`, and execute with \`${codeToolNames.runTs}\` (or \`${tsCommandName ?? 'ts'} /tmp/<file>.ts\` in \`${toolName}\`). Inside scripts, call authorized operations via \`await api.<handle>(params)\` and read/write workspace files via \`vfs.readJson\`/\`vfs.readJsonl\`/\`vfs.readText\`/\`vfs.writeText\`.`,
+        ]
+      : [];
+
     const customCommandLines =
       registeredCommands.length > 0
         ? [
@@ -991,6 +1222,7 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
       '`/data`',
       '`/ops`',
       '`/memory`',
+      ...(hasScripts ? ['`/scripts`'] : []),
       '`/skills`',
     ];
 
@@ -1023,10 +1255,12 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
       ...contextMountLines,
       ...artifactsLines,
       ...skillLines,
-      `- \`/ops/\` — all ${allDocumentedTools.length} authorized API operations (\`/ops/INDEX.tsv\` includes \`params\` with \`*\` = required; full docs and response shapes in \`/ops/<area>/<handle>.md\` or \`${commandName} help <handle>\`)`,
+      `- \`/ops/\` — all ${allDocumentedTools.length} authorized API operations (\`/ops/INDEX.tsv\` includes \`params\` with \`*\` = required; full docs and response shapes in \`/ops/<area>/<handle>.md\` or \`${commandName} help <handle>\`${hasCodeMode ? '; TypeScript declarations in `/ops/<area>/types.d.ts` & `/ops/runtime.d.ts`' : ''})`,
+      ...codeModeLines,
       ...customCommandLines,
       ...dataLines,
       ...memoryLines,
+      ...scriptsLines,
       `- \`/tmp/\` — writable scratchpad (nothing in ${roMounts.slice(0, -1).join(', ')}, or ${roMounts[roMounts.length - 1]} is writable).`,
       '',
       ...rulesSection
@@ -1046,16 +1280,53 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
     callHook: (hookName, payload) => callHook(hookName, payload),
   });
 
+  const sessionTools: readonly ModelTool[] = [bashTool, ...(builtCodeTools ? builtCodeTools.definitions : [])];
+
+  const callTool = async (name: string, input: Readonly<Record<string, unknown>>): Promise<VfsToolCallResult> => {
+    if (name === bashTool.name) {
+      const command = typeof input.command === 'string' ? input.command : '';
+      const res = await exec(command);
+      const parts: string[] = [];
+      if (res.stdout) parts.push(res.stdout);
+      if (res.stderr) parts.push(parts.length > 0 ? `[stderr]\n${res.stderr}` : res.stderr);
+      if (res.exitCode !== 0) parts.push(`[exitCode: ${res.exitCode}]`);
+      const text = parts.join('\n').trim() || (res.exitCode === 0 ? '' : `[exitCode: ${res.exitCode}]`);
+      return {
+        ok: res.exitCode === 0,
+        text,
+        untrusted: res.untrusted,
+        exitCode: res.exitCode,
+        data: res,
+      };
+    }
+    if (builtCodeTools && builtCodeTools.names.has(name)) {
+      return builtCodeTools.call(name, input);
+    }
+    return {
+      ok: false,
+      text: `Unknown VFS tool "${name}"`,
+      untrusted: false,
+      exitCode: 1,
+    };
+  };
+
   return {
     mode,
     ops,
     dataPaths,
     memoryPaths,
+    scriptPaths,
     contextPaths,
+    typeFiles: ops.typeFiles,
     hasArtifacts,
+    hasCodeMode,
+    hasScripts,
     ...(memoryMount ? { memoryHydration: memoryMount.hydration } : {}),
     bashTool,
+    tools: sessionTools,
     exec,
+    callTool,
+    ...(codeRunner ? { runCode: codeRunner.run } : {}),
     markUntrusted,
     callHook,
     lifecycleHookProvider,
@@ -1071,7 +1342,11 @@ export async function createVfsSession(options: CreateVfsSessionOptions): Promis
       commandCalls: [...commandCalls],
       dataReads: [...dataReads],
       artifactReads: [...artifactReads],
+      codeExecutions: [...codeExecutions],
     }),
+    close: async () => {
+      await codeRunner?.close();
+    },
   };
 }
 
@@ -1159,10 +1434,67 @@ export {
   defaultToolArea,
   extractOpenApiResponseShapes,
   formatToolManPage,
+  jsonSchemaToTsType,
   projectMcpOps,
+  renderRuntimeDeclarations,
   summarizeOutputSchema,
   summarizeToolParams,
   type OpsProjectionOptions,
   type ProjectedOps,
 } from './ops-projection.js';
 export { DynamicLazyFs, ReadOnlyFs, type DynamicFileRule } from './readonly-fs.js';
+export {
+  createVfsCodeRunner,
+  DEFAULT_CODE_MAX_API_CALLS,
+  DEFAULT_CODE_MAX_CONCURRENT_API_CALLS,
+  DEFAULT_CODE_MAX_WRITE_CALLS,
+  DEFAULT_CODE_MEMORY_LIMIT_BYTES,
+  DEFAULT_CODE_TIMEOUT_MS,
+  formatDiagnostics,
+  type VfsCodeConfirmationRequired,
+  type VfsCodeExecuteRequest,
+  type VfsCodeExecutionRecord,
+  type VfsCodeExecutor,
+  type VfsCodeExecutorResult,
+  type VfsCodeHostBridge,
+  type VfsCodeMutationRecord,
+  type VfsCodeRunner,
+  type VfsCodeRunnerOptions,
+  type VfsCodeRunRequest,
+  type VfsCodeRunResult,
+} from './code-runner.js';
+export {
+  createTsCommand,
+  createVfsCodeTools,
+  resolveVfsCodeToolNames,
+  type BuiltVfsCodeTools,
+  type CreateVfsCodeToolsOptions,
+  type VfsCodeToolNames,
+  type VfsToolCallResult,
+} from './code-tools.js';
+export {
+  createMemoryScriptStore,
+  createVfsScriptsFs,
+  DEFAULT_SCRIPT_MAX_BYTES,
+  formatScriptsIndexTsv,
+  InMemoryVfsScriptStore,
+  isReservedScriptMemorySlug,
+  SCRIPT_MEMORY_SLUG_PREFIX,
+  validateScriptSlug,
+  VfsScriptError,
+  type BuiltVfsScriptsFs,
+  type VfsScriptMeta,
+  type VfsScriptRecord,
+  type VfsScriptSaveInput,
+  type VfsScriptsConfig,
+  type VfsScriptScope,
+  type VfsScriptStore,
+} from './scripts-projection.js';
+export {
+  createPortableTsCompiler,
+  stripTypeScriptTypes,
+  type VfsTsCompileRequest,
+  type VfsTsCompiler,
+  type VfsTsCompileResult,
+  type VfsTypeCheckDiagnostic,
+} from './ts-compiler.js';

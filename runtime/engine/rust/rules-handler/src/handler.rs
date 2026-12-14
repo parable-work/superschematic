@@ -56,12 +56,17 @@ pub enum Request {
     /// Publishes a type's draft as its next version. With no compatibility
     /// rule (D117): it may rename, retype, remove and tighten. Stored rows
     /// the version no longer describes are refused, each with what it
-    /// fails, unless `discard` says to delete them.
+    /// fails, unless `discard` says to delete them. A rename is a removal
+    /// and an addition unless `renames` names it, in runtime mode's form
+    /// (`--rename`'s): `Type.old=Type.new` for a field of the type
+    /// published, whose values then carry over.
     Publish {
         #[serde(rename = "type")]
         type_name: String,
         #[serde(default)]
         discard: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        renames: Vec<String>,
     },
     /// A type's live version as development mode runs it.
     Describe {
@@ -702,9 +707,11 @@ impl<'a> Handler<'a> {
         }
         let outcome = match request {
             Request::Define { document } => self.define(document, context),
-            Request::Publish { type_name, discard } => {
-                crate::publish::publish(self, context, type_name, *discard, &mut reads)
-            }
+            Request::Publish {
+                type_name,
+                discard,
+                renames,
+            } => crate::publish::publish(self, context, type_name, *discard, renames, &mut reads),
             Request::Describe { type_name } => self.describe(type_name, &mut reads),
             Request::Get { type_name, id } => self.get(type_name, id, context, &mut reads),
             Request::Create {

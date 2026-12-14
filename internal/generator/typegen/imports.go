@@ -1,8 +1,6 @@
 package typegen
 
 import (
-	"fmt"
-	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -67,15 +65,15 @@ func DependencyServiceName(pkg string) string {
 }
 
 // resolveImports classifies every named import in the schema against its
-// dependency schema and produces alias metadata grouped by definition kind.
-// DB dependencies stay named-only; other kinds expand to the
-// full catalog. Imports are always named in v2 (wildcards do not exist).
+// dependency schema (codegen.ClassifyImports) and produces alias metadata
+// grouped by definition kind. An imported type brings the types of its
+// fields from the same dependency with it.
 func resolveImports(schema *ir.Schema, opts Options) (*resolvedImports, error) {
 	result := &resolvedImports{modulePaths: map[string]string{}}
-	if len(schema.Imports) == 0 {
-		return result, nil
+	deps, err := codegen.ClassifyImports("typegen", schema, opts.Dependencies, nil)
+	if err != nil {
+		return nil, err
 	}
-
 	usedAliases := map[string]struct{}{}
 	if opts.Naming.Go.WritesEnumsPackage() {
 		// enums.go imports the module's enums package under this name.
@@ -83,121 +81,52 @@ func resolveImports(schema *ir.Schema, opts Options) (*resolvedImports, error) {
 	}
 	aliasByDep := map[string]string{}
 	localSymbols := codegen.LocalSchemaSymbols(schema)
-	seenEnums := map[string]struct{}{}
 	seenTypes := map[string]struct{}{}
-	seenUnions := map[string]struct{}{}
-
-	// Sort imports by package for deterministic alias assignment.
-	imports := append([]ir.Import{}, schema.Imports...)
-	sort.Slice(imports, func(i, j int) bool {
-		return imports[i].Package < imports[j].Package
-	})
-
-	for _, imp := range imports {
-		depName := codegen.DependencyServiceName(imp.Package)
-		depSchema, ok := opts.Dependencies[depName]
-		if !ok || depSchema == nil {
-			return nil, fmt.Errorf("typegen: dependency schema %q (package %q) not loaded", depName, imp.Package)
-		}
-
-		modulePath := opts.DependencyModules[depName]
+	for _, dep := range deps {
+		modulePath := opts.DependencyModules[dep.Name]
 		if modulePath == "" {
-			modulePath = deriveDependencyModulePath(opts.ModulePath, depName)
+			modulePath = deriveDependencyModulePath(opts.ModulePath, dep.Name)
 		}
-
-		alias, assigned := aliasByDep[depName]
+		alias, assigned := aliasByDep[dep.Name]
 		if !assigned {
-			alias = codegen.UniqueImportAlias(codegen.SanitizeImportAlias(depName, nil), usedAliases)
-			aliasByDep[depName] = alias
+			alias = codegen.UniqueImportAlias(codegen.SanitizeImportAlias(dep.Name, nil), usedAliases)
+			aliasByDep[dep.Name] = alias
 		}
-
-		depEnums := codegen.ExtractEnums(depSchema)
-		enumsByName := make(map[string]codegen.EnumInfo, len(depEnums))
-		for _, e := range depEnums {
+		enumsByName := map[string]codegen.EnumInfo{}
+		for _, e := range codegen.ExtractEnums(dep.Schema) {
 			enumsByName[e.Name] = e
 		}
-
-		// DB deps stay named-only; other kinds expand the
-		// full catalog so API packages keep re-exporting shared enums.
-		symbolSet := map[string]struct{}{}
-		for _, symbol := range imp.Types {
-			symbolSet[symbol] = struct{}{}
-		}
-		if depSchema.Kind != ir.SchemaKindDB {
-			for symbol := range depSchema.Enums {
-				symbolSet[symbol] = struct{}{}
-			}
-			for symbol := range depSchema.Unions {
-				symbolSet[symbol] = struct{}{}
-			}
-			for symbol := range depSchema.Types {
-				symbolSet[symbol] = struct{}{}
-			}
-		}
-		symbols := slices.Sorted(maps.Keys(symbolSet))
-
 		usedModule := false
-		for _, symbol := range symbols {
-			if _, collides := localSymbols[symbol]; collides {
-				continue
-			}
-
-			if enumInfo, ok := enumsByName[symbol]; ok {
-				if _, seen := seenEnums[symbol]; seen {
-					continue
-				}
-				seenEnums[symbol] = struct{}{}
+		for _, symbol := range dep.Symbols {
+			switch {
+			case symbol.Enum != nil:
+				enumInfo := enumsByName[symbol.Name]
 				result.enums = append(result.enums, ImportedEnumInfo{
-					Name:        symbol,
+					Name:        symbol.Name,
 					Doc:         enumInfo.Doc(),
 					ImportAlias: alias,
 					Values:      enumInfo.Values,
 				})
 				usedModule = true
-				continue
-			}
-
-			if unionDef, ok := depSchema.Unions[symbol]; ok {
-				if _, seen := seenUnions[symbol]; seen {
-					continue
-				}
-				seenUnions[symbol] = struct{}{}
+			case symbol.Union != nil:
 				result.unions = append(result.unions, ImportedUnionInfo{
-					Name:        symbol,
-					Doc:         codegen.DocText(unionDef.Description, unionDef.Comment),
+					Name:        symbol.Name,
+					Doc:         symbol.Doc(),
 					ImportAlias: alias,
 				})
 				usedModule = true
-				continue
-			}
-
-			if _, ok := depSchema.Scalars[symbol]; ok {
-				// Scalars resolve through superscalar; no per-module alias.
-				continue
-			}
-
-			if typeDef, ok := depSchema.Types[symbol]; ok {
-				if addImportedTypeAliases(&result.types, seenTypes, localSymbols, depSchema, typeDef, alias, opts.Naming.Go.WritesLimitConstants()) {
+			case symbol.Type != nil:
+				if addImportedTypeAliases(&result.types, seenTypes, localSymbols, dep.Schema, symbol.Type, alias, opts.Naming.Go.WritesLimitConstants()) {
 					usedModule = true
 				}
-				continue
 			}
-
-			return nil, fmt.Errorf("typegen: imported symbol %q not found in dependency schema %q", symbol, depName)
 		}
-
-		if usedModule {
-			result.modulePaths[depName] = modulePath
-			exists := false
-			for _, mi := range result.imports {
-				if mi.Alias == alias {
-					exists = true
-					break
-				}
-			}
-			if !exists {
-				result.imports = append(result.imports, ModuleImport{Alias: alias, Path: modulePath})
-			}
+		if !usedModule {
+			continue
+		}
+		result.modulePaths[dep.Name] = modulePath
+		if !slices.ContainsFunc(result.imports, func(mi ModuleImport) bool { return mi.Alias == alias }) {
+			result.imports = append(result.imports, ModuleImport{Alias: alias, Path: modulePath})
 		}
 	}
 
@@ -205,7 +134,6 @@ func resolveImports(schema *ir.Schema, opts Options) (*resolvedImports, error) {
 	sort.Slice(result.types, func(i, j int) bool { return result.types[i].Name < result.types[j].Name })
 	sort.Slice(result.unions, func(i, j int) bool { return result.unions[i].Name < result.unions[j].Name })
 	sort.Slice(result.imports, func(i, j int) bool { return result.imports[i].Alias < result.imports[j].Alias })
-
 	return result, nil
 }
 
