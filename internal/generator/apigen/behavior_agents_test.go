@@ -28,8 +28,10 @@ var agentsFixtures = behaviorFixtures{"fixture-agents-api", "fixture-agents-db"}
 // a command's preconditions, which each operation's input carries in its
 // member preconditions (D104), but for expireHolder, an operation of Job's
 // table as a whole routed with no key, which runs with
-// runTableBehaviorOperation and presents none, and whose handlers of
-// Session's and Account's run them with runBehaviorOperation;
+// runTableBehaviorOperation and presents none, whose handlers of
+// Session's and Account's run them with runBehaviorOperation, and whose
+// views of Lease's active and Budget's meters run with runBehaviorView
+// (#587);
 // behaviors.go, which holds the three and the queues of JobDeadlines and
 // SessionPresence, the latter's
 // caller holding jobs.override; deps.go and the interfaces, which have no
@@ -40,13 +42,17 @@ func TestWriteAPIGoldenAgents(t *testing.T) {
 	api, db := loadFixturePair(t, agentsFixtures)
 	output := generatePairAPI(t, agentsFixtures, api, db)
 
-	var presenting, plain, table []string
+	var presenting, plain, table, views []string
 	for _, ep := range output.Endpoints {
 		bo := ep.BehaviorOperation()
 		if bo == nil {
 			continue
 		}
 		line := ep.Method + " " + ep.Path + " " + ep.BehaviorRepositoryCall()
+		if bo.View {
+			views = append(views, line+" "+ep.BehaviorRunner())
+			continue
+		}
 		if bo.Table {
 			if ep.BehaviorPreconditions || len(ep.PathParams) > 0 {
 				t.Errorf("%s, an operation of the table as a whole, carries preconditions %t or path parameters %d", line, ep.BehaviorPreconditions, len(ep.PathParams))
@@ -82,6 +88,15 @@ func TestWriteAPIGoldenAgents(t *testing.T) {
 	}
 	if !output.HasTableBehaviorEndpoints() {
 		t.Fatal("HasTableBehaviorEndpoints is false")
+	}
+	// The views of the volatile fields the core computes at a read (#587):
+	// Lease's active and Budget's meters.
+	slices.Sort(views)
+	if want := []string{
+		"GET /api/account/{id}/budget/view GetAccountRepository().Budget().View runBehaviorView",
+		"GET /api/job/{id}/lease/view GetJobRepository().Lease().View runBehaviorView",
+	}; !slices.Equal(views, want) {
+		t.Fatalf("the behavior views = %q, want %q", views, want)
 	}
 	if len(plain) == 0 {
 		t.Fatal("no behavior endpoint of Session or Account")

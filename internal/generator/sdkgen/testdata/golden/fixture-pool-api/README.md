@@ -110,6 +110,7 @@ const result = await sdk.account.pool.pick({
 //   sdk.account.budget.setLimit
 //   sdk.account.budget.settle
 //   sdk.account.budget.settleFor
+//   sdk.account.budget.view
 ```
 
 ### Error Handling

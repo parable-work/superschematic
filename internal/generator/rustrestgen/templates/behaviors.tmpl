@@ -39,7 +39,9 @@
 {{ $w.ModuleDoc $.SchemaName $.BehaviorDatabase }}
 {{- end }}
 
-{{ if .BehaviorMatcher -}}
+{{ if .BehaviorSignals -}}
+use std::sync::{Arc, Mutex, OnceLock};
+{{- else if .BehaviorMatcher -}}
 use std::sync::{Arc, OnceLock};
 {{- else -}}
 use std::sync::OnceLock;
@@ -79,20 +81,43 @@ pub struct Behaviors {
     /// project's own (`matched_by`).
     matcher: Option<Arc<dyn Authenticator>>,
 {{- end }}
+{{- if .BehaviorSignals }}
+    /// The hub of the API's streams, which the signals an operation sent
+    /// are published to once its transaction commits (`publishing_to`).
+    subscriptions: Option<SubscriptionHub>,
+{{- end }}
 }
 
 impl Behaviors {
     /// The behavior operations' runner on `pool`, a pool of {{ .BehaviorDatabase }}.
     pub fn new(pool: Pool) -> Self {
-{{- if .BehaviorMatcher }}
+{{- if or .BehaviorMatcher .BehaviorSignals }}
         Self {
             pool,
+{{- if .BehaviorMatcher }}
             matcher: None,
+{{- end }}
+{{- if .BehaviorSignals }}
+            subscriptions: None,
+{{- end }}
         }
 {{- else }}
         Self { pool }
 {{- end }}
     }
+{{- if .BehaviorSignals }}
+
+    /// The runner that publishes the signals each operation's unit sent
+    /// (D77's primitive 2) to `hub` once the operation's transaction
+    /// commits, and drops them when it rolls back (#1169), as a TypeScript
+    /// server's repositories hand theirs to behaviorSignalHook: each reaches
+    /// the streams open on its row. The router hands it its hub.
+    #[must_use]
+    pub fn publishing_to(mut self, hub: SubscriptionHub) -> Self {
+        self.subscriptions = Some(hub);
+        self
+    }
+{{- end }}
 {{- if .BehaviorMatcher }}
 
     /// The runner whose callers hold, for the core, each of
@@ -148,6 +173,52 @@ fn layout() -> &'static Layout {
 fn host() -> Host<'static> {
     Host::new(core(), layout()).with_wake(|queue| wake::enqueued(queue, Duration::ZERO))
 }
+{{- if .BehaviorSignals }}
+
+/// The signals a stream is sent without a run of its read: presence, typing
+/// and viewing, as the TypeScript repositories mark them ephemeral.
+const EPHEMERAL_SIGNALS: &[&str] = &["presence", "typing", "viewing"];
+
+/// The signals an operation's units sent (D77's primitive 2), each about
+/// the row the layout names as a change notice does (#1078), which the
+/// operation publishes once its transaction commits (#1169).
+#[derive(Clone, Default)]
+struct Sent(Arc<Mutex<Vec<BehaviorSignal>>>);
+
+impl Sent {
+    /// `host`, which hands the signals its units send to this.
+    fn held_by(&self, host: Host<'static>) -> Host<'static> {
+        let sent = Arc::clone(&self.0);
+        host.with_signals(move |signals| {
+            let Ok(mut held) = sent.lock() else {
+                return;
+            };
+            for signal in signals {
+                let row = layout().signal_row(signal);
+                held.push(BehaviorSignal {
+                    table: row
+                        .as_ref()
+                        .map_or_else(|| signal.row.type_name.clone(), |(table, _)| table.clone()),
+                    key: row.map(|(_, key)| key),
+                    use_id: signal.use_id.clone(),
+                    name: signal.name.clone(),
+                    data: signal.data.clone(),
+                    ephemeral: EPHEMERAL_SIGNALS.contains(&signal.name.as_str()),
+                });
+            }
+        })
+    }
+
+    /// Publishes the signals sent to the hub of `behaviors`: call it once
+    /// the transaction that sent them has committed.
+    fn publish(self, behaviors: &Behaviors) {
+        let (Some(hub), Ok(mut held)) = (&behaviors.subscriptions, self.0.lock()) else {
+            return;
+        };
+        publish_behavior_signals(hub, std::mem::take(&mut *held));
+    }
+}
+{{- end }}
 {{- if .HasBehaviorOperations }}
 {{- if or .HasTenancy .BehaviorsHeld }}
 
@@ -288,6 +359,10 @@ where
     let options = stamped(ctx, type_name, ExecuteOptions::default());
     {{- end }}
     let host = {{ if or .HasTenancy .BehaviorsHeld }}host_for(ctx)?{{ else }}host(){{ end }};
+    {{- if .BehaviorSignals }}
+    let sent = Sent::default();
+    let host = sent.held_by(host);
+    {{- end }}
     let ran = postgres::run_operation{{ if .BehaviorStamps }}_with{{ end }}(
         &host,
         &*tx,
@@ -305,6 +380,9 @@ where
     match ran {
         Ok(result) => {
             tx.commit().await.map_err(internal)?;
+            {{- if .BehaviorSignals }}
+            sent.publish(behaviors);
+            {{- end }}
             serde_json::from_value(result).map_err(internal)
         }
         // Dropping the transaction rolls it back.
@@ -398,6 +476,10 @@ where
     }
     {{- end }}
     let host = {{ if or .HasTenancy .BehaviorsHeld }}host_for(ctx)?{{ else }}host(){{ end }};
+    {{- if .BehaviorSignals }}
+    let sent = Sent::default();
+    let host = sent.held_by(host);
+    {{- end }}
     let ran = postgres::run_table_operation(
         &host,
         &*tx,
@@ -417,6 +499,9 @@ where
         Ok(result) => {
         {{- end }}
             tx.commit().await.map_err(internal)?;
+            {{- if .BehaviorSignals }}
+            sent.publish(behaviors);
+            {{- end }}
             serde_json::from_value(result).map_err(internal)
         }
         // Dropping the transaction rolls it back.
@@ -516,6 +601,10 @@ where
     let options = stamped(ctx, type_name, options);
     {{- end }}
     let host = {{ if or .HasTenancy .BehaviorsHeld }}host_for(ctx)?{{ else }}host(){{ end }};
+    {{- if .BehaviorSignals }}
+    let sent = Sent::default();
+    let host = sent.held_by(host);
+    {{- end }}
     let ran = postgres::run_operation_with(
         &host,
         &*tx,
@@ -531,6 +620,9 @@ where
     match ran {
         Ok(result) => {
             tx.commit().await.map_err(internal)?;
+            {{- if .BehaviorSignals }}
+            sent.publish(behaviors);
+            {{- end }}
             serde_json::from_value(result).map_err(internal)
         }
         // Dropping the transaction rolls it back.

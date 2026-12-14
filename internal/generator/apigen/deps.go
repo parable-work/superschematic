@@ -60,6 +60,12 @@ type DepsInfo struct {
 	// queues' workers (D145).
 	Queues bool
 
+	// Signals reports whether a table of Database composes a behavior that
+	// declares signals (D77's primitive 2): its ORM then has
+	// OnBehaviorSignals, which an entrypoint whose database has a
+	// subscription hub gives the hub's publish (#1169).
+	Signals bool
+
 	// SQLite reports whether Database's DB service lists sqlite first: an
 	// entrypoint then opens its SQLite file, and Deps.DB is the ORM's
 	// SQLiteDatabase, a DatabaseInterface as the Postgres Database is

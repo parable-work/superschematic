@@ -1166,6 +1166,119 @@ mod tests {
         .await;
     }
 
+    /// A count read (#587) counts a row's sub-table rows that meet its
+    /// condition in SQL, COUNT(*)'s BIGINT read as a whole number, and 0 for
+    /// a row that has none.
+    #[tokio::test]
+    async fn a_count_read_counts_the_rows_that_meet_its_condition() {
+        on_postgres(|url, schema| async move {
+            use superschematic_rules::{
+                Behavior, Condition, ConfigError, ConfigTarget, Core, Cx, Declaration, Hook,
+                TableDecl,
+            };
+
+            struct Counted;
+            impl Behavior for Counted {
+                type Config = Value;
+
+                fn declaration(&self) -> Declaration {
+                    Declaration::new("Counted")
+                        .sub_table(TableDecl::new("notes", "name", ["at"]))
+                        .operation("count", false)
+                }
+
+                fn parse_config(
+                    &self,
+                    raw: &Value,
+                    _target: &ConfigTarget<'_>,
+                ) -> Result<Value, ConfigError> {
+                    Ok(raw.clone())
+                }
+
+                fn operation(
+                    &self,
+                    cx: &Cx<'_, Value>,
+                    _name: &str,
+                    params: &Value,
+                ) -> Hook<Value> {
+                    let all = cx.count_sub_rows("notes")?;
+                    let condition = Condition::new().test("at", "gt", params["since"].clone());
+                    let since = cx.count_sub_rows_where("notes", &condition)?;
+                    Ok(json!({"all": all, "since": since}))
+                }
+            }
+
+            let core = Core::new().with(Counted);
+            let layout = crate::Layout::from_json(
+                r#"{
+                    "types": {
+                        "Item": {
+                            "type": "Item",
+                            "table": "item",
+                            "key": {"field": "id", "column": "id", "type": "string"},
+                            "version": "_version",
+                            "uses": [{
+                                "id": "Counted",
+                                "behavior": "Counted",
+                                "member": "counted",
+                                "fields": [],
+                                "operations": [{"name": "count", "writes": false}],
+                                "tables": [{
+                                    "name": "notes",
+                                    "table": "item_counted_notes",
+                                    "row": "item_id",
+                                    "key": {"name": "name", "field": "name", "column": "name", "type": "string"},
+                                    "fields": [
+                                        {"name": "at", "field": "at", "column": "at", "type": "Temporal.DateTime", "convert": "epochMillis"}
+                                    ]
+                                }]
+                            }],
+                            "spec": {"name": "Item", "uses": [{"behavior": "Counted", "config": {}}]}
+                        }
+                    }
+                }"#,
+            )
+            .expect("layout parses");
+            let mut client = connect(&url, Some(&schema)).await;
+            client
+                .batch_execute(
+                    r#"
+                    CREATE TABLE item (id TEXT PRIMARY KEY, _version BIGINT NOT NULL DEFAULT 1);
+                    CREATE TABLE item_counted_notes (item_id TEXT NOT NULL, name TEXT NOT NULL, at TIMESTAMPTZ, PRIMARY KEY (item_id, name));
+                    INSERT INTO item (id) VALUES ('i1'), ('i2');
+                    INSERT INTO item_counted_notes (item_id, name, at) VALUES
+                        ('i1', 'n1', '1970-01-01T00:00:01Z'),
+                        ('i1', 'n2', '1970-01-01T00:00:05Z'),
+                        ('i1', 'n3', '1970-01-01T00:00:09Z');
+                    "#,
+                )
+                .await
+                .expect("seed");
+            let host = Host::new(&core, &layout);
+            let tx = client.transaction().await.expect("a transaction");
+            for (key, want) in [
+                ("i1", json!({"all": 3, "since": 2})),
+                ("i2", json!({"all": 0, "since": 0})),
+            ] {
+                let ran = run_operation(
+                    &host,
+                    &tx,
+                    "Item",
+                    key,
+                    "Counted",
+                    "count",
+                    json!({"since": 4000}),
+                    alice(),
+                )
+                .await
+                .expect("count runs");
+                assert_eq!(ran, want, "{key}");
+            }
+            tx.commit().await.expect("committed");
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn a_soft_delete_made_under_a_command_moves_the_row_to_not_found() {
         on_postgres(|url, schema| async move {

@@ -379,10 +379,16 @@ fn movements(rows: &[SubRow]) -> Vec<(i64, &SubRow)> {
 }
 
 // record appends a movement and returns its sequence number, per row from
-// 1: one more than the last the ledger holds.
+// 1: one more than the movements the ledger holds, which are numbered from
+// 1 with none skipped and none removed, so the count is the last one's
+// number. The ledger is counted, not read (#587): a row's ledger grows with
+// every movement, and the number is all record needs of it.
 fn record(cx: &Cx<'_, StockConfig>, movement: &Movement<'_>) -> Hook<i64> {
-    let rows = cx.sub_rows(MOVEMENTS)?;
-    let seq = movements(&rows).last().map_or(0, |(seq, _)| *seq) + 1;
+    let held = cx.count_sub_rows(MOVEMENTS)?;
+    let seq = i64::try_from(held)
+        .ok()
+        .and_then(|held| held.checked_add(1))
+        .ok_or_else(|| cx.defect(format!("the ledger holds {held} movements")))?;
     let mut values = Map::new();
     let text = |value: Option<&str>| value.map_or(Value::Null, Value::from);
     values.insert("kind".into(), Value::from(movement.kind));

@@ -423,6 +423,29 @@
       ]
     },
     {
+      "toolName": "account.budget.view",
+      "apiId": "fixture-agents-api",
+      "namespace": "account",
+      "methodName": "view",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        }
+      ]
+    },
+    {
       "toolName": "account.status.transition",
       "apiId": "fixture-agents-api",
       "namespace": "account",
@@ -788,6 +811,29 @@
           "kind": "input",
           "target": "input",
           "sources": ["preconditions"]
+        }
+      ]
+    },
+    {
+      "toolName": "job.lease.view",
+      "apiId": "fixture-agents-api",
+      "namespace": "job",
+      "methodName": "view",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
         }
       ]
     },

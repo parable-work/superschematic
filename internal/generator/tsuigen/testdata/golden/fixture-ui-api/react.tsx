@@ -5,19 +5,23 @@
 // enum's members, file fields, money, the choices of a value that names an
 // item of another list, and the errors of each field by its path, as the
 // SDK's validators and the server's 400 key them. A record's display and a
-// table of records. A resource's list, detail, create and edit views, and
-// its actions' buttons, each shown only to a caller who may take it. The
-// user model's pages: sign-in, sign-out, sign-up, the caller's account,
-// and the users and roles an administrator keeps. The components hold no
-// style: each element has a class name, sf-<part>, for
-// a site's own CSS. A site imports the ones it wants and writes the rest.
+// table of records. A resource's list, detail, create and edit views, its
+// actions' buttons and its behaviors' read-only views of an item, each
+// shown only to a caller who may take it. The user model's pages: sign-in,
+// sign-out, sign-up, the caller's account with their connected apps, OAuth
+// consent, email confirmation, and the users, roles and role proposals an
+// administrator keeps. The components hold no style: each element has a
+// class name, sf-<part>, for a site's own CSS. A site imports the ones it
+// wants and writes the rest.
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { InputHTMLAttributes, ReactNode } from 'react';
 import {
   allows,
   errorsOf,
   hasErrors,
+  consentInput,
   identityFailure,
+  isRoleProposal,
   itemArgs,
   itemState,
   keyOf,
@@ -49,6 +53,7 @@ import {
 import type {
   Choice,
   ChoiceSource,
+  ConnectedAppValue,
   FieldErrors,
   FieldModel,
   FieldState,
@@ -68,6 +73,7 @@ import type {
   ListModel,
   LiveState,
   ListState,
+  OAuthRequestValue,
   ObjectField,
   ObjectRowsField,
   OperationModel,
@@ -75,8 +81,10 @@ import type {
   PermissionsState,
   RecordField,
   RecordModel,
+  RoleProposalValue,
   ResourceAction,
   ResourceModel,
+  ResourceView,
   Shape,
   ValueField,
   ValueRowsField,
@@ -945,8 +953,9 @@ export function RecordTable<T>(props: {
 // Resources
 //
 // The views of a resource a table's operations serve (D106): a list with
-// its search, filters, sort and pager; an item's detail; the create and
-// edit forms; and the buttons of its actions. Each is a component of its
+// its search, filters, sort and pager; an item's detail, with its
+// behaviors' views of it; the create and edit forms; and the buttons of
+// its actions. Each is a component of its
 // own, with no router: a site places them on its pages and moves between
 // them through the callbacks (onSelect, onCreate, onEdit, onDone). Each
 // takes the SDK's client as a prop or from a UIProvider above, and shows
@@ -1478,10 +1487,11 @@ type ItemLoad = { readonly status: 'loading' } | { readonly status: 'success'; r
 
 /**
  * An item's detail: its record, an Edit button for a caller who may edit
- * it, and its actions. item shows an item the site holds already, such as
- * a list's row; else id is the key the resource's read loads it by.
- * onAction hears an action's result; an action that answers the item, as
- * an add or a remove does, shows the item it answers.
+ * it, its actions, and its behaviors' views of it. item shows an item the
+ * site holds already, such as a list's row; else id is the key the
+ * resource's read loads it by. onAction hears an action's result; an
+ * action that answers the item, as an add or a remove does, shows the item
+ * it answers, and its views read it again.
  */
 export function ResourceDetail<Client>(props: {
   readonly resource: ResourceModel<Client>;
@@ -1552,6 +1562,84 @@ export function ResourceDetail<Client>(props: {
         ) : null}
         <Actions resource={resource} scope="item" permissions={permissions} item={shown} args={args} client={client} onDone={done} />
       </div>
+      <ResourceViews resource={resource} item={shown} args={args} client={client} />
+    </section>
+  );
+}
+
+/**
+ * An item's views (#713, #1008): for each of the resource's behaviors'
+ * views a caller may read, the fields the behaviors' core computes at a
+ * read of the item as the caller, read-only, under the view's label, as
+ * no column holds them. Each reads again when item changes, as after an
+ * action that answers it. Null for a resource with no views, and without
+ * a client to read them through.
+ */
+export function ResourceViews<Client>(props: {
+  readonly resource: ResourceModel<Client>;
+  readonly item: unknown;
+  readonly client?: Client;
+  readonly args?: { readonly [name: string]: unknown };
+}): ReactNode {
+  const { resource, item, args } = props;
+  const ui = useUI();
+  const client = (props.client ?? ui.client) as Client | undefined;
+  const permissions = usePermissions(resource.permissions, client);
+  const shown = (resource.views ?? []).filter(view => allows(permissions, view.operation));
+  // A detail drawn with no client, as a static render is, reads no view.
+  if (shown.length === 0 || client === undefined) {
+    return null;
+  }
+  return (
+    <div className="sf-resource-views">
+      {shown.map(view => (
+        <ResourceViewPart key={view.use} resource={resource} view={view} item={item} args={args} client={client} />
+      ))}
+    </div>
+  );
+}
+
+/** One view of an item: its operation's answer for the item, as the view's record shows it. */
+function ResourceViewPart<Client>(props: {
+  readonly resource: ResourceModel<Client>;
+  readonly view: ResourceView<Client>;
+  readonly item: unknown;
+  readonly client?: Client;
+  readonly args?: { readonly [name: string]: unknown };
+}): ReactNode {
+  const { resource, view, item, args, client } = props;
+  const [load, setLoad] = useState<ItemLoad>({ status: 'loading' });
+  useEffect(() => {
+    if (client === undefined) {
+      return;
+    }
+    const controller = new AbortController();
+    setLoad({ status: 'loading' });
+    view.operation.submit(client, { args: itemArgs(resource, item, args), files: {} }, controller.signal).then(
+      found => {
+        if (!controller.signal.aborted) setLoad({ status: 'success', item: found });
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) setLoad({ status: 'error', error });
+      }
+    );
+    return () => controller.abort();
+    // args are the parents, which name the same item while item does.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, view, resource, item]);
+  const record = view.operation.record?.();
+  return (
+    <section className="sf-resource-view" data-use={view.use}>
+      <h3>{view.label}</h3>
+      {load.status === 'loading' ? (
+        <p className="sf-loading">Loading…</p>
+      ) : load.status === 'error' ? (
+        <p className="sf-errors" role="alert">
+          {load.error instanceof Error ? load.error.message : `The ${view.label.toLowerCase()} could not be loaded.`}
+        </p>
+      ) : record !== undefined ? (
+        <RecordView model={record} value={load.item} />
+      ) : null}
     </section>
   );
 }
@@ -1614,15 +1702,17 @@ export function ResourceEdit<Client>(props: {
 // ---------------------------------------------------------------------------
 // The user model's pages
 //
-// Sign-in, sign-out and sign-up, the caller's account, and the users and
-// roles an administrator keeps, over the user model's routes (D50) an API
-// serves with @userSessions and @userAdministration, as Topcoat's pages
-// give a Rust app (D44, amended). Each takes the package's identity model
-// and calls the routes through the SDK's client, a prop or a UIProvider's;
-// a page shows only what the API serves, and an action only to a caller
-// who holds the permissions its route requires. The server still checks
-// every call. As the resource views, they have no router: a site places
-// them on its pages and moves between them through their callbacks.
+// Sign-in, sign-out and sign-up, the caller's account, OAuth consent
+// (#695) and email confirmation (#815), and the users, roles and role
+// proposals (#625) an administrator keeps, over the user model's routes
+// (D50) an API serves with @userSessions and @userAdministration, as
+// Topcoat's pages give a Rust app the ones it serves (D44, amended). Each
+// takes the package's identity model and calls the routes through the
+// SDK's client, a prop or a UIProvider's; a page shows only what the API
+// serves, and an action only to a caller who holds the permissions its
+// route requires. The server still checks every call. As the resource
+// views, they have no router: a site places them on its pages and moves
+// between them through their callbacks.
 
 /** Where a read of the user model's routes stands. */
 type Loaded<T> = { readonly status: 'loading' } | { readonly status: 'success'; readonly value: T } | { readonly status: 'error'; readonly error: unknown };
@@ -1828,9 +1918,11 @@ interface ApiKeyValue {
 /**
  * The caller's account: who they are, their roles and permissions; a
  * password change, which signs them out of every other session; their
- * sessions, each with a revoke; and, when the API serves API keys, their
- * keys, each with a rotate and a revoke, and a form for a new one, whose
- * token shows once. Each part shows when the API serves its routes.
+ * sessions, each with a revoke; when the API serves API keys, their keys,
+ * each with a rotate and a revoke, and a form for a new one, whose token
+ * shows once; and, when it serves OAuth (#695), the apps they connected,
+ * each with a disconnect, which revokes the grant and every token it
+ * issued. Each part shows when the API serves its routes.
  * onSignOut hears the caller revoke the session they are in.
  */
 export function Account<Client>(props: IdentityProps<Client> & { readonly onSignOut?: () => void }): ReactNode {
@@ -1842,6 +1934,7 @@ export function Account<Client>(props: IdentityProps<Client> & { readonly onSign
   );
   const sessions = useCall<readonly SessionValue[]>(identity.listSessions, client);
   const keys = useCall<readonly ApiKeyValue[]>(identity.listApiKeys, client);
+  const grants = useCall<readonly ConnectedAppValue[]>(identity.listOAuthGrants, client);
   const [passwordForm, setPasswordForm] = useState(0);
   const [passwordChanged, setPasswordChanged] = useState(false);
   const [shownToken, setShownToken] = useState<ApiKeyValue | undefined>(undefined);
@@ -1981,6 +2074,211 @@ export function Account<Client>(props: IdentityProps<Client> & { readonly onSign
           ) : null}
         </section>
       ) : null}
+      {identity.listOAuthGrants !== undefined ? (
+        <ConnectedApps
+          loaded={grants.loaded}
+          model={identity.listOAuthGrants.record?.() ?? EMPTY_RECORD}
+          revoke={identity.revokeOAuthGrant}
+          client={client}
+          args={grant => ({ id: grant.id })}
+          onRevoked={() => grants.reload()}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+/** The OAuth grants of a user (#695), each with a disconnect, which revokes the grant and every token it issued. */
+function ConnectedApps(props: {
+  readonly loaded: Loaded<readonly ConnectedAppValue[]>;
+  readonly model: RecordModel;
+  readonly revoke?: OperationModel;
+  readonly client: unknown;
+  readonly args: (grant: ConnectedAppValue) => { readonly [name: string]: unknown };
+  readonly onRevoked: () => void;
+}): ReactNode {
+  const { loaded, model, revoke, client, args, onRevoked } = props;
+  return (
+    <section className="sf-identity-part sf-connected-apps">
+      <h3>Connected apps</h3>
+      {loaded.status === 'success' ? (
+        loaded.value.length === 0 ? (
+          <p className="sf-empty">No app is connected.</p>
+        ) : (
+          <RecordTable
+            model={model}
+            rows={loaded.value}
+            actions={row =>
+              revoke !== undefined ? (
+                <CallButton op={revoke} client={client} args={args(row as ConnectedAppValue)} label="Disconnect" confirm="Confirm: disconnect" onDone={onRevoked} />
+              ) : null
+            }
+          />
+        )
+      ) : (
+        <Pending loaded={loaded} />
+      )}
+    </section>
+  );
+}
+
+/**
+ * Who vouches for an OAuth client, as the consent page says it: the host
+ * of a metadata document's URL, which serves the client's name; a
+ * registered client's name is its own claim.
+ */
+function vouchedBy(app: OAuthRequestValue['client']): string {
+  if (app.kind === 'metadataDocument') {
+    try {
+      return new URL(app.id).host;
+    } catch {
+      return app.id;
+    }
+  }
+  return 'no one: the app names itself';
+}
+
+/**
+ * The OAuth consent page (#695), at the path @userSessions({ oauth: {
+ * consentPath } }) names, which the authorize endpoint sends the browser
+ * to with ?request=<id>; id is that request. It reads what the request
+ * asks for through GET auth/oauth/requests/{id}: the client, who vouches
+ * for it, where its redirect goes, and the permissions it asks for, each
+ * one the caller holds a box they may clear, and each one they do not
+ * shown and not given. Allow approves the request with the permissions left chosen,
+ * Deny refuses it; either answers where the browser goes next, the
+ * client's redirect, which onDecision hears, and without onDecision the
+ * browser goes there. The caller is signed in with a session. Null when
+ * the API serves no OAuth.
+ */
+export function OAuthConsent<Client>(props: IdentityProps<Client> & { readonly id: string; readonly onDecision?: (redirectTo: string) => void }): ReactNode {
+  const { identity, id, onDecision } = props;
+  const client = useClient(props.client);
+  const { getOAuthRequest, approveOAuthRequest, denyOAuthRequest } = identity;
+  const request = useCall<OAuthRequestValue>(getOAuthRequest, client, { id });
+  const [chosen, setChosen] = useState<readonly string[] | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<unknown>(undefined);
+  if (getOAuthRequest === undefined || approveOAuthRequest === undefined || denyOAuthRequest === undefined) {
+    return null;
+  }
+  if (request.loaded.status !== 'success') {
+    return (
+      <section className="sf-identity sf-consent">
+        <Pending loaded={request.loaded} />
+      </section>
+    );
+  }
+  const value = request.loaded.value;
+  const given = chosen ?? value.held;
+  const decide = (op: OperationModel, input: unknown) => {
+    setBusy(true);
+    setFailure(undefined);
+    op.submit(client, { args: { id: value.id }, input, files: {} }).then(
+      decision => {
+        const to = (decision as { readonly redirectTo: string }).redirectTo;
+        if (onDecision !== undefined) {
+          onDecision(to);
+        } else {
+          (globalThis as { location?: { assign(url: string): void } }).location?.assign(to);
+        }
+      },
+      (error: unknown) => {
+        setBusy(false);
+        setFailure(error ?? new Error('The request failed.'));
+      }
+    );
+  };
+  const toggle = (permission: string, on: boolean) => setChosen(on ? [...given.filter(p => p !== permission), permission] : given.filter(p => p !== permission));
+  const app = value.client;
+  return (
+    <section className="sf-identity sf-consent">
+      <h2 className="sf-title">{`${app.name} asks to use your account`}</h2>
+      <dl className="sf-record">
+        <div className="sf-record-field">
+          <dt>App</dt>
+          <dd>{app.uri !== undefined && app.uri !== '' ? `${app.name} (${app.uri})` : app.name}</dd>
+        </div>
+        <div className="sf-record-field">
+          <dt>Vouched for by</dt>
+          <dd>{vouchedBy(app)}</dd>
+        </div>
+        <div className="sf-record-field">
+          <dt>Returns you to</dt>
+          <dd>{app.loopbackOnly ? `${app.redirectHost}, on this computer: an app you run yourself` : app.redirectHost}</dd>
+        </div>
+      </dl>
+      {value.permissions.length > 0 ? (
+        <fieldset className="sf-consent-permissions">
+          <legend>It asks to</legend>
+          {value.permissions.map(permission => {
+            const held = value.held.includes(permission);
+            return (
+              <label key={permission} className="sf-option">
+                <input type="checkbox" name="permission" value={permission} checked={held && given.includes(permission)} disabled={!held || busy} onChange={event => toggle(permission, event.target.checked)} />
+                {held ? permission : `${permission} (you do not hold it, so the app does not get it)`}
+              </label>
+            );
+          })}
+        </fieldset>
+      ) : null}
+      {value.offlineAccess ? <p className="sf-hint">It asks to stay connected when you are not using it.</p> : null}
+      <div className="sf-toolbar">
+        <button type="button" className="sf-consent-allow" disabled={busy || (value.held.length > 0 && given.length === 0)} onClick={() => decide(approveOAuthRequest, consentInput(value, given))}>
+          Allow
+        </button>
+        <button type="button" className="sf-consent-deny" disabled={busy} onClick={() => decide(denyOAuthRequest, { nonce: value.nonce })}>
+          Deny
+        </button>
+      </div>
+      {failure !== undefined ? <Failure error={failure} /> : null}
+    </section>
+  );
+}
+
+/**
+ * The email confirmation page (#815), for an API that confirms its users'
+ * login addresses (@userSessions({ emailConfirmation })): a button that
+ * sends a six-digit code to the caller's login address, unless it is
+ * confirmed already, and a form for the code, which POST
+ * auth/email/confirm checks; a code that does not verify is the code
+ * field's error. onDone hears the address confirmed. Null when the API
+ * confirms none.
+ */
+export function ConfirmEmail<Client>(props: IdentityProps<Client> & { readonly onDone?: () => void }): ReactNode {
+  const { identity, onDone } = props;
+  const client = useClient(props.client);
+  const [sent, setSent] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
+  const confirm = identity.confirmEmail;
+  if (confirm === undefined) {
+    return null;
+  }
+  return (
+    <section className="sf-identity sf-confirm-email">
+      <h2 className="sf-title">Confirm your email address</h2>
+      {confirmed ? (
+        <p className="sf-done">Your email address is confirmed.</p>
+      ) : (
+        <>
+          {identity.sendEmailConfirmation !== undefined ? (
+            <div className="sf-toolbar">
+              <p className="sf-hint">{sent ? 'A six-digit code is on its way to your email address.' : 'Send a six-digit code to your email address, then enter it below.'}</p>
+              <CallButton op={identity.sendEmailConfirmation} client={client} args={{}} label={sent ? 'Send another code' : 'Send a code'} onDone={() => setSent(true)} />
+            </div>
+          ) : null}
+          <OperationForm
+            op={confirm}
+            client={client}
+            submitLabel="Confirm"
+            failure={identityFailure}
+            onDone={() => {
+              setConfirmed(true);
+              onDone?.();
+            }}
+          />
+        </>
+      )}
     </section>
   );
 }
@@ -2084,8 +2382,11 @@ export function NewUser<Client>(props: IdentityProps<Client> & { readonly onDone
  * disables or enables them, and sets their password, which signs them out
  * of every session; one who may write the roles grants and revokes them;
  * and, when the API serves it, the user's API keys show, each with a
- * revoke. user shows a user the site holds already, such as a row of
- * Users; else id is the user GET auth/admin/users/{id} loads.
+ * revoke, and so do the apps they connected through OAuth (#695). Where
+ * the API reviews role grants (#625), a grant is a proposal, which the
+ * page says waits for a reviewer. user shows a user the site holds
+ * already, such as a row of Users; else id is the user GET
+ * auth/admin/users/{id} loads.
  */
 export function UserDetail<Client>(props: IdentityProps<Client> & { readonly id?: string; readonly user?: IdentityUserValue }): ReactNode {
   const { identity } = props;
@@ -2096,6 +2397,8 @@ export function UserDetail<Client>(props: IdentityProps<Client> & { readonly id?
   const [answered, setAnswered] = useState<IdentityUserValue | undefined>(undefined);
   const roles = useCall<readonly IdentityRoleValue[]>(allows(permissions, identity.listRoles) ? identity.listRoles : undefined, client);
   const keys = useCall<readonly ApiKeyValue[]>(allows(permissions, identity.listUserApiKeys) ? identity.listUserApiKeys : undefined, client, { id });
+  const grants = useCall<readonly ConnectedAppValue[]>(allows(permissions, identity.listUserOAuthGrants) ? identity.listUserOAuthGrants : undefined, client, { id });
+  const [proposed, setProposed] = useState(false);
   const [chosenRole, setChosenRole] = useState('');
   const [passwordForm, setPasswordForm] = useState(0);
   const [passwordSet, setPasswordSet] = useState(false);
@@ -2172,12 +2475,14 @@ export function UserDetail<Client>(props: IdentityProps<Client> & { readonly id?
                 label="Grant the role"
                 onDone={result => {
                   setChosenRole('');
+                  setProposed(isRoleProposal(result));
                   answer(result);
                 }}
               />
             ) : null}
           </span>
         ) : null}
+        {proposed ? <p className="sf-done">The grant is proposed: it waits for a reviewer to approve it.</p> : null}
       </section>
       {setPassword !== undefined && may(identity.setUserPassword) ? (
         <section className="sf-identity-part sf-set-password">
@@ -2227,6 +2532,16 @@ export function UserDetail<Client>(props: IdentityProps<Client> & { readonly id?
             <Pending loaded={keys.loaded} />
           )}
         </section>
+      ) : null}
+      {identity.listUserOAuthGrants !== undefined && allows(permissions, identity.listUserOAuthGrants) ? (
+        <ConnectedApps
+          loaded={grants.loaded}
+          model={identity.listUserOAuthGrants.record?.() ?? EMPTY_RECORD}
+          revoke={may(identity.revokeUserOAuthGrant) ? identity.revokeUserOAuthGrant : undefined}
+          client={client}
+          args={grant => ({ id: user.id, grantId: grant.id })}
+          onRevoked={() => grants.reload()}
+        />
       ) : null}
     </section>
   );
@@ -2300,14 +2615,22 @@ export function Roles<Client>(props: IdentityProps<Client> & { readonly onSelect
  * (identity.roles.write): its name and its permissions, one a row. With
  * role, it edits that role and offers to delete it, which a second click
  * confirms; without, it adds one. onDone hears the role saved, onDelete the
- * role deleted.
+ * role deleted. Where the API reviews role edits (#625), an edit is a
+ * proposal, which onProposed hears and the form says waits for a
+ * reviewer.
  */
 export function RoleForm<Client>(
-  props: IdentityProps<Client> & { readonly role?: IdentityRoleValue; readonly onDone?: (role: IdentityRoleValue) => void; readonly onDelete?: (role: IdentityRoleValue) => void }
+  props: IdentityProps<Client> & {
+    readonly role?: IdentityRoleValue;
+    readonly onDone?: (role: IdentityRoleValue) => void;
+    readonly onDelete?: (role: IdentityRoleValue) => void;
+    readonly onProposed?: (proposal: RoleProposalValue) => void;
+  }
 ): ReactNode {
-  const { identity, role, onDone, onDelete } = props;
+  const { identity, role, onDone, onDelete, onProposed } = props;
   const client = useClient(props.client);
   const permissions = usePermissions(identity.permissions, client);
+  const [proposed, setProposed] = useState(false);
   const op = role !== undefined ? identity.updateRole : identity.createRole;
   const initial = useMemo(() => (op !== undefined && role !== undefined ? itemState(op, role, { id: role.id }) : undefined), [op, role]);
   if (op === undefined || !allows(permissions, op)) {
@@ -2323,11 +2646,93 @@ export function RoleForm<Client>(
         hidden={role !== undefined ? ['id'] : undefined}
         submitLabel="Save the role"
         failure={identityFailure}
-        onDone={saved => onDone?.(saved as IdentityRoleValue)}
+        onDone={saved => {
+          if (isRoleProposal(saved)) {
+            setProposed(true);
+            onProposed?.(saved);
+            return;
+          }
+          onDone?.(saved as IdentityRoleValue);
+        }}
       />
+      {proposed ? <p className="sf-done">The change is proposed: it waits for a reviewer to approve it.</p> : null}
       {role !== undefined && identity.deleteRole !== undefined && allows(permissions, identity.deleteRole) ? (
         <CallButton op={identity.deleteRole} client={client} args={{ id: role.id }} label="Delete the role" confirm="Confirm: delete the role" onDone={() => onDelete?.(role)} />
       ) : null}
+    </section>
+  );
+}
+
+/** The statuses a reviewer filters the role proposals by, and the label of each; '' is every proposal. */
+const PROPOSAL_STATUSES: readonly (readonly [string, string])[] = [
+  ['pending', 'Pending'],
+  ['approved', 'Approved'],
+  ['denied', 'Denied'],
+  ['', 'All'],
+];
+
+/**
+ * The role proposals (#625), for a caller who holds the review permission
+ * of an API that reviews role edits and grants (@userAdministration({
+ * review })): the proposals, the pending ones unless the reviewer picks
+ * another status, each pending one with an Approve, which applies it, and
+ * a Deny, which a second click confirms. The server refuses an approval by
+ * the one who proposed it. Null for a caller who may not review them.
+ */
+export function RoleProposals<Client>(props: IdentityProps<Client>): ReactNode {
+  const { identity } = props;
+  const client = useClient(props.client);
+  const permissions = usePermissions(identity.permissions, client);
+  const list = identity.listRoleProposals;
+  const [status, setStatus] = useState('pending');
+  const proposals = useCall<readonly RoleProposalValue[]>(allows(permissions, list) ? list : undefined, client, status !== '' ? { status } : {});
+  if (list === undefined || !allows(permissions, list)) {
+    return null;
+  }
+  const may = (op: OperationModel | undefined): op is OperationModel => op !== undefined && allows(permissions, op);
+  return (
+    <section className="sf-identity sf-role-proposals">
+      <h2 className="sf-title">Role proposals</h2>
+      <div className="sf-toolbar">
+        <label className="sf-option">
+          Show
+          <select name="status" value={status} onChange={event => setStatus(event.target.value)}>
+            {PROPOSAL_STATUSES.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {proposals.loaded.status === 'success' ? (
+        proposals.loaded.value.length === 0 ? (
+          <p className="sf-empty">There are no proposals.</p>
+        ) : (
+          <RecordTable
+            model={list.record?.() ?? EMPTY_RECORD}
+            rows={proposals.loaded.value}
+            actions={row => {
+              const proposal = row as RoleProposalValue;
+              if (proposal.status !== 'pending') {
+                return null;
+              }
+              return (
+                <>
+                  {may(identity.approveRoleProposal) ? (
+                    <CallButton op={identity.approveRoleProposal} client={client} args={{ id: proposal.id }} label="Approve" onDone={() => proposals.reload()} />
+                  ) : null}
+                  {may(identity.denyRoleProposal) ? (
+                    <CallButton op={identity.denyRoleProposal} client={client} args={{ id: proposal.id }} label="Deny" confirm="Confirm: deny" onDone={() => proposals.reload()} />
+                  ) : null}
+                </>
+              );
+            }}
+          />
+        )
+      ) : (
+        <Pending loaded={proposals.loaded} />
+      )}
     </section>
   );
 }

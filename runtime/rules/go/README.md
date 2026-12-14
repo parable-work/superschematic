@@ -90,7 +90,9 @@ commands with.
   `hasRows` from the table, `spec` from the layout, and `subRows` from the
   use's sub-table in the layout (`Use.Tables`), in key order, with a
   clause for each test of the read's condition that maps onto a column
-  (#588, `condition.go`; the core applies the rest), each
+  (#588, `condition.go`; the core applies the rest), and `count` (#587)
+  as `SELECT COUNT(*)` with the same clauses, a test that does not map
+  refused as `internal`, each
   recording the locks held when it was made; it takes each lock once. It
   answers a `linked` read with one page of a type's rows whose own field
   holds a key, in key order, live rows alone, `LIMIT limit + 1` for
@@ -108,7 +110,8 @@ commands with.
   SQLite (fenced locks) the unit checks each read made under a lock before
   it writes (#893): a row still at the version read or still absent, a
   page of a `linked`, `holding` or `rows` read still the rows it was, each
-  at its version, with none inserted before its end, and a `subRows` read
+  at its version, with none inserted before its end, a `count` read
+  still the number counted, and a `subRows` read
   held to its row's version, or, for a use that writes beside its rows
   (Comments'), to the exact sub-table rows and values read. A page of a
   table with no version column (D152) is refused as `internal`, and so is

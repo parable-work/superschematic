@@ -600,6 +600,7 @@ pub const RULES_LAYOUT: &str = r#"{
             }
           ],
           "view": [
+            "messages",
             "unread"
           ]
         }
@@ -1196,6 +1197,7 @@ pub const RULES_LAYOUT: &str = r#"{
             }
           ],
           "view": [
+            "messages",
             "unread"
           ]
         }

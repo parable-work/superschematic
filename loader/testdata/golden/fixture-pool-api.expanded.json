@@ -798,6 +798,79 @@
       ],
       "origin": "behavior"
     },
+    "AccountBudgetViewResult": {
+      "name": "AccountBudgetViewResult",
+      "owner": "fixture-pool-api",
+      "comment": "What Account's budget view returns.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "meters",
+          "comment": "Each meter, by name: used, reserved (this instance's own reservation and what it holds for the instances inside it), limit and remaining (limit minus used and reserved), limit and remaining null when the meter has no limit. A daily meter whose day has passed shows used 0.",
+          "typeRef": {
+            "name": "AccountBudgetViewResultMeters"
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "AccountBudgetViewResultMeters": {
+      "name": "AccountBudgetViewResultMeters",
+      "owner": "fixture-pool-api",
+      "comment": "Each meter, by name: used, reserved (this instance's own reservation and what it holds for the instances inside it), limit and remaining (limit minus used and reserved), limit and remaining null when the meter has no limit. A daily meter whose day has passed shows used 0.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "tokens",
+          "typeRef": {
+            "name": "AccountBudgetViewResultMetersTokens"
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "AccountBudgetViewResultMetersTokens": {
+      "name": "AccountBudgetViewResultMetersTokens",
+      "owner": "fixture-pool-api",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "limit",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "remaining",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "reserved",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
+          "name": "used",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
     "AccountPoolMarkOutInput": {
       "name": "AccountPoolMarkOutInput",
       "owner": "fixture-pool-api",
@@ -1859,6 +1932,51 @@
           },
           "httpMethod": "POST",
           "restPath": "account/{id}/budget/observe",
+          "origin": "behavior"
+        },
+        {
+          "name": "budgetView",
+          "comment": "Reads what budget computes at a read of the Account row, as the caller.",
+          "docs": {
+            "title": "Account budget: view",
+            "description": "Reads what budget computes at a read of the Account row, as the caller.",
+            "capability": "account.budget.view",
+            "lifecycle": "active",
+            "visibility": "public",
+            "mappingStatus": "mapped",
+            "replayMode": "read_only"
+          },
+          "mcp": {
+            "handle": "account_budget_view",
+            "hidden": false,
+            "invocationPolicy": "auto"
+          },
+          "typeRef": {
+            "name": "AccountBudgetViewResult"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "comment": "The key of the Account row to read the caller's view of.",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "behaviorOperation": {
+            "database": "fixture-pool-db",
+            "type": "Account",
+            "key": "id",
+            "use": "Budget",
+            "behavior": "Budget",
+            "operation": "view",
+            "view": true
+          },
+          "httpMethod": "GET",
+          "restPath": "account/{id}/budget/view",
           "origin": "behavior"
         }
       ],

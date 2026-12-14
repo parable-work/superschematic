@@ -20,7 +20,7 @@ var coreBehaviorNames = []string{"Aliased", "Approvals", "Assignment", "Blueprin
 
 // rulesOnlyBehaviorNames are the core behaviors the behaviors' core alone
 // implements (RulesPackage, D104), which only a table composes; the rest
-// name EnginePackage, since a General schema's @behavior composes them.
+// name ComposablePackage, since a General schema's @behavior composes them.
 var rulesOnlyBehaviorNames = []string{"Aliased", "Collaborative", "Moderation", "Pool", "Reconcile", "Recurrence", "Schedules", "Seats"}
 
 // A registry with no extension declares the core's behaviors under bare
@@ -37,15 +37,15 @@ func TestCoreBehaviors(t *testing.T) {
 		if b.Extension != "" {
 			t.Errorf("%s is registered by %q, want the core", name, b.Extension)
 		}
-		want := EnginePackage
+		want := ComposablePackage
 		if slices.Contains(rulesOnlyBehaviorNames, name) {
 			want = RulesPackage
 		}
 		if b.Package != want {
 			t.Errorf("%s names package %q, want %q", name, b.Package, want)
 		}
-		if got := EngineImplements(b); got != (want != RulesPackage) {
-			t.Errorf("EngineImplements(%s) = %v, want %v", name, got, want != RulesPackage)
+		if got := GeneralSchemaComposes(b); got != (want != RulesPackage) {
+			t.Errorf("GeneralSchemaComposes(%s) = %v, want %v", name, got, want != RulesPackage)
 		}
 	}
 	workflow, _ := reg.Behavior("Workflow")
@@ -124,7 +124,7 @@ func TestCoreBehaviors(t *testing.T) {
 	// at a field (invalid_instance). It declares one_way alone, a table's
 	// oneWay field moved back (D104).
 	constants, _ := reg.Behavior("Constants")
-	if constants.Package != EnginePackage || !constants.ConfigRequired() || len(constants.Requires) != 0 || len(constants.Fields) != 0 || len(constants.Operations) != 0 ||
+	if constants.Package != ComposablePackage || !constants.ConfigRequired() || len(constants.Requires) != 0 || len(constants.Fields) != 0 || len(constants.Operations) != 0 ||
 		len(constants.PreconditionSchema) != 0 || len(constants.CreateParamsSchema) != 0 {
 		t.Errorf("Constants = %+v, want the engine's, a config, and no requirement, field, operation or parameter", constants)
 	}
@@ -135,7 +135,7 @@ func TestCoreBehaviors(t *testing.T) {
 	// no field, no operation, and Workflow required, since its guard reads
 	// the status.
 	stateRules, _ := reg.Behavior("StateRules")
-	if stateRules.Package != EnginePackage || !stateRules.ConfigRequired() || !slices.Equal(stateRules.Requires, []string{"Workflow"}) || len(stateRules.Fields) != 0 ||
+	if stateRules.Package != ComposablePackage || !stateRules.ConfigRequired() || !slices.Equal(stateRules.Requires, []string{"Workflow"}) || len(stateRules.Fields) != 0 ||
 		len(stateRules.Operations) != 0 || len(stateRules.PreconditionSchema) != 0 || len(stateRules.CreateParamsSchema) != 0 {
 		t.Errorf("StateRules = %+v, want the engine's, a config, Workflow required, and no field, operation or parameter", stateRules)
 	}
@@ -648,9 +648,9 @@ func TestCommerceBehaviors(t *testing.T) {
 	holds, _ := reg.Behavior("Holds")
 	payments, _ := reg.Behavior("Payments")
 	for _, b := range []Behavior{stock, calendar, holds, payments} {
-		if b.Package != EnginePackage || !b.ConfigRequired() || len(b.PreconditionSchema) != 0 || len(b.CreateParamsSchema) != 0 {
+		if b.Package != ComposablePackage || !b.ConfigRequired() || len(b.PreconditionSchema) != 0 || len(b.CreateParamsSchema) != 0 {
 			t.Errorf("%s: package %q, config required %v, precondition %s, create params %s; want %s, a config, and neither",
-				b.Name, b.Package, b.ConfigRequired(), b.PreconditionSchema, b.CreateParamsSchema, EnginePackage)
+				b.Name, b.Package, b.ConfigRequired(), b.PreconditionSchema, b.CreateParamsSchema, ComposablePackage)
 		}
 	}
 	if !slices.Equal(stock.Conflicts, []string{"Calendar"}) || !slices.Equal(calendar.Conflicts, []string{"Stock"}) || len(stock.Requires) != 0 || len(calendar.Requires) != 0 {
@@ -889,9 +889,9 @@ func TestSeatsAndReconcileAreTheCoresAlone(t *testing.T) {
 	seats, _ := reg.Behavior("Seats")
 	reconcile, _ := reg.Behavior("Reconcile")
 	for _, b := range []Behavior{seats, reconcile} {
-		if b.Package != RulesPackage || EngineImplements(b) || !RunsOnTheCore(b.Name) || !b.ConfigRequired() {
-			t.Errorf("%s: package %q, engine implements %v, runs on the core %v, config required %v; want %s, false, true and true",
-				b.Name, b.Package, EngineImplements(b), RunsOnTheCore(b.Name), b.ConfigRequired(), RulesPackage)
+		if b.Package != RulesPackage || GeneralSchemaComposes(b) || !RunsOnTheCore(b.Name) || !b.ConfigRequired() {
+			t.Errorf("%s: package %q, a General schema composes %v, runs on the core %v, config required %v; want %s, false, true and true",
+				b.Name, b.Package, GeneralSchemaComposes(b), RunsOnTheCore(b.Name), b.ConfigRequired(), RulesPackage)
 		}
 	}
 	occupants, ok := seats.Table("occupants")
@@ -927,8 +927,8 @@ func TestSchedulesIsTheCoresAlone(t *testing.T) {
 	reg := New(naming.Default())
 	finalizeWithCoreGenerators(t, reg)
 	schedules, ok := reg.Behavior("Schedules")
-	if !ok || schedules.Package != RulesPackage || EngineImplements(schedules) || !RunsOnTheCore("Schedules") || !schedules.ConfigRequired() {
-		t.Fatalf("Schedules: registered %v, package %q, engine implements %v, runs on the core %v, config required %v", ok, schedules.Package, EngineImplements(schedules), RunsOnTheCore("Schedules"), schedules.ConfigRequired())
+	if !ok || schedules.Package != RulesPackage || GeneralSchemaComposes(schedules) || !RunsOnTheCore("Schedules") || !schedules.ConfigRequired() {
+		t.Fatalf("Schedules: registered %v, package %q, a General schema composes %v, runs on the core %v, config required %v", ok, schedules.Package, GeneralSchemaComposes(schedules), RunsOnTheCore("Schedules"), schedules.ConfigRequired())
 	}
 	table, ok := schedules.Table("schedules")
 	var fields []string
@@ -988,8 +988,8 @@ func TestPoolIsTheCoresAlone(t *testing.T) {
 	reg := New(naming.Default())
 	finalizeWithCoreGenerators(t, reg)
 	pool, ok := reg.Behavior("Pool")
-	if !ok || pool.Package != RulesPackage || EngineImplements(pool) || !RunsOnTheCore("Pool") || !pool.ConfigRequired() {
-		t.Fatalf("Pool: registered %v, package %q, engine implements %v, runs on the core %v, config required %v", ok, pool.Package, EngineImplements(pool), RunsOnTheCore("Pool"), pool.ConfigRequired())
+	if !ok || pool.Package != RulesPackage || GeneralSchemaComposes(pool) || !RunsOnTheCore("Pool") || !pool.ConfigRequired() {
+		t.Fatalf("Pool: registered %v, package %q, a General schema composes %v, runs on the core %v, config required %v", ok, pool.Package, GeneralSchemaComposes(pool), RunsOnTheCore("Pool"), pool.ConfigRequired())
 	}
 	var fields []string
 	for _, field := range pool.Fields {
@@ -1016,7 +1016,7 @@ func TestPoolIsTheCoresAlone(t *testing.T) {
 		t.Errorf("Pool contracts %+v", pool.Contracts)
 	}
 	budget, _ := reg.Behavior("Budget")
-	if capacity, ok := budget.Contract("Capacity"); !ok || capacity.Role != ContractRoleImplements || len(budget.Contracts) != 1 || budget.Package != EnginePackage {
+	if capacity, ok := budget.Contract("Capacity"); !ok || capacity.Role != ContractRoleImplements || len(budget.Contracts) != 1 || budget.Package != ComposablePackage {
 		t.Errorf("Budget contracts %+v, package %q", budget.Contracts, budget.Package)
 	}
 	var payload struct {

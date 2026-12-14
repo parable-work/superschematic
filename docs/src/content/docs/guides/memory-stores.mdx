@@ -450,8 +450,8 @@ which the three runtimes pass.
 
 A server whose API lists a store shares the hub of the API's database
 through it, so a behavior's signal that one replica sends wakes the
-`@subscribable` streams of every replica (#696). Only TypeScript servers
-send such signals today. The store is the API's
+`@subscribable` streams of every replica (#696). TypeScript, Go and Rust
+servers send them. The store is the API's
 `rateLimitStore`, or else the first it lists. The notices travel on the
 reserved `subscription-changes` channel, one per database:
 `shop-cache:subscription-changes:shop-db`. Each message is the notice a

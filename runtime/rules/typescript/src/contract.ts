@@ -166,6 +166,12 @@ export type ReadRequest =
    * lt, lte, in, isNull), of which a host may answer more, since the core keeps those that meet it.
    */
   | { readonly kind: 'subRows'; readonly type: string; readonly key: string; readonly useId: string; readonly table: string; readonly where?: Readonly<Record<string, Readonly<Record<string, unknown>>>> }
+  /**
+   * How many rows of one sub-table of one use on one row meet where, or how many it holds without one (Answer count,
+   * #587): what a rule that needs the number and none of the values reads (Stock's ledger, for its next sequence). The
+   * core cannot apply where to a number, so the host counts the rows that meet all of it.
+   */
+  | { readonly kind: 'count'; readonly type: string; readonly key: string; readonly useId: string; readonly table: string; readonly where?: Readonly<Record<string, Readonly<Record<string, unknown>>>> }
   /** The rows of a type whose own field holds a key (Answer linked), in the host's key order, at most limit (the core asks for its LINKED_PAGE, 500), after the key after when given; a soft-deletable table's live rows alone (D103). */
   | { readonly kind: 'linked'; readonly type: string; readonly field: string; readonly key: string; readonly after?: string; readonly limit: number; readonly asCaller?: boolean }
   /** The rows of a type whose use's owned field holds a value (Answer linked), in the host's key order, at most limit, after the key after when given, the value compared as the column holds it; a soft-deletable table's live rows alone, and none of a type the host does not have (D104). */
@@ -239,6 +245,8 @@ export type Answer =
   | { readonly hasRows: boolean }
   | { readonly spec: TypeSpec | null }
   | { readonly subRows: readonly SubRow[] }
+  /** How many sub-table rows a count read's condition holds of (#587). */
+  | { readonly count: number }
   | { readonly linked: LinkedRows }
   | { readonly sharedRow: SharedRow | null }
   /** The types a composing read asks for (D77's primitive 3), in name order. */

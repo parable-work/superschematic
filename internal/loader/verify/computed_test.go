@@ -63,8 +63,8 @@ func TestAComputedFieldNamesAUsesFieldTheCoreComputesAtARead(t *testing.T) {
 	}{
 		{"no such use", func() { field("progress").Computed = "rollup.values" },
 			"src/projects.schema.ts: ProjectView.progress is @computed(\"rollup.values\"), and tracker-db.Project has no behavior use rollup; its uses are rollups, discussion"},
-		{"a field the read does not compute", func() { field("unread").Computed = "discussion.messages" },
-			"src/projects.schema.ts: ProjectView.unread is @computed(\"discussion.messages\"), and tracker-db.Project's discussion, Comments, computes no field messages at a read; it computes unread"},
+		{"a field no view serves", func() { field("unread").Computed = "discussion.lastMessageAt" },
+			"src/projects.schema.ts: ProjectView.unread is @computed(\"discussion.lastMessageAt\"), and tracker-db.Project's discussion, Comments, computes no field lastMessageAt at a read; it computes messages, unread"},
 		{"a field the behavior does not declare", func() { field("progress").Computed = "rollups.total" },
 			"src/projects.schema.ts: ProjectView.progress is @computed(\"rollups.total\"), and tracker-db.Project's rollups, Rollups, computes no field total at a read; it computes values"},
 		{"a field of the source", func() {

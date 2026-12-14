@@ -409,6 +409,52 @@
       }
     },
     {
+      "name": "account.budget.view",
+      "operationId": "AccountBudgetViewHandler",
+      "title": "Account budget: view",
+      "mcp": {
+        "hidden": false,
+        "name": "Account budget: view",
+        "handle": "account_budget_view",
+        "description": "Reads what budget computes at a read of the Account row, as the caller.",
+        "invocationPolicy": "auto",
+        "annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":false},
+        "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+      },
+      "capability": "account.budget.view",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": {
+        "mode": "read_only",
+        "idempotencyKeyPointers": [],
+        "expectedRevisionPointers": []
+      },
+      "description": "Reads what budget computes at a read of the Account row, as the caller.",
+      "namespace": "account",
+      "methodName": "budget.view",
+      "httpMethod": "GET",
+      "httpPath": "/api/account/{id}/budget/view",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:5cc0e88cc24e26ae600535a752b106dbb620cb4f1ade3e5b6d2795f7c5b655de",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Account row to read the caller's view of.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["id"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "AccountBudgetViewResult object"
+      }
+    },
+    {
       "name": "account.pool.markOut",
       "operationId": "AccountPoolMarkOutHandler",
       "title": "Account pool: mark out",

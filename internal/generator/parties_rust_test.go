@@ -150,6 +150,10 @@ func checkRustRuns(t *testing.T, name string, cases []string, onSQLite, onPostgr
 	answers := func(out string) []string {
 		var lines []string
 		for _, line := range strings.Split(out, "\n") {
+			// cargo test --quiet writes a passing test's "." with no
+			// newline, so with --nocapture a parallel test's answer can
+			// follow it on the same line.
+			line = strings.TrimLeft(line, ".")
 			if strings.HasPrefix(line, "answer: ") {
 				lines = append(lines, line)
 			}

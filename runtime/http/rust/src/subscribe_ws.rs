@@ -541,6 +541,8 @@ impl MultiplexSession {
         let sub_guard = {
             let dirty = Arc::clone(&dirty);
             let wakeup = Arc::clone(&wakeup);
+            let session = Arc::downgrade(self);
+            let signal_sub_id = sub_id.clone();
             let watches = op.config.watches;
             let caller = Arc::clone(&self.caller);
             let pp = path_params.clone();
@@ -564,10 +566,25 @@ impl MultiplexSession {
                             watches.iter().any(|w| matches_watch(w, notice, &pp, &c))
                         }
                     };
-                    if matched {
-                        dirty.store(true, Ordering::Release);
-                        wakeup.notify_one();
+                    if !matched {
+                        return;
                     }
+                    if let Some(signal) = notice_opt.and_then(|n| n.signal.as_ref()) {
+                        // A behavior signal about the row is sent as it is
+                        // heard, and one that is ephemeral runs no read, as
+                        // the TypeScript multiplex sends it (#697).
+                        if let Some(session) = session.upgrade() {
+                            let _ = session.send_frame(&SubscriptionFrame::Signal {
+                                sub_id: signal_sub_id.clone(),
+                                signal: signal.clone(),
+                            });
+                        }
+                        if signal.ephemeral {
+                            return;
+                        }
+                    }
+                    dirty.store(true, Ordering::Release);
+                    wakeup.notify_one();
                 }),
             )
         };

@@ -550,6 +550,29 @@
           "sources": ["amount", "id", "meter", "schema"]
         }
       ]
+    },
+    {
+      "toolName": "account.budget.view",
+      "apiId": "fixture-pool-api",
+      "namespace": "account",
+      "methodName": "view",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        }
+      ]
     }
   ]
 }

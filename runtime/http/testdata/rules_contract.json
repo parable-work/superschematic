@@ -352,6 +352,18 @@
         }
       },
       {
+        "kind": "count",
+        "type": "Order",
+        "key": "o1",
+        "useId": "Approvals",
+        "table": "signOffs",
+        "where": {
+          "signedAt": {
+            "gt": 1000
+          }
+        }
+      },
+      {
         "kind": "linked",
         "type": "Task",
         "field": "projectId",
@@ -565,6 +577,9 @@
             }
           }
         ]
+      },
+      {
+        "count": 2
       },
       {
         "linked": {

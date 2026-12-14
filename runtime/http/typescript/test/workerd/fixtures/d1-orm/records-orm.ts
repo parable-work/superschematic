@@ -726,6 +726,7 @@ export const fixtureReferencesDbRules: RulesLayout = {
             }
           ],
           "view": [
+            "messages",
             "unread"
           ]
         }

@@ -130,6 +130,14 @@ func run(logger *zap.Logger) error {
 	if err != nil {
 		return fmt.Errorf("implementation of fixture-workflow-api: %w", err)
 	}
+	// The implementation's own permission matcher, when its New sets one,
+	// decides who administers its agents too, as the TypeScript server
+	// hands its dispatcher matcherOptionsOf (D103, #587); Wire built the
+	// dispatcher before New, so it is handed over here, and a matcher the
+	// Wiring's agents.Options names wins over it.
+	if fixtureWorkflowApiDeps.Agents != nil && fixtureWorkflowApiImplementations.PermissionMatcher != nil {
+		fixtureWorkflowApiDeps.Agents.SetPermissionMatcher(fixtureWorkflowApiImplementations.PermissionMatcher)
+	}
 	fixtureWorkflowApiAuth, err := fixtureworkflowapiimpl.AuthMiddleware(fixtureWorkflowApiDeps)
 	if err != nil {
 		return fmt.Errorf("auth middleware of fixture-workflow-api: %w", err)

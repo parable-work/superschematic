@@ -251,6 +251,15 @@ func (o *APIOutput) RuntimeWorkers() []WorkerInfo {
 // HasWiring reports whether the API package holds wiring.go.
 func (o *APIOutput) HasWiring() bool { return o.Deps.Wiring != nil }
 
+// HasWiredAgents reports whether Wire builds the API's agent dispatcher,
+// Deps.Agents (D192): Implementations then holds the project's
+// PermissionMatcher, which a stack's server hands the dispatcher after New
+// (agents.Agents.SetPermissionMatcher), as TypeScript's matcherOptionsOf
+// is handed it (D103, #587).
+func (o *APIOutput) HasWiredAgents() bool {
+	return o.Deps.Wiring.Builds() && o.Deps.Wiring.Agents != ""
+}
+
 // setWorkerRuntimes marks each @worker of a queue the runtime handles,
 // whose Workers method the interface then leaves out.
 func (o *APIOutput) setWorkerRuntimes() {

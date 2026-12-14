@@ -10,7 +10,6 @@ import (
 
 	"github.com/parable-work/superschematic/runtime/http/go/ifc"
 	"github.com/parable-work/superschematic/runtime/http/go/notify"
-	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/schema/go/orchestration"
 )
 
@@ -622,13 +621,7 @@ func (a *Agents) checkDeclassificationApprover(ctx context.Context, approval orc
 	if err := json.Unmarshal(data, &meta); err != nil {
 		return refuse(403, "forbidden", "fail-closed: unreadable ifcDeclassification metadata")
 	}
-	isAdmin := false
-	for _, p := range principal.Permissions {
-		if session.Covers(p, PermissionIFCAdmin) {
-			isAdmin = true
-			break
-		}
-	}
+	isAdmin := a.holdsPermission(principal.Permissions, PermissionIFCAdmin)
 	if meta.RequiredReaders.IsEmpty() {
 		if !isAdmin {
 			return refuse(403, "forbidden", "empty reader-set intersection declassification requires %s", PermissionIFCAdmin)

@@ -568,6 +568,7 @@
             }
           ],
           "view": [
+            "messages",
             "unread"
           ]
         }

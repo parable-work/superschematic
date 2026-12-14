@@ -247,7 +247,7 @@
     },
     {
       "name": "ticket-comments.comments.view",
-      "description": "Reads the caller's per-reader comments view on Ticket.",
+      "description": "Reads what comments computes at a read of the Ticket row, as the caller.",
       "input_schema": {
         "type": "object",
         "additionalProperties": false,

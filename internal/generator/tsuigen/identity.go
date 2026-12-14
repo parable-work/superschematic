@@ -14,9 +14,12 @@ type IdentityEntry struct {
 
 // identityKeys are the user model's operations the identity pages take,
 // in the order the identity model lists them: @userSessions' (sign-in,
-// sign-out, sign-up, the account page) and @userAdministration's (the
-// users and roles pages), as Topcoat's pages take them (D44, amended).
-// capabilities, OAuth and email confirmation have no page.
+// sign-out, sign-up, the account page, OAuth's consent page and connected
+// apps (#695), the email confirmation page (#815)) and
+// @userAdministration's (the users and roles pages, and the role
+// proposals a reviewer decides (#625)), as Topcoat's pages take the ones
+// it serves (D44, amended). capabilities has no page: a view asks GET
+// auth/me for the caller's permissions instead.
 var identityKeys = []string{
 	ir.IdentityOpLogin,
 	ir.IdentityOpLogout,
@@ -29,6 +32,13 @@ var identityKeys = []string{
 	ir.IdentityOpListAPIKeys,
 	ir.IdentityOpRotateAPIKey,
 	ir.IdentityOpRevokeAPIKey,
+	ir.IdentityOpGetOAuthRequest,
+	ir.IdentityOpApproveOAuthRequest,
+	ir.IdentityOpDenyOAuthRequest,
+	ir.IdentityOpListOAuthGrants,
+	ir.IdentityOpRevokeOAuthGrant,
+	ir.IdentityOpSendEmailConfirmation,
+	ir.IdentityOpConfirmEmail,
 	ir.IdentityOpListUsers,
 	ir.IdentityOpGetUser,
 	ir.IdentityOpCreateUser,
@@ -38,12 +48,17 @@ var identityKeys = []string{
 	ir.IdentityOpSetUserPassword,
 	ir.IdentityOpListUserAPIKeys,
 	ir.IdentityOpRevokeUserAPIKey,
+	ir.IdentityOpListUserOAuthGrants,
+	ir.IdentityOpRevokeUserOAuthGrant,
 	ir.IdentityOpListRoles,
 	ir.IdentityOpCreateRole,
 	ir.IdentityOpUpdateRole,
 	ir.IdentityOpDeleteRole,
 	ir.IdentityOpGrantRole,
 	ir.IdentityOpRevokeRole,
+	ir.IdentityOpListRoleProposals,
+	ir.IdentityOpApproveRoleProposal,
+	ir.IdentityOpDenyRoleProposal,
 }
 
 // identity builds the identity model: each operation of the user model

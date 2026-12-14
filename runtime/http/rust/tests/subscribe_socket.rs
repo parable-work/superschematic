@@ -16,8 +16,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use superschematic_http_runtime::subscribe::{
-    OperationSubscribable, SubscribableMode, SubscriptionCaller, SubscriptionHub,
-    SubscriptionWatch, DEFAULT_MAX_BACKFILL_ROWS,
+    publish_behavior_signals, BehaviorSignal, OperationSubscribable, SubscribableMode,
+    SubscriptionCaller, SubscriptionHub, SubscriptionWatch, DEFAULT_MAX_BACKFILL_ROWS,
 };
 use superschematic_http_runtime::subscribe_ws::{
     decode_ws_frame, route_request, route_run, serve_multiplex_websocket, ws_accept_key,
@@ -231,6 +231,24 @@ async fn the_socket_runs_each_subscription_through_its_route() {
     let changed = client.json().await;
     assert_eq!(changed["type"], "snapshot", "{changed}");
     assert_eq!(changed["data"]["status"], "closed");
+
+    // A behavior signal about the row is sent as a signal frame, and one
+    // about another row not at all (#697, #1169): the pong that follows is
+    // the next frame.
+    let presence = |key: &str| BehaviorSignal {
+        table: "thing".to_owned(),
+        key: Some(key.to_owned()),
+        use_id: "Collaborative".to_owned(),
+        name: "presence".to_owned(),
+        data: json!({"clientId": "b-1"}),
+        ephemeral: true,
+    };
+    publish_behavior_signals(&hub, vec![presence("t 1")]);
+    assert_eq!(
+        client.json().await,
+        json!({"type": "signal", "subId": "s1", "signal": {"useId": "Collaborative", "name": "presence", "data": {"clientId": "b-1"}, "ephemeral": true}})
+    );
+    publish_behavior_signals(&hub, vec![presence("t 2")]);
 
     // A ping's pong carries its payload.
     client.send(0x9, b"beat").await;

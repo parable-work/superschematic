@@ -134,6 +134,13 @@ type Host struct {
 	// an independent audit transaction when a gate vetoes with recordRefusals
 	// enabled (#925).
 	PersistRefusalReceipt func(ctx context.Context, receipt DecisionReceiptRecord) error
+	// Signals hears the signals a command's unit sent (D77's primitive 2),
+	// once the unit has applied, before the caller's transaction commits,
+	// as the TypeScript adapter's onSignals does: the host holds them and
+	// publishes them once the transaction commits, and drops them when it
+	// rolls back (#1169). Layout.SignalRow names each one's row as a
+	// subscription notice does. Nil drops them.
+	Signals func(signals []Signal)
 }
 
 // WakeHorizon is how far ahead of a command's time a deadline it arms
@@ -368,6 +375,9 @@ func execute(ctx context.Context, host Host, typeName string, command Command, o
 				}
 			}
 			wakeQueues(host, changes, run.Now)
+			if host.Signals != nil && len(changes.Signals) > 0 {
+				host.Signals(changes.Signals)
+			}
 			result := changes.Result
 			if len(result) == 0 {
 				result = json.RawMessage(`null`)
@@ -1133,6 +1143,19 @@ func answerOf(ctx context.Context, host Host, request ReadRequest) (Answer, *raw
 			return Answer{}, nil, err
 		}
 		return Answer{Kind: ReadKindSubRows, SubRows: rows}, &rawSubRowsCapture{subRows: raw}, nil
+	case ReadKindCount:
+		// How many of a row's sub-table rows meet a condition (#587),
+		// counted in SQL: every test of the condition maps, since the core
+		// has no rows to apply one the adapter left out to.
+		table := host.Layout.Types[request.Type]
+		if table == nil {
+			return Answer{Kind: ReadKindCount}, nil, nil
+		}
+		count, err := countSubRows(ctx, host.Store, table, request.Key, request.UseID, request.Table, request.Where)
+		if err != nil {
+			return Answer{}, nil, err
+		}
+		return Answer{Kind: ReadKindCount, Count: count}, nil, nil
 	case ReadKindSharedRow:
 		// Each write of a shared row is held to the version it was read
 		// at, so the read needs no check of its own under a lock.
@@ -1285,6 +1308,17 @@ func fencesOf(host Host, reads []Answered) ([]Statement, error) {
 			if !rowHeld {
 				return nil, Internal("a read under a lock of sub-table rows of %s %s is held to its row's version, and the run read no row of it under the lock (D103)", read.Request.Type, read.Request.Key)
 			}
+		case read.Request.Kind == ReadKindCount && read.Answer.Kind == ReadKindCount:
+			// A count under a lock (#587) is held to the number it read: the
+			// unit's check counts the rows again, so a sub-row another writer
+			// added or took moves the command, whether or not the write moved
+			// its row's version.
+			text, values, err := countStatement(dialect, table, read.Request.Key, read.Request.UseID, read.Request.Table, read.Request.Where)
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, int64(read.Answer.Count))
+			fences = append(fences, Statement{Text: fmt.Sprintf("(%s) = %s", text, placeholder(dialect, len(values))), Values: values, Check: true})
 		case read.Request.Kind == ReadKindLinked && read.Answer.Kind == ReadKindLinked && read.Answer.Linked != nil:
 			var column *Column
 			for i := range table.Own {
@@ -1786,8 +1820,9 @@ func statementsOf(ctx context.Context, host Host, typeName string, command Comma
 				}
 			} else if table.UpdatedAt != "" && len(write.Own)+len(write.Owned) > 0 && !assignedCols[table.UpdatedAt] {
 				// Another row a rule of the command writes (a Reactions
-				// set or move through a link or on each row, #818) takes
-				// the clock a repository's update stamps.
+				// set or move through a link or on each row, #818, or an
+				// operation a rule calls on it, #587) takes the clock a
+				// repository's update stamps.
 				sets = append(sets, quote(table.UpdatedAt)+" = "+stampNow(dialect))
 				assignedCols[table.UpdatedAt] = true
 			}

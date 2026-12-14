@@ -4,6 +4,7 @@ package orm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -259,6 +260,9 @@ const rulesLayoutJSON = `{
                 }
               ]
             }
+          ],
+          "view": [
+            "meters"
           ]
         },
         {
@@ -531,6 +535,9 @@ const rulesLayoutJSON = `{
                 }
               ]
             }
+          ],
+          "view": [
+            "active"
           ]
         },
         {
@@ -1248,6 +1255,9 @@ const rulesLayoutJSON = `{
                 }
               ]
             }
+          ],
+          "view": [
+            "meters"
           ]
         }
       ],
@@ -1343,6 +1353,21 @@ func behaviorPreconditions(ctx context.Context) rules.Preconditions {
 // D151) through what OnEnqueue was given.
 func rulesHost(tx pgx.Tx) rules.Host {
 	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewStore(tx), Wake: wakeQueue}
+}
+
+// viewOf is the fields of the use useID of a typeName row the core's read
+// answered (rules.RunRead, #713), by name, each as its JSON; none when the
+// use computes none.
+func viewOf(read map[string]json.RawMessage, typeName, useID string) (map[string]json.RawMessage, error) {
+	out := map[string]json.RawMessage{}
+	fields, ok := read[useID]
+	if !ok || len(fields) == 0 {
+		return out, nil
+	}
+	if err := json.Unmarshal(fields, &out); err != nil {
+		return nil, fmt.Errorf("orm: the read of %s's %s, %s: %w", typeName, useID, fields, err)
+	}
+	return out, nil
 }
 
 // behaviorNotFound is err as a repository returns it: the core's not_found

@@ -74,7 +74,12 @@
 
 #[cfg(any(feature = "postgres", feature = "sqlite", test))]
 mod condition;
-#[cfg(any(feature = "postgres", feature = "sqlite", test))]
+// Built with no store too: Layout::signal_row names a signal's row with its
+// UUID helpers (#1169), and the stores use the rest.
+#[cfg_attr(
+    not(any(feature = "postgres", feature = "sqlite", test)),
+    allow(dead_code)
+)]
 mod convert;
 mod host;
 mod layout;
@@ -104,8 +109,8 @@ pub use layout::{
     Permissions, SharedTable, SubTable, Table, Use,
 };
 pub use superschematic_rules::{
-    Action, Assurance, Caller, ChangeSet, Code, Command, Core, ListOp, Refusal, Row, SubRow,
-    TypeSpec,
+    Action, Assurance, Caller, ChangeSet, Code, Command, Core, ListOp, Refusal, Row, Signal,
+    SubRow, TypeSpec,
 };
 
 /// How many times a command whose row moved runs before it is refused as

@@ -132,6 +132,18 @@
       }
     },
     {
+      "name": "account.budget.view",
+      "description": "Reads what budget computes at a read of the Account row, as the caller.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Account row to read the caller's view of.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["id"]
+      }
+    },
+    {
       "name": "account.status.transition",
       "description": "Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it.",
       "parameters": {
@@ -254,6 +266,18 @@
         "properties": {
           "id": {"description":"The key of the Job row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
           "preconditions": {"additionalProperties":false,"description":"What the caller asserts of the row, by use, which each use's guard holds the call to (D16, D104).","properties":{"Lease":{"additionalProperties":false,"description":"Lease's precondition; absent, the call presents it none.","properties":{"token":{"description":"The lease's current fencing token, as acquire returned it: a write that presents another is refused (token_stale).","maximum":9007199254740991,"minimum":0,"type":"integer","x-superschematic-scalar":"Generic.Int64"}},"required":["token"],"type":["object","null"]}},"type":["object","null"]}
+        },
+        "required": ["id"]
+      }
+    },
+    {
+      "name": "job.lease.view",
+      "description": "Reads what lease computes at a read of the Job row, as the caller.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Job row to read the caller's view of.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
         },
         "required": ["id"]
       }

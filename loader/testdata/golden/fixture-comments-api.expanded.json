@@ -1189,6 +1189,15 @@
       "role": "EmbeddedStruct",
       "fields": [
         {
+          "name": "messages",
+          "comment": "How many posted and interrupted messages the conversation has, top-level and replies; composing, deleted and purged ones are not counted.",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
           "name": "unread",
           "comment": "The caller's: how many posted and interrupted top-level messages of others came to stand after the caller's read marker on the conversation. 0 until the caller first reads the conversation with markRead or posts in it top-level, so a conversation nobody opened is unread for nobody. Replies are read thread by thread, in the inbox, and not counted here.",
           "typeRef": {
@@ -2110,10 +2119,10 @@
         },
         {
           "name": "commentsView",
-          "comment": "Reads the caller's per-reader comments view on Ticket.",
+          "comment": "Reads what comments computes at a read of the Ticket row, as the caller.",
           "docs": {
             "title": "Ticket comments: view",
-            "description": "Reads the caller's per-reader comments view on Ticket.",
+            "description": "Reads what comments computes at a read of the Ticket row, as the caller.",
             "capability": "ticket.comments.view",
             "lifecycle": "active",
             "visibility": "public",

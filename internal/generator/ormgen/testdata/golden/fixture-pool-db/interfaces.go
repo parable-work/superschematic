@@ -4,6 +4,7 @@ package orm
 
 import (
 	"context"
+	"encoding/json"
 
 	types "example.com/schemas/types/go/fixture-pool-db"
 	"github.com/jackc/pgx/v5"
@@ -353,6 +354,10 @@ func (noOpAccountBudgetOperations) RecordUsageFor(_ context.Context, _ types.Ide
 func (noOpAccountBudgetOperations) Observe(_ context.Context, _ types.IdentityUUID, _ AccountBudgetObserveParams) (*AccountBudgetObserveResult, error) {
 	var none *AccountBudgetObserveResult
 	return none, ErrNotFound
+}
+
+func (noOpAccountBudgetOperations) View(_ context.Context, _ types.IdentityUUID) (map[string]json.RawMessage, error) {
+	return nil, ErrNotFound
 }
 
 var (

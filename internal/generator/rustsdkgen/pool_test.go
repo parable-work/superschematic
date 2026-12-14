@@ -120,8 +120,9 @@ func TestPoolSDKGolden(t *testing.T) {
 			t.Errorf("tools = %v, want %s among them", names, each)
 		}
 	}
-	if strings.Contains(strings.Join(names, "; "), "RecheckEvent") || len(names) != 12 {
-		t.Errorf("tools = %v, want one per operation, 12", names)
+	// One per operation, Budget's view of its meters among them (#587).
+	if strings.Contains(strings.Join(names, "; "), "RecheckEvent") || len(names) != 13 {
+		t.Errorf("tools = %v, want one per operation, 13", names)
 	}
 	// The tool dispatch calls a member's tool on the member.
 	dispatch, err := buildToolDispatch(sdkOutput, apiOutput, tools)

@@ -10,7 +10,7 @@ import (
 
 // coreBehaviorFiles holds the declarations of the behaviors the core
 // declares, one JSON file each (D16), under bare names: the ones a General
-// schema composes with @behavior (EnginePackage), the work queue's and the
+// schema composes with @behavior (ComposablePackage), the work queue's and the
 // commerce behaviors (D70) among them, and the ones the behaviors' core
 // alone implements, on a table (RulesPackage, D104). The behaviors' core
 // runs every one (D103). Its crate
@@ -27,12 +27,13 @@ var coreBehaviorFiles embed.FS
 
 // The packages a core behavior's registration names.
 const (
-	// EnginePackage is the package of the core's behaviors that a General
-	// schema composes with @behavior. It keeps the name of the engine's npm
-	// package (D58), which ran them, beside the work queue's and commerce's,
-	// until the engine went (D103, #587); development mode runs them on the
-	// behaviors' core (D117).
-	EnginePackage = "@superschematic/engine"
+	// ComposablePackage is the package of the core's behaviors that a General
+	// schema may compose with @behavior, as a table may. Its value keeps the
+	// name of the engine's npm package (D58), which ran them, beside the work
+	// queue's and commerce's, until the engine went (D103, #587): the
+	// registry and the behaviors command's --package write it, so it stays.
+	// The behaviors' core runs them, development mode's among them (D117).
+	ComposablePackage = "@superschematic/engine"
 	// RulesPackage is @superschematic/rules, the npm package that ships the
 	// behaviors' core (runtime/rules/typescript): the package of a behavior
 	// the core alone implements, which only a table composes (D104).
@@ -42,29 +43,29 @@ const (
 // coreBehaviors are the core's behavior declarations, by file name, with
 // the package each names, in the order New registers them.
 var coreBehaviors = []struct{ file, pkg string }{
-	{"workflow", EnginePackage},
-	{"comments", EnginePackage},
-	{"revisions", EnginePackage},
-	{"dependencies", EnginePackage},
-	{"rollups", EnginePackage},
-	{"reactions", EnginePackage},
-	{"constants", EnginePackage},
-	{"staterules", EnginePackage},
-	{"approvals", EnginePackage},
-	{"numbering", EnginePackage},
-	{"timers", EnginePackage},
-	{"derived", EnginePackage},
-	{"provenance", EnginePackage},
-	{"lease", EnginePackage},
-	{"assignment", EnginePackage},
-	{"presence", EnginePackage},
-	{"blueprint", EnginePackage},
-	{"budget", EnginePackage},
-	{"retries", EnginePackage},
-	{"stock", EnginePackage},
-	{"calendar", EnginePackage},
-	{"holds", EnginePackage},
-	{"payments", EnginePackage},
+	{"workflow", ComposablePackage},
+	{"comments", ComposablePackage},
+	{"revisions", ComposablePackage},
+	{"dependencies", ComposablePackage},
+	{"rollups", ComposablePackage},
+	{"reactions", ComposablePackage},
+	{"constants", ComposablePackage},
+	{"staterules", ComposablePackage},
+	{"approvals", ComposablePackage},
+	{"numbering", ComposablePackage},
+	{"timers", ComposablePackage},
+	{"derived", ComposablePackage},
+	{"provenance", ComposablePackage},
+	{"lease", ComposablePackage},
+	{"assignment", ComposablePackage},
+	{"presence", ComposablePackage},
+	{"blueprint", ComposablePackage},
+	{"budget", ComposablePackage},
+	{"retries", ComposablePackage},
+	{"stock", ComposablePackage},
+	{"calendar", ComposablePackage},
+	{"holds", ComposablePackage},
+	{"payments", ComposablePackage},
 	{"seats", RulesPackage},
 	{"reconcile", RulesPackage},
 	{"schedules", RulesPackage},
@@ -75,11 +76,11 @@ var coreBehaviors = []struct{ file, pkg string }{
 	{"collaborative", RulesPackage},
 }
 
-// EngineImplements reports whether a General schema's @behavior composes
-// the behavior, as the engine implemented it until it went (D103, #587):
-// every behavior but one whose package is RulesPackage, which the
-// behaviors' core alone runs, on a table (D104).
-func EngineImplements(b Behavior) bool {
+// GeneralSchemaComposes reports whether a General schema's @behavior may
+// compose the behavior: every behavior but one whose package is
+// RulesPackage, which only a table composes (D104). The behaviors' core
+// runs both kinds (D103, #587).
+func GeneralSchemaComposes(b Behavior) bool {
 	return b.Package != RulesPackage
 }
 
@@ -255,17 +256,21 @@ const (
 // rows that point at the row, Dependencies' blocked over its blockers'
 // statuses, and Blueprint's children; and the ones it computes from the
 // row and its own sub-tables (Behavior::read_fields_at, #587): Revisions'
-// pendingProposals and Derived's fields and stale. The read gives a
-// volatile field it computes from the row and its sub-tables too (Lease's
-// active, Comments' messages, Budget's meters), and no view serves it yet.
-// Per-behavior code, as tableLeavesOut is, until step 5 derives it from
-// the behavior's class (D103).
+// pendingProposals and Derived's fields and stale; and the volatile ones it
+// computes from the row and its sub-tables at the read's time, which no
+// column holds (#587): Lease's active, Comments' messages, beside each
+// reader's unread, and Budget's meters. Per-behavior code, as
+// tableLeavesOut is, until step 5 derives it from the behavior's class
+// (D103).
 var readComputes = map[string][]string{
 	"Rollups":      {"values"},
 	"Dependencies": {"blocked"},
 	"Blueprint":    {"children"},
 	"Revisions":    {"pendingProposals"},
 	"Derived":      {"fields", "stale"},
+	"Lease":        {"active"},
+	"Comments":     {"messages"},
+	"Budget":       {"meters"},
 }
 
 // ComputedAtRead reports whether the core's read of a row (the core's read

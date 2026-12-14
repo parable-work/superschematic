@@ -1802,6 +1802,39 @@ impl Source for Memory {
                     self.sub_rows.get(&at).cloned().unwrap_or_default(),
                 ))
             }
+            ReadRequest::Count {
+                type_name,
+                key,
+                use_id,
+                table,
+                condition,
+            } => {
+                self.log.push(match condition {
+                    Some(condition) => format!(
+                        "count {type_name} {key} {use_id} {table} where {}",
+                        serde_json::to_string(condition).unwrap_or_default()
+                    ),
+                    None => format!("count {type_name} {key} {use_id} {table}"),
+                });
+                // Tries' attempts are the one table a count is asked of
+                // here; its key field is number.
+                let at = (
+                    type_name.clone(),
+                    key.clone(),
+                    use_id.clone(),
+                    table.clone(),
+                );
+                let rows = self.sub_rows.get(&at).cloned().unwrap_or_default();
+                let count = rows
+                    .iter()
+                    .filter(|row| {
+                        condition
+                            .as_ref()
+                            .is_none_or(|condition| condition.holds(Some("number"), row))
+                    })
+                    .count();
+                Ok(Answer::Count(count as u64))
+            }
             ReadRequest::Linked {
                 type_name,
                 field,
@@ -5174,6 +5207,8 @@ impl Behavior for Tries {
             .operation("since", false)
             .operation("record", true)
             .operation("bad", false)
+            .operation("count", false)
+            .operation("recordCount", true)
     }
 
     fn parse_config(&self, _raw: &Value, _target: &ConfigTarget<'_>) -> Result<(), ConfigError> {
@@ -5188,6 +5223,19 @@ impl Behavior for Tries {
                 let at = params.get("at").cloned().unwrap_or(Value::Null);
                 let condition = Condition::new().test("at", "gt", at);
                 Ok(keys(cx.sub_rows_where("attempts", &condition)?))
+            }
+            "count" => {
+                let at = params.get("at").cloned().unwrap_or(Value::Null);
+                let condition = Condition::new().test("at", "gt", at);
+                Ok(json!([
+                    cx.count_sub_rows("attempts")?,
+                    cx.count_sub_rows_where("attempts", &condition)?
+                ]))
+            }
+            "recordCount" => {
+                cx.insert_row("attempts", "3", object(json!({"at": 30, "kind": "late"})))?;
+                let condition = Condition::new().test("kind", "in", json!(["late"]));
+                Ok(json!(cx.count_sub_rows_where("attempts", &condition)?))
             }
             "record" => {
                 cx.insert_row("attempts", "3", object(json!({"at": 30, "kind": "late"})))?;
@@ -5263,6 +5311,58 @@ fn a_sub_rows_read_by_a_condition_keeps_the_rows_that_meet_it() {
             .contains("sub_rows_where(attempts): size is not a field of the table"),
         "{}",
         refusal.message
+    );
+}
+
+/// A count of a sub-table's rows (#587) asks the host for the number alone,
+/// with the condition when given; once the run has written the table's rows
+/// it reads them all and counts those that meet it with its writes applied,
+/// as a sub_rows_where read does.
+#[test]
+fn a_count_of_sub_rows_asks_the_host_for_the_number_unless_the_run_wrote_the_table() {
+    let core = core().with(Tries);
+    let spec = TypeSpec::new("Order").with(UseSpec::on_type("Tries", None));
+    let memory = || {
+        Memory::default()
+            .with("Order", "o1", row(json!({}), json!({}), 1))
+            .with_sub_rows(
+                ["Order", "o1", "Tries", "attempts"],
+                json!([
+                    {"key": "1", "values": {"at": 10, "kind": "early"}},
+                    {"key": "2", "values": {"at": 20}}
+                ]),
+            )
+    };
+    let invoke = |operation: &str, params: Value| {
+        command(
+            alice(),
+            Action::Operation {
+                key: "o1".into(),
+                use_id: "Tries".into(),
+                operation: operation.into(),
+                params,
+            },
+        )
+    };
+
+    let mut held = memory();
+    let changes = changed(core.drive(&spec, &invoke("count", json!({"at": 15})), &mut held));
+    assert_eq!(changes.result, json!([2, 1]));
+    assert_eq!(
+        held.log,
+        [
+            "row Order o1",
+            "count Order o1 Tries attempts",
+            r#"count Order o1 Tries attempts where {"at":{"gt":15}}"#
+        ]
+    );
+
+    let mut held = memory();
+    let changes = changed(core.drive(&spec, &invoke("recordCount", json!({})), &mut held));
+    assert_eq!(changes.result, json!(1));
+    assert_eq!(
+        held.log,
+        ["row Order o1", "subRows Order o1 Tries attempts"]
     );
 }
 

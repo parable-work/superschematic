@@ -181,6 +181,24 @@ func TestRustWiringRunsOnSQLite(t *testing.T) {
 		}
 	})
 
+	t.Run("the implementation's permission rule decides who steers a run, not the dotted rule", func(t *testing.T) {
+		// The implementation's authenticator admits root to everything,
+		// which the dotted rule does not; the generated server's
+		// wrap_authenticator hands its rule to the dispatcher (#587), so
+		// root gets through to the run's lookup, which finds none.
+		steer := func(permissions string) (int, string) {
+			return wiredCall(t, server, http.MethodPost, "/api/agents/runs/00000000-0000-4000-8000-000000000000/steer", ann, permissions, "", `{"message":"wrap up"}`)
+		}
+		for _, held := range []string{"root", "agents"} {
+			if status, body := steer(held); status != http.StatusNotFound || !strings.Contains(body, "no such run") {
+				t.Errorf("%s steering = %d %s, want 404 no such run", held, status, body)
+			}
+		}
+		if status, body := steer("tasks.read"); status != http.StatusForbidden || !strings.Contains(body, "agents.steer") {
+			t.Errorf("tasks.read steering = %d %s, want 403 needing agents.steer", status, body)
+		}
+	})
+
 	t.Run("the notify worker routes a warning to Ann, whose ack on the relay's callback lands, and an unknown sender's text lands in triage", func(t *testing.T) {
 		if status, body := wiredCall(t, server, http.MethodPost, "/api/warn", ann, "", "", "{}"); status != http.StatusOK {
 			t.Fatalf("POST /api/warn = %d: %s\n%s", status, body, all())

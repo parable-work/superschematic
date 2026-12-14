@@ -117,8 +117,9 @@ pub use activity::{
 pub use dispatcher::{
     ActivityTargetResolver, ActivityVfsMetricsLookup, AgentRunRequest, AgentSandboxTool, AgentTool,
     AgentToolContext, AgentToolRun, Agents, AgentsError, AskDeadline, AskThread, Clock, FollowUp,
-    GateOutcome, McpBridge, OnReturn, PendingToolCall, PrincipalRef, RunAuthenticator,
-    RunCheckpoint, SandboxExtra, SandboxSpecOf, SteeringMessage, TranscriptEntry, TranscriptStore,
+    GateOutcome, McpBridge, OnReturn, PendingToolCall, PermissionMatcher, PrincipalRef,
+    RunAuthenticator, RunCheckpoint, SandboxExtra, SandboxSpecOf, SteeringMessage, TranscriptEntry,
+    TranscriptStore,
 };
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use ifc::{

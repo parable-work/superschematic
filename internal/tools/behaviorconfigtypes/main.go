@@ -16,8 +16,8 @@
 // other, so `bun run typecheck` in packages fails when a behavior's
 // configSchema moves and behavior.ts does not.
 //
-// The behaviors are the core's that an engine implements
-// (registry.EngineImplements), less those D103 folds into a schema feature
+// The behaviors are the core's that a General schema composes
+// (registry.GeneralSchemaComposes), less those D103 folds into a schema feature
 // (verify.FoldedBehaviors): the names BehaviorConfigs lists.
 //
 // Run from the repository root: go run ./internal/tools/behaviorconfigtypes
@@ -73,7 +73,7 @@ func main() {
 func engineBehaviors() []registry.Behavior {
 	var out []registry.Behavior
 	for _, b := range registry.New(naming.Naming{}).Behaviors() {
-		if b.Extension != "" || !registry.EngineImplements(b) || verify.IsFoldedBehavior(b.Name) {
+		if b.Extension != "" || !registry.GeneralSchemaComposes(b) || verify.IsFoldedBehavior(b.Name) {
 			continue
 		}
 		out = append(out, b)

@@ -71,8 +71,9 @@ func TestToolSchemasGoldenPool(t *testing.T) {
 	for _, tool := range tools {
 		byName[tool.Name] = tool
 	}
-	if len(tools) != 12 {
-		t.Errorf("tools = %d, want 12", len(tools))
+	// Budget's view of its meters among them (#587).
+	if len(tools) != 13 {
+		t.Errorf("tools = %d, want 13", len(tools))
 	}
 	for name, tool := range byName {
 		if _, ok := tool.Parameters.Properties["preconditions"]; ok {

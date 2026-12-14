@@ -214,6 +214,7 @@ func (db *Database) Transaction(ctx context.Context, fn func(TxInterface) error)
 	}
 
 	commit := &txCommit{}
+	defer holdSignals(tx, commit)()
 	txWrapper := db.txOf(tx, 0, commit)
 
 	defer func() {

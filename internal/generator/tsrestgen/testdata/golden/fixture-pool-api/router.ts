@@ -38,6 +38,7 @@ import type {
   AccountBudgetSetLimitResult,
   AccountBudgetSettleForResult,
   AccountBudgetSettleResult,
+  AccountBudgetViewResult,
   AccountPoolMarkOutResult,
   AccountPoolPickResult,
   AccountPoolReportRoomResult,
@@ -84,6 +85,7 @@ export type OperationName =
   | 'budgetSetLimit'
   | 'budgetSettle'
   | 'budgetSettleFor'
+  | 'budgetView'
   | 'poolMarkOut'
   | 'poolReportRoom';
 
@@ -206,6 +208,17 @@ export const operationSpecs = {
     queryParams: [],
     bodyParams: [],
     input: { parse: (value: unknown) => parseAccountBudgetSettleForInputFromJSON(parseAccountBudgetSettleForInputJson(value)), required: true },
+    auth: { public: false, required: true, permissions: [] },
+    manual: false,
+  },
+  budgetView: {
+    name: 'budgetView',
+    namespace: 'account',
+    method: 'GET',
+    path: '/api/account/{id}/budget/view',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
     auth: { public: false, required: true, permissions: [] },
     manual: false,
   },
@@ -530,6 +543,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.budgetSettleFor,
       rateLimitPerMinute: rateLimits.budgetSettleFor,
       timeoutSeconds: timeouts.budgetSettleFor,
+    }
+  );
+  // Account's Budget view, a Budget (#713, #1008): the
+  // repository reads what the use computes at a read through the behaviors'
+  // core as the request's caller, and a refusal of the core's is the
+  // problem of its status, code and message.
+  mountOperation(
+    router,
+    operationSpecs.budgetView,
+    (ctx, request) =>
+      behaviorOperation(() =>
+        requestOrm(ctx, options).account.budget.view(
+          request.path['id'] as IdentityUUID,
+          { caller: behaviorCaller(ctx) }
+        )
+      ) as Promise<AccountBudgetViewResult>,
+    runtime,
+    {
+      bodyLimitBytes: bodyLimits.budgetView,
+      rateLimitPerMinute: rateLimits.budgetView,
+      timeoutSeconds: timeouts.budgetView,
     }
   );
   // Account's Pool markOut, a Pool (D103): the

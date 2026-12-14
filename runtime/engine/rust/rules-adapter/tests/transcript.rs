@@ -637,6 +637,7 @@ fn uses_of(declared: &[Declared], type_def: &TranscriptType, table: &str) -> Vec
                 operations: declaration.operations.clone(),
                 tables,
                 shared,
+                view: Vec::new(),
             });
         }
     }

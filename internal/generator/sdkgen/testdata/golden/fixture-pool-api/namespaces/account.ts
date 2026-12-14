@@ -21,6 +21,7 @@ import type {
   AccountBudgetSettleForResult,
   AccountBudgetSettleInput,
   AccountBudgetSettleResult,
+  AccountBudgetViewResult,
   AccountPoolMarkOutInput,
   AccountPoolMarkOutResult,
   AccountPoolPickInput,
@@ -39,6 +40,7 @@ import {
   parseAccountBudgetSetLimitResultFromJSON,
   parseAccountBudgetSettleForResultFromJSON,
   parseAccountBudgetSettleResultFromJSON,
+  parseAccountBudgetViewResultFromJSON,
   parseAccountPoolMarkOutResultFromJSON,
   parseAccountPoolPickResultFromJSON,
   parseAccountPoolReportRoomResultFromJSON,
@@ -478,5 +480,27 @@ export class AccountBudgetOperations {
       { ...toRequestOptions(signal) }
     );
     return parseAccountBudgetSettleForResultFromJSON(result);
+  }
+
+  /**
+   * Reads what budget computes at a read of the Account row, as the caller.
+   * @requires Authentication
+   * @param id - id parameter
+   * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
+   * @returns AccountBudgetViewResult
+   * @throws {ValidationError} if input validation fails
+   * @throws {ApiError} if the API request fails
+   */
+  public async view(
+    id: string,
+    signal?: any,
+    ...extraArgs: any[]
+  ): Promise<AccountBudgetViewResult> {
+    // Make GET request
+    const result = await this.client.get<AccountBudgetViewResult>(
+      `/api/account/${encodeURIComponent(id)}/budget/view`,
+      { ...toRequestOptions(signal) }
+    );
+    return parseAccountBudgetViewResultFromJSON(result);
   }
 }

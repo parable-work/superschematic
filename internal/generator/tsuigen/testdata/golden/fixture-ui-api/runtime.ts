@@ -879,6 +879,20 @@ export interface ResourceAction<Client = any> {
   readonly scope: 'item' | 'table';
 }
 
+/**
+ * A behavior's view of a resource's item (#713, #1008): the fields the
+ * behaviors' core computes at a read of the item as the caller (a
+ * Rollups use's values, Dependencies' blocked, Revisions'
+ * pendingProposals), which no column holds. operation reads them, given
+ * the item's key; use is the use's id on the table, and label the heading
+ * its part of a detail takes.
+ */
+export interface ResourceView<Client = any> {
+  readonly operation: OperationModel<Client, unknown>;
+  readonly use: string;
+  readonly label: string;
+}
+
 /** Where the caller's permissions come from: the operation that answers them, GET auth/me. */
 export interface PermissionSource<Client = any> {
   readonly operation: string;
@@ -887,10 +901,10 @@ export interface PermissionSource<Client = any> {
 
 /**
  * A table an API serves through its table operations (D106): its list, its
- * detail, its create and edit forms, and its actions. key is the table's
- * key, which an item's operations take in their path; parents are the
- * path parameters that hold its items to a related row, which a view is
- * given.
+ * detail, its create and edit forms, its actions, and its behaviors' views
+ * of an item, read-only. key is the table's key, which an item's
+ * operations take in their path; parents are the path parameters that
+ * hold its items to a related row, which a view is given.
  */
 export interface ResourceModel<Client = any> {
   readonly table: string;
@@ -902,6 +916,8 @@ export interface ResourceModel<Client = any> {
   readonly create?: OperationModel<Client, unknown>;
   readonly update?: OperationModel<Client, unknown>;
   readonly actions: readonly ResourceAction<Client>[];
+  /** The views of an item its @behaviorOperations serve; none when absent. */
+  readonly views?: readonly ResourceView<Client>[];
   /** The caller's permissions' source, when the API serves GET auth/me. */
   readonly permissions?: PermissionSource<Client>;
 }
@@ -1167,9 +1183,10 @@ export function allows(state: PermissionsState, op: Pick<OperationModel, 'permis
 
 /**
  * The user model's operations (D50) an API serves, by what each does:
- * @userSessions' sign-in, sign-out, sign-up and account operations, and
- * @userAdministration's users and roles, each present when the API serves
- * it. react.tsx's identity pages take it, and show an action only to a
+ * @userSessions' sign-in, sign-out, sign-up and account operations, its
+ * OAuth consent and connected apps (#695) and its email confirmation
+ * (#815), and @userAdministration's users, roles and role proposals
+ * (#625), each present when the API serves it. react.tsx's identity pages take it, and show an action only to a
  * caller who holds the permissions its route requires, by permissions.
  */
 export interface IdentityModel<Client = any> {
@@ -1184,6 +1201,13 @@ export interface IdentityModel<Client = any> {
   readonly listApiKeys?: OperationModel<Client, unknown>;
   readonly rotateApiKey?: OperationModel<Client, unknown>;
   readonly revokeApiKey?: OperationModel<Client, unknown>;
+  readonly getOAuthRequest?: OperationModel<Client, unknown>;
+  readonly approveOAuthRequest?: OperationModel<Client, unknown>;
+  readonly denyOAuthRequest?: OperationModel<Client, unknown>;
+  readonly listOAuthGrants?: OperationModel<Client, unknown>;
+  readonly revokeOAuthGrant?: OperationModel<Client, unknown>;
+  readonly sendEmailConfirmation?: OperationModel<Client, unknown>;
+  readonly confirmEmail?: OperationModel<Client, unknown>;
   readonly listUsers?: OperationModel<Client, unknown>;
   readonly getUser?: OperationModel<Client, unknown>;
   readonly createUser?: OperationModel<Client, unknown>;
@@ -1193,12 +1217,17 @@ export interface IdentityModel<Client = any> {
   readonly setUserPassword?: OperationModel<Client, unknown>;
   readonly listUserApiKeys?: OperationModel<Client, unknown>;
   readonly revokeUserApiKey?: OperationModel<Client, unknown>;
+  readonly listUserOAuthGrants?: OperationModel<Client, unknown>;
+  readonly revokeUserOAuthGrant?: OperationModel<Client, unknown>;
   readonly listRoles?: OperationModel<Client, unknown>;
   readonly createRole?: OperationModel<Client, unknown>;
   readonly updateRole?: OperationModel<Client, unknown>;
   readonly deleteRole?: OperationModel<Client, unknown>;
   readonly grantRole?: OperationModel<Client, unknown>;
   readonly revokeRole?: OperationModel<Client, unknown>;
+  readonly listRoleProposals?: OperationModel<Client, unknown>;
+  readonly approveRoleProposal?: OperationModel<Client, unknown>;
+  readonly denyRoleProposal?: OperationModel<Client, unknown>;
   /** The caller's permissions' source, GET auth/me. */
   readonly permissions?: PermissionSource<Client>;
 }
@@ -1218,6 +1247,76 @@ export interface IdentityRoleValue {
   readonly id: string;
   readonly name: string;
   readonly permissions?: readonly string[];
+}
+
+/** A client an OAuth request or grant names, as the consent routes answer it (#695). */
+export interface OAuthClientValue {
+  readonly id: string;
+  readonly name: string;
+  readonly uri?: string;
+  readonly redirectHost: string;
+  /** The redirect is to the person's own machine. */
+  readonly loopbackOnly: boolean;
+  /** metadataDocument, whose id's host vouches for it, or registered. */
+  readonly kind: string;
+}
+
+/** A pending OAuth authorization request, as GET auth/oauth/requests/{id} answers it (#695). */
+export interface OAuthRequestValue {
+  readonly id: string;
+  readonly client: OAuthClientValue;
+  /** The permissions the client asks for. */
+  readonly permissions: readonly string[];
+  /** Those of them the caller holds, the ones consent can give. */
+  readonly held: readonly string[];
+  readonly offlineAccess: boolean;
+  readonly resource: string;
+  readonly expiresAt: string;
+  /** What approve and deny send back. */
+  readonly nonce: string;
+}
+
+/** An OAuth grant as its user and an administrator see it (#695). */
+export interface ConnectedAppValue {
+  readonly id: string;
+  readonly client: OAuthClientValue;
+  /** Absent for a grant that holds every permission of its user. */
+  readonly permissions?: readonly string[];
+}
+
+/** A role edit or grant proposal (#625), as the role routes answer one under review. */
+export interface RoleProposalValue {
+  readonly id: string;
+  /** edit or grant. */
+  readonly kind: string;
+  /** pending, approved or denied. */
+  readonly status: string;
+  readonly roleId: string;
+  readonly userId?: string;
+  readonly name?: string;
+  readonly permissions?: readonly string[];
+  readonly proposedBy: string;
+  readonly proposedAt: string;
+}
+
+/**
+ * Whether value is a role proposal: what a role edit or grant answers when
+ * an API reviews them (#625), in place of the role or the user, which
+ * change only once a reviewer approves it.
+ */
+export function isRoleProposal(value: unknown): value is RoleProposalValue {
+  return value !== null && typeof value === 'object' && typeof (value as { proposedBy?: unknown }).proposedBy === 'string' && typeof (value as { status?: unknown }).status === 'string';
+}
+
+/**
+ * The input an approval of an OAuth request sends: its nonce, and the
+ * permissions the person chose, each one the request asks for and they
+ * hold; none left out when they chose every one, which the route reads as
+ * every one they hold.
+ */
+export function consentInput(request: Pick<OAuthRequestValue, 'nonce' | 'held'>, chosen: readonly string[]): { nonce: string; permissions?: string[] } {
+  const given = request.held.filter(permission => chosen.includes(permission));
+  return given.length === request.held.length ? { nonce: request.nonce } : { nonce: request.nonce, permissions: given };
 }
 
 /** A user's label: their name, else their login. */

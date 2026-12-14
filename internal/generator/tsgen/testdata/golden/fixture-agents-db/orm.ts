@@ -61,7 +61,7 @@ use's guard holds the write to.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { BehaviorDeadlines, BoolFilter, DateTimeFilter, JsonFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { BehaviorDeadlines, BoolFilter, DateTimeFilter, JsonFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UseView, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -239,7 +239,22 @@ export interface AccountUses {
         used: number;
       };
     };
-  }, T.IdentityUUID>;
+  }, T.IdentityUUID> & UseView<"meters", T.IdentityUUID, {
+    readonly meters?: {
+      questions: {
+        limit: number | null;
+        remaining: number | null;
+        reserved: number;
+        used: number;
+      };
+      tokens: {
+        limit: number | null;
+        remaining: number | null;
+        reserved: number;
+        used: number;
+      };
+    };
+  }>;
   /** The operations of status, a Workflow. */
   readonly status: UseOperations<{
     /** Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it. */
@@ -478,6 +493,8 @@ export interface JobUses {
         reasons: { holder?: number; maxHold?: number; ttl?: number };
       };
     };
+  }> & UseView<"active", T.IdentityUUID, {
+    readonly active?: boolean;
   }>;
   /** The operations of Retries, which Job implements. */
   readonly retries: UseOperations<{
@@ -942,7 +959,22 @@ export interface WorkspaceUses {
         used: number;
       };
     };
-  }, T.IdentityUUID>;
+  }, T.IdentityUUID> & UseView<"meters", T.IdentityUUID, {
+    readonly meters?: {
+      questions: {
+        limit: number | null;
+        remaining: number | null;
+        reserved: number;
+        used: number;
+      };
+      tokens: {
+        limit: number | null;
+        remaining: number | null;
+        reserved: number;
+        used: number;
+      };
+    };
+  }>;
 }
 
 /** The repository of Workspace, with no upserts: its behaviors keep sub-tables or arm deadlines, which an upsert's insert would leave unwritten (D103). */
@@ -1265,6 +1297,9 @@ export const fixtureAgentsDbRules: RulesLayout = {
                 }
               ]
             }
+          ],
+          "view": [
+            "meters"
           ]
         },
         {
@@ -1537,6 +1572,9 @@ export const fixtureAgentsDbRules: RulesLayout = {
                 }
               ]
             }
+          ],
+          "view": [
+            "active"
           ]
         },
         {
@@ -2254,6 +2292,9 @@ export const fixtureAgentsDbRules: RulesLayout = {
                 }
               ]
             }
+          ],
+          "view": [
+            "meters"
           ]
         }
       ],
