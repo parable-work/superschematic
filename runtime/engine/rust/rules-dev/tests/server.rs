@@ -199,6 +199,48 @@ async fn the_event_stream_sends_from_its_cursor_then_ready_then_what_comes() {
     assert_eq!(next(&mut frames).await, ": heartbeat\n\n");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_the_host_serves_wakes_a_waiting_stream_before_its_poll() {
+    let dev = Arc::new(Mutex::new(
+        Dev::memory()
+            .expect("SQLite opens")
+            .with_clock(|| 1_767_225_600_000),
+    ));
+    // A poll and a heartbeat no test waits out.
+    let mut options = Options::new(dev_callers(Some(Caller::new("developer", ["Task"]))));
+    options.poll = Duration::from_secs(600);
+    options.heartbeat = Duration::from_secs(600);
+    let app = router(Arc::clone(&dev), options);
+    published(&app).await;
+    let request = http::Request::builder()
+        .uri("/namespaces/default/events?after=head")
+        .header("accept", "text/event-stream")
+        .body(Body::empty())
+        .expect("a request");
+    let response = app.clone().oneshot(request).await.expect("an answer");
+    let mut frames = response.into_body().into_data_stream();
+    assert!(next(&mut frames).await.contains("event: ready"));
+
+    // The stream is pulled, finds nothing and waits. An event written
+    // around the host, as another process would write it, wakes nothing;
+    // the create the host then serves wakes the stream, which reads the
+    // queue and finds it.
+    let waiting = tokio::spawn(async move { next(&mut frames).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    event(&dev, "t9");
+    let (status, created, _) = send(
+        &app,
+        "POST",
+        "/namespaces/default/schemas/Task/instances",
+        &[],
+        Some(json!({"id": "t1", "data": {"title": "Desk"}})),
+    )
+    .await;
+    assert_eq!(status, 201, "{created}");
+    let woken = waiting.await.expect("the stream's pull");
+    assert!(woken.contains("\"instanceId\":\"t9\""), "{woken}");
+}
+
 // note is a type whose rows hold a conversation (Comments, D77).
 fn note() -> Value {
     json!({"name": "Note",

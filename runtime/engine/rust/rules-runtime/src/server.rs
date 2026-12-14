@@ -1,9 +1,10 @@
 //! Runtime mode's routes over HTTP as an axum router (the `server` feature,
 //! D117): [`crate::Runtime::http`] behind one fallback route, each call of
-//! the store on tokio's blocking pool, the event and signal stream as SSE,
-//! and the MCP endpoint through the HTTP runtime's stateless transport
-//! (`superschematic_http_runtime::mcp`), over the caller's live-type tools
-//! plus `plan` and `publish`.
+//! the store on tokio's blocking pool, the event and signal stream as SSE
+//! (woken when a unit the host serves commits, and polled for another
+//! server's writes), and the MCP endpoint through the HTTP runtime's
+//! stateless transport (`superschematic_http_runtime::mcp`), over the
+//! caller's live-type tools plus `plan` and `publish`.
 //!
 //! A tool whose invocation policy asks (D93; the handler marks it
 //! `"confirm": true`) runs only once the person confirms the call, as on a
@@ -52,7 +53,9 @@ pub const PERMISSIONS_HEADER: &str = "x-superschematic-permissions";
 #[derive(Clone)]
 pub struct Options {
     pub authenticate: Authenticate,
-    /// How long a waiting stream goes between reads of the queue.
+    /// How long a waiting stream goes between reads of the queue when
+    /// nothing wakes it: a unit the host serves wakes it once it commits,
+    /// so the poll finds the writes of another process (D117).
     pub poll: Duration,
     /// How long a waiting stream goes between heartbeats.
     pub heartbeat: Duration,
@@ -251,19 +254,31 @@ struct Pull {
     beat: Instant,
     done: bool,
     signals: Option<crate::hub::Subscription>,
+    /// Notified once a unit this process served commits, which ends the
+    /// wait for the next poll; forgotten when the stream goes.
+    wake: Arc<tokio::sync::Notify>,
+    _watch: Option<crate::hub::Watch>,
 }
 
 async fn stream(routes: Routes, query: EventsQuery, caller: Caller) -> Response {
+    // A stream keeps its wake, and with signals subscribes, before its
+    // first read, so a reader that opens it and then writes misses neither
+    // the wake nor a signal sent between (D117).
+    let hub = {
+        let runtime = Arc::clone(&routes.runtime);
+        tokio::task::spawn_blocking(move || {
+            let guard = runtime.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(guard.hub())
+        })
+        .await
+        .ok()
+    };
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let watch = hub.as_ref().map(|hub| {
+        let wake = Arc::clone(&wake);
+        crate::hub::Watch::open(hub, Arc::new(move || wake.notify_one()))
+    });
     let signals = if query.signals {
-        let hub = {
-            let runtime = Arc::clone(&routes.runtime);
-            tokio::task::spawn_blocking(move || {
-                let guard = runtime.lock().unwrap_or_else(PoisonError::into_inner);
-                Arc::clone(guard.hub())
-            })
-            .await
-            .ok()
-        };
         hub.map(|hub| crate::hub::Subscription::open(&hub, &caller, &query))
     } else {
         None
@@ -287,6 +302,8 @@ async fn stream(routes: Routes, query: EventsQuery, caller: Caller) -> Response 
         beat: Instant::now(),
         done: false,
         signals,
+        wake,
+        _watch: watch,
     };
     let frames = futures_util::stream::unfold(state, move |mut state| {
         let routes = routes.clone();
@@ -339,7 +356,10 @@ async fn stream(routes: Routes, query: EventsQuery, caller: Caller) -> Response 
                     state.beat = Instant::now();
                     return Some((Ok(Bytes::from_static(events::HEARTBEAT.as_bytes())), state));
                 }
-                tokio::time::sleep(routes.options.poll).await;
+                // A commit in this process wakes the stream at once; the
+                // poll finds another process's (a notify_one before the
+                // wait leaves a permit, so none is missed).
+                let _ = tokio::time::timeout(routes.options.poll, state.wake.notified()).await;
             }
         }
     });

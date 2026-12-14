@@ -574,6 +574,21 @@ impl Runtime {
             });
     }
 
+    /// What the host does once a unit it served commits: hands its signals
+    /// to the streams that deliver them, and wakes every event stream it
+    /// serves when the unit wrote or signalled, so a stream reads the event
+    /// queue at once rather than at its next poll (D117). The poll stays
+    /// for a write another server makes over the same database.
+    pub(crate) fn committed(&self, wrote: bool, signals: &[HostSignal]) {
+        self.publish_signals(signals);
+        if wrote || !signals.is_empty() {
+            self.hub
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .wake();
+        }
+    }
+
     /// Enables Cranelift JIT acceleration for dynamic schema validation and
     /// filter evaluation, pre-compiling live models at startup, on each
     /// publish, and whenever the runtime store reloads a new model hash.
@@ -679,7 +694,7 @@ impl Runtime {
         };
         let ran = run_due(&handler, store, now, &runner, &mut fresh)?;
         for one in &ran {
-            self.publish_signals(&one.signals);
+            self.committed(one.wrote, &one.signals);
         }
         Ok(ran)
     }

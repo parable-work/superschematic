@@ -475,6 +475,12 @@ the stream has caught up it sends a `ready` event, then each event as it
 is written, and a heartbeat comment while nothing comes. A client that
 reconnects sends `Last-Event-ID` and resumes after it.
 
+A write the server makes, a request's or its runner's, wakes its streams
+once it commits, so an event or a signal reaches them at once. A stream also reads the queue
+every 200 milliseconds (`Options::poll`), which finds what another
+process writes over the same Postgres schema. Runtime mode's server
+streams the same way.
+
 ### Signals
 
 A signal is a message about one row that the server delivers to the
