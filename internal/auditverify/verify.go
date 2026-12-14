@@ -6,7 +6,6 @@
 package auditverify
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/x509"
@@ -17,12 +16,10 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"maps"
-	"math"
 	"os"
-	"slices"
-	"strconv"
 	"strings"
+
+	"github.com/parable-work/superschematic/ir/canonicaljson"
 )
 
 const (
@@ -155,8 +152,9 @@ type VerifyChainOptions struct {
 	AnchorPrevHash  string
 }
 
-// CanonicalJSON serializes a JSON value with lexicographically sorted keys and
-// no HTML escaping, matching runtime/schema/go/audit byte-for-byte.
+// CanonicalJSON serializes a JSON value in the audit chain's canonical JSON
+// (canonicaljson.Audit), which runtime/schema/go/audit writes, byte for
+// byte.
 func CanonicalJSON(v any) (string, error) {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -167,131 +165,7 @@ func CanonicalJSON(v any) (string, error) {
 
 // CanonicalJSONBytes canonicalizes an arbitrary JSON byte slice.
 func CanonicalJSONBytes(raw []byte) (string, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var parsed any
-	if err := dec.Decode(&parsed); err != nil {
-		return "", err
-	}
-	var buf bytes.Buffer
-	if err := writeCanonicalValue(&buf, parsed); err != nil {
-		return "", err
-	}
-	return buf.String(), nil
-}
-
-func writeCanonicalValue(buf *bytes.Buffer, v any) error {
-	switch val := v.(type) {
-	case nil:
-		buf.WriteString("null")
-	case bool:
-		if val {
-			buf.WriteString("true")
-		} else {
-			buf.WriteString("false")
-		}
-	case json.Number:
-		return writeCanonicalNumber(buf, val.String())
-	case float64:
-		if math.IsNaN(val) || math.IsInf(val, 0) {
-			return errors.New("audit: non-finite number cannot be canonicalized")
-		}
-		if val == 0 {
-			buf.WriteByte('0')
-			return nil
-		}
-		if math.Trunc(val) == val && math.Abs(val) < 9007199254740992 {
-			buf.WriteString(strconv.FormatInt(int64(val), 10))
-			return nil
-		}
-		buf.WriteString(strconv.FormatFloat(val, 'g', -1, 64))
-	case string:
-		writeCanonicalString(buf, val)
-	case []any:
-		buf.WriteByte('[')
-		for i, item := range val {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			if err := writeCanonicalValue(buf, item); err != nil {
-				return err
-			}
-		}
-		buf.WriteByte(']')
-	case map[string]any:
-		keys := slices.Sorted(maps.Keys(val))
-		buf.WriteByte('{')
-		for i, k := range keys {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			writeCanonicalString(buf, k)
-			buf.WriteByte(':')
-			if err := writeCanonicalValue(buf, val[k]); err != nil {
-				return err
-			}
-		}
-		buf.WriteByte('}')
-	default:
-		return fmt.Errorf("audit: unsupported JSON value type %T", v)
-	}
-	return nil
-}
-
-func writeCanonicalNumber(buf *bytes.Buffer, raw string) error {
-	if !strings.ContainsAny(raw, ".eE") {
-		if i, err := strconv.ParseInt(raw, 10, 64); err == nil {
-			buf.WriteString(strconv.FormatInt(i, 10))
-			return nil
-		}
-		if u, err := strconv.ParseUint(raw, 10, 64); err == nil {
-			buf.WriteString(strconv.FormatUint(u, 10))
-			return nil
-		}
-	}
-	f, err := strconv.ParseFloat(raw, 64)
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-		return errors.New("audit: non-finite number cannot be canonicalized")
-	}
-	if f == 0 {
-		buf.WriteByte('0')
-		return nil
-	}
-	if math.Trunc(f) == f && math.Abs(f) < 9007199254740992 {
-		buf.WriteString(strconv.FormatInt(int64(f), 10))
-		return nil
-	}
-	buf.WriteString(strconv.FormatFloat(f, 'g', -1, 64))
-	return nil
-}
-
-func writeCanonicalString(buf *bytes.Buffer, s string) {
-	buf.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"':
-			buf.WriteString(`\"`)
-		case '\\':
-			buf.WriteString(`\\`)
-		case '\b':
-			buf.WriteString(`\b`)
-		case '\f':
-			buf.WriteString(`\f`)
-		case '\n':
-			buf.WriteString(`\n`)
-		case '\r':
-			buf.WriteString(`\r`)
-		case '\t':
-			buf.WriteString(`\t`)
-		default:
-			if r >= 0 && r < 0x20 {
-				fmt.Fprintf(buf, `\u%04x`, r)
-			} else {
-				buf.WriteRune(r)
-			}
-		}
-	}
-	buf.WriteByte('"')
+	return canonicaljson.AuditBytes(raw)
 }
 
 func writeTLV(h interface{ Write([]byte) (int, error) }, tag byte, data []byte) {

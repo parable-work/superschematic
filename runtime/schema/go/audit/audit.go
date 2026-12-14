@@ -4,19 +4,16 @@
 package audit
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"maps"
-	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/parable-work/superschematic/ir/canonicaljson"
 )
 
 const (
@@ -74,191 +71,11 @@ func ParseUTCMicros(s string) (int64, error) {
 	return ToStoragePrecision(t), nil
 }
 
-// CanonicalJSON serializes any JSON-compatible value into deterministic compact
-// JSON with object keys sorted lexicographically by UTF-8 byte order and without
-// HTML escaping.
+// CanonicalJSON serializes any JSON-compatible value into the audit chain's
+// canonical JSON (canonicaljson.Audit): object keys sorted by UTF-8 byte
+// order, no HTML escaping, and numbers never in exponent form.
 func CanonicalJSON(v any) (string, error) {
-	norm, err := normalizeValue(v)
-	if err != nil {
-		return "", err
-	}
-	var buf bytes.Buffer
-	if err := writeCanonicalJSON(&buf, norm); err != nil {
-		return "", err
-	}
-	return buf.String(), nil
-}
-
-func normalizeValue(v any) (any, error) {
-	switch val := v.(type) {
-	case nil, bool, string, json.Number, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
-		return val, nil
-	case json.RawMessage:
-		if len(val) == 0 {
-			return nil, nil
-		}
-		dec := json.NewDecoder(bytes.NewReader(val))
-		dec.UseNumber()
-		var out any
-		if err := dec.Decode(&out); err != nil {
-			return nil, err
-		}
-		return out, nil
-	case map[string]any, []any:
-		return val, nil
-	default:
-		// Marshal structs/typed slices/maps to JSON and re-decode with UseNumber.
-		raw, err := json.Marshal(val)
-		if err != nil {
-			return nil, err
-		}
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.UseNumber()
-		var out any
-		if err := dec.Decode(&out); err != nil {
-			return nil, err
-		}
-		return out, nil
-	}
-}
-
-func writeCanonicalJSON(buf *bytes.Buffer, v any) error {
-	switch val := v.(type) {
-	case nil:
-		buf.WriteString("null")
-	case bool:
-		if val {
-			buf.WriteString("true")
-		} else {
-			buf.WriteString("false")
-		}
-	case string:
-		writeCanonicalString(buf, val)
-	case int:
-		buf.WriteString(strconv.FormatInt(int64(val), 10))
-	case int8:
-		buf.WriteString(strconv.FormatInt(int64(val), 10))
-	case int16:
-		buf.WriteString(strconv.FormatInt(int64(val), 10))
-	case int32:
-		buf.WriteString(strconv.FormatInt(int64(val), 10))
-	case int64:
-		buf.WriteString(strconv.FormatInt(val, 10))
-	case uint:
-		buf.WriteString(strconv.FormatUint(uint64(val), 10))
-	case uint8:
-		buf.WriteString(strconv.FormatUint(uint64(val), 10))
-	case uint16:
-		buf.WriteString(strconv.FormatUint(uint64(val), 10))
-	case uint32:
-		buf.WriteString(strconv.FormatUint(uint64(val), 10))
-	case uint64:
-		buf.WriteString(strconv.FormatUint(val, 10))
-	case float32:
-		return writeCanonicalFloat(buf, float64(val))
-	case float64:
-		return writeCanonicalFloat(buf, val)
-	case json.Number:
-		s := val.String()
-		if i, err := strconv.ParseInt(s, 10, 64); err == nil {
-			buf.WriteString(strconv.FormatInt(i, 10))
-			return nil
-		}
-		if u, err := strconv.ParseUint(s, 10, 64); err == nil {
-			buf.WriteString(strconv.FormatUint(u, 10))
-			return nil
-		}
-		f, err := strconv.ParseFloat(s, 64)
-		if err != nil {
-			return err
-		}
-		return writeCanonicalFloat(buf, f)
-	case []any:
-		buf.WriteByte('[')
-		for i, item := range val {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			norm, err := normalizeValue(item)
-			if err != nil {
-				return err
-			}
-			if err := writeCanonicalJSON(buf, norm); err != nil {
-				return err
-			}
-		}
-		buf.WriteByte(']')
-	case map[string]any:
-		keys := slices.Sorted(maps.Keys(val))
-		buf.WriteByte('{')
-		for i, k := range keys {
-			if i > 0 {
-				buf.WriteByte(',')
-			}
-			writeCanonicalString(buf, k)
-			buf.WriteByte(':')
-			norm, err := normalizeValue(val[k])
-			if err != nil {
-				return err
-			}
-			if err := writeCanonicalJSON(buf, norm); err != nil {
-				return err
-			}
-		}
-		buf.WriteByte('}')
-	default:
-		norm, err := normalizeValue(val)
-		if err != nil {
-			return err
-		}
-		return writeCanonicalJSON(buf, norm)
-	}
-	return nil
-}
-
-func writeCanonicalFloat(buf *bytes.Buffer, f float64) error {
-	if math.IsNaN(f) || math.IsInf(f, 0) {
-		return errors.New("canonical JSON does not allow NaN or Infinity")
-	}
-	if f == 0 {
-		buf.WriteByte('0')
-		return nil
-	}
-	if math.Trunc(f) == f && math.Abs(f) <= 9_007_199_254_740_991 {
-		buf.WriteString(strconv.FormatInt(int64(f), 10))
-		return nil
-	}
-	buf.WriteString(strconv.FormatFloat(f, 'f', -1, 64))
-	return nil
-}
-
-func writeCanonicalString(buf *bytes.Buffer, s string) {
-	buf.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"':
-			buf.WriteString(`\"`)
-		case '\\':
-			buf.WriteString(`\\`)
-		case '\b':
-			buf.WriteString(`\b`)
-		case '\f':
-			buf.WriteString(`\f`)
-		case '\n':
-			buf.WriteString(`\n`)
-		case '\r':
-			buf.WriteString(`\r`)
-		case '\t':
-			buf.WriteString(`\t`)
-		default:
-			if r < 0x20 {
-				fmt.Fprintf(buf, `\u%04x`, r)
-			} else {
-				buf.WriteRune(r)
-			}
-		}
-	}
-	buf.WriteByte('"')
+	return canonicaljson.Audit(v)
 }
 
 // ComputeEntryHash computes the deterministic TLV SHA-256 hash (64 lowercase hex chars)
@@ -481,14 +298,6 @@ func (r DecisionReceipt) Body() DecisionReceiptBody {
 
 // ComputeReceiptDigest computes the domain-separated SHA-256 digest of a DecisionReceiptBody.
 func ComputeReceiptDigest(body DecisionReceiptBody) (string, error) {
-	ruleVal, err := normalizeValue(body.RuleSnapshot)
-	if err != nil {
-		return "", err
-	}
-	evVal, err := normalizeValue(body.EvidenceSnapshot)
-	if err != nil {
-		return "", err
-	}
 	var actingFor any
 	if body.ActingForID != nil {
 		actingFor = *body.ActingForID
@@ -500,8 +309,8 @@ func ComputeReceiptDigest(body DecisionReceiptBody) (string, error) {
 		"targetId":         body.TargetID,
 		"operation":        body.Operation,
 		"outcome":          body.Outcome,
-		"ruleSnapshot":     ruleVal,
-		"evidenceSnapshot": evVal,
+		"ruleSnapshot":     body.RuleSnapshot,
+		"evidenceSnapshot": body.EvidenceSnapshot,
 		"actorId":          body.ActorID,
 		"actingForId":      actingFor,
 		"createdAtMicros":  body.CreatedAtMicros,

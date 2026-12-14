@@ -24,7 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bytes::Bytes;
 use http::{HeaderMap, StatusCode};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::auth::{has_any_permission, Principal};
 use crate::response::status_code_name;
@@ -1088,25 +1088,13 @@ pub fn matches_watch(
     false
 }
 
-fn canonicalize_value(value: &Value) -> Value {
-    match value {
-        Value::Array(items) => Value::Array(items.iter().map(canonicalize_value).collect()),
-        Value::Object(map) => {
-            let mut sorted: Vec<(&String, &Value)> = map.iter().collect();
-            sorted.sort_by(|a, b| a.0.cmp(b.0));
-            let mut out = Map::with_capacity(map.len());
-            for (k, v) in sorted {
-                out.insert(k.clone(), canonicalize_value(v));
-            }
-            Value::Object(out)
-        }
-        _ => value.clone(),
-    }
-}
-
-/// Produces deterministic JSON with object keys sorted lexicographically.
+/// `value` as canonical JSON in the ECMAScript profile
+/// ([`crate::mcp::canonical_json`]), which the TypeScript runtime's
+/// `canonicalJson` and the Go runtime's `canonicaljson.JS` write too, so a
+/// result hashes alike in every runtime and a client that reconnects to
+/// another is not sent a result it holds.
 pub fn canonical_json(value: &Value) -> String {
-    serde_json::to_string(&canonicalize_value(value)).unwrap_or_else(|_| "null".to_owned())
+    crate::mcp::canonical_json(value)
 }
 
 /// Computes the 64-bit FNV-1a hex digest over UTF-16 code units of
@@ -2443,6 +2431,13 @@ mod tests {
         assert_eq!(canonical_json(&a), canonical_json(&b));
         assert_eq!(hash_result(&a), hash_result(&b));
         assert_eq!(hash_result(&a).len(), 16);
+        // The text is the ECMAScript profile's, which the TypeScript and Go
+        // runtimes write too: a whole double as an integer, members by
+        // their UTF-16 code units, U+2028 as it is.
+        assert_eq!(
+            canonical_json(&json!({"\u{e000}": 3.0, "\u{1F600}": 1e21, "s": "\u{2028}"})),
+            "{\"s\":\"\u{2028}\",\"\u{1F600}\":1e+21,\"\u{e000}\":3}"
+        );
         // A number cursor is its text padded to 20 characters, as
         // TypeScript's String(n).padStart(20, '0'): 3.0 and 3 alike.
         let rows = json!([

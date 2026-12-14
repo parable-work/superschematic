@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/parable-work/superschematic/runtime/http/go/apperror"
+	"github.com/parable-work/superschematic/runtime/http/go/response"
 )
 
 // SubmitInput is the HTTP request body for POST /api/erasure/<root>.
@@ -124,9 +125,7 @@ func (h *Routes) HandleDrain(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	response.JSON(w, status, v)
 }
 
 func writeErasureError(w http.ResponseWriter, err error) {
@@ -139,9 +138,7 @@ func writeErasureError(w http.ResponseWriter, err error) {
 }
 
 func writeProblem(w http.ResponseWriter, status int, code, detail string) {
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	response.WriteProblem(w, status, "application/problem+json", code, map[string]any{
 		"status": status,
 		"code":   code,
 		"title":  http.StatusText(status),

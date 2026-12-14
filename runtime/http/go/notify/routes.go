@@ -12,6 +12,7 @@ import (
 
 	"github.com/parable-work/superschematic/runtime/http/go/providers"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
+	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 )
 
@@ -371,15 +372,11 @@ func noticeJSON(notice Notice) map[string]any {
 }
 
 func writeRouteJSON(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	response.JSON(w, status, body)
 }
 
 func routeProblem(w http.ResponseWriter, status int, title, detail string) {
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"type": "about:blank", "title": title, "status": status, "detail": detail})
+	response.WriteProblem(w, status, "application/problem+json", "", map[string]any{"type": "about:blank", "title": title, "status": status, "detail": detail})
 }
 
 // JSON is the outcome as a relay's callback answers it, its members in

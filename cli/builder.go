@@ -18,6 +18,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/release"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
+	"github.com/parable-work/superschematic/ir/canonicaljson"
 )
 
 const builderMCPProtocolVersion = "2024-11-05"
@@ -648,20 +649,15 @@ type builderDeployCheck struct {
 
 // ComputeDeployPinHash returns the deterministic SHA-256 pin binding a deploy
 // approval to the exact branch, commit SHA, migration hash, and target
-// environment. It matches the TypeScript runtime's computeDeployPinHash byte
-// for byte.
+// environment, over their canonical JSON in the ECMAScript profile
+// (canonicaljson.JS). It matches the TypeScript runtime's
+// computeDeployPinHash byte for byte.
 func ComputeDeployPinHash(branch, commitSHA, migrationHash, targetEnvironment string) string {
-	type payload struct {
-		Branch            string `json:"branch"`
-		CommitSHA         string `json:"commitSha"`
-		MigrationHash     string `json:"migrationHash"`
-		TargetEnvironment string `json:"targetEnvironment"`
-	}
-	encoded, _ := marshalCompactNoEscape(payload{
-		Branch:            branch,
-		CommitSHA:         commitSHA,
-		MigrationHash:     migrationHash,
-		TargetEnvironment: targetEnvironment,
+	encoded := canonicaljson.JS(map[string]any{
+		"branch":            branch,
+		"commitSha":         commitSHA,
+		"migrationHash":     migrationHash,
+		"targetEnvironment": targetEnvironment,
 	})
 	sum := sha256.Sum256([]byte(encoded))
 	return "sha256:" + hex.EncodeToString(sum[:])

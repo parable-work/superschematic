@@ -9,6 +9,7 @@ the Rust (superschematic-audit, superschematic-http-runtime::audit) and Go
 Workers stays clean.
 */
 
+import { auditNumber } from './canonicaljson.js';
 import { Sha256 } from './sha256.js';
 
 /** Current TLV hash format version. */
@@ -219,8 +220,7 @@ export function canonicalJson(value: unknown): string {
     if (!Number.isFinite(value)) {
       throw new Error('canonical JSON does not allow NaN or Infinity');
     }
-    if (Object.is(value, -0) || value === 0) return '0';
-    return String(value);
+    return auditNumber(value);
   }
   if (typeof value === 'bigint') return value.toString();
   if (typeof value === 'string') return escapeCanonicalString(value);

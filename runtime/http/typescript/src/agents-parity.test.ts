@@ -53,6 +53,11 @@ const hashes: { operation: string; params: unknown }[] = [
   { operation: 'agents.overBudget', params: { agent: 'reviewer', run: 'r1' } },
   { operation: 'note_task', params: {} },
   { operation: 'note_task', params: { text: 'é ü 中', list: [1, 'two', null, true] } },
+  // The ECMAScript profile's edges, which the Go runtime once wrote apart:
+  // keys past the basic plane sort before U+E000, U+2028 and U+2029 are
+  // written as they are, and numbers as JavaScript writes them.
+  { operation: 'note_task', params: { '\uff5e': 1, '\u{1f600}': 2, '\ue000': 3, a: 4, B: 5, '': 6, '10': 7, '9': 8 } },
+  { operation: 'note_task', params: { text: '\u2028\u2029 </>&', amounts: [1.5, 1e21, 1e-7, 2.5e-10, -0, 9007199254740991] } },
 ];
 
 const policies: { rows: { agent?: string | null; operation?: string | null; operationClass?: string | null; mode: string }[]; operation: string; class: OperationClass }[] = [
