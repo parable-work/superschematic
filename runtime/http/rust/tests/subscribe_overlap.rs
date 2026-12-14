@@ -9,10 +9,11 @@ use serde_json::{json, Value};
 use superschematic_http_runtime::memorystore::{DisabledMemoryStore, InProcessMemoryStore, Ref};
 use superschematic_http_runtime::singleflight::{SingleflightCache, SingleflightOptions};
 use superschematic_http_runtime::subscribe::{
-    attach_memory_store_subscriptions, serve_subscription_with_options, subscription_changes_ref,
-    OperationSubscribable, ServeSubscriptionOptions, ServeSubscriptionParams, SubscribableMode,
-    SubscriptionCaller, SubscriptionErrorEvent, SubscriptionHub, SubscriptionNotice,
-    SubscriptionWatch, SubscriptionWatchFilter, DEFAULT_MAX_BACKFILL_ROWS,
+    attach_memory_store_subscriptions, publish_behavior_signals, serve_subscription_with_options,
+    subscription_changes_ref, BehaviorSignal, OperationSubscribable, ServeSubscriptionOptions,
+    ServeSubscriptionParams, SubscribableMode, SubscriptionCaller, SubscriptionErrorEvent,
+    SubscriptionHub, SubscriptionNotice, SubscriptionSignal, SubscriptionWatch,
+    SubscriptionWatchFilter, DEFAULT_MAX_BACKFILL_ROWS,
 };
 use superschematic_http_runtime::subscribe_ws::{
     decode_ws_frame, encode_ws_close_frame, encode_ws_text_frame, ws_accept_key, MultiplexConfig,
@@ -750,6 +751,58 @@ async fn memory_store_bridge_attached_before_the_store_is_up() {
     )
     .await;
     disabled.close().await;
+    ba.close().await;
+    bb.close().await;
+}
+
+/// A behavior signal one replica publishes reaches a stream on another
+/// through their memory store (#696, #1169), its signal intact.
+#[tokio::test]
+async fn memory_store_bridge_carries_behavior_signals() {
+    let store = Arc::new(InProcessMemoryStore::new("shop-cache"));
+    let ch = subscription_changes_ref("shop-db").unwrap();
+    let hub_a = SubscriptionHub::with_replica_id("rep-a");
+    let hub_b = SubscriptionHub::with_replica_id("rep-b");
+    let heard: Arc<Mutex<Vec<SubscriptionNotice>>> = Arc::default();
+    let heard_b = Arc::clone(&heard);
+    let _gb = hub_b.register(
+        &["note"],
+        "",
+        Arc::new(move |notice| {
+            if let Some(notice) = notice {
+                heard_b.lock().unwrap().push(notice.clone());
+            }
+        }),
+    );
+    let ba =
+        attach_memory_store_subscriptions(Arc::clone(&store) as _, ch.clone(), hub_a.clone()).await;
+    let bb = attach_memory_store_subscriptions(Arc::clone(&store) as _, ch, hub_b.clone()).await;
+    publish_behavior_signals(
+        &hub_a,
+        vec![BehaviorSignal {
+            table: "note".to_owned(),
+            key: Some("n-1".to_owned()),
+            use_id: "Collaborative".to_owned(),
+            name: "draftCommitted".to_owned(),
+            data: json!({"committedBy": "bob", "seq": 2}),
+            ephemeral: false,
+        }],
+    );
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    {
+        let heard = heard.lock().unwrap();
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        assert_eq!(heard[0].origin.as_deref(), Some("rep-a"));
+        assert_eq!(
+            heard[0].signal,
+            Some(SubscriptionSignal {
+                use_id: "Collaborative".to_owned(),
+                name: "draftCommitted".to_owned(),
+                data: json!({"committedBy": "bob", "seq": 2}),
+                ephemeral: false,
+            })
+        );
+    }
     ba.close().await;
     bb.close().await;
 }

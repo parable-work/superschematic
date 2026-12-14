@@ -5,7 +5,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use superschematic_rules::Core;
+use superschematic_rules::{Core, Signal};
 
 use crate::layout::Layout;
 
@@ -39,6 +39,7 @@ pub struct Host<'a> {
     clock: Box<dyn Fn() -> i64 + Send + Sync + 'a>,
     requests: Box<dyn Fn() -> String + Send + Sync + 'a>,
     wake: Option<Wake<'a>>,
+    signals: Option<Signals<'a>>,
     tenant: Option<TenantScope>,
     read_filter: Option<ReadFilter<'a>>,
 }
@@ -53,6 +54,7 @@ impl<'a> Host<'a> {
             clock: Box::new(system_millis),
             requests: Box::new(|| uuid::Uuid::new_v4().to_string()),
             wake: None,
+            signals: None,
             tenant: None,
             read_filter: None,
         }
@@ -83,6 +85,20 @@ impl<'a> Host<'a> {
     /// without one wakes nothing.
     pub fn with_wake(mut self, wake: impl Fn(&str) + Send + Sync + 'a) -> Self {
         self.wake = Some(Box::new(wake));
+        self
+    }
+
+    /// The host with a hand for the signals a command's unit sent (D77's
+    /// primitive 2): once the unit has applied, before the caller's
+    /// transaction commits, the adapter calls `signals` with them, in the
+    /// order the core gave them, as the Go adapter's `Host.Signals` and the
+    /// TypeScript repositories' `onSignals` are called. The caller holds
+    /// them, publishes them once its transaction commits and drops them
+    /// when it rolls back (#1169); [`Layout::signal_row`](crate::Layout::signal_row)
+    /// names the row each is about as a change notice does. A unit that
+    /// sent none, or did not apply, calls nothing.
+    pub fn with_signals(mut self, signals: impl Fn(&[Signal]) + Send + Sync + 'a) -> Self {
+        self.signals = Some(Box::new(signals));
         self
     }
 
@@ -155,6 +171,18 @@ impl<'a> Host<'a> {
         }
     }
 
+    /// Hands the signals a unit that applied sent to the host's hand for
+    /// them, when it has one and they are some.
+    #[cfg_attr(
+        not(any(feature = "postgres", feature = "sqlite", test)),
+        allow(dead_code)
+    )]
+    pub(crate) fn signal(&self, sent: &[Signal]) {
+        if let (Some(signals), false) = (&self.signals, sent.is_empty()) {
+            signals(sent);
+        }
+    }
+
     /// The core it runs.
     pub fn core(&self) -> &'a Core {
         self.core
@@ -194,6 +222,9 @@ pub const WAKE_HORIZON_MS: i64 = 5 * 60 * 1000;
 /// What [`Host::with_wake`] takes: the wake of a queue's worker, by the
 /// queue's `@queue` class.
 type Wake<'a> = Box<dyn Fn(&str) + Send + Sync + 'a>;
+
+/// What [`Host::with_signals`] takes: the hand for a unit's signals.
+type Signals<'a> = Box<dyn Fn(&[Signal]) + Send + Sync + 'a>;
 
 /// The system's time in epoch milliseconds.
 fn system_millis() -> i64 {
