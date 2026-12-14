@@ -601,8 +601,9 @@ where
 /// Reads the fields the use `use_id` computes at a read of the row of
 /// `type_name` whose key is `key` (#713, #1008), in a transaction of the pool, as
 /// the request's caller, through the core's read action. Its refusals and
-/// failures are answered as `run_operation`'s.
-pub(crate) async fn run_view<K, R>(
+/// failures are answered as `run_operation`'s. Public, as `run_operation`
+/// is, so a Topcoat crate's behavior panels read it (#587).
+pub async fn run_view<K, R>(
     behaviors: &Behaviors,
     ctx: &RequestContext,
     type_name: &str,
