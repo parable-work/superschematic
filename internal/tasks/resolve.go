@@ -589,6 +589,12 @@ type preparedSchemaRoot struct {
 }
 
 func prepareSchemaRoot(tree registry.TaskTree, root SchemaRoot) (*preparedSchemaRoot, error) {
+	plan, _ := tree.(*planTree)
+	if plan != nil {
+		if prep := plan.schemas[root.Dir]; prep != nil && slices.Equal(prep.root.Services, root.Services) {
+			return prep, nil
+		}
+	}
 	rootFiles := under(tree.Entries(), root.Dir)
 	byService := map[string][]registry.TaskTreeEntry{}
 	var rootShared []registry.TaskTreeEntry
@@ -707,7 +713,7 @@ func prepareSchemaRoot(tree registry.TaskTree, root SchemaRoot) (*preparedSchema
 		}
 	}
 
-	return &preparedSchemaRoot{
+	prep := &preparedSchemaRoot{
 		root:            root,
 		idents:          idents,
 		pkgNames:        pkgNames,
@@ -722,7 +728,11 @@ func prepareSchemaRoot(tree registry.TaskTree, root SchemaRoot) (*preparedSchema
 		namingFile:      namingFile,
 		namingData:      data,
 		names:           names,
-	}, nil
+	}
+	if plan != nil {
+		plan.schemas[root.Dir] = prep
+	}
+	return prep, nil
 }
 
 // isSchemaDefinitionFile reports whether entryPath (under serviceDir) is one
@@ -914,6 +924,25 @@ func (p *preparedSchemaRoot) reachSchemaDepsWithState(
 	return reached, reachedOther, pathRules, schemaFilesVisited, nil
 }
 
+type jsReferences struct {
+	specifiers []string
+	services   []string
+}
+
+func schemaJSRefs(tree registry.TaskTree, file string, data []byte) ([]string, []string) {
+	plan, _ := tree.(*planTree)
+	if plan != nil {
+		if refs, ok := plan.imports[file]; ok {
+			return refs.specifiers, refs.services
+		}
+	}
+	specifiers, services := extractJSRefs(stripComments(file, data))
+	if plan != nil {
+		plan.imports[file] = jsReferences{specifiers, services}
+	}
+	return specifiers, services
+}
+
 // collectIntraServiceJSRefs returns tracked files inside svcPrefix referenced
 // via JS/TS module specifiers from entry. Oversized files are already handled
 // fail-safe by namedServices/collectNonServiceRefs.
@@ -938,8 +967,7 @@ func collectIntraServiceJSRefs(
 	if bytes.IndexByte(data, 0) >= 0 {
 		return nil, nil
 	}
-	cleaned := stripComments(entry.Path, data)
-	specifiers, _ := extractJSRefs(cleaned)
+	specifiers, _ := schemaJSRefs(tree, entry.Path, data)
 	dir := parentDir(entry.Path)
 	var out []registry.TaskTreeEntry
 	seen := map[string]bool{}
@@ -1077,11 +1105,10 @@ func (p *preparedSchemaRoot) reach(tree registry.TaskTree, name string) (map[str
 		if bytes.IndexByte(data, 0) >= 0 {
 			continue
 		}
-		cleaned := stripComments(entry.Path, data)
 		dir := parentDir(entry.Path)
 
 		if isJSSourceFile(entry.Path) {
-			specifiers, _ := extractJSRefs(cleaned)
+			specifiers, _ := schemaJSRefs(tree, entry.Path, data)
 			for _, spec := range specifiers {
 				if strings.HasPrefix(spec, "./") || strings.HasPrefix(spec, "../") {
 					for _, hit := range p.allIdx.resolvePathTarget(path.Join(dir, spec)) {
@@ -1139,6 +1166,7 @@ func (p *preparedSchemaRoot) reach(tree registry.TaskTree, name string) (map[str
 			continue
 		}
 
+		cleaned := stripComments(entry.Path, data)
 		for _, tok := range extractPathTokens(entry.Path, cleaned) {
 			if strings.HasPrefix(tok, "./") || strings.HasPrefix(tok, "../") {
 				for _, hit := range p.allIdx.resolvePathTarget(path.Join(dir, tok)) {
@@ -1353,9 +1381,8 @@ func namedServices(
 		if bytes.IndexByte(data, 0) >= 0 {
 			continue
 		}
-		data = stripComments(entry.Path, data)
 		if isJS {
-			specifiers, serviceNames := extractJSRefs(data)
+			specifiers, serviceNames := schemaJSRefs(tree, entry.Path, data)
 			for _, svc := range serviceNames {
 				if svc != self {
 					if _, ok := idents[svc]; ok {
@@ -1393,6 +1420,7 @@ func namedServices(
 			}
 			continue
 		}
+		data = stripComments(entry.Path, data)
 		for service, names := range idents {
 			if service == self || named[service] {
 				continue

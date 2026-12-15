@@ -57,6 +57,17 @@ func CheckPattern(pattern string) error {
 // Covers reports whether pattern covers name: it matches name, or it
 // matches a directory above name.
 func Covers(pattern, name string) bool {
+	// A family can test every generated path against every member's
+	// outputs. Avoid splitting either path when their literals differ.
+	// A trailing /** can match its parent without the slash.
+	i := strings.IndexAny(pattern, "*?[\\")
+	if i < 0 {
+		tail, ok := strings.CutPrefix(name, pattern)
+		return ok && (tail == "" || tail[0] == '/')
+	}
+	if !strings.HasPrefix(name, strings.TrimSuffix(pattern[:i], "/")) {
+		return false
+	}
 	return matchSegments(strings.Split(pattern, "/"), strings.Split(name, "/"))
 }
 

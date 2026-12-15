@@ -971,3 +971,37 @@ func TestPlanRegularTaskCoveringFamilyAndEmptyFamily(t *testing.T) {
 	_, err := Plan(PlanInput{Registry: testRegistry(t), File: &colliding, Tree: MemoryTree(FormatSHA1, files), Format: FormatSHA1, Commit: commitA})
 	require.ErrorContains(t, err, "task file has both a task and a task family named schema-build")
 }
+
+// Two services import the same helper. Its @model alias means different
+// files in each service and its imports can change in the next commit.
+func TestPlanSharedSchemaImports(t *testing.T) {
+	src := func(s string) MemoryFile { return MemoryFile{Data: []byte(s)} }
+	files := map[string]MemoryFile{
+		"schemas/common.ts":                       src("import '@model/product';"),
+		"schemas/services/alpha/schema.config.ts": src("import '../../common';"),
+		"schemas/services/beta/schema.config.ts":  src("import '../../common';"),
+		"schemas/services/alpha/tsconfig.json":    src(`{"compilerOptions":{"paths":{"@model/*":["../../a/*"]}}}`),
+		"schemas/services/beta/tsconfig.json":     src(`{"compilerOptions":{"paths":{"@model/*":["../../b/*"]}}}`),
+		"schemas/a/product.ts":                    src("export class A {}"),
+		"schemas/b/product.ts":                    src("export class B {}"),
+	}
+	file := &tasks.File{Version: tasks.FileVersion, Tasks: map[string]tasks.Task{}}
+	for _, name := range []string{"alpha", "beta"} {
+		spec, err := tasks.Canonical(SchemaSpec{Service: name})
+		require.NoError(t, err)
+		file.Tasks[name] = tasks.Task{
+			Run:      []string{"build", name},
+			Hermetic: true,
+			Inputs:   []tasks.Input{{Kind: tasks.InputSchema, Spec: spec}},
+		}
+	}
+	plan := func() *tasks.Plan { return planOf(t, FormatSHA1, files, file, nil) }
+	before := plan()
+	files["schemas/a/product.ts"] = src("export class A { id: number }")
+	require.Equal(t, []string{"alpha"}, changed(t, before, plan()))
+
+	files["schemas/common.ts"] = src("export const version = 1;")
+	before = plan()
+	files["schemas/b/product.ts"] = src("export class B { id: number }")
+	require.Empty(t, changed(t, before, plan()))
+}

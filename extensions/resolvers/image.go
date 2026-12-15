@@ -235,6 +235,7 @@ func resolveImage(req registry.TaskResolveRequest) (registry.TaskResolution, err
 type ignoreRule struct {
 	match  *regexp.Regexp
 	prefix string
+	suffix string
 	negate bool
 }
 
@@ -265,6 +266,13 @@ func parseDockerignore(text string) ([]ignoreRule, error) {
 		}
 		rule.match = compiled
 		rule.prefix, _ = compiled.LiteralPrefix()
+		// Patterns such as **/*.test.ts and **/node_modules have no
+		// literal prefix. A match must still end in the literal part
+		// of the final segment. Leave classes, escapes and malformed
+		// UTF-8 to the regexp (it reads bad bytes as U+FFFD).
+		if !strings.ContainsAny(pattern, "[\\\uFFFD") {
+			rule.suffix = pattern[strings.LastIndexAny(pattern, "/*?")+1:]
+		}
 		rules = append(rules, rule)
 	}
 	return rules, nil
@@ -342,7 +350,7 @@ func (m *ignoreMatcher) lastMatch(rel string) int {
 	}
 	for i := len(m.rules) - 1; i > inherited; i-- {
 		rule := m.rules[i]
-		if strings.HasPrefix(rel, rule.prefix) && rule.match.MatchString(rel) {
+		if strings.HasPrefix(rel, rule.prefix) && strings.HasSuffix(rel, rule.suffix) && rule.match.MatchString(rel) {
 			return i
 		}
 	}
