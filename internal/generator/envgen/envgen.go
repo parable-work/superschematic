@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -172,7 +173,7 @@ func (f DerivedField) SQLite() bool {
 }
 
 // RuntimeType is the field's type in the Go HTTP runtime's stackconfig
-// package, whose Load<RuntimeType> reads it.
+// package.
 func (f DerivedField) RuntimeType() string {
 	if f.Kind == ir.EdgeSQL {
 		return "Database"
@@ -1006,6 +1007,9 @@ func templateFuncs() template.FuncMap {
 		"rangeCheck":        goRangeCheck,
 		"loaderFails":       loaderFails,
 		"envConfigType":     func() string { return EnvConfigTypeName },
+		"hasDatabase": func(fields []DerivedField) bool {
+			return slices.ContainsFunc(fields, func(f DerivedField) bool { return f.Kind == ir.EdgeSQL })
+		},
 	}
 }
 

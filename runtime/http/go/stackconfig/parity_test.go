@@ -839,7 +839,7 @@ func readVector(v parityVector, env map[string]string) (any, error) {
 	var loaded any
 	switch v.Reader {
 	case readerDatabase:
-		db, err := loadDatabase(v.Field, getenv)
+		db, err := LoadDatabaseFrom(v.Field, getenv)
 		if err != nil {
 			return nil, err
 		}

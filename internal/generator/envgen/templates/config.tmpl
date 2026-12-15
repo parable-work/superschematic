@@ -7,7 +7,11 @@ import (
 	"errors"
 {{- if .TypeName }}
 	"fmt"
+{{- end }}
+{{- if or .TypeName .ClientVersions (hasDatabase .Derived) }}
 	"os"
+{{- end }}
+{{- if .TypeName }}
 	"strconv"
 {{- if .HasRuntime }}
 	"reflect"
@@ -633,14 +637,18 @@ func Load{{ envConfigType }}() (*{{ envConfigType }}, error) {
 	_ = godotenv.Load()
 {{- end }}
 {{- range .Derived }}
+{{- if eq .Kind "sql" }}
+	if v, err := stackconfig.LoadDatabaseFrom("{{ .Key }}", os.Getenv); err != nil {
+{{- else }}
 	if v, err := stackconfig.Load{{ .RuntimeType }}("{{ .Key }}"); err != nil {
+{{- end }}
 		errs = append(errs, err)
 	} else {
 		cfg.{{ .GoName }} = v
 	}
 {{- end }}
 {{- if .ClientVersions }}
-	if v, err := clientversion.Load(); err != nil {
+	if v, err := clientversion.Parse(os.Getenv(clientversion.Setting)); err != nil {
 		errs = append(errs, err)
 	} else {
 		cfg.MinClientVersions = v

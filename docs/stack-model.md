@@ -275,8 +275,15 @@ dependency, as its sql edge does (section 3.3).
 The Go loader has the first three. The API package's `EnvConfig` embeds
 the `@envVars` type and adds a field per edge, a `stackconfig.Database`, a
 `stackconfig.Service`, a `stackconfig.Bucket` or a `stackconfig.MemoryStore`
-from the Go HTTP runtime,
-which `LoadEnvConfig` reads. `values-schema.json` lists each derived field in
+from the Go HTTP runtime. The generated `LoadEnvConfig` reads each field.
+For a database, the generated loader or entrypoint passes the field name
+and `os.Getenv` to `stackconfig.LoadDatabaseFrom`. For client versions it
+passes the value of `MIN_CLIENT_VERSIONS` to `clientversion.Parse`.
+Custom Go runtimes must expose these functions and `clientversion.Setting`
+before the corresponding packages are regenerated. The bundled Go runtime
+keeps `stackconfig.LoadDatabase` and `clientversion.Load` for older callers.
+
+`values-schema.json` lists each derived field in
 `x-superschematic.envVars` with `derived` (the edge kind), `service` and
 `variables`, and each of its variables as an optional string property
 that the platform sets, not a deployment's values. The callers field is

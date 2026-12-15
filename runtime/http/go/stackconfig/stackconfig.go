@@ -172,7 +172,7 @@ func (c *Credential) HeaderNames() []string {
 // field_URL, or the three field_CLOUD_SQL_ variables. A D1 or a Hyperdrive
 // binding, which only a Worker reads, is refused.
 func LoadDatabase(field string) (Database, error) {
-	return loadDatabase(field, os.Getenv)
+	return LoadDatabaseFrom(field, os.Getenv)
 }
 
 // LoadService reads the service field named field from the environment:
@@ -297,7 +297,9 @@ func workerOnly(getenv func(string) string, what string, names ...string) error 
 	return fmt.Errorf("environment variables %s are set: only a Worker reads %s (D64)", strings.Join(set, ", "), what)
 }
 
-func loadDatabase(field string, getenv func(string) string) (Database, error) {
+// LoadDatabaseFrom applies the same validation as LoadDatabase using the
+// caller's lookup. The lookup must return an empty string for an unset variable.
+func LoadDatabaseFrom(field string, getenv func(string) string) (Database, error) {
 	if err := workerOnly(getenv, "a D1 binding", field+"_D1_BINDING", field+"_D1_DATABASE"); err != nil {
 		return Database{}, err
 	}

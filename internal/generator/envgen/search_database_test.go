@@ -47,7 +47,7 @@ func TestSearchDatabaseDerivedField(t *testing.T) {
 	}
 	for _, want := range []string{
 		"SearchDbDatabase stackconfig.Database",
-		`stackconfig.LoadDatabase("SEARCH_DB_DATABASE")`,
+		`stackconfig.LoadDatabaseFrom("SEARCH_DB_DATABASE", os.Getenv)`,
 		"the stack's search database (#740)",
 	} {
 		if !strings.Contains(string(goText), want) {

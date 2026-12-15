@@ -5,6 +5,7 @@ package depscatalog
 
 import (
 	"errors"
+	"os"
 
 	"github.com/joho/godotenv"
 	"github.com/parable-work/superschematic/runtime/http/go/stackconfig"
@@ -36,7 +37,7 @@ func LoadEnvConfig() (*EnvConfig, error) {
 	var errs []error
 	// Try to load .env file (ignore if not found)
 	_ = godotenv.Load()
-	if v, err := stackconfig.LoadDatabase("DEPS_DB_DATABASE"); err != nil {
+	if v, err := stackconfig.LoadDatabaseFrom("DEPS_DB_DATABASE", os.Getenv); err != nil {
 		errs = append(errs, err)
 	} else {
 		cfg.DepsDbDatabase = v
