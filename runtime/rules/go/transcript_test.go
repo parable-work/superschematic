@@ -102,6 +102,7 @@ var transcriptFiles = []transcriptFile{
 	{"../../engine/testdata/rules/core-reconcile.transcript.json", 58},
 	{"../../engine/testdata/rules/core-schedules.transcript.json", 161},
 	{"../../engine/testdata/rules/core-service-clock.transcript.json", 10},
+	{"../../engine/testdata/rules/core-fulfillment.transcript.json", 22},
 	{"../../engine/testdata/rules/core-pool.transcript.json", poolFloor},
 	{"../../engine/testdata/rules/core-recurrence.transcript.json", 101},
 	{"../../engine/testdata/rules/core-rollups.transcript.json", 180},

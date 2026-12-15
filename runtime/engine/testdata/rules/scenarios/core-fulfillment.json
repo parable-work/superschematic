@@ -1,0 +1,817 @@
+{
+  "name": "core-fulfillment",
+  "description": "The price changes at a boundary. One unit passes to the next claimant after expiry. A worker recovers the shipment by provider lookup.",
+  "source": "runtime/engine/testdata/rules/scenarios/core-fulfillment.json",
+  "shared": {},
+  "scenarios": [
+    {
+      "name": "Price an item, expire a held offer, accept the next and reconcile dispatch",
+      "behaviors": [
+        "Stock",
+        "EffectiveDates",
+        "Workflow",
+        "Links",
+        "Holds",
+        "Waitlist",
+        "ExternalAction"
+      ],
+      "principals": {
+        "alice": {
+          "subject": "alice",
+          "permissions": []
+        },
+        "bob": {
+          "subject": "bob",
+          "permissions": []
+        },
+        "agent": {
+          "subject": "agent",
+          "permissions": [
+            "stock.adjust",
+            "price.edit",
+            "stock.promote",
+            "shipment.request",
+            "shipment.send"
+          ]
+        }
+      },
+      "steps": [
+        {
+          "call": "open",
+          "as": "e1",
+          "now": 1792573200000,
+          "args": [
+            {
+              "path": "{{dir:1}}/engine.db",
+              "policy": "allowAll",
+              "clock": "fixed",
+              "ids": "seeded",
+              "runner": {
+                "principal": {
+                  "subject": "runner",
+                  "permissions": []
+                }
+              }
+            }
+          ]
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.define",
+          "principal": "agent",
+          "args": [
+            {
+              "kind": "General",
+              "name": "Inventory",
+              "types": {
+                "Inventory": {
+                  "name": "Inventory",
+                  "role": "EmbeddedStruct",
+                  "fields": [
+                    {
+                      "name": "title",
+                      "typeRef": {
+                        "name": "string"
+                      },
+                      "required": true
+                    }
+                  ],
+                  "behaviors": [
+                    {
+                      "name": "Stock",
+                      "config": {
+                        "permission": "stock.adjust"
+                      }
+                    },
+                    {
+                      "name": "EffectiveDates",
+                      "config": {
+                        "valueType": "integer",
+                        "writePermission": "price.edit"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Inventory",
+            "version": null,
+            "instanceType": "Inventory"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.publish",
+          "principal": "agent",
+          "args": [
+            "Inventory"
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Inventory",
+            "version": 1,
+            "published": true
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.define",
+          "principal": "agent",
+          "args": [
+            {
+              "kind": "General",
+              "name": "Claim",
+              "types": {
+                "Claim": {
+                  "name": "Claim",
+                  "role": "EmbeddedStruct",
+                  "fields": [
+                    {
+                      "name": "customer",
+                      "typeRef": {
+                        "name": "string"
+                      },
+                      "required": true
+                    }
+                  ],
+                  "behaviors": [
+                    {
+                      "name": "Workflow",
+                      "config": {
+                        "states": [
+                          "draft",
+                          "offered",
+                          "accepted",
+                          "released"
+                        ],
+                        "transitions": [
+                          {
+                            "from": "draft",
+                            "to": "offered"
+                          },
+                          {
+                            "from": "draft",
+                            "to": "released"
+                          },
+                          {
+                            "from": "offered",
+                            "to": "accepted"
+                          },
+                          {
+                            "from": "offered",
+                            "to": "released"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "name": "Links",
+                      "config": {
+                        "links": {
+                          "stock": {
+                            "schema": "Inventory"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "name": "Holds",
+                      "config": {
+                        "holds": {
+                          "unit": {
+                            "link": "stock",
+                            "quantity": 1
+                          }
+                        },
+                        "takeOn": [
+                          "offered"
+                        ],
+                        "commitOn": [
+                          "accepted"
+                        ],
+                        "releaseOn": [
+                          "released"
+                        ]
+                      }
+                    },
+                    {
+                      "name": "Waitlist",
+                      "config": {
+                        "claimant": "customer",
+                        "offered": "offered",
+                        "accepted": "accepted",
+                        "released": "released",
+                        "offerMs": 1000,
+                        "offerPermission": "stock.promote"
+                      }
+                    },
+                    {
+                      "name": "ExternalAction",
+                      "config": {
+                        "recovery": "query",
+                        "requestPermission": "shipment.request",
+                        "workerPermission": "shipment.send",
+                        "reviewPermission": "shipment.review",
+                        "leaseMs": 1000
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Claim",
+            "version": null,
+            "instanceType": "Claim"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "schemas.publish",
+          "principal": "agent",
+          "args": [
+            "Claim"
+          ],
+          "expect": {
+            "namespace": "default",
+            "name": "Claim",
+            "version": 1,
+            "published": true
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "agent",
+          "args": [
+            "Inventory",
+            {
+              "title": "Seat"
+            },
+            {
+              "id": "seat"
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Inventory",
+            "id": "seat",
+            "data": {
+              "title": "Seat"
+            },
+            "behaviors": {
+              "Stock": {
+                "onHand": 0,
+                "held": 0,
+                "available": 0,
+                "low": false
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "agent",
+          "args": [
+            "Inventory",
+            "seat",
+            "schedule",
+            {
+              "from": "2027-01-01",
+              "value": 1299
+            }
+          ],
+          "expect": {
+            "from": "2027-01-01",
+            "value": 1299,
+            "version": "request-2:EffectiveDates:version:1"
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "agent",
+          "args": [
+            "Inventory",
+            "seat",
+            "supersede",
+            {
+              "from": "2027-02-01",
+              "value": 1599,
+              "version": "request-2:EffectiveDates:version:1"
+            }
+          ],
+          "expect": {
+            "interval": {
+              "from": "2027-02-01",
+              "value": 1599,
+              "version": "request-3:EffectiveDates:version:1"
+            },
+            "retained": [
+              "request-3:EffectiveDates:version:2"
+            ]
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "agent",
+          "args": [
+            "Inventory",
+            "seat",
+            "resolveAt",
+            {
+              "date": "2027-02-01"
+            }
+          ],
+          "expect": {
+            "found": true,
+            "active": true,
+            "interval": {
+              "from": "2027-02-01",
+              "value": 1599,
+              "version": "request-3:EffectiveDates:version:1"
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "agent",
+          "args": [
+            "Inventory",
+            "seat",
+            "getEffectiveVersion",
+            {
+              "version": "request-2:EffectiveDates:version:1"
+            }
+          ],
+          "expect": {
+            "found": true,
+            "active": false,
+            "interval": {
+              "from": "2027-01-01",
+              "value": 1299,
+              "version": "request-2:EffectiveDates:version:1"
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "agent",
+          "args": [
+            "Inventory",
+            "seat",
+            "receiveStock",
+            {
+              "quantity": 1,
+              "reason": "delivery"
+            }
+          ],
+          "expect": {
+            "onHand": 1,
+            "held": 0,
+            "available": 1,
+            "movement": 1
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "agent",
+          "args": [
+            "Claim",
+            {
+              "customer": "alice"
+            },
+            {
+              "id": "c1",
+              "behaviors": {
+                "Links": {
+                  "stock": "seat"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Claim",
+            "id": "c1",
+            "data": {
+              "customer": "alice"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "draft",
+                "enteredAt": 1792573200000
+              },
+              "Holds": {
+                "state": "pending",
+                "items": [
+                  {
+                    "hold": "unit",
+                    "item": 0,
+                    "schema": "Inventory",
+                    "id": "seat",
+                    "quantity": 1,
+                    "state": "pending"
+                  }
+                ],
+                "total": {
+                  "amount": 0,
+                  "currency": null
+                }
+              },
+              "Links": {
+                "targets": {
+                  "stock": {
+                    "schema": "Inventory",
+                    "id": "seat"
+                  }
+                }
+              },
+              "Waitlist": {
+                "state": "new"
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.create",
+          "principal": "agent",
+          "args": [
+            "Claim",
+            {
+              "customer": "bob"
+            },
+            {
+              "id": "c2",
+              "behaviors": {
+                "Links": {
+                  "stock": "seat"
+                }
+              }
+            }
+          ],
+          "expect": {
+            "namespace": "default",
+            "schema": "Claim",
+            "id": "c2",
+            "data": {
+              "customer": "bob"
+            },
+            "behaviors": {
+              "Workflow": {
+                "status": "draft",
+                "enteredAt": 1792573200000
+              },
+              "Holds": {
+                "state": "pending",
+                "items": [
+                  {
+                    "hold": "unit",
+                    "item": 0,
+                    "schema": "Inventory",
+                    "id": "seat",
+                    "quantity": 1,
+                    "state": "pending"
+                  }
+                ],
+                "total": {
+                  "amount": 0,
+                  "currency": null
+                }
+              },
+              "Links": {
+                "targets": {
+                  "stock": {
+                    "schema": "Inventory",
+                    "id": "seat"
+                  }
+                }
+              },
+              "Waitlist": {
+                "state": "new"
+              }
+            }
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "alice",
+          "now": 1792573200010,
+          "args": [
+            "Claim",
+            "c1",
+            "join",
+            {}
+          ],
+          "expect": {
+            "state": "waiting",
+            "position": 1
+          },
+          "events": [
+            {
+              "schema": "Claim",
+              "id": "c1",
+              "use": "Waitlist",
+              "kind": "promotionRequested",
+              "at": 1792573200010,
+              "payload": {
+                "claim": "c1",
+                "position": 1
+              }
+            }
+          ]
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "bob",
+          "now": 1792573200020,
+          "args": [
+            "Claim",
+            "c2",
+            "join",
+            {}
+          ],
+          "expect": {
+            "state": "waiting",
+            "position": 2
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "agent",
+          "now": 1792573200030,
+          "args": [
+            "Claim",
+            "c1",
+            "offer",
+            {}
+          ],
+          "expect": {
+            "state": "offered",
+            "position": 1,
+            "expiresAt": 1792573201030
+          },
+          "events": [
+            {
+              "schema": "Claim",
+              "id": "c1",
+              "use": "Waitlist",
+              "kind": "promotionRequested",
+              "at": 1792573200030,
+              "payload": {
+                "claim": "c2",
+                "position": 2
+              }
+            },
+            {
+              "schema": "Claim",
+              "id": "c1",
+              "use": "Waitlist",
+              "kind": "offered",
+              "at": 1792573200030,
+              "payload": {
+                "position": 1,
+                "expiresAt": 1792573201030
+              }
+            }
+          ]
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1792573201030,
+          "expect": {
+            "failed": 0
+          },
+          "events": [
+            {
+              "schema": "Claim",
+              "id": "c1",
+              "use": "Waitlist",
+              "kind": "promotionRequested",
+              "at": 1792573201030,
+              "payload": {
+                "claim": "c2",
+                "position": 2
+              }
+            }
+          ]
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "agent",
+          "now": 1792573201040,
+          "args": [
+            "Claim",
+            "c2",
+            "offer",
+            {}
+          ],
+          "expect": {
+            "state": "offered",
+            "position": 2,
+            "expiresAt": 1792573202040
+          },
+          "events": [
+            {
+              "schema": "Claim",
+              "id": "c2",
+              "use": "Waitlist",
+              "kind": "offered",
+              "at": 1792573201040,
+              "payload": {
+                "position": 2,
+                "expiresAt": 1792573202040
+              }
+            }
+          ]
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "bob",
+          "now": 1792573201050,
+          "args": [
+            "Claim",
+            "c2",
+            "accept",
+            {}
+          ],
+          "expect": {
+            "state": "accepted",
+            "position": 2
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "agent",
+          "now": 1792573201060,
+          "args": [
+            "Claim",
+            "c2",
+            "requestAction",
+            {
+              "request": {
+                "product": "seat",
+                "priceVersion": "request-3:EffectiveDates:version:1",
+                "amount": 1599
+              }
+            }
+          ],
+          "expect": {
+            "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+            "attempt": 1,
+            "state": "pending",
+            "recovery": "query",
+            "history": [],
+            "requestedBy": "agent",
+            "requestedAt": 1792573201060
+          },
+          "events": [
+            {
+              "schema": "Claim",
+              "id": "c2",
+              "use": "ExternalAction",
+              "kind": "dispatch",
+              "at": 1792573201060,
+              "payload": {
+                "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+                "attempt": 1
+              }
+            }
+          ]
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "agent",
+          "now": 1792573201070,
+          "args": [
+            "Claim",
+            "c2",
+            "claimAction",
+            {
+              "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+              "attempt": 1
+            }
+          ],
+          "expect": {
+            "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+            "attempt": 1,
+            "request": {
+              "product": "seat",
+              "priceVersion": "request-3:EffectiveDates:version:1",
+              "amount": 1599
+            },
+            "leaseUntil": 1792573202070
+          }
+        },
+        {
+          "engine": "e1",
+          "call": "runner.runDue",
+          "now": 1792573202070,
+          "expect": {
+            "failed": 0
+          },
+          "events": [
+            {
+              "schema": "Claim",
+              "id": "c2",
+              "use": "ExternalAction",
+              "kind": "actionUnknown",
+              "at": 1792573202070,
+              "payload": {
+                "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+                "attempt": 1,
+                "recovery": "query"
+              }
+            }
+          ]
+        },
+        {
+          "engine": "e1",
+          "call": "instances.invoke",
+          "principal": "agent",
+          "now": 1792573202080,
+          "args": [
+            "Claim",
+            "c2",
+            "reconcileAction",
+            {
+              "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+              "attempt": 1,
+              "reference": "shipment-7",
+              "receipt": {
+                "confirmed": true
+              },
+              "outcome": "succeeded"
+            }
+          ],
+          "expect": {
+            "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+            "attempt": 1,
+            "state": "succeeded",
+            "recovery": "query",
+            "history": [
+              {
+                "attempt": 1,
+                "holder": "agent",
+                "claimedAt": 1792573201070,
+                "leaseUntil": 1792573202070,
+                "outcome": "unknown",
+                "expired": true,
+                "reportedAt": 1792573202070,
+                "recovery": {
+                  "reference": "shipment-7",
+                  "receipt": {
+                    "confirmed": true
+                  },
+                  "method": "query",
+                  "decision": "succeeded",
+                  "by": "agent",
+                  "at": 1792573202080
+                }
+              }
+            ],
+            "requestedBy": "agent",
+            "requestedAt": 1792573201060,
+            "reference": "shipment-7",
+            "receipt": {
+              "confirmed": true
+            }
+          },
+          "events": [
+            {
+              "schema": "Claim",
+              "id": "c2",
+              "use": "ExternalAction",
+              "kind": "actionCompleted",
+              "at": 1792573202080,
+              "payload": {
+                "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+                "attempt": 1,
+                "outcome": "succeeded"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

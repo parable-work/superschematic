@@ -187,3 +187,30 @@ fn review_and_service_time_examples_pass() {
         assert_eq!(report(&[example, "--explain"], 0)["passed"], true);
     }
 }
+
+#[test]
+fn fulfillment_examples_cover_expiry_price_corrections_and_lost_responses() {
+    let waitlist = report(&["examples/waitlist.json", "--explain"], 0);
+    assert_eq!(waitlist["passed"], true);
+    let winner = &waitlist["steps"][13]["outcome"]["result"];
+    assert_eq!(winner, &json!({"state": "accepted", "position": 2}));
+    assert_eq!(
+        waitlist["steps"][14]["outcome"]["result"]["Stock"]["available"],
+        0
+    );
+
+    let prices = report(&["examples/effective-dates.json", "--explain"], 0);
+    assert_eq!(prices["passed"], true);
+    let original = &prices["steps"][5]["outcome"]["result"]["interval"];
+    let retired = &prices["steps"][8]["outcome"]["result"];
+    assert_eq!(retired["active"], false);
+    assert_eq!(&retired["interval"], original);
+
+    let action = report(&["examples/external-action.json", "--explain"], 0);
+    assert_eq!(action["passed"], true);
+    let result = &action["steps"][6]["outcome"]["result"];
+    assert_eq!(result["state"], "succeeded");
+    assert_eq!(result["attempt"], 1);
+    assert_eq!(result["history"][0]["outcome"], "unknown");
+    assert_eq!(result["history"][0]["recovery"]["method"], "query");
+}

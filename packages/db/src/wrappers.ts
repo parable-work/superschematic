@@ -1266,6 +1266,35 @@ export type CalendarDaysOn = Readonly<
   Partial<Record<"mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun", readonly (readonly [string, string])[]>>
 >;
 
+/** Queue one unit of a linked supply per claim. Holds reserves it on entry to the offered state. */
+export interface WaitlistOn<T> {
+  readonly claimant: FieldOf<T>;
+  readonly offered: string;
+  readonly accepted: string;
+  readonly released: string;
+  readonly offerMs: number;
+  readonly offerPermission: string;
+}
+export type Waitlist<T, C extends WaitlistOn<T>> = NonNullable<unknown>;
+
+/** One business key per row with half-open validity intervals in calendar dates. */
+export interface EffectiveDatesOn {
+  readonly valueType: "integer" | "number" | "string" | "boolean" | "object";
+  readonly writePermission: string;
+  readonly readPermission?: string;
+}
+export type EffectiveDates<T, C extends EffectiveDatesOn> = NonNullable<unknown>;
+
+/** Persist one provider request per row and control recovery when its outcome is unknown. */
+export interface ExternalActionOn {
+  readonly recovery: "idempotent" | "query" | "manual";
+  readonly requestPermission: string;
+  readonly workerPermission: string;
+  readonly reviewPermission: string;
+  readonly leaseMs?: number;
+}
+export type ExternalAction<T, C extends ExternalActionOn> = NonNullable<unknown>;
+
 /** Count staffed time while a row is in active Workflow states. */
 export interface ServiceClockOn {
   readonly status?: string;

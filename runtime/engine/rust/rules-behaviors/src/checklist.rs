@@ -11,7 +11,7 @@ use superschematic_rules::{
     SchemaIssue, SubRow, Veto, View,
 };
 
-use crate::{ajv, declared, flow::flow_of, workflow};
+use crate::{ajv, declared, flow::flow_of, values::normalize_numbers, workflow};
 
 pub const NAME: &str = "Checklist";
 pub const DECLARATION: &str = include_str!("../declarations/Checklist.behavior.json");
@@ -31,25 +31,6 @@ struct Item {
     reset_on: Vec<String>,
 }
 
-// A database round trip can turn 1.00 into 1. Trim only insignificant
-// zeros, never round a precise decimal or Int64 through an f64.
-fn normalize(value: &mut Value) {
-    match value {
-        Value::Array(items) => items.iter_mut().for_each(normalize),
-        Value::Object(fields) => fields.values_mut().for_each(normalize),
-        Value::Number(number) => {
-            let text = number.as_str();
-            if text.contains('.') && !text.contains(['e', 'E']) {
-                let digits = text.trim_end_matches('0').trim_end_matches('.');
-                if let Ok(normal) = digits.parse() {
-                    *number = normal;
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
 impl Item {
     // The transition guard must see changes made by an earlier effect of
     // the same command, before after_change has invalidated the record.
@@ -61,7 +42,7 @@ impl Item {
                 .collect(),
         );
         inputs.sort_all_objects();
-        normalize(&mut inputs);
+        normalize_numbers(&mut inputs);
         let digest = Sha256::digest(inputs.to_string().as_bytes());
         digest.iter().map(|b| format!("{b:02x}")).collect()
     }

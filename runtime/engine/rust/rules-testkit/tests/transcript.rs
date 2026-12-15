@@ -23,6 +23,8 @@
 //! #601), its occurrences as sub-rows and its deadlines' events.
 //! `core-service-clock` checks a pause and resume over staffed time,
 //! including replacement deadlines and both threshold events.
+//! `core-fulfillment` prices a claim at a date boundary, offers a released
+//! unit to the next claimant, then reconciles a lost shipment response.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -582,6 +584,7 @@ fn the_hand_written_transcripts_are_what_the_writer_writes() {
         ("core-reconcile", RECONCILE_FLOOR, true),
         ("core-schedules", SCHEDULES_FLOOR, true),
         ("core-service-clock", 10, false),
+        ("core-fulfillment", 22, false),
         ("core-pool", POOL_FLOOR, true),
         ("core-recurrence", RECURRENCE_FLOOR, true),
         ("core-comments-beside", COMMENTS_BESIDE_FLOOR, false),

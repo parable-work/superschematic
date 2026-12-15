@@ -143,6 +143,7 @@ const TRANSCRIPTS: readonly { readonly file: string; readonly floor: number }[] 
   { file: 'core-reconcile', floor: 58 },
   { file: 'core-schedules', floor: 161 },
   { file: 'core-service-clock', floor: 10 },
+  { file: 'core-fulfillment', floor: 22 },
   { file: 'core-pool', floor: 82 },
   { file: 'core-recurrence', floor: 101 },
   { file: 'core-rollups', floor: 180 },

@@ -1,0 +1,474 @@
+{
+  "name": "Waitlist",
+  "description": "Allocates one interchangeable unit of Stock per claim in FIFO order through Holds.",
+  "configSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "accepted": {
+        "description": "Entering this state commits the held unit.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "claimant": {
+        "description": "Own field containing the subject who may join and respond to this claim.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "offerMs": {
+        "description": "Lifetime of each offer, in milliseconds.",
+        "maximum": 31536000000,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "offerPermission": {
+        "description": "Permission to offer a unit to the oldest waiting claim.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "offered": {
+        "description": "Entering this Workflow state takes the one unit specified by Holds.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "released": {
+        "description": "Withdrawal, decline and expiry move here. Holds releases any reservation.",
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "claimant",
+      "offered",
+      "accepted",
+      "released",
+      "offerMs",
+      "offerPermission"
+    ],
+    "type": "object"
+  },
+  "references": [
+    {
+      "path": "claimant",
+      "kind": "field"
+    }
+  ],
+  "requires": [
+    "Workflow",
+    "Holds"
+  ],
+  "fields": [
+    {
+      "name": "state",
+      "description": "The current state of this claim.",
+      "type": "string"
+    },
+    {
+      "name": "position",
+      "description": "The stable ticket number assigned when this claim first joined or reserved.",
+      "type": "Generic.Int64"
+    },
+    {
+      "name": "expiresAt",
+      "description": "When the outstanding offer expires.",
+      "type": "Temporal.DateTime"
+    }
+  ],
+  "tables": [
+    {
+      "name": "queues",
+      "description": "A monotonically increasing ticket counter and the two ends of the waiting queue.",
+      "key": "scope",
+      "scope": "schema",
+      "fields": [
+        {
+          "name": "scope",
+          "type": "string"
+        },
+        {
+          "name": "last",
+          "type": "Generic.Int64"
+        },
+        {
+          "name": "head",
+          "type": "string"
+        },
+        {
+          "name": "tail",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "entries",
+      "description": "One active claim per resource and claimant. Offered claims retain their membership.",
+      "key": "membership",
+      "scope": "schema",
+      "fields": [
+        {
+          "name": "membership",
+          "type": "string"
+        },
+        {
+          "name": "claim",
+          "type": "string"
+        },
+        {
+          "name": "position",
+          "type": "Generic.Int64"
+        },
+        {
+          "name": "previous",
+          "type": "string"
+        },
+        {
+          "name": "following",
+          "type": "string"
+        }
+      ]
+    }
+  ],
+  "armsDeadlines": true,
+  "operations": [
+    {
+      "name": "reserve",
+      "description": "Tries to reserve a unit directly when no claim is waiting.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "description": "An offer is valid strictly before this instant in epoch milliseconds.",
+            "type": "integer"
+          },
+          "position": {
+            "description": "Stable ticket number for this resource, starting at one.",
+            "type": "integer"
+          },
+          "state": {
+            "description": "The current state of this claim.",
+            "enum": [
+              "new",
+              "waiting",
+              "offered",
+              "accepted",
+              "withdrawn",
+              "declined",
+              "expired"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "name": "join",
+      "description": "Adds a claim to the end of its resource's queue.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "description": "An offer is valid strictly before this instant in epoch milliseconds.",
+            "type": "integer"
+          },
+          "position": {
+            "description": "Stable ticket number for this resource, starting at one.",
+            "type": "integer"
+          },
+          "state": {
+            "description": "The current state of this claim.",
+            "enum": [
+              "new",
+              "waiting",
+              "offered",
+              "accepted",
+              "withdrawn",
+              "declined",
+              "expired"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "name": "withdraw",
+      "description": "Removes a waiting claim or gives up an outstanding offer.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "description": "An offer is valid strictly before this instant in epoch milliseconds.",
+            "type": "integer"
+          },
+          "position": {
+            "description": "Stable ticket number for this resource, starting at one.",
+            "type": "integer"
+          },
+          "state": {
+            "description": "The current state of this claim.",
+            "enum": [
+              "new",
+              "waiting",
+              "offered",
+              "accepted",
+              "withdrawn",
+              "declined",
+              "expired"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "name": "offer",
+      "description": "Offers the oldest waiting claim one unit, reserving it until expiry.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "description": "An offer is valid strictly before this instant in epoch milliseconds.",
+            "type": "integer"
+          },
+          "position": {
+            "description": "Stable ticket number for this resource, starting at one.",
+            "type": "integer"
+          },
+          "state": {
+            "description": "The current state of this claim.",
+            "enum": [
+              "new",
+              "waiting",
+              "offered",
+              "accepted",
+              "withdrawn",
+              "declined",
+              "expired"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "permissions": [
+        "offerPermission"
+      ]
+    },
+    {
+      "name": "accept",
+      "description": "Commits the reservation before it expires.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "description": "An offer is valid strictly before this instant in epoch milliseconds.",
+            "type": "integer"
+          },
+          "position": {
+            "description": "Stable ticket number for this resource, starting at one.",
+            "type": "integer"
+          },
+          "state": {
+            "description": "The current state of this claim.",
+            "enum": [
+              "new",
+              "waiting",
+              "offered",
+              "accepted",
+              "withdrawn",
+              "declined",
+              "expired"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "name": "decline",
+      "description": "Releases an offer and requests promotion of the next claim.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "description": "An offer is valid strictly before this instant in epoch milliseconds.",
+            "type": "integer"
+          },
+          "position": {
+            "description": "Stable ticket number for this resource, starting at one.",
+            "type": "integer"
+          },
+          "state": {
+            "description": "The current state of this claim.",
+            "enum": [
+              "new",
+              "waiting",
+              "offered",
+              "accepted",
+              "withdrawn",
+              "declined",
+              "expired"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "name": "getWaitlist",
+      "description": "Returns the state, stable position and any expiry for the claimant or promoter.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "description": "An offer is valid strictly before this instant in epoch milliseconds.",
+            "type": "integer"
+          },
+          "position": {
+            "description": "Stable ticket number for this resource, starting at one.",
+            "type": "integer"
+          },
+          "state": {
+            "description": "The current state of this claim.",
+            "enum": [
+              "new",
+              "waiting",
+              "offered",
+              "accepted",
+              "withdrawn",
+              "declined",
+              "expired"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "permissions": [
+        "offerPermission"
+      ]
+    }
+  ],
+  "events": [
+    {
+      "kind": "promotionRequested",
+      "description": "Requests an offer for the head claim. The worker may retry after replenishment.",
+      "payloadSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "claim": {
+            "description": "The waiting claim to invoke offer on.",
+            "type": "string"
+          },
+          "position": {
+            "description": "Its ticket number.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "claim",
+          "position"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "kind": "offered",
+      "description": "A real unit has been reserved for this claim.",
+      "payloadSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "type": "integer"
+          },
+          "position": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "position",
+          "expiresAt"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "vetoes": [
+    {
+      "code": "waitlist_state",
+      "description": "The claim is in the wrong state for this operation."
+    },
+    {
+      "code": "waitlist_duplicate",
+      "description": "This claimant already has an active request for this resource."
+    },
+    {
+      "code": "waitlist_order",
+      "description": "An earlier request is still waiting."
+    },
+    {
+      "code": "waitlist_protected",
+      "description": "The claimant, resource and state are managed by the waitlist."
+    },
+    {
+      "code": "offer_expired",
+      "description": "The offer has reached its expiry time."
+    },
+    {
+      "code": "waitlist_resource",
+      "description": "This claim needs a linked Stock resource without backorders."
+    }
+  ]
+}

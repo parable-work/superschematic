@@ -44,7 +44,7 @@ acquires a lease, transitions a job and reserves budget in one operation.
 The scenario checks that a budget veto leaves the job queued with no new
 deadline.
 
-The same examples directory contains five more scenarios. Each file
+The same examples directory contains more scenarios. Each file
 includes the expected results, so a change in behavior fails the run.
 
 | Scenario | What to watch |
@@ -54,6 +54,9 @@ includes the expected results, so a change in behavior fails the run.
 | `checklist-timer.json` | A timer changes the named Workflow state and invalidates a check on that field. |
 | [`evidence.json`](/superschematic/guides/evidence/) | Publication requires another review after a cited source changes. |
 | [`reminders.json`](/superschematic/reference/declarative-behaviors/#typed-events-and-deadlines) | A command can replace a reminder or cancel delivery. |
+| [`waitlist.json`](/superschematic/guides/waitlist/) | The first offer expires and the second customer accepts the released unit. |
+| [`effective-dates.json`](/superschematic/guides/effective-dates/) | A correction changes the current price while the original version stays readable. |
+| [`external-action.json`](/superschematic/guides/external-action/) | A worker confirms a lost acknowledgment by checking the provider. |
 
 ## Write a scenario
 
