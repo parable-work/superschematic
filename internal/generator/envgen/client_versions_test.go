@@ -95,7 +95,7 @@ func TestClientVersionsSetting(t *testing.T) {
 	if formatted, err := format.Source(goConfig); err != nil || string(formatted) != string(goConfig) {
 		t.Errorf("config.go is not gofmt's form: %v", err)
 	}
-	for _, want := range []string{`/clientversion"`, "\tMinClientVersions clientversion.Minimums\n", "clientversion.Load()"} {
+	for _, want := range []string{`/clientversion"`, "\tMinClientVersions clientversion.Minimums\n", "clientversion.Parse(os.Getenv(clientversion.Setting))"} {
 		if !strings.Contains(string(goConfig), want) {
 			t.Errorf("config.go lacks %q", want)
 		}

@@ -172,7 +172,7 @@ func LoadEnvConfig() (*EnvConfig, error) {
 	} else {
 		cfg.OrdersConfig = *settings
 	}
-	if v, err := stackconfig.LoadDatabase("DEPS_DB_DATABASE"); err != nil {
+	if v, err := stackconfig.LoadDatabaseFrom("DEPS_DB_DATABASE", os.Getenv); err != nil {
 		errs = append(errs, err)
 	} else {
 		cfg.DepsDbDatabase = v

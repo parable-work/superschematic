@@ -183,7 +183,7 @@ func LoadEnvConfig() (*EnvConfig, error) {
 	} else {
 		cfg.ShopConfig = *settings
 	}
-	if v, err := stackconfig.LoadDatabase("SHOP_DB_DATABASE"); err != nil {
+	if v, err := stackconfig.LoadDatabaseFrom("SHOP_DB_DATABASE", os.Getenv); err != nil {
 		errs = append(errs, err)
 	} else {
 		cfg.ShopDbDatabase = v
@@ -198,7 +198,7 @@ func LoadEnvConfig() (*EnvConfig, error) {
 	} else {
 		cfg.ShopMediaBucket = v
 	}
-	if v, err := clientversion.Load(); err != nil {
+	if v, err := clientversion.Parse(os.Getenv(clientversion.Setting)); err != nil {
 		errs = append(errs, err)
 	} else {
 		cfg.MinClientVersions = v

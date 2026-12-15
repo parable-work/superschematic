@@ -141,7 +141,7 @@ exactly as a server does.
 {{- end }}
 {{- else }}
 {{- if .LoadFromEnv }}
-	{{ .Var }}Conn, err := stackconfig.LoadDatabase({{ quote .Field }})
+	{{ .Var }}Conn, err := stackconfig.LoadDatabaseFrom({{ quote .Field }}, os.Getenv)
 	if err != nil {
 		return fmt.Errorf("database {{ .Service }}: %w", err)
 	}

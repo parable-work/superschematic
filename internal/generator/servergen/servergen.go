@@ -888,7 +888,7 @@ type Database struct {
 	SQLite bool
 
 	// LoadFromEnv is true when the entrypoint reads this database's
-	// stackconfig.Database directly via stackconfig.LoadDatabase(Field) rather
+	// stackconfig.Database directly via stackconfig.LoadDatabaseFrom rather
 	// than from an API's EnvConfig (used for the stack's search database, #740).
 	LoadFromEnv bool
 

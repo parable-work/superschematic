@@ -65,7 +65,7 @@ func TestGoEnvironmentSearchWiring(t *testing.T) {
 		}
 		mainText := string(mainBytes)
 		for _, want := range []string{
-			`stackconfig.LoadDatabase("SEARCH_DB_DATABASE")`,
+			`stackconfig.LoadDatabaseFrom("SEARCH_DB_DATABASE", os.Getenv)`,
 			`crosstable.EnvironmentIndex{Host: searchDb.CrossTables()}`,
 			`crosstable.StaticSource(fixtureworkflowdborm.CrossTableDefinitions())`,
 			`crosstable.StaticSource(westdborm.CrossTableDefinitions())`,
@@ -97,7 +97,7 @@ func TestGoEnvironmentSearchWiring(t *testing.T) {
 		}
 		wText := string(wBytes)
 		for _, want := range []string{
-			`stackconfig.LoadDatabase("SEARCH_DB_DATABASE")`,
+			`stackconfig.LoadDatabaseFrom("SEARCH_DB_DATABASE", os.Getenv)`,
 			`.EnvironmentCopy = crosstable.EnvironmentCopy{`,
 			`Database: "fixture-workflow-db"`,
 			`crosstable.EnvironmentIndex{Host: searchDb.CrossTables()}`,
@@ -128,7 +128,7 @@ func TestGoEnvironmentSearchWiring(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(mainBytes), "stackconfig.LoadDatabase(") {
+		if strings.Contains(string(mainBytes), "stackconfig.LoadDatabaseFrom(") {
 			t.Errorf("deduplicated search DB should reuse API DB without LoadDatabase:\n%s", mainBytes)
 		}
 	})

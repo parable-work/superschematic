@@ -11,12 +11,12 @@ func env(vars map[string]string) func(string) string {
 }
 
 func TestLoadDatabase(t *testing.T) {
-	got, err := loadDatabase("SHOP_DB_DATABASE", env(map[string]string{"SHOP_DB_DATABASE_URL": "postgres://localhost/shop_db"}))
+	got, err := LoadDatabaseFrom("SHOP_DB_DATABASE", env(map[string]string{"SHOP_DB_DATABASE_URL": "postgres://localhost/shop_db"}))
 	if err != nil || got.URL != "postgres://localhost/shop_db" || got.CloudSQL != nil {
 		t.Errorf("connection string: %+v, %v", got, err)
 	}
 
-	got, err = loadDatabase("SHOP_DB_DATABASE", env(map[string]string{
+	got, err = LoadDatabaseFrom("SHOP_DB_DATABASE", env(map[string]string{
 		"SHOP_DB_DATABASE_CLOUD_SQL_INSTANCE": "acme:us-central1:shop",
 		"SHOP_DB_DATABASE_CLOUD_SQL_DATABASE": "shop_db",
 		"SHOP_DB_DATABASE_CLOUD_SQL_USER":     "shop-api@acme.iam",
@@ -34,8 +34,8 @@ func TestLoadDatabase(t *testing.T) {
 		{map[string]string{"SHOP_DB_DATABASE_URL": "x", "SHOP_DB_DATABASE_CLOUD_SQL_USER": "u"}, "not both"},
 		{map[string]string{"SHOP_DB_DATABASE_CLOUD_SQL_INSTANCE": "i"}, "SHOP_DB_DATABASE_CLOUD_SQL_DATABASE, SHOP_DB_DATABASE_CLOUD_SQL_USER is not"},
 	} {
-		if _, err := loadDatabase("SHOP_DB_DATABASE", env(tc.vars)); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("loadDatabase(%v) = %v, want an error containing %q", tc.vars, err, tc.want)
+		if _, err := LoadDatabaseFrom("SHOP_DB_DATABASE", env(tc.vars)); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("LoadDatabaseFrom(%v) = %v, want an error containing %q", tc.vars, err, tc.want)
 		}
 	}
 }
