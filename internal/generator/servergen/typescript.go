@@ -13,10 +13,12 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/envgen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
+	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -1266,10 +1268,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		// each firing, as its main.ts runs them (D151).
 		s.Workers = true
 	}
-	taken := names{}
-	for _, name := range tsReserved {
-		taken[name] = true
-	}
+	taken := codegen.NewNameAllocator("", tsutil.IsReservedWord, tsReserved...)
 	databases := map[string]*TypeScriptDatabase{}
 	clients := map[string]*TypeScriptClient{}
 	buckets := map[string]*TypeScriptBucket{}
@@ -1279,12 +1278,12 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		stem := varStem(o.SchemaName)
 		api := &TypeScriptAPI{
 			Service:         o.SchemaName,
-			Module:          taken.take(stem + "Api"),
-			Impl:            taken.take(stem + "Impl"),
+			Module:          taken.Take(stem + "Api"),
+			Impl:            taken.Take(stem + "Impl"),
 			Package:         o.PackageName,
 			ImplPackage:     a.Implementation.Package,
-			Deps:            taken.take(stem + "Deps"),
-			Implementations: taken.take(stem + "Implementations"),
+			Deps:            taken.Take(stem + "Deps"),
+			Implementations: taken.Take(stem + "Implementations"),
 			ConfigLoader:    "loadEnvConfig",
 		}
 		if in.ImplementationRoot != "" {
@@ -1305,7 +1304,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			}
 		}
 		if o.HasEnvConfig {
-			api.Config = taken.take(stem + "Config")
+			api.Config = taken.Take(stem + "Config")
 		}
 		if a.Config != nil {
 			for _, f := range a.Config.Fields {
@@ -1322,17 +1321,17 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		// An app serves its own routes, so it receives auth and identity
 		// but mounts no generated router.
 		if a.CORS && mountRoutes {
-			api.CORS = taken.take(stem + "Origins")
+			api.CORS = taken.Take(stem + "Origins")
 			api.CORSField = ir.CORSField(o.SchemaName)
 		}
 		if o.ChecksEndUsers() && (!background || workerMCP) {
-			api.Authenticate = taken.take(stem + "Authenticate")
+			api.Authenticate = taken.Take(stem + "Authenticate")
 		}
 		if o.HasManualRoutes() && needsRouter {
-			api.ManualRoutes = taken.take(stem + "ManualRoutes")
+			api.ManualRoutes = taken.Take(stem + "ManualRoutes")
 		}
 		if o.Identity != nil && (!background || workerMCP) {
-			api.Identity = taken.take(stem + "Identity")
+			api.Identity = taken.Take(stem + "Identity")
 			api.IdentityField = ir.IdentityConfigField(o.SchemaName)
 			api.IdentityVerifier = o.Identity.EmailConfirmation != "" && o.HasNotifier()
 			api.IdentityPushDevices = o.HasNotifier() && o.Deps.Notifier != nil && o.Deps.Notifier.PushDevices
@@ -1357,7 +1356,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		if s.Worker != nil && s.Worker.MCPTasks && api.Router == "" {
 			// The task worker runs each task's call through the router
 			// (#1106).
-			api.Router = taken.take(stem + "Router")
+			api.Router = taken.Take(stem + "Router")
 		}
 		if !mountRoutes {
 			// A worker with mcp: true attaches mcpBridge(router) without mounting HTTP runtime routes (#793).
@@ -1389,7 +1388,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				}
 				d = &TypeScriptDatabase{
 					Service: db,
-					Var:     taken.take(varStem(db) + suffix),
+					Var:     taken.Take(varStem(db) + suffix),
 					SQLite:  o.DepsSQLite(),
 					Field:   key,
 					From:    api.Config + "." + key,
@@ -1425,9 +1424,9 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				}
 				if mountRoutes {
 					if d.SubscriptionsHub == "" {
-						d.SubscriptionsHub = taken.take(varStem(db) + "Subscriptions")
+						d.SubscriptionsHub = taken.Take(varStem(db) + "Subscriptions")
 						if !d.SQLite {
-							d.SubscriptionsListener = taken.take(varStem(db) + "SubscriptionListener")
+							d.SubscriptionsListener = taken.Take(varStem(db) + "SubscriptionListener")
 						}
 					}
 					api.MCPEventHub = d.SubscriptionsHub
@@ -1437,11 +1436,11 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			}
 			if o.HasSubscribable() && mountRoutes {
 				if d.SubscriptionsHub == "" {
-					d.SubscriptionsHub = taken.take(varStem(db) + "Subscriptions")
+					d.SubscriptionsHub = taken.Take(varStem(db) + "Subscriptions")
 					// A SQLite file's hub hears the file's own commits in the
 					// process (#891); a Postgres database's hears LISTEN.
 					if !d.SQLite {
-						d.SubscriptionsListener = taken.take(varStem(db) + "SubscriptionListener")
+						d.SubscriptionsListener = taken.Take(varStem(db) + "SubscriptionListener")
 					}
 				}
 				api.Subscriptions = d.SubscriptionsHub
@@ -1465,7 +1464,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				}
 				if d.ORM == "" {
 					stem := varStem(d.Service)
-					d.ORM = taken.take("create" + strings.ToUpper(stem[:1]) + stem[1:] + "Orm")
+					d.ORM = taken.Take("create" + strings.ToUpper(stem[:1]) + stem[1:] + "Orm")
 					d.ORMModule = o.Deps.DatabaseTypesPackage + tsgen.ORMEntry
 					if d.SQLite {
 						// The repositories on SQLite and D1 (D182).
@@ -1485,7 +1484,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		if o.HasMultiplexWebSocket() && mountRoutes {
 			api.MultiplexWebSocket = o.MultiplexWebSocketPath()
 			if api.Router == "" {
-				api.Router = taken.take(stem + "Router")
+				api.Router = taken.Take(stem + "Router")
 			}
 		}
 		if o.DepsGraphs() && api.Database != nil {
@@ -1493,7 +1492,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			// (#1033), which the entrypoint builds over the database's
 			// pool.
 			if s.VersionGraphPool == "" {
-				s.VersionGraphPool = taken.take("versionGraphPool")
+				s.VersionGraphPool = taken.Take("versionGraphPool")
 			}
 			for _, g := range o.Deps.Graphs {
 				graph := api.Database.graph(g.Facade, o.GraphFacadeModule(), taken)
@@ -1505,7 +1504,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			// the graph's facade, which the entrypoint builds over the
 			// database's pool.
 			if s.VersionGraphPool == "" {
-				s.VersionGraphPool = taken.take("versionGraphPool")
+				s.VersionGraphPool = taken.Take("versionGraphPool")
 			}
 			for _, set := range o.GraphSets {
 				graph := api.Database.graph(set.Facade, o.GraphFacadeModule(), taken)
@@ -1563,8 +1562,8 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			}
 			if d.Store == "" {
 				stem := varStem(d.Service)
-				d.Store = taken.take(stem + "IdentityStore")
-				d.Descriptor = taken.take(stem + "IdentityDescriptor")
+				d.Store = taken.Take(stem + "IdentityStore")
+				d.Descriptor = taken.Take(stem + "IdentityDescriptor")
 				d.DescriptorModule = o.Identity.DescriptorModule
 				d.DescriptorPackage = n.NpmTypesPackage(d.Service)
 			}
@@ -1572,66 +1571,67 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		if needsRouter {
 			api.planTenancy(o, a.Routes, stem, taken)
 		}
+		site := handleSite{Stack: in.Stack, Kind: s.Kind, Server: in.Server, Schema: o.SchemaName, Derived: derived, Config: api.Config != ""}
 		for _, call := range o.Deps.Calls {
-			c := clients[call.Service]
-			if c == nil {
-				key, ok := derived[string(ir.EdgeHTTP)+" "+call.Service]
-				if !ok || api.Config == "" {
-					return nil, fmt.Errorf("stack %s: %s %s serves %s, whose config has no field for %s, which it calls", in.Stack, s.Kind, in.Server, o.SchemaName, call.Service)
+			c, err := shareHandle(clients, &s.Clients, call.Service, func() (*TypeScriptClient, error) {
+				key, err := site.key(ir.EdgeHTTP, call.Service)
+				if err != nil {
+					return nil, err
 				}
 				callee := varStem(call.Service)
 				served := slices.ContainsFunc(in.APIs, func(a TypeScriptAPIInput) bool { return a.Output.SchemaName == call.Service })
-				c = &TypeScriptClient{
+				return &TypeScriptClient{
 					// A job has no app of its own, so it calls through a
 					// service binding even an API it serves.
 					InProcess:   s.Workers && served && !background,
 					Service:     call.Service,
-					Var:         taken.take(callee + "Client"),
-					Constructor: taken.take("new" + strings.ToUpper(callee[:1]) + callee[1:] + "Client"),
-					Module:      taken.take(callee + "Sdk"),
+					Var:         taken.Take(callee + "Client"),
+					Constructor: taken.Take("new" + strings.ToUpper(callee[:1]) + callee[1:] + "Client"),
+					Module:      taken.Take(callee + "Sdk"),
 					Package:     call.Package,
 					Class:       call.Client,
 					From:        api.Config + "." + key,
 					Field:       key,
-				}
-				clients[call.Service] = c
-				s.Clients = append(s.Clients, c)
+				}, nil
+			})
+			if err != nil {
+				return nil, err
 			}
 			api.Calls = append(api.Calls, TypeScriptCall{Field: call.Field, Client: c})
 		}
 		for _, b := range o.Deps.Buckets {
-			h := buckets[b.Service]
-			if h == nil {
-				key, ok := derived[string(ir.EdgeBucket)+" "+b.Service]
-				if !ok || api.Config == "" {
-					return nil, fmt.Errorf("stack %s: %s %s serves %s, whose config has no field for bucket %s, which it lists", in.Stack, s.Kind, in.Server, o.SchemaName, b.Service)
+			h, err := shareHandle(buckets, &s.Buckets, b.Service, func() (*TypeScriptBucket, error) {
+				key, err := site.key(ir.EdgeBucket, b.Service)
+				if err != nil {
+					return nil, err
 				}
-				h = &TypeScriptBucket{
+				return &TypeScriptBucket{
 					Service: b.Service,
-					Var:     taken.take(varStem(b.Service) + "Bucket"),
+					Var:     taken.Take(varStem(b.Service) + "Bucket"),
 					From:    api.Config + "." + key,
 					Field:   key,
-				}
-				buckets[b.Service] = h
-				s.Buckets = append(s.Buckets, h)
+				}, nil
+			})
+			if err != nil {
+				return nil, err
 			}
 			api.Buckets = append(api.Buckets, TypeScriptBucketUse{Field: b.Field, Bucket: h, ContentAddressed: b.ContentAddressed, MaxBytes: b.MaxBytes})
 		}
 		for _, m := range o.Deps.MemoryStores {
-			h := memoryStores[m.Service]
-			if h == nil {
-				key, ok := derived[string(ir.EdgeMemoryStore)+" "+m.Service]
-				if !ok || api.Config == "" {
-					return nil, fmt.Errorf("stack %s: %s %s serves %s, whose config has no field for memory store %s, which it lists", in.Stack, s.Kind, in.Server, o.SchemaName, m.Service)
+			h, err := shareHandle(memoryStores, &s.MemoryStores, m.Service, func() (*TypeScriptMemoryStore, error) {
+				key, err := site.key(ir.EdgeMemoryStore, m.Service)
+				if err != nil {
+					return nil, err
 				}
-				h = &TypeScriptMemoryStore{
+				return &TypeScriptMemoryStore{
 					Service: m.Service,
-					Var:     taken.take(varStem(m.Service) + "Store"),
+					Var:     taken.Take(varStem(m.Service) + "Store"),
 					From:    api.Config + "." + key,
 					Field:   key,
-				}
-				memoryStores[m.Service] = h
-				s.MemoryStores = append(s.MemoryStores, h)
+				}, nil
+			})
+			if err != nil {
+				return nil, err
 			}
 			api.MemoryStores = append(api.MemoryStores, TypeScriptMemoryStoreUse{Field: m.Field, Store: h})
 			if m.Service == o.Deps.RateLimitStore && needsRouter {
@@ -1664,11 +1664,11 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				continue
 			}
 			d.SubscriptionsStore = store
-			d.SubscriptionsDetach = taken.take("detach" + strings.ToUpper(d.SubscriptionsHub[:1]) + d.SubscriptionsHub[1:])
+			d.SubscriptionsDetach = taken.Take("detach" + strings.ToUpper(d.SubscriptionsHub[:1]) + d.SubscriptionsHub[1:])
 		}
 	}
 	if s.App != nil {
-		s.App.Module = taken.take(varStem(s.App.Name) + "App")
+		s.App.Module = taken.Take(varStem(s.App.Name) + "App")
 	}
 	s.planTypeScriptEnvironmentSearch(in, databases, taken)
 	slices.Sort(s.CloudSQL)
@@ -1779,13 +1779,13 @@ func (s *TypeScriptServer) planUnboundProviders(in TypeScriptInput) error {
 // (docs/stack-model.md, section 9.9). A job or a worker has none: an API
 // it calls is served by another deployable, whose connector gives the call
 // its credential.
-func (s *TypeScriptServer) planLoopback(taken names) {
+func (s *TypeScriptServer) planLoopback(taken *codegen.NameAllocator) {
 	if s.Background() || s.App != nil {
 		return
 	}
 	var sends []bool
 	s.Loopback, sends = planLoopback(s.APIs, func(a *TypeScriptAPI) (string, bool) { return a.Service, a.Callers != "" },
-		s.Clients, func(c *TypeScriptClient) string { return c.Service }, taken.take)
+		s.Clients, func(c *TypeScriptClient) string { return c.Service }, taken.Take)
 	for i, c := range s.Clients {
 		c.Loopback = sends[i]
 	}

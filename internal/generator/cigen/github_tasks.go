@@ -12,6 +12,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/tasks"
@@ -902,9 +903,7 @@ func planJobOf(req registry.CITasksRequest, section githubTasksSection, names, f
 		graph:     graph,
 	}
 	// The job's id is no task's or task family's: one may be named plan.
-	for n := 2; slices.Contains(names, plan.id) || slices.Contains(familyNames, plan.id); n++ {
-		plan.id = fmt.Sprintf("plan-%d", n)
-	}
+	plan.id = codegen.UniqueName(plan.id, "-", func(id string) bool { return slices.Contains(names, id) || slices.Contains(familyNames, id) })
 	if reuse {
 		for _, name := range names {
 			if !file.Tasks[name].Hermetic {

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/envgen"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -132,10 +133,7 @@ func ProvidersOf(schema *ir.Schema, env *envgen.ConfigOutput, principal bool) (*
 		if p.Module == "" {
 			return nil, fmt.Errorf("apigen: the Go server of %s cannot link runtime provider %s (%s): its directory holds no Go module (D184)", schema.Name, p.Name, p.Path)
 		}
-		alias := strings.NewReplacer("-", "", ".", "").Replace(path.Base(p.Module)) + "provider"
-		for i := 2; aliases[alias]; i++ {
-			alias = fmt.Sprintf("%s%d", strings.TrimRight(alias, "0123456789"), i)
-		}
+		alias := codegen.UniqueName(strings.NewReplacer("-", "", ".", "").Replace(path.Base(p.Module))+"provider", "", func(name string) bool { return aliases[name] })
 		aliases[alias] = true
 		manifest := struct {
 			Name        string                     `json:"name"`

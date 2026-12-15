@@ -4,7 +4,6 @@
 package codegen
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
@@ -220,24 +219,15 @@ func SanitizeImportAlias(value string, isKeyword func(string) bool) string {
 
 // UniqueImportAlias reserves and returns a unique alias using numeric suffixes.
 func UniqueImportAlias(base string, used map[string]struct{}) string {
-	alias := base
-	if alias == "" {
-		alias = "dep"
+	if base == "" {
+		base = "dep"
 	}
-
-	if _, exists := used[alias]; !exists {
-		used[alias] = struct{}{}
-		return alias
-	}
-
-	for i := 2; ; i++ {
-		candidate := fmt.Sprintf("%s%d", alias, i)
-		if _, exists := used[candidate]; exists {
-			continue
-		}
-		used[candidate] = struct{}{}
-		return candidate
-	}
+	alias := UniqueName(base, "", func(name string) bool {
+		_, exists := used[name]
+		return exists
+	})
+	used[alias] = struct{}{}
+	return alias
 }
 
 func isVowel(b byte) bool {

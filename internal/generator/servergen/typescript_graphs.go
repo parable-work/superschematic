@@ -1,5 +1,7 @@
 package servergen
 
+import "github.com/parable-work/superschematic/internal/generator/codegen"
+
 // TypeScriptGraph is the facade of a version graph a TypeScript
 // entrypoint imports (D138): the class the database's types package
 // exports from its ./versiongraph entry, and the name the entrypoint
@@ -27,13 +29,13 @@ type TypeScriptGraphUse struct {
 // graph is the facade named facade that module exports, as the entrypoint
 // imports it: the one the database already holds, or a new one, whose
 // name in the entrypoint taken makes unique.
-func (d *TypeScriptDatabase) graph(facade, module string, taken names) *TypeScriptGraph {
+func (d *TypeScriptDatabase) graph(facade, module string, taken *codegen.NameAllocator) *TypeScriptGraph {
 	for _, g := range d.Graphs {
 		if g.Facade == facade && g.Module == module {
 			return g
 		}
 	}
-	g := &TypeScriptGraph{Facade: facade, Class: taken.take(facade), Module: module}
+	g := &TypeScriptGraph{Facade: facade, Class: taken.Take(facade), Module: module}
 	d.Graphs = append(d.Graphs, g)
 	return g
 }

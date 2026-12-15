@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -153,24 +154,8 @@ func scaffoldFileStem(name string) string {
 	return stem
 }
 
-// tsReservedWords are ECMAScript/TypeScript identifiers that cannot be used as
-// standalone function declarations.
-var tsReservedWords = map[string]bool{
-	"await": true, "break": true, "case": true, "catch": true, "class": true,
-	"const": true, "continue": true, "debugger": true, "default": true,
-	"delete": true, "do": true, "else": true, "enum": true, "export": true,
-	"extends": true, "false": true, "finally": true, "for": true,
-	"function": true, "if": true, "implements": true, "import": true,
-	"in": true, "instanceof": true, "interface": true, "let": true,
-	"new": true, "null": true, "package": true, "private": true,
-	"protected": true, "public": true, "return": true, "static": true,
-	"super": true, "switch": true, "this": true, "throw": true, "true": true,
-	"try": true, "typeof": true, "var": true, "void": true, "while": true,
-	"with": true, "yield": true,
-}
-
 func scaffoldFunctionName(name string) string {
-	if tsReservedWords[name] {
+	if tsutil.IsReservedWord(name) {
 		return name + "Handler"
 	}
 	return name

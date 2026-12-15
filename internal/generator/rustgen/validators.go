@@ -958,10 +958,7 @@ func constName(name string) string {
 
 // uniqueID returns id, or id with a numeric suffix when taken.
 func uniqueID(id string, taken map[string]bool) string {
-	candidate := id
-	for i := 2; taken[candidate]; i++ {
-		candidate = fmt.Sprintf("%s_%d", id, i)
-	}
+	candidate := codegen.UniqueName(id, "_", func(name string) bool { return taken[name] })
 	taken[candidate] = true
 	return candidate
 }

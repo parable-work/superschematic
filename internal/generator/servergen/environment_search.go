@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	ir "github.com/parable-work/superschematic/ir"
@@ -53,7 +54,7 @@ type GoEnvironmentCopy struct {
 
 // planGoEnvironmentSearch wires the stack's environment search database into a
 // Go server or @searchable worker when in.EnvironmentSearch is set (#740).
-func (s *Server) planGoEnvironmentSearch(in Input, databases map[string]*Database, taken names) {
+func (s *Server) planGoEnvironmentSearch(in Input, databases map[string]*Database, taken *codegen.NameAllocator) {
 	if in.EnvironmentSearch == nil || in.EnvironmentSearch.Database == "" {
 		return
 	}
@@ -71,8 +72,8 @@ func (s *Server) planGoEnvironmentSearch(in Input, databases map[string]*Databas
 	if db == nil {
 		db = &Database{
 			Service:     searchDB,
-			Var:         taken.take(varStem(searchDB)),
-			Package:     taken.take(packageName(searchDB) + "orm"),
+			Var:         taken.Take(varStem(searchDB)),
+			Package:     taken.Take(packageName(searchDB) + "orm"),
 			Module:      n.GoORMModule(searchDB),
 			Field:       n.DerivedFields.FieldNames().Field(ir.EdgeSQL, searchDB),
 			LoadFromEnv: true,
@@ -97,7 +98,7 @@ func (s *Server) planGoEnvironmentSearch(in Input, databases map[string]*Databas
 			}
 			entry := GoEnvironmentSearchSource{
 				Service: src,
-				Package: taken.take(packageName(src) + "orm"),
+				Package: taken.Take(packageName(src) + "orm"),
 				Module:  n.GoORMModule(src),
 			}
 			env.Sources = append(env.Sources, entry)
@@ -148,7 +149,7 @@ type TypeScriptEnvironmentCopy struct {
 
 // planTypeScriptEnvironmentSearch wires the stack's environment search
 // database into a TypeScript server or @searchable worker (#740).
-func (s *TypeScriptServer) planTypeScriptEnvironmentSearch(in TypeScriptInput, databases map[string]*TypeScriptDatabase, taken names) {
+func (s *TypeScriptServer) planTypeScriptEnvironmentSearch(in TypeScriptInput, databases map[string]*TypeScriptDatabase, taken *codegen.NameAllocator) {
 	if in.EnvironmentSearch == nil || in.EnvironmentSearch.Database == "" {
 		return
 	}
@@ -168,13 +169,13 @@ func (s *TypeScriptServer) planTypeScriptEnvironmentSearch(in TypeScriptInput, d
 		stem := varStem(searchDB)
 		db = &TypeScriptDatabase{
 			Service:           searchDB,
-			Var:               taken.take(stem + "Pool"),
+			Var:               taken.Take(stem + "Pool"),
 			Field:             n.DerivedFields.FieldNames().Field(ir.EdgeSQL, searchDB),
 			LoadFromEnv:       true,
-			ORM:               taken.take("create" + strings.ToUpper(stem[:1]) + stem[1:] + "Orm"),
+			ORM:               taken.Take("create" + strings.ToUpper(stem[:1]) + stem[1:] + "Orm"),
 			ORMModule:         pkg + tsgen.ORMEntry,
 			ORMPackage:        pkg,
-			EnvironmentSearch: taken.take(stem + "EnvironmentSearch"),
+			EnvironmentSearch: taken.Take(stem + "EnvironmentSearch"),
 		}
 		databases[searchDB] = db
 		s.Databases = append(s.Databases, db)
@@ -185,17 +186,17 @@ func (s *TypeScriptServer) planTypeScriptEnvironmentSearch(in TypeScriptInput, d
 		stem := varStem(searchDB)
 		if db.ORM == "" {
 			pkg := n.NpmTypesPackage(searchDB)
-			db.ORM = taken.take("create" + strings.ToUpper(stem[:1]) + stem[1:] + "Orm")
+			db.ORM = taken.Take("create" + strings.ToUpper(stem[:1]) + stem[1:] + "Orm")
 			db.ORMModule = pkg + tsgen.ORMEntry
 			db.ORMPackage = pkg
 		}
 		if db.EnvironmentSearch == "" {
-			db.EnvironmentSearch = taken.take(stem + "EnvironmentSearch")
+			db.EnvironmentSearch = taken.Take(stem + "EnvironmentSearch")
 		}
 	}
 
 	env := &TypeScriptEnvironmentSearch{
-		Var:      taken.take("environmentSearch"),
+		Var:      taken.Take("environmentSearch"),
 		Database: db,
 	}
 	if hasServerSearch {
@@ -205,7 +206,7 @@ func (s *TypeScriptServer) planTypeScriptEnvironmentSearch(in TypeScriptInput, d
 			env.Sources = append(env.Sources, TypeScriptEnvironmentSource{
 				Service: src,
 				Const:   constName,
-				Var:     taken.take(constName),
+				Var:     taken.Take(constName),
 				Module:  pkg + tsgen.ORMEntry,
 				Package: pkg,
 			})
@@ -218,7 +219,7 @@ func (s *TypeScriptServer) planTypeScriptEnvironmentSearch(in TypeScriptInput, d
 	}
 	if isSearchWorker {
 		s.Worker.EnvironmentCopy = &TypeScriptEnvironmentCopy{
-			Var:      taken.take("environmentSearchCopy"),
+			Var:      taken.Take("environmentSearchCopy"),
 			Database: s.Worker.Database.Service,
 			Index:    db,
 		}
@@ -257,7 +258,7 @@ type RustEnvironmentSearchCrate struct {
 
 // planRustEnvironmentSearch wires the stack's environment search database into
 // a Rust server or @searchable worker (#740).
-func (s *RustServer) planRustEnvironmentSearch(in RustInput, databases map[string]*RustDatabase, taken rustNames) error {
+func (s *RustServer) planRustEnvironmentSearch(in RustInput, databases map[string]*RustDatabase, taken *codegen.NameAllocator) error {
 	if in.EnvironmentSearch == nil || in.EnvironmentSearch.Database == "" {
 		return nil
 	}
@@ -275,7 +276,7 @@ func (s *RustServer) planRustEnvironmentSearch(in RustInput, databases map[strin
 	if db == nil {
 		db = &RustDatabase{
 			Service:     searchDB,
-			Var:         taken.take(rustStem(searchDB) + "_pool"),
+			Var:         taken.Take(rustStem(searchDB) + "_pool"),
 			Field:       n.DerivedFields.FieldNames().Field(ir.EdgeSQL, searchDB),
 			LoadFromEnv: true,
 		}
@@ -292,7 +293,7 @@ func (s *RustServer) planRustEnvironmentSearch(in RustInput, databases map[strin
 		if _, ok := in.DatabaseTypesDirs[service]; !ok {
 			return "", fmt.Errorf("stack %s: %s %s: no directory for the Rust types crate of database %s (needed for environment search)", in.Stack, s.Kind, in.Server, service)
 		}
-		alias := taken.take(rustStem(service) + "_types")
+		alias := taken.Take(rustStem(service) + "_types")
 		aliases[service] = alias
 		crates = append(crates, RustEnvironmentSearchCrate{
 			Service: service,
