@@ -1186,13 +1186,35 @@ fn category_issue(
     }
 }
 
+/// The destination for another use's guard. Workflow's settle has already
+/// checked that any explicit `to` matches the named state's category.
+/// When the caller gave only `state`, use the same binding and cached row
+/// as the transition itself.
+pub(crate) fn transition_target<C>(
+    view: &View<'_, C>,
+    status: &str,
+    params: &Value,
+) -> Hook<String> {
+    if let Some(to) = params.get("to").and_then(Value::as_str) {
+        return Ok(to.to_owned());
+    }
+    let missing = || view.defect("a settled transition has no destination");
+    let state = named_state(params).ok_or_else(missing)?;
+    let spec = view.read_spec(view.type_name())?.ok_or_else(missing)?;
+    let (index, entry) = spec.use_of(status).ok_or_else(missing)?;
+    let raw = entry
+        .config
+        .as_ref()
+        .and_then(|config| config.get("named"))
+        .ok_or_else(missing)?;
+    let named = serde_json::from_value(raw.clone()).map_err(|_| missing())?;
+    let named = named_of(named, &ConfigTarget::new(spec, index)).map_err(|_| missing())?;
+    named_category(view, &named, state)?.ok_or_else(missing)
+}
+
 // named_category is the category of a named state, read by its key; None
 // for a key no named state has.
-fn named_category(
-    view: &View<'_, WorkflowConfig>,
-    named: &WorkflowNamed,
-    key: &str,
-) -> Hook<Option<String>> {
+fn named_category<C>(view: &View<'_, C>, named: &WorkflowNamed, key: &str) -> Hook<Option<String>> {
     Ok(view.read_row(&named.table, key)?.and_then(|row| {
         row.own
             .get(&named.category)

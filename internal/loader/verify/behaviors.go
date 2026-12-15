@@ -381,11 +381,17 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 				if behavior.ValidateConfig(ref.Config) == nil {
 					checkProvenanceConfig(schema, td, ref, r)
 				}
-			case constantsBehavior, stateRulesBehavior, approvalsBehavior, leaseBehavior, retriesBehavior, presenceBehavior, budgetBehavior, seatsBehavior, schedulesBehavior, poolBehavior, recurrenceBehavior:
+			case constantsBehavior, stateRulesBehavior, approvalsBehavior, leaseBehavior, retriesBehavior, presenceBehavior, budgetBehavior, seatsBehavior, schedulesBehavior, poolBehavior, recurrenceBehavior, "Checklist", "Evidence", "ServiceClock":
 				if behavior.ValidateConfig(ref.Config) != nil {
 					break
 				}
 				switch ref.Name {
+				case "Checklist":
+					checkChecklistConfig(schema, td, ref, uses, r)
+				case "Evidence":
+					checkEvidenceConfig(schema, td, ref, r)
+				case "ServiceClock":
+					checkServiceClock(td, ref.Config, r)
 				case seatsBehavior:
 					checkSeatsConfig(schema, td, ref, uses, r)
 				case schedulesBehavior:

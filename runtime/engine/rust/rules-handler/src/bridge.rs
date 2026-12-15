@@ -252,8 +252,20 @@ impl Bridge<'_> {
             }
         };
         Ok(match request {
-            ReadRequest::Row { type_name, key, .. } => {
-                self.check_readable(own, caller, type_name)?;
+            ReadRequest::Row {
+                type_name,
+                key,
+                as_caller,
+            } => {
+                if *as_caller {
+                    // A caller-scoped reference cannot distinguish a hidden
+                    // row from a missing one, even if a prior read cached it.
+                    if self.readable.is_some_and(|readable| !readable(type_name)) {
+                        return Ok(Some(Answer::Row(None)));
+                    }
+                } else {
+                    self.check_readable(own, caller, type_name)?;
+                }
                 match row_of(answers, type_name, key) {
                     Some(row) => Some(Answer::Row(row.map(core_row))),
                     None => {
@@ -1143,4 +1155,47 @@ pub fn hearing(core: &Core, specs: &BTreeMap<String, TypeSpec>) -> BTreeSet<Stri
         }
     }
     hearing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_denied_caller_read_hides_even_a_cached_source() {
+        let bridge = Bridge {
+            core: &Core::new(),
+            specs: &BTreeMap::new(),
+            hearing: &BTreeSet::new(),
+            own: None,
+            readable: Some(&|name| name != "Source"),
+            reading: Reading::Rows,
+            namespace: "",
+        };
+        let mut answers = StoreAnswers::new();
+        answers.answer(
+            StoreRead::Row {
+                type_name: "Source".into(),
+                id: "s".into(),
+            },
+            StoreAnswer::Row(Some(StoredRow::default())),
+        );
+        let ask = |request| {
+            bridge.answer(
+                &TypeSpec::new("Decision"),
+                &Caller::default(),
+                &request,
+                &answers,
+                &mut Vec::new(),
+            )
+        };
+        assert_eq!(
+            ask(ReadRequest::row_as_caller("Source", "s")).unwrap(),
+            Some(Answer::Row(None))
+        );
+        assert_eq!(
+            ask(ReadRequest::row("Source", "s")).unwrap_err().status,
+            403
+        );
+    }
 }

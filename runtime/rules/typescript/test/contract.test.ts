@@ -255,7 +255,7 @@ test("a change of a task is heard by its project's allTerminal through task.proj
 
 test('declarations are the registered files, each field typed and the value field named', () => {
   const declarations: BehaviorDeclaration[] = core.declarations();
-  expect(declarations.map(d => d.name)).toEqual(['Workflow', 'Reactions', 'Constants', 'StateRules', 'Approvals', 'Timers', 'Lease', 'Presence', 'Budget', 'Retries', 'Seats', 'Reconcile', 'Schedules', 'Pool', 'Rollups', 'Dependencies', 'Numbering', 'Revisions', 'Comments', 'Derived', 'Provenance', 'Stock', 'Holds', 'Calendar', 'Payments', 'Recurrence', 'Blueprint', 'Aliased', 'Moderation', 'Collaborative']);
+  expect(declarations.map(d => d.name)).toEqual(['Workflow', 'Reactions', 'Constants', 'StateRules', 'Approvals', 'Timers', 'Lease', 'Presence', 'Budget', 'Retries', 'Seats', 'Reconcile', 'Schedules', 'Pool', 'Rollups', 'Dependencies', 'Numbering', 'Revisions', 'Comments', 'Derived', 'Provenance', 'Stock', 'Holds', 'Calendar', 'Payments', 'Recurrence', 'Blueprint', 'Aliased', 'Moderation', 'Collaborative', 'ServiceClock', 'Checklist', 'Evidence']);
   const byName = (name: string) => declarations.find(d => d.name === name)!;
   const workflow = declarations[0]!;
   expect(workflow.value).toBe('status');
@@ -370,7 +370,7 @@ test('declarations are the registered files, each field typed and the value fiel
   // a sub-table keyed by its name and owns no field; it arms each live
   // schedule's next run, hears its row's writes (endOn), and emits the
   // event run, an object payload, which its table's event queue carries
-  // (D104). No other behavior declares an event.
+  // (D104).
   const schedules = byName('Schedules');
   expect([schedules.fields, schedules.value, schedules.armsDeadlines, schedules.hearsChanges]).toEqual([undefined, undefined, true, true]);
   expect(schedules.tables?.map(t => `${t.name} by ${t.key}`)).toEqual(['schedules by name']);
@@ -412,7 +412,11 @@ test('declarations are the registered files, each field typed and the value fiel
   // Lease's expireHolder runs on the table as a whole, which the core now
   // runs as a command without a row.
   expect(lease.operations?.find(o => o.name === 'expireHolder')?.scope).toBe('schema');
-  expect(declarations.filter(d => (d.events ?? []).length > 0).map(d => d.name)).toEqual(['Schedules', 'Pool', 'Recurrence', 'Moderation']);
+  expect(declarations.filter(d => (d.events ?? []).length > 0).map(d => d.name)).toEqual(['Schedules', 'Pool', 'Recurrence', 'Moderation', 'ServiceClock']);
+  const clock = byName('ServiceClock');
+  expect([clock.armsDeadlines, clock.hearsChanges, clock.requires]).toEqual([true, true, ['Workflow']]);
+  expect(clock.tables?.map(t => `${t.name} by ${t.key}`)).toEqual(['clocks by name']);
+  expect(clock.events?.map(e => e.kind)).toEqual(['warning', 'breach']);
   // Recurrence (D153) raises an occurrence's opened, reminded, due (#601) and missed.
   expect((byName('Recurrence').events ?? []).map(e => e.kind)).toEqual(['opened', 'reminded', 'due', 'missed']);
   // Comments keeps its messages, draft chunks, read markers, follows,

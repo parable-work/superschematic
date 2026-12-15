@@ -75,6 +75,8 @@ import { bumpVersion, columnTypes, core, packageCore, postgresDatabase, rulesDsn
 // their nominal wall time, whose open, remind, due, overdue and plan are
 // deadlines of the row's queue, each fire's events in the table's event
 // queue, and whose plan reads a holiday table's rows and a relation's row;
+// core-service-clock checks a clock's sub-row, its deadlines after a pause,
+// and the warning and breach events recorded when they fire.
 // core-lease's holds expireHolder, the other
 // command without a row, whose calls expire each lease a holder holds. Each
 // scenario gets a table per type and database, its own fields' columns
@@ -140,6 +142,7 @@ const TRANSCRIPTS: readonly { readonly file: string; readonly floor: number }[] 
   { file: 'core-seats', floor: 88 },
   { file: 'core-reconcile', floor: 58 },
   { file: 'core-schedules', floor: 161 },
+  { file: 'core-service-clock', floor: 10 },
   { file: 'core-pool', floor: 82 },
   { file: 'core-recurrence', floor: 101 },
   { file: 'core-rollups', floor: 180 },

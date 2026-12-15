@@ -31,7 +31,10 @@
     "Blueprint",
     "Aliased",
     "Moderation",
-    "Collaborative"
+    "Collaborative",
+    "ServiceClock",
+    "Checklist",
+    "Evidence"
   ],
   "scenarios": [
     {

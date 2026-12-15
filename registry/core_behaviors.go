@@ -74,6 +74,9 @@ var coreBehaviors = []struct{ file, pkg string }{
 	{"aliased", RulesPackage},
 	{"moderation", RulesPackage},
 	{"collaborative", RulesPackage},
+	{"serviceclock", RulesPackage},
+	{"checklist", RulesPackage},
+	{"evidence", RulesPackage},
 }
 
 // GeneralSchemaComposes reports whether a General schema's @behavior may
@@ -171,6 +174,7 @@ var RulesBehaviors = []string{"Workflow", "Reactions", "Constants", "StateRules"
 	"Moderation",
 	// #697's Collaborative, the core's alone.
 	"Collaborative",
+	"ServiceClock", "Checklist", "Evidence",
 }
 
 // tableCreatesRows are the behaviors a table's create of a row runs that
@@ -395,11 +399,20 @@ func (b Behavior) RunsOnTheCore() bool {
 // reads beside its own row's, which a table that composes no behavior may
 // be (D152): Recurrence's holiday table (holidays.table) and its relative
 // anchor's target (relative.type), in that order, each once; none for any
-// other behavior or a config that does not read. The behaviors' layout
+// other behavior or a config that does not read. Evidence names its source tables in schemas. The behaviors' layout
 // carries each, read-only, so an adapter answers the core's reads of it.
 // Per-behavior code, as BehaviorListens is, until step 5 derives it from
 // the behavior's class (D103).
 func BehaviorReads(name string, config json.RawMessage) []string {
+	if name == "Evidence" {
+		var pins struct {
+			Schemas []string `json:"schemas"`
+		}
+		if json.Unmarshal(config, &pins) == nil {
+			return pins.Schemas
+		}
+		return nil
+	}
 	if name != "Recurrence" || len(config) == 0 {
 		return nil
 	}

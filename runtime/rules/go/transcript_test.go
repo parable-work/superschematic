@@ -28,8 +28,9 @@ import (
 // none, core-workflow-principals.json, core-freezes-and-sign-offs.json,
 // core-retries-waits.json, core-periods-and-presence.json, core-seats.json,
 // core-reconcile.json, core-schedules.json and core-pool.json (D104), and
-// core-recurrence.json (#601), whose transcripts hold each command's row
-// version too, and core-schedules', core-pool's and core-recurrence's the
+// core-recurrence.json (#601) and core-service-clock.json, whose transcripts
+// hold each command's row version too. The transcripts for core-schedules,
+// core-pool, core-recurrence and core-service-clock also hold the
 // events each command wrote; core-pool's (Pool's row-less
 // pick and its recheck events, D104) and core-lease's expireHolder hold
 // commands without a row, each run through Execute with no row to read
@@ -100,6 +101,7 @@ var transcriptFiles = []transcriptFile{
 	{"../../engine/testdata/rules/core-seats.transcript.json", 88},
 	{"../../engine/testdata/rules/core-reconcile.transcript.json", 58},
 	{"../../engine/testdata/rules/core-schedules.transcript.json", 161},
+	{"../../engine/testdata/rules/core-service-clock.transcript.json", 10},
 	{"../../engine/testdata/rules/core-pool.transcript.json", poolFloor},
 	{"../../engine/testdata/rules/core-recurrence.transcript.json", 101},
 	{"../../engine/testdata/rules/core-rollups.transcript.json", 180},

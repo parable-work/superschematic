@@ -1,0 +1,1358 @@
+{
+  "file": "core-service-clock",
+  "source": "runtime/engine/testdata/rules/scenarios/core-service-clock.json",
+  "behaviors": [
+    "Workflow",
+    "Reactions",
+    "Constants",
+    "StateRules",
+    "Approvals",
+    "Timers",
+    "Lease",
+    "Presence",
+    "Budget",
+    "Retries",
+    "Seats",
+    "Reconcile",
+    "Schedules",
+    "Pool",
+    "Rollups",
+    "Dependencies",
+    "Numbering",
+    "Revisions",
+    "Comments",
+    "Derived",
+    "Provenance",
+    "Stock",
+    "Holds",
+    "Calendar",
+    "Payments",
+    "Recurrence",
+    "Blueprint",
+    "Aliased",
+    "Moderation",
+    "Collaborative",
+    "ServiceClock",
+    "Checklist",
+    "Evidence"
+  ],
+  "scenarios": [
+    {
+      "name": "ServiceClock > Friday at 16:30, Tuesday at 11:00 after a 30 minute pause",
+      "clock": {
+        "fixed": 1772832600000
+      },
+      "types": [
+        {
+          "name": "Ticket",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "versions": [
+            {
+              "name": "Ticket",
+              "uses": [
+                {
+                  "behavior": "Workflow",
+                  "config": {
+                    "states": [
+                      "open",
+                      "waiting",
+                      "resolved"
+                    ],
+                    "transitions": [
+                      {
+                        "from": "open",
+                        "to": "waiting"
+                      },
+                      {
+                        "from": "waiting",
+                        "to": "open"
+                      },
+                      {
+                        "from": "open",
+                        "to": "resolved"
+                      },
+                      {
+                        "from": "resolved",
+                        "to": "open"
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "ServiceClock",
+                  "config": {
+                    "active": [
+                      "open"
+                    ],
+                    "paused": [
+                      "waiting"
+                    ],
+                    "stopped": [
+                      "resolved"
+                    ],
+                    "targetMs": 7200000,
+                    "warningMs": 3600000,
+                    "permission": "ticket.clock",
+                    "calendarVersion": "east-1",
+                    "timeZone": "America/New_York",
+                    "hours": {
+                      "mon": [
+                        [
+                          "09:00",
+                          "17:00"
+                        ]
+                      ],
+                      "tue": [
+                        [
+                          "09:00",
+                          "17:00"
+                        ]
+                      ],
+                      "wed": [
+                        [
+                          "09:00",
+                          "17:00"
+                        ]
+                      ],
+                      "thu": [
+                        [
+                          "09:00",
+                          "17:00"
+                        ]
+                      ],
+                      "fri": [
+                        [
+                          "09:00",
+                          "17:00"
+                        ]
+                      ]
+                    },
+                    "holidays": [
+                      "2026-03-09"
+                    ]
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "title",
+                  "type": "string"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check",
+          "step": 2,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Ticket",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "open",
+                    "waiting",
+                    "resolved"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "open",
+                      "to": "waiting"
+                    },
+                    {
+                      "from": "waiting",
+                      "to": "open"
+                    },
+                    {
+                      "from": "open",
+                      "to": "resolved"
+                    },
+                    {
+                      "from": "resolved",
+                      "to": "open"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "ServiceClock",
+                "config": {
+                  "active": [
+                    "open"
+                  ],
+                  "paused": [
+                    "waiting"
+                  ],
+                  "stopped": [
+                    "resolved"
+                  ],
+                  "targetMs": 7200000,
+                  "warningMs": 3600000,
+                  "permission": "ticket.clock",
+                  "calendarVersion": "east-1",
+                  "timeZone": "America/New_York",
+                  "hours": {
+                    "mon": [
+                      [
+                        "09:00",
+                        "17:00"
+                      ]
+                    ],
+                    "tue": [
+                      [
+                        "09:00",
+                        "17:00"
+                      ]
+                    ],
+                    "wed": [
+                      [
+                        "09:00",
+                        "17:00"
+                      ]
+                    ],
+                    "thu": [
+                      [
+                        "09:00",
+                        "17:00"
+                      ]
+                    ],
+                    "fri": [
+                      [
+                        "09:00",
+                        "17:00"
+                      ]
+                    ]
+                  },
+                  "holidays": [
+                    "2026-03-09"
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "ticket.clock"
+              ]
+            },
+            "now": 1772832600000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 3,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Ticket",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "open",
+                    "waiting",
+                    "resolved"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "open",
+                      "to": "waiting"
+                    },
+                    {
+                      "from": "waiting",
+                      "to": "open"
+                    },
+                    {
+                      "from": "open",
+                      "to": "resolved"
+                    },
+                    {
+                      "from": "resolved",
+                      "to": "open"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "ServiceClock",
+                "config": {
+                  "active": [
+                    "open"
+                  ],
+                  "paused": [
+                    "waiting"
+                  ],
+                  "stopped": [
+                    "resolved"
+                  ],
+                  "targetMs": 7200000,
+                  "warningMs": 3600000,
+                  "permission": "ticket.clock",
+                  "calendarVersion": "east-1",
+                  "timeZone": "America/New_York",
+                  "hours": {
+                    "mon": [
+                      [
+                        "09:00",
+                        "17:00"
+                      ]
+                    ],
+                    "tue": [
+                      [
+                        "09:00",
+                        "17:00"
+                      ]
+                    ],
+                    "wed": [
+                      [
+                        "09:00",
+                        "17:00"
+                      ]
+                    ],
+                    "thu": [
+                      [
+                        "09:00",
+                        "17:00"
+                      ]
+                    ],
+                    "fri": [
+                      [
+                        "09:00",
+                        "17:00"
+                      ]
+                    ]
+                  },
+                  "holidays": [
+                    "2026-03-09"
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "ticket.clock"
+              ]
+            },
+            "now": 1772832600000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "command",
+          "step": 4,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Ticket",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "ticket.clock"
+              ]
+            },
+            "now": 1772832600000,
+            "action": {
+              "kind": "create",
+              "id": "t1",
+              "own": {
+                "title": "Delayed pickup"
+              },
+              "params": {}
+            },
+            "request": "request-1"
+          },
+          "expect": {
+            "key": "t1",
+            "row": {
+              "own": {
+                "title": "Delayed pickup"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "open",
+                  "enteredAt": 1772832600000
+                }
+              }
+            },
+            "subRows": {
+              "ServiceClock": {
+                "clocks": [
+                  {
+                    "key": "current",
+                    "values": {
+                      "cycle": 1,
+                      "state": "active",
+                      "policy": {
+                        "calendarVersion": "east-1",
+                        "targetMs": 7200000,
+                        "warningMs": 3600000,
+                        "timeZone": "America/New_York",
+                        "hours": {
+                          "mon": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "tue": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "wed": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "thu": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "fri": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ]
+                        },
+                        "holidays": [
+                          "2026-03-09"
+                        ]
+                      },
+                      "elapsedMs": 0,
+                      "activeSince": 1772832600000,
+                      "warningAt": 1773149400000,
+                      "dueAt": 1773153000000,
+                      "warned": false,
+                      "breached": false
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "ServiceClock",
+                "name": "breach",
+                "at": 1773153000000,
+                "payload": null
+              },
+              {
+                "useId": "ServiceClock",
+                "name": "warning",
+                "at": 1773149400000,
+                "payload": null
+              }
+            ],
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 5,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Ticket",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "ticket.clock"
+              ]
+            },
+            "now": 1773147600000,
+            "action": {
+              "kind": "operation",
+              "key": "t1",
+              "useId": "Workflow",
+              "operation": "transition",
+              "params": {
+                "to": "waiting"
+              }
+            },
+            "request": "request-2"
+          },
+          "expect": {
+            "result": {
+              "from": "open",
+              "to": "waiting"
+            },
+            "row": {
+              "own": {
+                "title": "Delayed pickup"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "waiting",
+                  "enteredAt": 1773147600000
+                }
+              }
+            },
+            "subRows": {
+              "ServiceClock": {
+                "clocks": [
+                  {
+                    "key": "current",
+                    "values": {
+                      "cycle": 1,
+                      "state": "paused",
+                      "policy": {
+                        "calendarVersion": "east-1",
+                        "targetMs": 7200000,
+                        "warningMs": 3600000,
+                        "timeZone": "America/New_York",
+                        "hours": {
+                          "mon": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "tue": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "wed": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "thu": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "fri": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ]
+                        },
+                        "holidays": [
+                          "2026-03-09"
+                        ]
+                      },
+                      "elapsedMs": 1800000,
+                      "breached": false,
+                      "warned": false
+                    }
+                  }
+                ]
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 6,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Ticket",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "ticket.clock"
+              ]
+            },
+            "now": 1773149400000,
+            "action": {
+              "kind": "operation",
+              "key": "t1",
+              "useId": "Workflow",
+              "operation": "transition",
+              "params": {
+                "to": "open"
+              }
+            },
+            "request": "request-3"
+          },
+          "expect": {
+            "result": {
+              "from": "waiting",
+              "to": "open"
+            },
+            "row": {
+              "own": {
+                "title": "Delayed pickup"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "open",
+                  "enteredAt": 1773149400000
+                }
+              }
+            },
+            "subRows": {
+              "ServiceClock": {
+                "clocks": [
+                  {
+                    "key": "current",
+                    "values": {
+                      "cycle": 1,
+                      "state": "active",
+                      "policy": {
+                        "calendarVersion": "east-1",
+                        "targetMs": 7200000,
+                        "warningMs": 3600000,
+                        "timeZone": "America/New_York",
+                        "hours": {
+                          "mon": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "tue": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "wed": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "thu": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "fri": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ]
+                        },
+                        "holidays": [
+                          "2026-03-09"
+                        ]
+                      },
+                      "elapsedMs": 1800000,
+                      "breached": false,
+                      "warned": false,
+                      "activeSince": 1773149400000,
+                      "warningAt": 1773151200000,
+                      "dueAt": 1773154800000
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "ServiceClock",
+                "name": "breach",
+                "at": 1773154800000,
+                "payload": null
+              },
+              {
+                "useId": "ServiceClock",
+                "name": "warning",
+                "at": 1773151200000,
+                "payload": null
+              }
+            ],
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 7,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Ticket",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "ticket.clock"
+              ]
+            },
+            "now": 1773149400000,
+            "action": {
+              "kind": "operation",
+              "key": "t1",
+              "useId": "ServiceClock",
+              "operation": "getServiceClock",
+              "params": {}
+            },
+            "request": "request-4"
+          },
+          "expect": {
+            "result": {
+              "cycle": 1,
+              "state": "active",
+              "elapsedMs": 1800000,
+              "calendarVersion": "east-1",
+              "targetMs": 7200000,
+              "warned": false,
+              "breached": false,
+              "activeSince": 1773149400000,
+              "warningAt": 1773151200000,
+              "dueAt": 1773154800000
+            },
+            "row": {
+              "own": {
+                "title": "Delayed pickup"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "open",
+                  "enteredAt": 1773149400000
+                }
+              }
+            },
+            "subRows": {
+              "ServiceClock": {
+                "clocks": [
+                  {
+                    "key": "current",
+                    "values": {
+                      "cycle": 1,
+                      "state": "active",
+                      "policy": {
+                        "calendarVersion": "east-1",
+                        "targetMs": 7200000,
+                        "warningMs": 3600000,
+                        "timeZone": "America/New_York",
+                        "hours": {
+                          "mon": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "tue": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "wed": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "thu": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "fri": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ]
+                        },
+                        "holidays": [
+                          "2026-03-09"
+                        ]
+                      },
+                      "elapsedMs": 1800000,
+                      "breached": false,
+                      "warned": false,
+                      "activeSince": 1773149400000,
+                      "warningAt": 1773151200000,
+                      "dueAt": 1773154800000
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "ServiceClock",
+                "name": "breach",
+                "at": 1773154800000,
+                "payload": null
+              },
+              {
+                "useId": "ServiceClock",
+                "name": "warning",
+                "at": 1773151200000,
+                "payload": null
+              }
+            ],
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 8,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Ticket",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1773151200000,
+            "action": {
+              "kind": "change",
+              "key": "t1",
+              "change": {
+                "write": "insert",
+                "at": 1772832600000,
+                "after": {
+                  "own": {
+                    "title": "Delayed pickup"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "open",
+                      "enteredAt": 1772832600000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-5"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Delayed pickup"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "open",
+                  "enteredAt": 1773149400000
+                }
+              }
+            },
+            "subRows": {
+              "ServiceClock": {
+                "clocks": [
+                  {
+                    "key": "current",
+                    "values": {
+                      "cycle": 1,
+                      "state": "active",
+                      "policy": {
+                        "calendarVersion": "east-1",
+                        "targetMs": 7200000,
+                        "warningMs": 3600000,
+                        "timeZone": "America/New_York",
+                        "hours": {
+                          "mon": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "tue": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "wed": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "thu": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "fri": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ]
+                        },
+                        "holidays": [
+                          "2026-03-09"
+                        ]
+                      },
+                      "elapsedMs": 1800000,
+                      "breached": false,
+                      "warned": true,
+                      "activeSince": 1773149400000,
+                      "warningAt": 1773151200000,
+                      "dueAt": 1773154800000
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "ServiceClock",
+                "name": "breach",
+                "at": 1773154800000,
+                "payload": null
+              }
+            ],
+            "events": [
+              {
+                "type": "Ticket",
+                "key": "t1",
+                "useId": "ServiceClock",
+                "kind": "warning",
+                "at": 1773151200000,
+                "payload": {
+                  "cycle": 1,
+                  "calendarVersion": "east-1",
+                  "thresholdMs": 3600000,
+                  "dueAt": 1773151200000,
+                  "firedAt": 1773151200000
+                }
+              }
+            ],
+            "version": 4
+          }
+        },
+        {
+          "kind": "command",
+          "step": 8,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Ticket",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1773151200000,
+            "action": {
+              "kind": "change",
+              "key": "t1",
+              "change": {
+                "write": "update",
+                "at": 1773147600000,
+                "before": {
+                  "own": {
+                    "title": "Delayed pickup"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "open",
+                      "enteredAt": 1772832600000
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "title": "Delayed pickup"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "waiting",
+                      "enteredAt": 1773147600000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-6"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Delayed pickup"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "open",
+                  "enteredAt": 1773149400000
+                }
+              }
+            },
+            "subRows": {
+              "ServiceClock": {
+                "clocks": [
+                  {
+                    "key": "current",
+                    "values": {
+                      "cycle": 1,
+                      "state": "active",
+                      "policy": {
+                        "calendarVersion": "east-1",
+                        "targetMs": 7200000,
+                        "warningMs": 3600000,
+                        "timeZone": "America/New_York",
+                        "hours": {
+                          "mon": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "tue": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "wed": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "thu": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "fri": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ]
+                        },
+                        "holidays": [
+                          "2026-03-09"
+                        ]
+                      },
+                      "elapsedMs": 1800000,
+                      "breached": false,
+                      "warned": true,
+                      "activeSince": 1773149400000,
+                      "warningAt": 1773151200000,
+                      "dueAt": 1773154800000
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "ServiceClock",
+                "name": "breach",
+                "at": 1773154800000,
+                "payload": null
+              }
+            ],
+            "version": 4
+          }
+        },
+        {
+          "kind": "command",
+          "step": 8,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Ticket",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1773151200000,
+            "action": {
+              "kind": "change",
+              "key": "t1",
+              "change": {
+                "write": "update",
+                "at": 1773149400000,
+                "before": {
+                  "own": {
+                    "title": "Delayed pickup"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "waiting",
+                      "enteredAt": 1773147600000
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "title": "Delayed pickup"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "open",
+                      "enteredAt": 1773149400000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-7"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Delayed pickup"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "open",
+                  "enteredAt": 1773149400000
+                }
+              }
+            },
+            "subRows": {
+              "ServiceClock": {
+                "clocks": [
+                  {
+                    "key": "current",
+                    "values": {
+                      "cycle": 1,
+                      "state": "active",
+                      "policy": {
+                        "calendarVersion": "east-1",
+                        "targetMs": 7200000,
+                        "warningMs": 3600000,
+                        "timeZone": "America/New_York",
+                        "hours": {
+                          "mon": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "tue": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "wed": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "thu": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "fri": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ]
+                        },
+                        "holidays": [
+                          "2026-03-09"
+                        ]
+                      },
+                      "elapsedMs": 1800000,
+                      "breached": false,
+                      "warned": true,
+                      "activeSince": 1773149400000,
+                      "warningAt": 1773151200000,
+                      "dueAt": 1773154800000
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "ServiceClock",
+                "name": "breach",
+                "at": 1773154800000,
+                "payload": null
+              }
+            ],
+            "version": 4
+          }
+        },
+        {
+          "kind": "command",
+          "step": 9,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Ticket",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1773154800000,
+            "action": {
+              "kind": "deadline",
+              "key": "t1",
+              "useId": "ServiceClock",
+              "name": "breach",
+              "at": 1773154800000,
+              "payload": null
+            },
+            "request": "request-8"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Delayed pickup"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "open",
+                  "enteredAt": 1773149400000
+                }
+              }
+            },
+            "subRows": {
+              "ServiceClock": {
+                "clocks": [
+                  {
+                    "key": "current",
+                    "values": {
+                      "cycle": 1,
+                      "state": "active",
+                      "policy": {
+                        "calendarVersion": "east-1",
+                        "targetMs": 7200000,
+                        "warningMs": 3600000,
+                        "timeZone": "America/New_York",
+                        "hours": {
+                          "mon": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "tue": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "wed": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "thu": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ],
+                          "fri": [
+                            [
+                              "09:00",
+                              "17:00"
+                            ]
+                          ]
+                        },
+                        "holidays": [
+                          "2026-03-09"
+                        ]
+                      },
+                      "elapsedMs": 1800000,
+                      "breached": true,
+                      "warned": true,
+                      "activeSince": 1773149400000,
+                      "warningAt": 1773151200000,
+                      "dueAt": 1773154800000
+                    }
+                  }
+                ]
+              }
+            },
+            "events": [
+              {
+                "type": "Ticket",
+                "key": "t1",
+                "useId": "ServiceClock",
+                "kind": "breach",
+                "at": 1773154800000,
+                "payload": {
+                  "cycle": 1,
+                  "calendarVersion": "east-1",
+                  "thresholdMs": 7200000,
+                  "dueAt": 1773154800000,
+                  "firedAt": 1773154800000
+                }
+              }
+            ],
+            "version": 5
+          }
+        }
+      ],
+      "skipped": [
+        {
+          "step": 1,
+          "call": "open",
+          "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
+        }
+      ]
+    }
+  ]
+}

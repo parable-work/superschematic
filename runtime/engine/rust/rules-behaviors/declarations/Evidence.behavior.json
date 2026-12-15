@@ -1,0 +1,260 @@
+{
+  "name": "Evidence",
+  "description": "Pins reviewed versions of source rows and checks them again at a Workflow transition. A source type uses an empty config. A reviewing type supplies schemas, gatedStates and reviewPermission together.",
+  "configSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "gatedStates": {
+        "description": "Workflow states that require at least one citation and all reviews current.",
+        "items": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "reviewPermission": {
+        "description": "Permission to record or renew a review and inspect stale citations.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "schemas": {
+        "description": "Allowed source types, each composing Evidence with an empty config.",
+        "items": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$",
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "status": {
+        "description": "The use id of the Workflow to gate when the type has several.",
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "fields": [
+    {
+      "name": "origin",
+      "description": "Identifies one creation of a row even when a deleted key is reused.",
+      "type": "string"
+    }
+  ],
+  "tables": [
+    {
+      "name": "reviews",
+      "description": "Review history ordered by review number. The latest review of each source governs.",
+      "key": "number",
+      "fields": [
+        {
+          "name": "number",
+          "description": "Increasing review number, padded so keys sort in review order.",
+          "type": "string"
+        },
+        {
+          "name": "sourceType",
+          "description": "The source type.",
+          "type": "string"
+        },
+        {
+          "name": "sourceKey",
+          "description": "The source row's key.",
+          "type": "string"
+        },
+        {
+          "name": "sourceOrigin",
+          "description": "The identity of the source row at review time.",
+          "type": "string"
+        },
+        {
+          "name": "sourceVersion",
+          "description": "The reviewed source version.",
+          "type": "Generic.Int64"
+        },
+        {
+          "name": "reviewedBy",
+          "description": "The reviewing caller's subject.",
+          "type": "string"
+        },
+        {
+          "name": "reviewedAt",
+          "description": "When the caller reviewed this version.",
+          "type": "Temporal.DateTime"
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "cite",
+      "description": "Records a first review of a readable source at the supplied version.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The reviewed source row's key.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "origin": {
+            "description": "The evidenceOrigin on the source row that was reviewed.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "schema": {
+            "description": "One of the configured source types.",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$",
+            "type": "string"
+          },
+          "version": {
+            "description": "The source row version that was reviewed.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schema",
+          "id",
+          "origin",
+          "version"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "review": {
+            "description": "The number of this review on the row.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "review"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "permissions": [
+        "reviewPermission"
+      ]
+    },
+    {
+      "name": "revalidate",
+      "description": "Appends a new review of a cited source, preserving previous reviews.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The reviewed source row's key.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "origin": {
+            "description": "The evidenceOrigin on the source row that was reviewed.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "schema": {
+            "description": "One of the configured source types.",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$",
+            "type": "string"
+          },
+          "version": {
+            "description": "The source row version that was reviewed.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schema",
+          "id",
+          "origin",
+          "version"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "review": {
+            "description": "The number of this review on the row.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "review"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "permissions": [
+        "reviewPermission"
+      ]
+    },
+    {
+      "name": "listStale",
+      "description": "Checks each citation against the caller's view of the source.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "Current versions of changed sources the caller can still read.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "origin": {
+                  "type": "string"
+                },
+                "schema": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "schema",
+                "id",
+                "origin",
+                "version"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "needsReview": {
+            "description": "True if no source was cited, or any review is stale or cannot be checked.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "needsReview",
+          "items"
+        ],
+        "type": "object"
+      },
+      "permissions": [
+        "reviewPermission"
+      ]
+    }
+  ],
+  "vetoes": [
+    {
+      "code": "review_required",
+      "description": "A review is absent, out of date, or cannot be checked by this caller."
+    }
+  ]
+}

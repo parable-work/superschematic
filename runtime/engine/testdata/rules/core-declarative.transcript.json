@@ -32,6 +32,9 @@
     "Aliased",
     "Moderation",
     "Collaborative",
+    "ServiceClock",
+    "Checklist",
+    "Evidence",
     "test.Votes"
   ],
   "declarations": [

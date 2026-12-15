@@ -134,7 +134,7 @@ fn hyphenated(n: u128) -> String {
 /// hexadecimal digits of either case) or its base62 form (1 to 22
 /// characters, case-sensitive, at most 2^128 - 1), as the adapters read a
 /// UUID; `None` for any other text.
-fn uuid_value(text: &str) -> Option<u128> {
+pub(crate) fn uuid_value(text: &str) -> Option<u128> {
     if text.len() == 36 {
         return hyphenated_value(text);
     }

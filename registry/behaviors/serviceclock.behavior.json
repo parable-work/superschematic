@@ -1,0 +1,460 @@
+{
+  "name": "ServiceClock",
+  "description": "Counts staffed time in the active states of a Workflow. Pauses retain elapsed time. Reopening starts a fresh cycle under the current calendar. Each threshold emits one event per cycle, even if its delivery is late.",
+  "configSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "active": {
+        "description": "States that count staffed time.",
+        "items": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "calendarVersion": {
+        "description": "Label for the calendar pinned to a cycle when it starts.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "holidays": {
+        "description": "Whole local dates off, in YYYY-MM-DD form.",
+        "items": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "type": "string"
+        },
+        "maxItems": 366,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "hours": {
+        "additionalProperties": false,
+        "description": "Local [open, close) intervals, as in Calendar. Omitted days are closed.",
+        "properties": {
+          "fri": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+                  "type": "string"
+                },
+                {
+                  "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "maxItems": 12,
+            "type": "array"
+          },
+          "mon": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+                  "type": "string"
+                },
+                {
+                  "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "maxItems": 12,
+            "type": "array"
+          },
+          "sat": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+                  "type": "string"
+                },
+                {
+                  "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "maxItems": 12,
+            "type": "array"
+          },
+          "sun": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+                  "type": "string"
+                },
+                {
+                  "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "maxItems": 12,
+            "type": "array"
+          },
+          "thu": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+                  "type": "string"
+                },
+                {
+                  "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "maxItems": 12,
+            "type": "array"
+          },
+          "tue": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+                  "type": "string"
+                },
+                {
+                  "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "maxItems": 12,
+            "type": "array"
+          },
+          "wed": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+                  "type": "string"
+                },
+                {
+                  "pattern": "^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "maxItems": 12,
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "paused": {
+        "description": "States that pause the clock without losing elapsed time.",
+        "items": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "permission": {
+        "description": "Permission to read the clock. Any caller may read it when omitted.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "status": {
+        "description": "The Workflow field to follow, required when the table has several.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "stopped": {
+        "description": "States that close a cycle. Leaving these starts a new cycle.",
+        "items": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": "array",
+        "uniqueItems": true
+      },
+      "targetMs": {
+        "description": "Staffed milliseconds from the start of a cycle to breach.",
+        "maximum": 31536000000,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "timeZone": {
+        "description": "IANA time zone for the weekly hours and holiday dates.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "warningMs": {
+        "description": "Staffed milliseconds from the start to warning, less than targetMs.",
+        "maximum": 31535999999,
+        "minimum": 1,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "active",
+      "stopped",
+      "targetMs",
+      "calendarVersion",
+      "timeZone",
+      "hours"
+    ],
+    "type": "object"
+  },
+  "references": [
+    {
+      "path": "status",
+      "kind": "workflow"
+    },
+    {
+      "path": "active[]",
+      "kind": "state"
+    },
+    {
+      "path": "paused[]",
+      "kind": "state"
+    },
+    {
+      "path": "stopped[]",
+      "kind": "state"
+    }
+  ],
+  "requires": [
+    "Workflow"
+  ],
+  "tables": [
+    {
+      "name": "clocks",
+      "description": "The current cycle of this row, keyed by the constant current.",
+      "key": "name",
+      "fields": [
+        {
+          "name": "name",
+          "description": "The singleton key.",
+          "type": "string"
+        },
+        {
+          "name": "cycle",
+          "description": "Number of the cycle, incremented on reopening.",
+          "type": "Generic.Int64"
+        },
+        {
+          "name": "state",
+          "description": "Active, paused or stopped.",
+          "type": "string"
+        },
+        {
+          "name": "policy",
+          "description": "Calendar, thresholds and version as of this cycle's start.",
+          "type": "Generic.JSON"
+        },
+        {
+          "name": "elapsedMs",
+          "description": "Staffed milliseconds from completed active intervals.",
+          "type": "Generic.Int64"
+        },
+        {
+          "name": "activeSince",
+          "description": "Start of the current active interval.",
+          "type": "Temporal.DateTime"
+        },
+        {
+          "name": "warningAt",
+          "description": "Warning time, while scheduled or once reached.",
+          "type": "Temporal.DateTime"
+        },
+        {
+          "name": "dueAt",
+          "description": "Breach time, while scheduled or once reached.",
+          "type": "Temporal.DateTime"
+        },
+        {
+          "name": "warned",
+          "description": "Whether the warning was emitted for this cycle.",
+          "type": "boolean"
+        },
+        {
+          "name": "breached",
+          "description": "Whether the breach was emitted for this cycle.",
+          "type": "boolean"
+        }
+      ]
+    }
+  ],
+  "armsDeadlines": true,
+  "hearsChanges": true,
+  "operations": [
+    {
+      "name": "getServiceClock",
+      "description": "Returns elapsed staffed time, pending thresholds and the current cycle.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "activeSince": {
+            "description": "When this active interval started, in epoch milliseconds.",
+            "type": "integer"
+          },
+          "breached": {
+            "description": "Whether this cycle has emitted its breach.",
+            "type": "boolean"
+          },
+          "calendarVersion": {
+            "description": "Calendar that applies to this cycle.",
+            "type": "string"
+          },
+          "cycle": {
+            "description": "Cycle number from one, zero before the first cycle starts.",
+            "type": "integer"
+          },
+          "dueAt": {
+            "description": "Breach time in epoch milliseconds, while scheduled or once reached.",
+            "type": "integer"
+          },
+          "elapsedMs": {
+            "description": "Staffed milliseconds consumed as of the command time.",
+            "type": "integer"
+          },
+          "state": {
+            "description": "How the Workflow currently treats time.",
+            "enum": [
+              "active",
+              "paused",
+              "stopped"
+            ]
+          },
+          "targetMs": {
+            "description": "Staffed milliseconds allowed for this cycle.",
+            "type": "integer"
+          },
+          "warned": {
+            "description": "Whether this cycle has emitted its warning.",
+            "type": "boolean"
+          },
+          "warningAt": {
+            "description": "Warning time in epoch milliseconds, while scheduled or once reached.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cycle",
+          "state",
+          "elapsedMs",
+          "calendarVersion",
+          "targetMs",
+          "warned",
+          "breached"
+        ],
+        "type": "object"
+      },
+      "permissions": [
+        "permission"
+      ]
+    }
+  ],
+  "events": [
+    {
+      "kind": "warning",
+      "description": "The warning threshold was reached in this cycle.",
+      "payloadSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "calendarVersion": {
+            "description": "Calendar pinned when this cycle began.",
+            "type": "string"
+          },
+          "cycle": {
+            "description": "Cycle number from one.",
+            "type": "integer"
+          },
+          "dueAt": {
+            "description": "Instant the threshold was reached, in epoch milliseconds.",
+            "type": "integer"
+          },
+          "firedAt": {
+            "description": "Command time of the emission, in epoch milliseconds.",
+            "type": "integer"
+          },
+          "thresholdMs": {
+            "description": "Staffed milliseconds from the cycle start to this threshold.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cycle",
+          "calendarVersion",
+          "thresholdMs",
+          "dueAt",
+          "firedAt"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "kind": "breach",
+      "description": "The target was reached in this cycle.",
+      "payloadSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "calendarVersion": {
+            "description": "Calendar pinned when this cycle began.",
+            "type": "string"
+          },
+          "cycle": {
+            "description": "Cycle number from one.",
+            "type": "integer"
+          },
+          "dueAt": {
+            "description": "Instant the threshold was reached, in epoch milliseconds.",
+            "type": "integer"
+          },
+          "firedAt": {
+            "description": "Command time of the emission, in epoch milliseconds.",
+            "type": "integer"
+          },
+          "thresholdMs": {
+            "description": "Staffed milliseconds from the cycle start to this threshold.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cycle",
+          "calendarVersion",
+          "thresholdMs",
+          "dueAt",
+          "firedAt"
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}

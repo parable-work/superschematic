@@ -1,0 +1,75 @@
+{
+  "types": [
+    {
+      "name": "Ticket",
+      "uses": [
+        {
+          "behavior": "Workflow",
+          "anchor": { "field": "status" },
+          "config": {
+            "states": ["open", "waiting", "resolved"],
+            "transitions": [
+              { "from": "open", "to": "waiting" },
+              { "from": "waiting", "to": "open" },
+              { "from": "open", "to": "resolved" },
+              { "from": "resolved", "to": "open" }
+            ]
+          }
+        },
+        {
+          "behavior": "ServiceClock",
+          "config": {
+            "active": ["open"], "paused": ["waiting"], "stopped": ["resolved"],
+            "targetMs": 7200000, "warningMs": 3600000, "permission": "ticket.clock",
+            "calendarVersion": "east-1", "timeZone": "America/New_York",
+            "hours": {
+              "mon": [["09:00", "17:00"]], "tue": [["09:00", "17:00"]],
+              "wed": [["09:00", "17:00"]], "thu": [["09:00", "17:00"]],
+              "fri": [["09:00", "17:00"]]
+            },
+            "holidays": ["2026-03-09"]
+          }
+        }
+      ]
+    }
+  ],
+  "callers": {
+    "agent": { "subject": "alex", "permissions": ["ticket.clock"] },
+    "worker": { "subject": "worker" }
+  },
+  "steps": [
+    {
+      "type": "Ticket", "caller": "agent", "now": 1772832600000,
+      "action": { "kind": "create", "id": "t1" },
+      "expect": {
+        "deadlines": [
+          { "kind": "arm", "name": "warning", "at": 1773149400000 },
+          { "kind": "arm", "name": "breach", "at": 1773153000000 }
+        ]
+      }
+    },
+    {
+      "type": "Ticket", "caller": "agent", "now": 1773147600000,
+      "action": { "kind": "operation", "key": "t1", "useId": "status", "operation": "transition", "params": { "to": "waiting" } },
+      "expect": { "deadlines": [{ "kind": "clear", "name": "warning" }, { "kind": "clear", "name": "breach" }] }
+    },
+    {
+      "type": "Ticket", "caller": "agent", "now": 1773149400000,
+      "action": { "kind": "operation", "key": "t1", "useId": "status", "operation": "transition", "params": { "to": "open" } }
+    },
+    {
+      "type": "Ticket", "caller": "agent", "now": 1773149400000,
+      "action": { "kind": "operation", "key": "t1", "useId": "ServiceClock", "operation": "getServiceClock" },
+      "expect": { "result": { "cycle": 1, "elapsedMs": 1800000, "warningAt": 1773151200000, "dueAt": 1773154800000 } }
+    },
+    {
+      "caller": "worker", "now": 1773151200000, "action": { "kind": "runDue" },
+      "expect": { "commands": [{ "name": "warning", "outcome": { "events": [{ "kind": "warning", "payload": { "cycle": 1, "thresholdMs": 3600000 } }] } }] }
+    },
+    {
+      "caller": "worker", "now": 1773154800000, "action": { "kind": "runDue" },
+      "expect": { "commands": [{ "name": "breach", "outcome": { "events": [{ "kind": "breach", "payload": { "cycle": 1, "thresholdMs": 7200000 } }] } }] }
+    },
+    { "caller": "worker", "now": 1773154800000, "action": { "kind": "runDue" }, "expect": { "commands": [] } }
+  ]
+}

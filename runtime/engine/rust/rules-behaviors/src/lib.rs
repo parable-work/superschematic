@@ -136,6 +136,7 @@ pub mod blueprint;
 pub mod budget;
 pub mod calendar;
 pub mod capacity;
+pub mod checklist;
 pub mod collaborative;
 pub mod comments;
 pub mod constants;
@@ -147,6 +148,7 @@ mod declared;
 pub mod dependencies;
 pub mod derived;
 mod flow;
+pub mod evidence;
 pub mod holds;
 pub mod lease;
 pub mod moderation;
@@ -168,6 +170,7 @@ pub mod schedules;
 mod schema;
 pub mod seats;
 pub mod staterules;
+pub mod service_clock;
 pub mod stock;
 pub mod subjects;
 pub mod supply;
@@ -181,6 +184,7 @@ pub use blueprint::{Blueprint, BlueprintConfig, BlueprintStep, BlueprintWhen};
 pub use budget::{Budget, BudgetConfig, BudgetMeter, BudgetReset, BudgetScope, INTEGER_SEGMENTS};
 pub use calendar::{Calendar, CalendarConfig};
 pub use collaborative::{Collaborative, CollaborativeConfig, CollaborativeHistoryConfig};
+pub use checklist::{Checklist, ChecklistConfig};
 pub use comments::{Comments, CommentsConfig};
 pub use constants::{
     Constants, ConstantsConfig, ConstantsOneWay, OneWayDirection, OneWayKind, ONE_WAY_BOOLEANS,
@@ -190,6 +194,7 @@ pub use declarative::{is_declarative, Declarative, DeclarativeConfig};
 pub use dependencies::{BlockerRecord, Dependencies, DependenciesConfig};
 pub use derived::{Derived, DerivedConfig, DerivedField, DerivedInput};
 pub use holds::{Holds, HoldsConfig};
+pub use evidence::{Evidence, EvidenceConfig};
 pub use lease::{Lease, LeaseConfig, HOLD_TYPES};
 pub use moderation::{Moderation, ModerationConfig};
 pub use moves::StatusMove;
@@ -212,6 +217,7 @@ pub use rollups::{RollupFunction, RollupSpec, Rollups, RollupsConfig, MAX_ROLLUP
 pub use schedules::{Schedules, SchedulesConfig, SchedulesKind, SchedulesRetry};
 pub use seats::{SeatRef, Seats, SeatsConfig, SeatsOnFull, SeatsSeat};
 pub use staterules::{StateRule, StateRules, StateRulesConfig};
+pub use service_clock::{ServiceClock, ServiceClockConfig};
 pub use stock::{Stock, StockConfig};
 pub use timers::{
     deadlines_field, parse_date_time, Timers, TimersConfig, TimersDeadline, TimersStart,
@@ -228,7 +234,7 @@ use superschematic_rules::Core;
 /// (`behaviors::NAMES`) of the ones ported so far, then the ones only the
 /// core implements (D104), then those D103's step 4 ports in its later
 /// waves, in the order they were ported.
-pub const NAMES: [&str; 30] = [
+pub const NAMES: [&str; 33] = [
     workflow::NAME,
     reactions::NAME,
     constants::NAME,
@@ -260,13 +266,16 @@ pub const NAMES: [&str; 30] = [
     moderation::NAME,
     collaborative::NAME,
 ];
+    service_clock::NAME,
+    checklist::NAME,
+    evidence::NAME,
 
 /// The declaration file of each behavior [`core`] registers, in its order:
 /// the text the compiler registers and each behavior reads in place, which
 /// a binding hands its host whole (D103), each field's column type, the
 /// value field, the sub-tables, whether it arms deadlines and whether it
 /// hears its row's writes with the rest.
-pub const DECLARATIONS: [&str; 30] = [
+pub const DECLARATIONS: [&str; 33] = [
     workflow::DECLARATION,
     reactions::DECLARATION,
     constants::DECLARATION,
@@ -298,6 +307,9 @@ pub const DECLARATIONS: [&str; 30] = [
     moderation::DECLARATION,
     collaborative::DECLARATION,
 ];
+    service_clock::DECLARATION,
+    checklist::DECLARATION,
+    evidence::DECLARATION,
 
 /// The contracts between behaviors the core defines (D104), each a name a
 /// declaration's `contracts` may give: what one behavior asks of the uses
@@ -340,6 +352,9 @@ pub fn core() -> Core {
         .with(Moderation)
         .with(Collaborative)
 }
+        .with(ServiceClock)
+        .with(Checklist)
+        .with(Evidence)
 
 #[cfg(all(
     target_arch = "wasm32",

@@ -20,6 +20,7 @@ const stateRulesBehavior = "StateRules"
 // transitions, each from and to.
 type flow struct {
 	id          string
+	initial     string
 	states      []string
 	transitions [][2]string
 }
@@ -56,6 +57,7 @@ func flowOf(td *ir.TypeDef, named *string) (flow, string) {
 		use = workflows[0]
 	}
 	var config struct {
+		Initial     string
 		States      []string `json:"states"`
 		Transitions []struct {
 			From string `json:"from"`
@@ -65,7 +67,10 @@ func flowOf(td *ir.TypeDef, named *string) (flow, string) {
 	if len(use.Config) > 0 && json.Unmarshal(use.Config, &config) != nil {
 		config.States, config.Transitions = nil, nil
 	}
-	f := flow{id: use.UseID(), states: config.States}
+	f := flow{id: use.UseID(), states: config.States, initial: config.Initial}
+	if f.initial == "" && len(f.states) > 0 {
+		f.initial = f.states[0]
+	}
 	for _, transition := range config.Transitions {
 		f.transitions = append(f.transitions, [2]string{transition.From, transition.To})
 	}

@@ -361,5 +361,5 @@ afterAll(files.remove);
 
 test('the transcripts replay over a bun:sqlite file', () => {
   let n = 0;
-  replayAll('a bun:sqlite file', ['core-workflow', 'core-timers', 'core-approvals', 'core-schedules', 'core-pool'], () => sqlite(join(files.dir, `s${++n}.db`)));
+  replayAll('a bun:sqlite file', ['core-workflow', 'core-timers', 'core-approvals', 'core-schedules', 'core-service-clock', 'core-pool'], () => sqlite(join(files.dir, `s${++n}.db`)));
 }, 600_000);

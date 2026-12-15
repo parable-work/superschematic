@@ -133,3 +133,40 @@ fn invalid_input_has_a_distinct_exit_status() {
         assert!(!output.stderr.is_empty());
     }
 }
+
+#[test]
+fn checks_survive_unrelated_edits_but_cannot_be_revived_by_reverting_a_field() {
+    let observed = report(&["examples/checklist.json", "--explain"], 0);
+    let steps = &observed["steps"];
+    assert_eq!(
+        steps[8]["outcome"]["result"]["missing"]["released"],
+        json!([])
+    );
+    assert_eq!(
+        steps[11]["outcome"]["result"]["checks"],
+        json!([
+            {"item":"notes","actor":"alice","complete":true,"changedAt":7,"evidence":"Published changelog"},
+            {"item":"qa","actor":"bob","complete":false,"changedAt":4,"evidence":"Run 1","invalidatedAt":10}
+        ])
+    );
+    assert_eq!(
+        steps[13]["outcome"]["result"]["missing"]["released"],
+        json!([])
+    );
+    assert_eq!(observed["passed"], true);
+}
+
+#[test]
+fn a_timer_that_moves_a_named_workflow_state_invalidates_its_check() {
+    assert_eq!(
+        report(&["examples/checklist-timer.json"], 0)["passed"],
+        true
+    );
+}
+
+#[test]
+fn review_and_service_time_examples_pass() {
+    for example in ["examples/evidence.json", "examples/service-clock.json"] {
+        assert_eq!(report(&[example, "--explain"], 0)["passed"], true);
+    }
+}
