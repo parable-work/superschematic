@@ -51,6 +51,7 @@ resources:
       compatibilityDate: "2026-09-15"
       compatibilityFlags:
         - nodejs_als
+        - global_fetch_strictly_public
       limits:
         cpuMs: 30000
       mainModule: main.js
@@ -132,6 +133,7 @@ resources:
       compatibilityDate: "2026-09-15"
       compatibilityFlags:
         - nodejs_als
+        - global_fetch_strictly_public
       mainModule: main.js
       modules:
         - contentFile: artifacts/shop-storefront/1111111111111111111111111111111111111111111111111111111111111111/main.js

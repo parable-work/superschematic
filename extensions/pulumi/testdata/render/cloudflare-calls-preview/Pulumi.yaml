@@ -124,6 +124,7 @@ resources:
       compatibilityDate: "2026-09-15"
       compatibilityFlags:
         - nodejs_als
+        - global_fetch_strictly_public
       mainModule: main.js
       modules:
         - contentFile: artifacts/shop-pricing/0000000000000000000000000000000000000000000000000000000000000000/main.js
@@ -300,6 +301,7 @@ resources:
       compatibilityDate: "2026-09-15"
       compatibilityFlags:
         - nodejs_als
+        - global_fetch_strictly_public
       mainModule: main.js
       modules:
         - contentFile: artifacts/shop-storefront/1111111111111111111111111111111111111111111111111111111111111111/main.js

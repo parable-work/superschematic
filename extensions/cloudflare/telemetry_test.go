@@ -29,8 +29,8 @@ func telemetryStack() *ir.Stack {
 // deployable, the resource naming the environment, the account and the
 // bundle's digest the deploy pins, and the sampler; Production, which turns
 // none on, gets none; a member of Preview names its environment with its
-// parameter; every server's and job's version names nodejs_als, and the
-// site's Worker, which runs the extension's own script, names none.
+// parameter; every server's and job's version names WorkersCompatibilityFlags,
+// and the site's Worker, which runs the extension's own script, names none.
 func TestTelemetryBindings(t *testing.T) {
 	reg := assemble(t)
 	env, errs := resolveOver(t, reg, telemetryStack(), webServices(), "Staging")
@@ -52,7 +52,7 @@ func TestTelemetryBindings(t *testing.T) {
 				t.Errorf("%s's binding %s is\n%s, want\n%s", d, name, bindings[name], want)
 			}
 		}
-		if got := jsonOf(t, version.Properties["compatibilityFlags"]); got != `["nodejs_als"]` {
+		if got := jsonOf(t, version.Properties["compatibilityFlags"]); got != `["nodejs_als","global_fetch_strictly_public"]` {
 			t.Errorf("%s's version names compatibility flags %s", d, got)
 		}
 		var names []string
@@ -71,7 +71,7 @@ func TestTelemetryBindings(t *testing.T) {
 	if _, ok := bindingsOf(t, node(t, production, "shop-storefront.version"))["OTEL_EXPORTER_OTLP_ENDPOINT"]; ok {
 		t.Error("Production, which turns no telemetry on, exports")
 	}
-	if got := jsonOf(t, node(t, production, "shop-storefront.version").Properties["compatibilityFlags"]); got != `["nodejs_als"]` {
+	if got := jsonOf(t, node(t, production, "shop-storefront.version").Properties["compatibilityFlags"]); got != `["nodejs_als","global_fetch_strictly_public"]` {
 		t.Errorf("Production's version names compatibility flags %s", got)
 	}
 
@@ -154,7 +154,7 @@ func TestTelemetryValues(t *testing.T) {
 			t.Errorf("endpoint %s: %v", endpoint, errs)
 		}
 	}
-	if got := cloudflare.WorkersCompatibilityFlags; !slices.Equal(got, []string{"nodejs_als"}) {
+	if got := cloudflare.WorkersCompatibilityFlags; !slices.Equal(got, []string{"nodejs_als", "global_fetch_strictly_public"}) {
 		t.Errorf("WorkersCompatibilityFlags = %v", got)
 	}
 }

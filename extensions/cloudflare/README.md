@@ -157,7 +157,7 @@ whose queue's database is on D1 is refused (`NoQueueClaims`).
 | `cron.go` | the `cloudflare.cron` platform: a TypeScript job as a Worker, its Cron Trigger, in UTC, within Cloudflare's 15 minutes for a scheduled run, and its Workflow; and `cloudflare.cron-workers`, `cloudflare.cron-r2` and `cloudflare.cron-d1`, a job's edges through the server's connectors |
 | `drainer.go` | the `cloudflare.drainer` platform: a TypeScript queue worker as a Worker that `drain.ts` runs at each firing of a Cron Trigger every minute, for `WORKER_DRAIN_SECONDS`; and `cloudflare.drainer-workers` and `cloudflare.drainer-r2`, a worker's edges through the server's connectors |
 | `jobs.go` | the job runner (`Jobs`): an instance of a job's Workflow through Cloudflare's API, for `stack run` and a job on every deploy |
-| `telemetry.go` | trace export: the environment's `telemetry` and a deployable's, as `OTEL_` bindings, and `WorkersCompatibilityFlags`, `nodejs_als` |
+| `telemetry.go` | trace export: the environment's `telemetry` and a deployable's, as `OTEL_` bindings, and `WorkersCompatibilityFlags` (`nodejs_als`, `global_fetch_strictly_public`) |
 | `sites.go`, `site.js` | the `cloudflare.sites` platform: a site as a Worker with static assets and the script it embeds; the `cloudflare.site-workers` connector; and the site store, each build's files in the state bucket under their digest, and back |
 | `policy.go` | `domain-on-cloudflare` and `nothing-public-unless-exposed`, which also refuses an internal Worker's preview URLs and a Worker with no `subdomain` |
 
@@ -185,8 +185,10 @@ guest's credentials there (`registry.Run.Env`, #643).
   program's `artifacts/<server>/{bundle-digest}/` with its
   `{bundle-sha256:<file>}`, which the deploy pins; `mainModule: main.js`;
   `CompatibilityDate` unless `compatibilityDate` is set;
-  `compatibilityFlags: ["nodejs_als"]`, which the runtime's
-  `./workers-telemetry` needs for `AsyncLocalStorage`; `cpuMs` and
+  `compatibilityFlags: ["nodejs_als", "global_fetch_strictly_public"]`, which
+  give the runtime's `./workers-telemetry` `AsyncLocalStorage` and allow
+  global `fetch()` calls to sibling Workers on the same zone or
+  `workers.dev` subdomain without Error 1042; `cpuMs` and
   `placement` from the settings; the config as bindings; and the `OTEL_`
   bindings when the server exports;
 - `<server>.deployment`, a `workersDeployment` sending 100% to the version;
