@@ -975,16 +975,9 @@ var rustReserved = []string{
 }
 
 // rustNames hands out snake_case identifiers no other declaration of
-// main.rs takes.
-type rustNames map[string]bool
-
-func (n rustNames) take(want string) string {
-	name := want
-	for i := 2; n[name] || rustutil.IsRustKeyword(name); i++ {
-		name = fmt.Sprintf("%s_%d", want, i)
-	}
-	n[name] = true
-	return name
+// main.rs takes, beside extra.
+func rustNames(extra ...string) *codegen.NameAllocator {
+	return codegen.NewNameAllocator("_", rustutil.IsRustKeyword, append(slices.Clone(rustReserved), extra...)...)
 }
 
 // rustStem is a service's name as the stem of a Rust variable: shop-orders
@@ -1129,16 +1122,13 @@ func PlanRust(in RustInput) (*RustServer, error) {
 	// A job or a worker serves no request: it answers no CORS, establishes
 	// no end user, and verifies no caller (D52, D53).
 	background := s.Background()
-	taken := rustNames{}
-	for _, name := range rustReserved {
-		taken[name] = true
-	}
+	taken := rustNames()
 	databases := map[string]*RustDatabase{}
 	clients := map[string]*RustClient{}
 	buckets := map[string]*RustBucket{}
 	if s.App != nil {
 		// The app's program, as main.rs names it.
-		s.App.Alias = taken.take(rustStem(in.Server) + "_app")
+		s.App.Alias = taken.Take(rustStem(in.Server) + "_app")
 	}
 	stores := map[string]*RustMemoryStore{}
 	// A behavior worker opens the API's database alone: it builds no Deps,
@@ -1153,20 +1143,20 @@ func PlanRust(in RustInput) (*RustServer, error) {
 		api := &RustAPI{
 			Service:         o.SchemaName,
 			Crate:           o.CrateName,
-			Alias:           taken.take(stem + "_api"),
+			Alias:           taken.Take(stem + "_api"),
 			ImplCrate:       a.Implementation.Crate,
 			ImplLib:         a.Implementation.Lib,
-			ImplAlias:       taken.take(stem + "_impl"),
-			Deps:            taken.take(stem + "_deps"),
-			Handlers:        taken.take(stem + "_handlers"),
-			Implementations: taken.take(stem + "_implementations"),
-			Router:          taken.take(stem + "_router"),
+			ImplAlias:       taken.Take(stem + "_impl"),
+			Deps:            taken.Take(stem + "_deps"),
+			Handlers:        taken.Take(stem + "_handlers"),
+			Implementations: taken.Take(stem + "_implementations"),
+			Router:          taken.Take(stem + "_router"),
 			Webhooks:        len(o.WebhookProviders) > 0 && !background,
 			ConfigLoader:    "load_env_config",
 		}
 		// An app mounts no routes of the API's: its program serves them.
 		if len(o.ManualEndpoints) > 0 && !background && s.App == nil {
-			api.ManualRoutes = taken.take(stem + "_manual_routes")
+			api.ManualRoutes = taken.Take(stem + "_manual_routes")
 		}
 		if in.ImplementationRoot != "" {
 			if rel, err := filepath.Rel(in.ImplementationRoot, a.Implementation.Dir); err == nil {
@@ -1175,10 +1165,10 @@ func PlanRust(in RustInput) (*RustServer, error) {
 		}
 		derived := map[string]string{}
 		if a.Config != nil && o.HasEnvConfig {
-			api.Config = taken.take(stem + "_config")
+			api.Config = taken.Take(stem + "_config")
 			api.Providers = o.Providers != nil
 			if api.Providers && o.Providers.CallerKeys && (o.ChecksEndUsers() || o.Identity != nil) && !background {
-				api.CallerProviders = taken.take(stem + "_caller_providers")
+				api.CallerProviders = taken.Take(stem + "_caller_providers")
 				api.HandlersRest = len(o.HandlersFields()) > 1
 			}
 			for _, f := range a.Config.Derived {
@@ -1201,7 +1191,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			if api.Callers == "" {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, whose operations have a service clause, and whose config has no callers field", in.Stack, in.Server, o.SchemaName)
 			}
-			api.ServiceAuthenticator = taken.take(stem + "_service_authenticator")
+			api.ServiceAuthenticator = taken.Take(stem + "_service_authenticator")
 		}
 		if a.CORS && api.CORS == "" && !background {
 			return nil, fmt.Errorf("stack %s: server %s serves %s, which a site calls, and whose config has no CORS field", in.Stack, in.Server, o.SchemaName)
@@ -1218,7 +1208,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				}
 				d = &RustDatabase{
 					Service: db,
-					Var:     taken.take(rustStem(db) + "_pool"),
+					Var:     taken.Take(rustStem(db) + "_pool"),
 					Field:   key,
 					From:    api.Config + "." + envgen.RustFieldName(key),
 				}
@@ -1310,7 +1300,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				api.TenantKeyColumn = "id"
 			}
 			if !background && s.App == nil {
-				api.TenancyVar = taken.take(stem + "_tenancy")
+				api.TenancyVar = taken.Take(stem + "_tenancy")
 			}
 		}
 		if o.Identity != nil && !background {
@@ -1322,10 +1312,10 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, which authenticates with the identity runtime, and whose config has no identity config field", in.Stack, in.Server, o.SchemaName)
 			}
 			if d.Store == "" {
-				d.Store = taken.take(rustStem(d.Service) + "_identity_store")
+				d.Store = taken.Take(rustStem(d.Service) + "_identity_store")
 				d.StoreAPI = api.Alias
 			}
-			api.Identity = taken.take(stem + "_identity")
+			api.Identity = taken.Take(stem + "_identity")
 			api.IdentityVerifier = o.Identity.EmailConfirmation != "" && o.Deps.Wiring.Notifier()
 			api.IdentityPushDevices = o.Deps.Wiring.Notifier() && o.Deps.Wiring.PushDevices
 		}
@@ -1341,31 +1331,32 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				}
 			}
 			if api.DefaultTenantLookupFromDB {
-				api.TenancyLookupVar = taken.take(stem + "_tenant_lookup")
+				api.TenancyLookupVar = taken.Take(stem + "_tenant_lookup")
 			}
 		}
+		site := handleSite{Stack: in.Stack, Kind: s.Kind, Server: in.Server, Schema: o.SchemaName, Derived: derived, Config: api.Config != ""}
 		for _, call := range o.Deps.Calls {
 			if bare {
 				break
 			}
-			c := clients[call.Service]
-			if c == nil {
-				key, ok := derived[string(ir.EdgeHTTP)+" "+call.Service]
-				if !ok || api.Config == "" {
-					return nil, fmt.Errorf("stack %s: %s %s serves %s, whose config has no field for %s, which it calls", in.Stack, s.Kind, in.Server, o.SchemaName, call.Service)
+			c, err := shareHandle(clients, &s.Clients, call.Service, func() (*RustClient, error) {
+				key, err := site.key(ir.EdgeHTTP, call.Service)
+				if err != nil {
+					return nil, err
 				}
 				callee := rustStem(call.Service)
-				c = &RustClient{
+				return &RustClient{
 					Service:     call.Service,
-					Var:         taken.take(callee + "_client"),
-					Constructor: taken.take("new_" + callee + "_client"),
+					Var:         taken.Take(callee + "_client"),
+					Constructor: taken.Take("new_" + callee + "_client"),
 					Crate:       call.Crate,
-					Alias:       taken.take(callee + "_sdk"),
+					Alias:       taken.Take(callee + "_sdk"),
 					Client:      call.Client,
 					From:        api.Config + "." + envgen.RustFieldName(key),
-				}
-				clients[call.Service] = c
-				s.Clients = append(s.Clients, c)
+				}, nil
+			})
+			if err != nil {
+				return nil, err
 			}
 			api.Calls = append(api.Calls, RustCall{Field: call.Field, Client: c})
 		}
@@ -1373,20 +1364,20 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			if bare {
 				break
 			}
-			h := buckets[b.Service]
-			if h == nil {
-				key, ok := derived[string(ir.EdgeBucket)+" "+b.Service]
-				if !ok || api.Config == "" {
-					return nil, fmt.Errorf("stack %s: %s %s serves %s, whose config has no field for bucket %s, which it lists", in.Stack, s.Kind, in.Server, o.SchemaName, b.Service)
+			h, err := shareHandle(buckets, &s.Buckets, b.Service, func() (*RustBucket, error) {
+				key, err := site.key(ir.EdgeBucket, b.Service)
+				if err != nil {
+					return nil, err
 				}
-				h = &RustBucket{
+				return &RustBucket{
 					Service: b.Service,
-					Var:     taken.take(rustStem(b.Service) + "_bucket"),
+					Var:     taken.Take(rustStem(b.Service) + "_bucket"),
 					Field:   key,
 					From:    api.Config + "." + envgen.RustFieldName(key),
-				}
-				buckets[b.Service] = h
-				s.Buckets = append(s.Buckets, h)
+				}, nil
+			})
+			if err != nil {
+				return nil, err
 			}
 			use := RustBucketUse{Field: b.Field, Bucket: h, ContentAddressed: b.ContentAddressed, MaxBytes: b.MaxBytes}
 			api.Buckets = append(api.Buckets, use)
@@ -1402,27 +1393,27 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			if bare {
 				break
 			}
-			h := stores[m.Service]
-			if h == nil {
-				key, ok := derived[string(ir.EdgeMemoryStore)+" "+m.Service]
-				if !ok || api.Config == "" {
-					return nil, fmt.Errorf("stack %s: %s %s serves %s, whose config has no field for memory store %s, which it lists", in.Stack, s.Kind, in.Server, o.SchemaName, m.Service)
+			h, err := shareHandle(stores, &s.MemoryStores, m.Service, func() (*RustMemoryStore, error) {
+				key, err := site.key(ir.EdgeMemoryStore, m.Service)
+				if err != nil {
+					return nil, err
 				}
-				h = &RustMemoryStore{
+				return &RustMemoryStore{
 					Service: m.Service,
-					Var:     taken.take(rustStem(m.Service) + "_store"),
+					Var:     taken.Take(rustStem(m.Service) + "_store"),
 					Field:   key,
 					From:    api.Config + "." + envgen.RustFieldName(key),
-				}
-				stores[m.Service] = h
-				s.MemoryStores = append(s.MemoryStores, h)
+				}, nil
+			})
+			if err != nil {
+				return nil, err
 			}
 			api.MemoryStores = append(api.MemoryStores, RustMemoryStoreUse{Field: m.Field, Store: h})
 			// A job or a worker serves no route, whose rate limit it would
 			// count.
 			if o.Deps.RateLimitStore == m.Service && !background {
 				api.RateLimitStore = h
-				api.RouterOptions = taken.take(stem + "_router_options")
+				api.RouterOptions = taken.Take(stem + "_router_options")
 			}
 		}
 		if o.MCP != nil && len(o.MCP.Confirming) > 0 && !background {
@@ -1440,7 +1431,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 					api.MCPConfirmationStore = api.MemoryStores[0].Store
 				}
 				if api.RouterOptions == "" {
-					api.RouterOptions = taken.take(stem + "_router_options")
+					api.RouterOptions = taken.Take(stem + "_router_options")
 				}
 			}
 		}
@@ -1449,13 +1440,13 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			// away, and an app's program builds its router itself (D143).
 			api.MinClientVersions = api.Config + "." + envgen.RustFieldName(ir.MinClientVersionsSetting)
 			if api.RouterOptions == "" {
-				api.RouterOptions = taken.take(stem + "_router_options")
+				api.RouterOptions = taken.Take(stem + "_router_options")
 			}
 		}
 		if o.HasWiring() && !bare {
 			planRustWiring(o, api, taken, stem, background, s.Worker != nil && s.Worker.RunFunc != "")
 			if (api.WiresMcp() || api.WiresRouteGate()) && api.RouterOptions == "" {
-				api.RouterOptions = taken.take(stem + "_router_options")
+				api.RouterOptions = taken.Take(stem + "_router_options")
 			}
 		}
 		if api.Wiring != nil && api.Wiring.McpEvents && s.App == nil && api.Database != nil && !api.Database.SQLite {
@@ -1464,27 +1455,27 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			// listener hears.
 			if api.Database.SubscriptionsHub == "" {
 				dbStem := rustStem(api.Database.Service)
-				api.Database.SubscriptionsHub = taken.take(dbStem + "_subscriptions")
-				api.Database.SubscriptionsListener = taken.take(dbStem + "_subscription_listener")
+				api.Database.SubscriptionsHub = taken.Take(dbStem + "_subscriptions")
+				api.Database.SubscriptionsListener = taken.Take(dbStem + "_subscription_listener")
 			}
 			api.Wiring.McpEventsHub = api.Database.SubscriptionsHub
 		}
 		if o.HasSubscribableEndpoints() && !background && s.App == nil && api.Database != nil {
 			if api.Database.SubscriptionsHub == "" {
 				dbStem := rustStem(api.Database.Service)
-				api.Database.SubscriptionsHub = taken.take(dbStem + "_subscriptions")
-				api.Database.SubscriptionsListener = taken.take(dbStem + "_subscription_listener")
+				api.Database.SubscriptionsHub = taken.Take(dbStem + "_subscriptions")
+				api.Database.SubscriptionsListener = taken.Take(dbStem + "_subscription_listener")
 			}
 			api.Subscriptions = api.Database.SubscriptionsHub
 			if api.RouterOptions == "" {
-				api.RouterOptions = taken.take(stem + "_router_options")
+				api.RouterOptions = taken.Take(stem + "_router_options")
 			}
 		}
 		if jitter := o.SubscriptionsDrainJitterMs(); jitter > s.DrainJitterMs {
 			s.DrainJitterMs = jitter
 		}
 		if api.WrapsIdentity() {
-			api.IdentityAuthenticator = taken.take(stem + "_authenticator")
+			api.IdentityAuthenticator = taken.Take(stem + "_authenticator")
 		}
 		if s.Worker != nil {
 			if api.Database == nil {
@@ -1517,7 +1508,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			continue
 		}
 		d.SubscriptionsStore = store
-		d.SubscriptionsBridge = taken.take(d.SubscriptionsHub + "_bridge")
+		d.SubscriptionsBridge = taken.Take(d.SubscriptionsHub + "_bridge")
 	}
 	if s.Deriver != nil {
 		// A deriver of tables pulls and settles through the repositories
@@ -1572,7 +1563,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 // client send it (docs/stack-model.md, section 9.9). A job or a worker has
 // none: an API it calls is served by another deployable, whose connector
 // gives the call its credential.
-func (s *RustServer) planLoopback(taken rustNames) {
+func (s *RustServer) planLoopback(taken *codegen.NameAllocator) {
 	// An app serves none of its API's routes, which its API's servers
 	// serve: a call to its API reaches one of them, whose connector gives
 	// the call its credential (D78).
@@ -1581,7 +1572,7 @@ func (s *RustServer) planLoopback(taken rustNames) {
 	}
 	var sends []bool
 	s.Loopback, sends = planLoopback(s.APIs, func(a *RustAPI) (string, bool) { return a.Service, a.ServiceAuthenticator != "" },
-		s.Clients, func(c *RustClient) string { return c.Service }, taken.take)
+		s.Clients, func(c *RustClient) string { return c.Service }, taken.Take)
 	for i, c := range s.Clients {
 		if sends[i] {
 			c.Loopback = s.Loopback.Var

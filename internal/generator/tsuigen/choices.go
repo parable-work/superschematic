@@ -83,10 +83,7 @@ func (g *generator) choiceOf(holder string, ref *uimodel.Reference) *Choice {
 	if sdkEp.Member != "" {
 		base = codegen.LowerFirst(tsutil.ToClassName(ns.Name)) + tsutil.ToClassName(sdkEp.Member) + tsutil.ToClassName(sdkEp.Name)
 	}
-	name := base + "Choices"
-	for i := 2; g.consts[name] != "" && g.consts[name] != "choices "+key; i++ {
-		name = base + "Choices" + strconv.Itoa(i)
-	}
+	name := codegen.UniqueName(base+"Choices", "", func(n string) bool { return g.consts[n] != "" && g.consts[n] != "choices "+key })
 	g.consts[name] = "choices " + key
 	c := &Choice{Const: name, Target: ref.TargetName, Noun: ref.Noun, Value: ref.Value.Name, Label: label, Search: ref.Search != nil, key: key}
 	limit := ""

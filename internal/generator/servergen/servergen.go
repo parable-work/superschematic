@@ -1025,26 +1025,9 @@ var reserved = []string{
 	"wiredIdentityCORS", "wiredTenancy", "tenancy", "prefixedRedisStore", "crosstable", "addr", "parts", "port", "defaultPort",
 }
 
-// names hands out identifiers no other declaration of main.go takes.
-type names map[string]bool
-
-func newNames() names {
-	n := names{}
-	for _, name := range reserved {
-		n[name] = true
-	}
-	return n
-}
-
-// take returns want, or want with the lowest number from 2 that makes it
-// unique, and records it.
-func (n names) take(want string) string {
-	name := want
-	for i := 2; n[name] || token.IsKeyword(name); i++ {
-		name = fmt.Sprintf("%s%d", want, i)
-	}
-	n[name] = true
-	return name
+// goNames hands out identifiers no other declaration of main.go takes.
+func goNames() *codegen.NameAllocator {
+	return codegen.NewNameAllocator("", token.IsKeyword, reserved...)
 }
 
 // varStem is a service's name as the stem of a Go variable: shop-orders is
@@ -1159,17 +1142,17 @@ func Plan(in Input) (*Server, error) {
 			return nil, err
 		}
 	}
-	taken := newNames()
+	taken := goNames()
 	apis := make([]*API, len(in.APIs))
 	for i, a := range in.APIs {
 		o := a.Output
-		stem := taken.take(varStem(o.SchemaName))
-		pkg := taken.take(packageName(o.SchemaName))
+		stem := taken.Take(varStem(o.SchemaName))
+		pkg := taken.Take(packageName(o.SchemaName))
 		apis[i] = &API{
 			Service: o.SchemaName,
 			Var:     stem,
 			Package: pkg,
-			Impl:    taken.take(pkg + "impl"),
+			Impl:    taken.Take(pkg + "impl"),
 			Module:  o.ModulePath,
 			Import:  a.Implementation.Import,
 			Config:  o.HasEnvConfig(),
@@ -1227,7 +1210,7 @@ func Plan(in Input) (*Server, error) {
 		}
 	}
 	if s.App != nil {
-		s.App.Package = taken.take(apigen.AppPackageName(s.App.Name))
+		s.App.Package = taken.Take(apigen.AppPackageName(s.App.Name))
 	}
 	databases := map[string]*Database{}
 	clients := map[string]*Client{}
@@ -1251,11 +1234,11 @@ func Plan(in Input) (*Server, error) {
 			if d := databases[service]; d != nil {
 				return d
 			}
-			stem := taken.take(varStem(service))
+			stem := taken.Take(varStem(service))
 			d := &Database{
 				Service: service,
 				Var:     stem,
-				Package: taken.take(packageName(service) + "orm"),
+				Package: taken.Take(packageName(service) + "orm"),
 				Module:  module,
 			}
 			if goName, ok := derived[string(ir.EdgeSQL)+" "+service]; ok && api.Config {
@@ -1279,11 +1262,11 @@ func Plan(in Input) (*Server, error) {
 				if !ok || !api.Config {
 					return nil, fmt.Errorf("stack %s: server %s serves %s, whose config has no field for its database %s", in.Stack, in.Server, o.SchemaName, db)
 				}
-				stem := taken.take(varStem(db))
+				stem := taken.Take(varStem(db))
 				d = &Database{
 					Service: db,
 					Var:     stem,
-					Package: taken.take(packageName(db) + "orm"),
+					Package: taken.Take(packageName(db) + "orm"),
 					Module:  o.Deps.ORMModule,
 					Field:   derived[string(ir.EdgeSQL)+" field "+db],
 					From:    api.Var + "Config." + goName,
@@ -1342,9 +1325,9 @@ func Plan(in Input) (*Server, error) {
 		}
 		if o.HasSubscribableEndpoints() && !s.Background() && s.App == nil && api.Database != nil {
 			if api.Database.SubscriptionsHub == "" {
-				api.Database.SubscriptionsHub = taken.take(varStem(api.Database.Service) + "Subscriptions")
+				api.Database.SubscriptionsHub = taken.Take(varStem(api.Database.Service) + "Subscriptions")
 				if !api.Database.SQLite {
-					api.Database.SubscriptionsListener = taken.take(varStem(api.Database.Service) + "SubscriptionListener")
+					api.Database.SubscriptionsListener = taken.Take(varStem(api.Database.Service) + "SubscriptionListener")
 				}
 			}
 			api.Subscriptions = api.Database.SubscriptionsHub
@@ -1359,7 +1342,7 @@ func Plan(in Input) (*Server, error) {
 			}
 			if !d.Identity {
 				d.Identity = true
-				d.Types = taken.take(packageName(d.Service) + "types")
+				d.Types = taken.Take(packageName(d.Service) + "types")
 				d.TypesModule = in.Naming.OrDefault().GoTypesModule(d.Service)
 			}
 		}
@@ -1369,60 +1352,61 @@ func Plan(in Input) (*Server, error) {
 			// the implementation's Workers, which it builds from Deps (D104).
 			continue
 		}
+		site := handleSite{Stack: in.Stack, Kind: s.Kind, Server: in.Server, Schema: o.SchemaName, Derived: derived, Config: api.Config}
 		for _, call := range o.Deps.Calls {
-			c := clients[call.Service]
-			if c == nil {
-				goName, ok := derived[string(ir.EdgeHTTP)+" "+call.Service]
-				if !ok || !api.Config {
-					return nil, fmt.Errorf("stack %s: server %s serves %s, whose config has no field for %s, which it calls", in.Stack, in.Server, o.SchemaName, call.Service)
+			c, err := shareHandle(clients, &s.Clients, call.Service, func() (*Client, error) {
+				goName, err := site.key(ir.EdgeHTTP, call.Service)
+				if err != nil {
+					return nil, err
 				}
-				c = &Client{
+				return &Client{
 					Service:     call.Service,
-					Var:         taken.take(varStem(call.Service) + "Client"),
-					Constructor: taken.take("new" + goutil.GoPublicIdentifier(call.Service) + "Client"),
-					Package:     taken.take(packageName(call.Service) + "sdk"),
+					Var:         taken.Take(varStem(call.Service) + "Client"),
+					Constructor: taken.Take("new" + goutil.GoPublicIdentifier(call.Service) + "Client"),
+					Package:     taken.Take(packageName(call.Service) + "sdk"),
 					Module:      call.Module,
 					Type:        call.Client,
 					From:        api.Var + "Config." + goName,
-				}
-				clients[call.Service] = c
-				s.Clients = append(s.Clients, c)
+				}, nil
+			})
+			if err != nil {
+				return nil, err
 			}
 			api.Calls = append(api.Calls, Call{Field: call.Field, Client: c})
 		}
 		for _, b := range o.Deps.Buckets {
-			h := buckets[b.Service]
-			if h == nil {
-				goName, ok := derived[string(ir.EdgeBucket)+" "+b.Service]
-				if !ok || !api.Config {
-					return nil, fmt.Errorf("stack %s: server %s serves %s, whose config has no field for bucket %s, which it lists", in.Stack, in.Server, o.SchemaName, b.Service)
+			h, err := shareHandle(buckets, &s.Buckets, b.Service, func() (*Bucket, error) {
+				goName, err := site.key(ir.EdgeBucket, b.Service)
+				if err != nil {
+					return nil, err
 				}
-				h = &Bucket{
+				return &Bucket{
 					Service: b.Service,
-					Var:     taken.take(varStem(b.Service) + "Bucket"),
+					Var:     taken.Take(varStem(b.Service) + "Bucket"),
 					Field:   derived[string(ir.EdgeBucket)+" field "+b.Service],
 					From:    api.Var + "Config." + goName,
-				}
-				buckets[b.Service] = h
-				s.Buckets = append(s.Buckets, h)
+				}, nil
+			})
+			if err != nil {
+				return nil, err
 			}
 			api.Buckets = append(api.Buckets, BucketUse{Field: b.Field, Bucket: h, ContentAddressed: b.ContentAddressed, MaxBytes: b.MaxBytes})
 		}
 		for _, m := range o.Deps.MemoryStores {
-			h := stores[m.Service]
-			if h == nil {
-				goName, ok := derived[string(ir.EdgeMemoryStore)+" "+m.Service]
-				if !ok || !api.Config {
-					return nil, fmt.Errorf("stack %s: %s %s serves %s, whose config has no field for memory store %s, which it lists", in.Stack, s.Kind, in.Server, o.SchemaName, m.Service)
+			h, err := shareHandle(stores, &s.MemoryStores, m.Service, func() (*MemoryStore, error) {
+				goName, err := site.key(ir.EdgeMemoryStore, m.Service)
+				if err != nil {
+					return nil, err
 				}
-				h = &MemoryStore{
+				return &MemoryStore{
 					Service: m.Service,
-					Var:     taken.take(varStem(m.Service) + "Store"),
+					Var:     taken.Take(varStem(m.Service) + "Store"),
 					Field:   derived[string(ir.EdgeMemoryStore)+" field "+m.Service],
 					From:    api.Var + "Config." + goName,
-				}
-				stores[m.Service] = h
-				s.MemoryStores = append(s.MemoryStores, h)
+				}, nil
+			})
+			if err != nil {
+				return nil, err
 			}
 			api.MemoryStores = append(api.MemoryStores, MemoryStoreUse{Field: m.Field, Store: h})
 			if m.Service == o.Deps.RateLimitStore && !s.Background() && s.App == nil {
@@ -1436,12 +1420,12 @@ func Plan(in Input) (*Server, error) {
 			if api.Database.SQLite {
 				// The SQLite file's commit hook wakes events/stream.
 				if api.Database.SubscriptionsHub == "" {
-					api.Database.SubscriptionsHub = taken.take(varStem(api.Database.Service) + "Subscriptions")
+					api.Database.SubscriptionsHub = taken.Take(varStem(api.Database.Service) + "Subscriptions")
 				}
 				api.MCPEventsHub = api.Database.SubscriptionsHub
 			} else {
-				api.MCPEventsHub = taken.take(api.Var + "MCPEventsHub")
-				api.MCPEventsListener = taken.take(api.Var + "MCPEventsListener")
+				api.MCPEventsHub = taken.Take(api.Var + "MCPEventsHub")
+				api.MCPEventsListener = taken.Take(api.Var + "MCPEventsListener")
 			}
 		}
 	}
@@ -1461,8 +1445,8 @@ func Plan(in Input) (*Server, error) {
 			continue
 		}
 		d.SubscriptionsStore = store
-		d.SubscriptionsChannel = taken.take(d.SubscriptionsHub + "Channel")
-		d.SubscriptionsDetach = taken.take("detach" + goutil.GoPublicIdentifier(d.SubscriptionsHub))
+		d.SubscriptionsChannel = taken.Take(d.SubscriptionsHub + "Channel")
+		d.SubscriptionsDetach = taken.Take("detach" + goutil.GoPublicIdentifier(d.SubscriptionsHub))
 	}
 	s.planWiring(in)
 	for _, a := range s.APIs {
@@ -1507,13 +1491,13 @@ func Plan(in Input) (*Server, error) {
 // client to send it (docs/stack-model.md, section 9.9). A job or a worker
 // has none: an API it calls is served by another deployable, whose
 // connector gives the call its credential.
-func (s *Server) planLoopback(taken names) {
+func (s *Server) planLoopback(taken *codegen.NameAllocator) {
 	if s.Background() || s.App != nil {
 		return
 	}
 	var sends []bool
 	s.Loopback, sends = planLoopback(s.APIs, func(a *API) (string, bool) { return a.Service, a.ServiceAuth },
-		s.Clients, func(c *Client) string { return c.Service }, taken.take)
+		s.Clients, func(c *Client) string { return c.Service }, taken.Take)
 	for i, c := range s.Clients {
 		c.Loopback = sends[i]
 	}

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
 	ir "github.com/parable-work/superschematic/ir"
@@ -26,22 +27,22 @@ import (
 
 // planRuntime sets what api wires of o's runtime pieces. background is a
 // job's, a worker's or a deriver's entrypoint, which mounts no routes.
-func (api *TypeScriptAPI) planRuntime(o *tsrestgen.APIOutput, stem string, taken names, background bool) {
+func (api *TypeScriptAPI) planRuntime(o *tsrestgen.APIOutput, stem string, taken *codegen.NameAllocator, background bool) {
 	api.Providers = o.HasProviders() && api.Config != ""
 	if o.HasAgents() {
 		api.Agents = true
-		api.AgentOptions = taken.take(stem + "AgentOptions")
+		api.AgentOptions = taken.Take(stem + "AgentOptions")
 	}
 	if o.HasRuntime() {
 		api.Runtime = true
-		api.DepsBase = taken.take(stem + "DepsBase")
-		api.RuntimeOptions = taken.take(stem + "RuntimeOptions")
+		api.DepsBase = taken.Take(stem + "DepsBase")
+		api.RuntimeOptions = taken.Take(stem + "RuntimeOptions")
 		api.MCPEventBridge = o.MCPEventBridgeSubscribers()
 		if !background {
-			api.RuntimeRoutes = taken.take(stem + "Routes")
+			api.RuntimeRoutes = taken.Take(stem + "Routes")
 			api.RuntimeMCP = o.HasRuntimeMCP() && api.MCP
 			if api.Agents && api.MCP {
-				api.Router = taken.take(stem + "Router")
+				api.Router = taken.Take(stem + "Router")
 			}
 		}
 	}
@@ -56,7 +57,7 @@ func (api *TypeScriptAPI) planRuntime(o *tsrestgen.APIOutput, stem string, taken
 		// authenticator or the identity service (#744, #605).
 		api.CallerKeys = api.Providers && o.Deps.Providers.CallerKeys && hasAuth
 		if api.Identity != "" && (api.Grants || api.Teams || api.Moderation || api.CallerKeys) {
-			api.WrapAuthenticate = taken.take(stem + "WrapAuthenticate")
+			api.WrapAuthenticate = taken.Take(stem + "WrapAuthenticate")
 		}
 	}
 }
@@ -247,7 +248,7 @@ func (s *TypeScriptServer) AccessImports() []string {
 // planTenancy copies multi-tenancy configuration (#923) from the TypeScript
 // API output and shared apigen routes onto api. Called after Identity,
 // Database, ORM, and RuntimeRoutes are planned on api.
-func (api *TypeScriptAPI) planTenancy(o *tsrestgen.APIOutput, r *apigen.APIOutput, stem string, taken names) {
+func (api *TypeScriptAPI) planTenancy(o *tsrestgen.APIOutput, r *apigen.APIOutput, stem string, taken *codegen.NameAllocator) {
 	hasTenancy := (o != nil && o.HasTenancy) || (r != nil && r.HasTenancy)
 	if !hasTenancy {
 		return
@@ -299,7 +300,7 @@ func (api *TypeScriptAPI) planTenancy(o *tsrestgen.APIOutput, r *apigen.APIOutpu
 		}
 	}
 	if api.RuntimeRoutes != "" {
-		api.TenancyOptionsVar = taken.take(stem + "Tenancy")
+		api.TenancyOptionsVar = taken.Take(stem + "Tenancy")
 	}
 }
 

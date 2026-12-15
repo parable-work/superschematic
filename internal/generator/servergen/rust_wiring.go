@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 )
 
@@ -70,7 +71,7 @@ type RustWiring struct {
 // planRustWiring plans the runtime parts of a's API, o, when its crate
 // builds them: a job's, a worker's and a deriver's Deps hold them too, and
 // a server mounts their routes.
-func planRustWiring(o *rustrestgen.APIOutput, a *RustAPI, taken rustNames, stem string, background, runsWired bool) {
+func planRustWiring(o *rustrestgen.APIOutput, a *RustAPI, taken *codegen.NameAllocator, stem string, background, runsWired bool) {
 	w := o.Wiring()
 	if w == nil || a.Database == nil {
 		return
@@ -83,12 +84,12 @@ func planRustWiring(o *rustrestgen.APIOutput, a *RustAPI, taken rustNames, stem 
 		return
 	}
 	wiring := &RustWiring{
-		Wired: taken.take(stem + "_wired"),
-		Wire:  taken.take(stem + "_wire"),
-		Deps:  taken.take(stem + "_wiring_deps"),
+		Wired: taken.Take(stem + "_wired"),
+		Wire:  taken.Take(stem + "_wire"),
+		Deps:  taken.Take(stem + "_wiring_deps"),
 	}
 	if a.Providers {
-		wiring.Providers = taken.take(stem + "_providers")
+		wiring.Providers = taken.Take(stem + "_providers")
 	}
 	if w.Notifier() {
 		wiring.Parts = append(wiring.Parts, "notifier")
@@ -101,17 +102,17 @@ func planRustWiring(o *rustrestgen.APIOutput, a *RustAPI, taken rustNames, stem 
 	}
 	if !background {
 		wiring.Handlers = o.WiringAuthenticates()
-		wiring.Routes = taken.take(stem + "_wired_routes")
+		wiring.Routes = taken.Take(stem + "_wired_routes")
 		wiring.Gate = w.Agents() && o.MCP != nil
 		wiring.RouteGate = w.Agents()
 		wiring.Tools = (len(w.Search) > 0 || w.Calendar) && o.MCP != nil
 		wiring.McpTasks = w.McpTasks != "" && o.MCP != nil
 		wiring.McpEvents = o.WiresMcpEvents()
 		if wiring.McpTasks && o.ServerRunsMcpTasks() {
-			wiring.McpTasksRun = taken.take(stem + "_mcp_tasks")
+			wiring.McpTasksRun = taken.Take(stem + "_mcp_tasks")
 		}
 		if wiring.McpEvents && o.ServerRunsMcpWebhooks() {
-			wiring.McpWebhooksRun = taken.take(stem + "_mcp_webhooks")
+			wiring.McpWebhooksRun = taken.Take(stem + "_mcp_webhooks")
 		}
 	}
 	a.Wiring = wiring

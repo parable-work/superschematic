@@ -611,30 +611,25 @@ func PlanEmbedded(in EmbeddedInput) (*EmbeddedCrate, error) {
 	}
 	slices.SortFunc(c.Directories, func(a, b *EmbeddedDirectory) int { return strings.Compare(a.Service, b.Service) })
 	// The names the library declares beside the plan's.
-	taken := rustNames{}
-	for _, name := range append(slices.Clone(rustReserved), "apis", "data", "options", "request", "site", "workers", "definition", "handle") {
-		taken[name] = true
-	}
+	taken := rustNames("apis", "data", "options", "request", "site", "workers", "definition", "handle")
 	for _, a := range server.APIs {
-		for _, name := range []string{a.Alias, a.ImplAlias, a.Config, a.Deps, a.Handlers, a.Implementations, a.Router, a.ServiceAuthenticator, a.RouterOptions, a.Identity, a.IdentityAuthenticator, a.CallerProviders} {
-			taken[name] = true
-		}
+		taken.Reserve(a.Alias, a.ImplAlias, a.Config, a.Deps, a.Handlers, a.Implementations, a.Router, a.ServiceAuthenticator, a.RouterOptions, a.Identity, a.IdentityAuthenticator, a.CallerProviders)
 	}
 	for _, d := range server.Files {
-		taken[d.Var] = true
+		taken.Reserve(d.Var)
 		if d.Store != "" {
-			taken[d.Store] = true
+			taken.Reserve(d.Store)
 		}
 	}
 	for _, b := range server.Buckets {
-		taken[b.Var] = true
+		taken.Reserve(b.Var)
 	}
 	disabledStores := map[string]bool{}
 	for _, name := range in.DisabledMemoryStores {
 		disabledStores[name] = true
 	}
 	for _, m := range server.MemoryStores {
-		taken[m.Var] = true
+		taken.Reserve(m.Var)
 		c.MemoryStoreEntries = append(c.MemoryStoreEntries, &EmbeddedMemoryStore{
 			RustMemoryStore: m,
 			Disabled:        disabledStores[m.Service],
@@ -693,14 +688,14 @@ func PlanEmbedded(in EmbeddedInput) (*EmbeddedCrate, error) {
 			client := built[key]
 			if client == nil {
 				client = &EmbeddedClient{
-					Var:      taken.take(rustStem(api.Server.Name) + "_" + rustStem(callee.Service) + "_client"),
+					Var:      taken.Take(rustStem(api.Server.Name) + "_" + rustStem(callee.Service) + "_client"),
 					Callee:   callee,
 					From:     call.Client.From,
 					Loopback: "None",
 				}
 				if callee.ServiceAuthenticator != "" {
 					if api.Server.Loopback == "" {
-						api.Server.Loopback = taken.take(rustStem(api.Server.Name) + "_loopback")
+						api.Server.Loopback = taken.Take(rustStem(api.Server.Name) + "_loopback")
 					}
 					client.Loopback = "Some(&" + api.Server.Loopback + ")"
 					if !slices.Contains(callee.Accepts, api.Server.Loopback) {
@@ -715,7 +710,7 @@ func PlanEmbedded(in EmbeddedInput) (*EmbeddedCrate, error) {
 	}
 	for _, api := range c.Wired {
 		if api.ServiceAuthenticator != "" {
-			api.CallersVar = taken.take(rustStem(api.Service) + "_callers")
+			api.CallersVar = taken.Take(rustStem(api.Service) + "_callers")
 		}
 	}
 	outputs := map[string]*rustrestgen.APIOutput{}
@@ -750,7 +745,7 @@ func PlanEmbedded(in EmbeddedInput) (*EmbeddedCrate, error) {
 				return nil, fmt.Errorf("%s, and worker %s of %s claims queue %s of %s, whose Rust types the API crate does not re-export as %s", where, in.Name, in.API, info.Queue, w.Store.Service, rustrestgen.DatabaseTypesModule)
 			}
 			types := api.Alias + "::" + rustrestgen.DatabaseTypesModule + "::"
-			w.Func = taken.take(snake + "_queues")
+			w.Func = taken.Take(snake + "_queues")
 			w.Method, w.Queue = info.Method, info.Queue
 			w.Message, w.Descriptor = types+info.Queue, types+info.QueueConst
 		case b >= 0:
@@ -768,13 +763,13 @@ func PlanEmbedded(in EmbeddedInput) (*EmbeddedCrate, error) {
 		}
 		if w.Func != "" || w.Emits {
 			if api.Workers == "" {
-				api.WorkerDeps = taken.take(rustStem(api.Service) + "_worker_deps")
-				api.Workers = taken.take(rustStem(api.Service) + "_workers")
+				api.WorkerDeps = taken.Take(rustStem(api.Service) + "_worker_deps")
+				api.Workers = taken.Take(rustStem(api.Service) + "_workers")
 			}
-			w.Handlers = taken.take(snake + "_handlers")
+			w.Handlers = taken.Take(snake + "_handlers")
 		}
-		w.Queues = taken.take(snake + "_worker_queues")
-		w.Var = taken.take(snake + "_worker")
+		w.Queues = taken.Take(snake + "_worker_queues")
+		w.Var = taken.Take(snake + "_worker")
 		c.Workers = append(c.Workers, w)
 	}
 	files := map[string]string{}

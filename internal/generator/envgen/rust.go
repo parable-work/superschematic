@@ -294,16 +294,7 @@ func rustStringPatterns(fields []ConfigField) ([]rustStringPattern, map[string]s
 			if _, ok := bySource[source]; ok {
 				continue
 			}
-			name := base
-			if usedNames[name] {
-				for i := 2; ; i++ {
-					candidate := fmt.Sprintf("%s_%d", base, i)
-					if !usedNames[candidate] {
-						name = candidate
-						break
-					}
-				}
-			}
+			name := codegen.UniqueName(base, "_", func(n string) bool { return usedNames[n] })
 			usedNames[name] = true
 			bySource[source] = name
 			list = append(list, rustStringPattern{Name: name, Source: source})

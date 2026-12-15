@@ -663,11 +663,7 @@ func (b *builder) findScalar(name string) (*ir.ScalarDef, bool) {
 
 // specName is a unique SCREAMING_SNAKE_CASE static name.
 func (b *builder) specName(name string) string {
-	base := constName(name)
-	candidate := base
-	for i := 2; b.specNames[candidate]; i++ {
-		candidate = fmt.Sprintf("%s_%d", base, i)
-	}
+	candidate := codegen.UniqueName(constName(name), "_", func(n string) bool { return b.specNames[n] })
 	b.specNames[candidate] = true
 	return candidate
 }

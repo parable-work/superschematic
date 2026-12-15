@@ -217,10 +217,7 @@ func planGo(in Input, n naming.Naming) (*goPlan, error) {
 		if alias, ok := aliases[service]; ok {
 			return alias
 		}
-		alias := goutil.ToPackageName(service) + "types"
-		for i := 2; taken[alias]; i++ {
-			alias = fmt.Sprintf("%stypes%d", goutil.ToPackageName(service), i)
-		}
+		alias := codegen.UniqueName(goutil.ToPackageName(service)+"types", "", func(name string) bool { return taken[name] })
 		taken[alias] = true
 		aliases[service] = alias
 		g.Imports = append(g.Imports, goImport{Alias: alias, Path: n.GoTypesModule(service), Service: service})

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
@@ -46,10 +47,7 @@ func (r run) typeScriptProviders() (*tsrestgen.DepsProviders, error) {
 		if p == nil || p.Package == "" {
 			continue
 		}
-		ident := tsutil.ToCamelCase(p.Name) + "Provider"
-		for i := 2; idents[ident]; i++ {
-			ident = fmt.Sprintf("%sProvider%d", tsutil.ToCamelCase(p.Name), i)
-		}
+		ident := codegen.UniqueName(tsutil.ToCamelCase(p.Name)+"Provider", "", func(name string) bool { return idents[name] })
 		idents[ident] = true
 		if p.Npm != "" {
 			spec, targetDir, err := resolveNpmProviderSpec(r.Config.Name, p, apiDir)

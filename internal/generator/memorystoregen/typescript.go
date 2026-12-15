@@ -572,21 +572,10 @@ func tsInt(n int64) string {
 	return b.String()
 }
 
-// tsReserved are the words no const or parameter may be.
-var tsReserved = map[string]bool{
-	"break": true, "case": true, "catch": true, "class": true, "const": true, "continue": true, "debugger": true,
-	"default": true, "delete": true, "do": true, "else": true, "enum": true, "export": true, "extends": true,
-	"false": true, "finally": true, "for": true, "function": true, "if": true, "import": true, "in": true,
-	"instanceof": true, "new": true, "null": true, "return": true, "super": true, "switch": true, "this": true,
-	"throw": true, "true": true, "try": true, "typeof": true, "var": true, "void": true, "while": true,
-	"with": true, "yield": true, "let": true, "static": true, "implements": true, "interface": true,
-	"package": true, "private": true, "protected": true, "public": true, "await": true, "arguments": true,
-	"eval": true, "STORE": true,
-}
-
-// tsIdentifier is name, with an underscore after a reserved word.
+// tsIdentifier is name, with an underscore after a reserved word or STORE,
+// the store's own const.
 func tsIdentifier(name string) string {
-	if tsReserved[name] {
+	if tsutil.IsReservedWord(name) || name == "STORE" {
 		return name + "_"
 	}
 	return name
