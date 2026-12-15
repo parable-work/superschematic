@@ -1290,3 +1290,117 @@ async fn execution_log_read_restarts_only_at_the_last_complete_cursor() {
     }
     assert_eq!(task.await.unwrap().unwrap(), ("complete\ntail\n".into(), 9));
 }
+
+fn pod_input() -> superschematic_tasks_runner::pods::CreatePodInput {
+    serde_json::from_value(json!({"templateId":"tpl-1","labels":{"check":"schema"}})).unwrap()
+}
+
+// Reserve a port without listening. The first TCP connection is refused,
+// but no other process can bind the port while this test waits for retry.
+fn unavailable_pods() -> (tokio::net::TcpSocket, PodsClient) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let pods = PodsClient::new(format!("http://{}", socket.local_addr().unwrap()), None).unwrap();
+    (socket, pods)
+}
+
+#[tokio::test]
+async fn provision_retries_refusal_then_obeys_sdk_retry_after_with_same_body_key_and_trace() {
+    let (socket, pods) = unavailable_pods();
+    let start = std::time::Instant::now();
+    let mut task = tokio::spawn(async move {
+        pods.create_pod_with_trace("check-42", pod_input(), Some("trace-42"))
+            .await
+    });
+    assert!(tokio::time::timeout(Duration::from_millis(150), &mut task)
+        .await
+        .is_err());
+    let listener = socket.listen(4).unwrap();
+    let (mut conn, first) = next_request(&listener).await;
+    assert!(start.elapsed() >= Duration::from_millis(500));
+    assert_eq!(first.method, "POST");
+    assert_eq!(first.path, "/api/v1/pods");
+    assert_eq!(first.headers["idempotency-key"], "check-42");
+    assert_eq!(first.headers["traceparent"], "trace-42");
+
+    let limited = std::time::Instant::now();
+    conn.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+    drop(conn);
+    let (mut conn, second) = next_request(&listener).await;
+    assert!(limited.elapsed() >= Duration::from_secs(1));
+    assert_eq!(second.body, first.body);
+    assert_eq!(second.headers["idempotency-key"], "check-42");
+    assert_eq!(second.headers["traceparent"], "trace-42");
+    write_http_response(
+        &mut conn,
+        HttpResponse::json(201, json!({"data":{"podId":"pod-42"}})),
+    )
+    .await;
+    assert_eq!(task.await.unwrap().unwrap(), "pod-42");
+}
+
+#[tokio::test]
+async fn provision_does_not_replay_ambiguous_failure_or_follow_redirect() {
+    for status in [None, Some(408), Some(409), Some(503), Some(307)] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let pods = PodsClient::new(format!("http://{addr}"), None).unwrap();
+        let task = tokio::spawn(async move { pods.create_pod("check-x", pod_input()).await });
+        let (mut conn, first) = next_request(&listener).await;
+        assert_eq!(first.path, "/api/v1/pods");
+        if let Some(code) = status {
+            let response = format!("HTTP/1.1 {code} Error\r\nLocation: http://{addr}/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            conn.write_all(response.as_bytes()).await.unwrap();
+        }
+        drop(conn);
+        tokio::select! {
+            result = task => assert!(result.unwrap().is_err()),
+            _ = listener.accept() => panic!("repeated a POST after {status:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn provision_cancellation_during_backoff_sends_no_post() {
+    let (socket, pods) = unavailable_pods();
+    let call = pods.create_pod("check-cancelled", pod_input());
+    assert!(tokio::time::timeout(Duration::from_millis(150), call)
+        .await
+        .is_err());
+    let listener = socket.listen(4).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(600), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn provision_refusal_exhausts_one_bounded_backoff() {
+    let (_socket, pods) = unavailable_pods();
+    let start = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        pods.create_pod("check-refused", pod_input()),
+    )
+    .await
+    .unwrap();
+    assert!(result.is_err());
+    assert!(start.elapsed() >= Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn provision_retry_excludes_empty_keys_and_execution_starts() {
+    let (_socket, pods) = unavailable_pods();
+    let unkeyed = pods.create_pod("", pod_input());
+    let execution = pods.start_execution(
+        "pod",
+        serde_json::from_value(json!({"shell":"true"})).unwrap(),
+    );
+    let (create, start) = tokio::time::timeout(Duration::from_millis(400), async {
+        tokio::join!(unkeyed, execution)
+    })
+    .await
+    .expect("neither operation may enter provisioning backoff");
+    assert!(create.is_err() && start.is_err());
+}
