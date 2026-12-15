@@ -1,0 +1,87 @@
+{
+  "declarations": [
+    {
+      "name": "jobs.Claim",
+      "description": "Acquire a job, start it and reserve the CPU budget as one command.",
+      "configSchema": { "type": "object", "additionalProperties": false },
+      "operations": [
+        {
+          "name": "startJob",
+          "description": "Claim a queued job. A refusal leaves the job and budget unchanged.",
+          "writes": true,
+          "paramsSchema": { "type": "object", "additionalProperties": false },
+          "resultSchema": {
+            "type": "object",
+            "required": ["token"],
+            "properties": { "token": { "type": "integer" } },
+            "additionalProperties": false
+          }
+        }
+      ],
+      "rules": {
+        "operations": {
+          "startJob": {
+            "effects": [
+              { "call": { "use": "Lease", "operation": "acquire", "as": "lease" } },
+              { "call": { "use": "status", "operation": "transition", "params": { "to": "running" }, "leaseFrom": "lease" } },
+              { "call": { "use": "Budget", "operation": "reserve", "params": { "meter": "cpuSeconds" }, "leaseFrom": "lease" } }
+            ],
+            "result": { "token": { "result": "lease", "path": "/token" } }
+          }
+        }
+      }
+    }
+  ],
+  "types": [
+    {
+      "name": "Job",
+      "uses": [
+        {
+          "behavior": "Workflow",
+          "anchor": { "field": "status" },
+          "config": { "states": ["queued", "running"], "transitions": [{ "from": "queued", "to": "running" }] }
+        },
+        { "behavior": "Lease", "config": { "ttlMs": 30000, "requireToken": true } },
+        { "behavior": "Budget", "config": { "meters": { "cpuSeconds": { "limit": 600, "reserve": 60 } } } },
+        { "behavior": "jobs.Claim" }
+      ]
+    }
+  ],
+  "callers": { "alice": { "subject": "worker-1" }, "bob": { "subject": "worker-2" } },
+  "steps": [
+    { "type": "Job", "caller": "alice", "now": 10, "action": { "kind": "create", "id": "low" } },
+    {
+      "type": "Job", "caller": "alice", "now": 11,
+      "action": { "kind": "operation", "key": "low", "useId": "Budget", "operation": "recordUsage", "params": { "meter": "cpuSeconds", "amount": 550 } }
+    },
+    {
+      "type": "Job", "caller": "alice", "now": 12,
+      "action": { "kind": "operation", "key": "low", "useId": "jobs.Claim", "operation": "startJob" },
+      "expect": {
+        "refusal": { "details": { "behavior": "Budget", "vetoCode": "over_limit" } },
+        "row": { "version": 2, "owned": { "Lease": { "token": 0 }, "status": { "status": "queued" } } },
+        "rows": [], "subRows": [], "deadlines": [], "events": []
+      }
+    },
+    { "type": "Job", "caller": "alice", "now": 13, "action": { "kind": "create", "id": "ready" } },
+    {
+      "type": "Job", "caller": "alice", "now": 14,
+      "action": { "kind": "operation", "key": "ready", "useId": "jobs.Claim", "operation": "startJob" },
+      "expect": {
+        "version": 2,
+        "result": { "token": 1 },
+        "row": { "owned": { "Lease": { "holder": "worker-1" }, "status": { "status": "running" } } },
+        "subRows": [
+          { "useId": "Budget", "table": "meters", "change": { "kind": "insert" } },
+          { "useId": "Budget", "table": "meters", "change": { "values": { "reserved": 60, "token": 1 } } }
+        ],
+        "deadlines": [{ "kind": "arm", "useId": "Lease", "name": "expire", "at": 30014 }]
+      }
+    },
+    {
+      "type": "Job", "caller": "bob", "now": 15,
+      "action": { "kind": "operation", "key": "ready", "useId": "jobs.Claim", "operation": "startJob" },
+      "expect": { "refusal": { "details": { "vetoCode": "held_by_another" } }, "events": [] }
+    }
+  ]
+}

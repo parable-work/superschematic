@@ -13,7 +13,7 @@
 # test/jobs.dev.test.ts serves the schemas of schemas/dev on development
 # mode (D117), the handler over a SQLite database in memory on a clock it
 # moves, and drives its routes with each caller's bearer token, a claim
-# being a read and Lease's acquire (D104) and a batch's jobs stamped by
+# being a read and an atomic startJob and a batch's jobs stamped by
 # Blueprint on the core (D149). The CI typescript job runs this script.
 set -euo pipefail
 

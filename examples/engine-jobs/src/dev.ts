@@ -15,10 +15,9 @@
 //     title anywhere, case aside. Development mode serves no searchText, no
 //     weights and no ranking (D62's search fields wait).
 //   - A claim (claim below) is the declared read of the queued jobs of a
-//     topic, most urgent first, and Lease's acquire on the first no blocker
-//     holds; then the holder moves it to running with the lease's token,
-//     and reserves its CPU seconds. A claimer that loses the race meets
-//     held_by_another and reads again (D104).
+//     topic, most urgent first, and one startJob command per candidate.
+//     The command takes the lease, moves the job and reserves CPU time.
+//     A refusal rolls back all three and the read goes on.
 // - A job's Dependencies gates running, so a job a batch stamped does not
 //   start before the steps it comes after, and a claim skips one the read
 //   shows dependenciesBlocked.
@@ -39,12 +38,20 @@
 //   expiries and Presence's misses, as devRunner.
 import { readFileSync } from 'node:fs';
 
-import { Dev, SqliteStore, type Authenticate, type Caller, type Policy, type SqliteConnection } from '@superschematic/rules-handler';
+import { Dev, loadHandler, SqliteStore, type Authenticate, type Caller, type Policy, type SqliteConnection } from '@superschematic/rules-handler';
+
+// The simulator and the development host execute the very same declaration.
+// Keep the base schemas usable by hosts without the project declaration.
+const { declarations } = JSON.parse(readFileSync(new URL('../claim.json', import.meta.url), 'utf8')) as { declarations: { name: string }[] };
 
 /** The schemas, in the order they are published: a job's batch relation points at a live Batch. */
-export const devSchemas: readonly Record<string, unknown>[] = ['workers', 'batches', 'jobs'].map(
-  (name) => JSON.parse(readFileSync(new URL(`../schemas/dev/${name}.schema.json`, import.meta.url), 'utf8')) as Record<string, unknown>
-);
+export const devSchemas: readonly Record<string, unknown>[] = ['workers', 'batches', 'jobs'].map((name) => {
+  const schema = JSON.parse(readFileSync(new URL(`../schemas/dev/${name}.schema.json`, import.meta.url), 'utf8'));
+  if (name === 'jobs') {
+    schema.types.Job.behaviors.push({ name: declarations[0]!.name });
+  }
+  return schema;
+});
 
 /** The workers: each is its own principal, and its Worker row has its subject as its id. */
 export const workers = ['worker-1', 'worker-2'];
@@ -86,7 +93,7 @@ export const authenticate: Authenticate = (request) => {
 export const devRunner: Caller = { subject: 'system', permissions: ['jobs.override'] };
 
 /** The operations that do the work, which a worker may call: Workflow's, Lease's, Budget's and Retries'. */
-const workOperations = ['acquire', 'heartbeat', 'release', 'reserve', 'recordUsage', 'settle', 'recordAttempt', 'transition', 'acknowledge'];
+const workOperations = ['startJob', 'acquire', 'heartbeat', 'release', 'reserve', 'recordUsage', 'settle', 'recordAttempt', 'transition', 'acknowledge'];
 
 /**
  * The access policy, as development mode's data: defining and publishing to
@@ -117,7 +124,10 @@ export const devPolicy: Policy = {
  * only when asked (dev.runDue()).
  */
 export async function openJobsDev(connection: SqliteConnection, clock: () => number): Promise<Dev> {
+  const handler = await loadHandler();
+  handler.declare(declarations);
   const dev = await Dev.open((layout, codec) => new SqliteStore(connection, layout, codec), {
+    handler,
     policy: devPolicy,
     clock,
     drain: 'whenAsked',
@@ -187,46 +197,37 @@ export interface Claimed {
 }
 
 /**
- * claim is Queue's claimNext folded into a declared read and Lease's
- * acquire (D104): it reads the queued jobs of the topic (any topic when
- * absent), most urgent first, passes over the ones the read shows blocked,
- * acquires the lease of the first it can, a job held by another meeting
- * held_by_another and the read going on, then moves it to running with the
- * lease's token and reserves its CPU seconds from its budget. A job whose
- * move is refused, its blocker not done after all, is released, and the
- * read goes on. Resolves to null when no job can be claimed.
+ * Read queued jobs in priority order. A stale candidate, a newly blocked
+ * job or a budget veto leaves no partial claim. Keep reading until one
+ * command commits or the last page is exhausted.
  */
 export async function claim(client: DevClient, topic?: string): Promise<Claimed | null> {
   const query = new URLSearchParams({ 'filter[status]': 'queued', sort: '-priority,id', limit: '50' });
   if (topic !== undefined) {
     query.set('filter[topic]', topic);
   }
-  const page = await client.call('GET', `/schemas/Job/instances?${query}`);
-  if (page.status !== 200) {
-    throw new Error(`the read of the queued jobs answered ${page.status}: ${JSON.stringify(page.body)}`);
+  for (;;) {
+    const page = await client.call('GET', `/schemas/Job/instances?${query}`);
+    if (page.status !== 200) {
+      throw new Error(`the read of the queued jobs answered ${page.status}: ${JSON.stringify(page.body)}`);
+    }
+    for (const job of page.body.items as Record<string, any>[]) {
+      if (job.dependenciesBlocked === true) {
+        continue;
+      }
+      const started = await client.job(job.id, 'startJob');
+      if (started.status === 200) {
+        return { id: job.id, token: started.body.token as number, job };
+      }
+      if (started.status !== 409 && started.status !== 404) {
+        throw new Error(`startJob answered ${started.status}: ${JSON.stringify(started.body)}`);
+      }
+    }
+    if (!page.body.next) {
+      return null;
+    }
+    query.set('cursor', page.body.next);
   }
-  for (const job of page.body.items as Record<string, any>[]) {
-    if (job.dependenciesBlocked === true) {
-      continue;
-    }
-    const acquired = await client.job(job.id, 'acquire');
-    if (acquired.status !== 200) {
-      // Another claimer took it first, or its lease is spent.
-      continue;
-    }
-    const token = acquired.body.token as number;
-    const moved = await client.job(job.id, 'transition', { to: 'running' }, token);
-    if (moved.status !== 200) {
-      await client.job(job.id, 'release', {}, token);
-      continue;
-    }
-    const reserved = await client.job(job.id, 'reserve', { meter: 'cpuSeconds' }, token);
-    if (reserved.status !== 200) {
-      throw new Error(`reserve answered ${reserved.status}: ${JSON.stringify(reserved.body)}`);
-    }
-    return { id: job.id, token, job };
-  }
-  return null;
 }
 
 /**

@@ -92,6 +92,32 @@ export interface DeclaresBehaviorOptions {
   readonly rules?: DeclarativeRules;
 }
 
+/** Invoke a built-in operation on the same row as the original caller. */
+export interface DeclarativeCall {
+  /** A use id, such as "status" for the Workflow on that field. */
+  readonly use: string;
+  readonly operation: string;
+  /** Operands, including { result: "<label>", path: "/member" } from an earlier call. */
+  readonly params?: Readonly<Record<string, unknown>>;
+  /** Label this call's result for later calls or for the operation's result. */
+  readonly as?: string;
+  /** Present the token from an earlier labeled Lease.acquire to this call. */
+  readonly leaseFrom?: string;
+}
+
+export interface DeclarativeOperation {
+  readonly params?: unknown;
+  readonly effects?: readonly (
+    | { readonly call: DeclarativeCall }
+    | { readonly set: unknown }
+    | { readonly adjust: unknown }
+    | { readonly upsert: unknown }
+    | { readonly move: unknown }
+    | { readonly update: unknown }
+  )[];
+  readonly result?: unknown;
+}
+
 /**
  * A declarative behavior's rules (D103's step 5), the declaration's rules
  * member, written as the JSON it is: conditions in the ORM's filter
@@ -115,7 +141,7 @@ export interface DeclarativeRules {
   /** Conditions a create, an update, a delete or an operation must meet, each vetoed with its code. */
   readonly guards?: readonly unknown[];
   /** Each declared operation's rules, by operation: `params`, `effects` and `result`. */
-  readonly operations?: Readonly<Record<string, unknown>>;
+  readonly operations?: Readonly<Record<string, DeclarativeOperation>>;
   /** `{ when, then }`: the effects a write that leaves the row meeting a condition has. */
   readonly reactions?: readonly unknown[];
   /** Owned fields that hold a count, sum, minimum, maximum or average over a sub-table, by field. */

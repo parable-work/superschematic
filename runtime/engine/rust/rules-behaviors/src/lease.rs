@@ -912,11 +912,12 @@ impl Behavior for Lease {
             behavior: NAME,
             operation,
             caller,
+            as_caller,
             ..
         } = request
         {
             return match *operation {
-                DIRECT if caller.is_none() => direct_guard(view),
+                DIRECT if caller.is_none() || *as_caller => direct_guard(view),
                 HEARTBEAT | ACKNOWLEDGE => Ok(holding(view, &lease, token)),
                 RELEASE => releasing(view, &lease, token),
                 _ => Ok(None),

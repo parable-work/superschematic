@@ -8,7 +8,7 @@ reserves CPU seconds from the job's budget; an operator cancels a running
 job with a directive. A worker that stops beating is missed, and the jobs
 it held go back in the queue. A batch stamps a job per step, each waiting
 on the one before, and the runner settles the batch when its steps finish.
-A claim is a read and a lease (D104), and a batch's steps are stamped by
+A claim is a read and one atomic command, and a batch's steps are stamped by
 Blueprint on the core (D149). The docs site's work-queues guide
 (`docs/src/content/docs/guides/work-queues.mdx`) quotes it.
 
@@ -17,7 +17,8 @@ Blueprint on the core (D149). The docs site's work-queues guide
 | `schemas/dev/jobs.schema.json` | A `Job` that composes `Workflow` (whose `failed` is a failure outcome), `Lease`, `Budget`, `Retries` (with a terminal `cancelled` class), `Dependencies` (the steps before it) and `Constants`, with a relation to the `Batch` that stamped it |
 | `schemas/dev/workers.schema.json` | A `Worker` with `Presence`, whose miss releases the leases its principal holds on jobs |
 | `schemas/dev/batches.schema.json` | A `Batch` whose `Blueprint` stamps three steps, with a `Rollups` count of them by status and `Reactions` rules that settle it |
-| `src/dev.ts` | The schemas on development mode: `@superschematic/rules-handler` over one SQLite connection on a clock the caller gives, the bearer-token `authenticate`, the policy as data, the runner's caller, and the claim, a read and Lease's `acquire` (D104) |
+| `src/dev.ts` | The schemas on development mode: `@superschematic/rules-handler` over one SQLite connection on a clock the caller gives, the bearer-token `authenticate`, the policy as data, the runner's caller, and the claim loop |
+| `claim.json` | The `jobs.Claim` declaration loaded by the handler and a scenario exercising it in memory |
 | `test/jobs.dev.test.ts` | End to end through the handler's routes, on a clock the test moves: a worker finishes the most urgent job, a held job refuses another worker, a cancel fails a running job, a worker that stops beating is missed and loses its job to another and its stale token is refused, and a batch runs its steps in order, retries a transient failure and settles, or fails with a step |
 | `scripts/link.sh` | Links development mode's handler and the packages the example imports into `node_modules` |
 | `scripts/check.sh` | Builds development mode's handler, links it, type-checks, and runs the test on Node.js and Bun |
@@ -66,13 +67,20 @@ now (D103), and the build refuses them:
 - **Search** is a list's text filter. `filter[title][contains]=index`
   matches a title anywhere, case aside. Development mode serves no
   `searchText`, no weights and no ranking yet.
-- **Queue** is a claim (`claim` in `src/dev.ts`): a read of the queued
-  jobs of a topic, most urgent first, and Lease's `acquire` on the first
-  that no blocker holds (D104). The holder then moves the job to
-  `running` with the lease's token and reserves its CPU seconds. A
-  claimer that loses the race meets `held_by_another` and reads on.
+- **Queue** uses a paged read of queued jobs, most urgent first. On
+  each unblocked candidate, `claim` calls `startJob` once. That command
+  acquires the lease, moves the job to `running` and reserves its CPU
+  seconds in one transaction. A budget veto or a lost race leaves the
+  row unchanged and the search continues, including on the next page.
 
-And:
+To exercise the declaration alone, from the repository root run
+`make cli simulator` and then
+`bin/superschematic simulate examples/engine-jobs/claim.json --explain`.
+The scenario uses the same declaration on a minimal Job with token
+enforcement. It checks rollback, one successful reservation and the
+second worker's refusal.
+
+The remaining job rules work alongside the command.
 
 - A job's `Dependencies` gates `running`, so a step a batch stamped does
   not start before the steps it comes after; a claim passes over a job

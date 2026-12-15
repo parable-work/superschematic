@@ -214,6 +214,8 @@ export type {
   BehaviorField,
   Capacity,
   Const,
+  DeclarativeCall,
+  DeclarativeOperation,
   DeclarativeRules,
   DeclaresBehaviorOptions,
   Hears,

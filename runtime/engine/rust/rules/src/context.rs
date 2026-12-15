@@ -972,6 +972,7 @@ impl<'r, C> Cx<'r, C> {
             self.writable,
             self.fired,
             false,
+            None,
             use_id,
             operation,
             params,
@@ -994,6 +995,32 @@ impl<'r, C> Cx<'r, C> {
             self.writable,
             self.fired,
             true,
+            None,
+            use_id,
+            operation,
+            params,
+        )
+    }
+
+    /// Calls as [`Cx::call_as_caller`] with one fresh precondition, such as
+    /// the token a previous call just issued. The named use checks it as
+    /// it checks a command's precondition. Only this call's guard for that
+    /// use sees it. All other preconditions remain the command's own.
+    pub fn call_as_caller_with_precondition(
+        &self,
+        use_id: &str,
+        operation: &str,
+        params: &Value,
+        for_use: &str,
+        precondition: &Value,
+    ) -> Hook<Value> {
+        self.view.run.call(
+            self.view.frame,
+            self.view.index,
+            self.writable,
+            self.fired,
+            true,
+            Some((for_use, precondition)),
             use_id,
             operation,
             params,

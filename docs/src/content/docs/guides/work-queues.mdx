@@ -85,11 +85,12 @@ batch stamped waits for the steps before it:
 
 ### A claim
 
-A claim is a read and a lease. Read the rows that may be claimed, in the
-order you want, and take Lease's `acquire` on the first you can. A
-claimer that loses the race meets `held_by_another` and goes on to the
-next row. The holder then moves the row with the lease's token, and
-reserves its budget:
+Read queued jobs in priority order, then try the
+[atomic command](/superschematic/reference/declarative-behaviors/#atomic-commands)
+`startJob` on each candidate. It acquires the lease, moves the job to
+`running` and reserves CPU seconds together. If the budget is too low,
+the job stays queued with no new lease. A worker that loses a race
+continues to the next candidate, even across page boundaries.
 
 <Snippet example="engine-jobs" file="src/dev.ts" symbol="claim" />
 
