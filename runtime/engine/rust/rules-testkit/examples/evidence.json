@@ -1,0 +1,80 @@
+{
+  "types": [
+    {
+      "name": "Source",
+      "fields": [{ "name": "text", "type": "string" }],
+      "uses": [{ "behavior": "Evidence" }]
+    },
+    {
+      "name": "Decision",
+      "uses": [
+        {
+          "behavior": "Workflow",
+          "anchor": { "field": "status" },
+          "config": {
+            "states": ["draft", "published"],
+            "transitions": [{ "from": "draft", "to": "published" }]
+          }
+        },
+        {
+          "behavior": "Evidence",
+          "config": {
+            "schemas": ["Source"],
+            "gatedStates": ["published"],
+            "reviewPermission": "docs.review"
+          }
+        }
+      ]
+    }
+  ],
+  "callers": {
+    "author": { "subject": "writer" },
+    "reviewer": { "subject": "editor", "permissions": ["docs.review"] }
+  },
+  "steps": [
+    {
+      "type": "Source", "caller": "author", "now": 1,
+      "action": { "kind": "create", "id": "s", "own": { "text": "Original" } },
+      "expect": { "row": { "version": 1, "owned": { "Evidence": { "origin": "step-1:Evidence:origin:1" } } } }
+    },
+    {
+      "type": "Decision", "caller": "author", "now": 2,
+      "action": { "kind": "create", "id": "d" }
+    },
+    {
+      "type": "Decision", "caller": "reviewer", "now": 3,
+      "action": {
+        "kind": "operation", "key": "d", "useId": "Evidence", "operation": "cite",
+        "params": { "schema": "Source", "id": "s", "origin": "step-1:Evidence:origin:1", "version": 1 }
+      },
+      "expect": { "result": { "review": 1 } }
+    },
+    {
+      "type": "Source", "caller": "author", "now": 4,
+      "action": { "kind": "update", "key": "s", "patch": { "text": "Revised" } }
+    },
+    {
+      "type": "Decision", "caller": "author", "now": 5,
+      "action": { "kind": "operation", "key": "d", "useId": "status", "operation": "transition", "params": { "to": "published" } },
+      "expect": { "refusal": { "details": { "vetoCode": "review_required" } }, "rows": [] }
+    },
+    {
+      "type": "Decision", "caller": "reviewer", "now": 6,
+      "action": { "kind": "operation", "key": "d", "useId": "Evidence", "operation": "listStale" },
+      "expect": { "result": { "needsReview": true, "items": [{ "schema": "Source", "id": "s", "version": 2 }] } }
+    },
+    {
+      "type": "Decision", "caller": "reviewer", "now": 7,
+      "action": {
+        "kind": "operation", "key": "d", "useId": "Evidence", "operation": "revalidate",
+        "params": { "schema": "Source", "id": "s", "origin": "step-1:Evidence:origin:1", "version": 2 }
+      },
+      "expect": { "result": { "review": 2 } }
+    },
+    {
+      "type": "Decision", "caller": "author", "now": 8,
+      "action": { "kind": "operation", "key": "d", "useId": "status", "operation": "transition", "params": { "to": "published" } },
+      "expect": { "row": { "owned": { "status": { "status": "published" } } } }
+    }
+  ]
+}

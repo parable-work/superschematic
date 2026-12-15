@@ -84,6 +84,8 @@ export interface DeclaresBehaviorOptions {
   readonly hearsChanges?: true;
   /** An enum of the codes its refusals carry, each member's JSDoc its description. */
   readonly vetoes?: object;
+  /** Additional query contracts implemented by a Rust class, keyed by "<extension>.<Name>". */
+  readonly provides?: Readonly<Record<string, string>>;
   /** The contracts it asks of the other uses of its type, by name, each with what it means here. */
   readonly asks?: Readonly<Record<string, string>>;
   /** The Rust crate whose hooks run the behavior on the core: a project's or an extension's behavior names one. */
@@ -105,10 +107,19 @@ export interface DeclarativeCall {
   readonly leaseFrom?: string;
 }
 
+/** A declared event with a map of payload operands. */
+export interface DeclarativeEvent {
+  readonly kind: string;
+  readonly payload?: Readonly<Record<string, unknown>>;
+}
+
 export interface DeclarativeOperation {
   readonly params?: unknown;
   readonly effects?: readonly (
     | { readonly call: DeclarativeCall }
+    | { readonly emit: DeclarativeEvent }
+    | { readonly arm: DeclarativeEvent & { readonly afterMs: unknown } }
+    | { readonly clear: { readonly kind: string } }
     | { readonly set: unknown }
     | { readonly adjust: unknown }
     | { readonly upsert: unknown }

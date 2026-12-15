@@ -2,10 +2,12 @@ package loader
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // ticketsDB is a JSON DB schema whose Ticket implements Timers beside its
@@ -103,6 +105,16 @@ func keysOf[V any](m map[string]V) []string {
 // several fields, when a type the build adds is the schema's, and when
 // Timers' config does not fit the table.
 func TestTimersChecks(t *testing.T) {
+	// These four core behaviors must be anchored on fields. Every other
+	// core behavior should be suggested in registration order.
+	fieldBehaviors := []string{"Workflow", "Reconcile", "Numbering", "Aliased"}
+	var tableBehaviors []string
+	for _, name := range registry.RulesBehaviors {
+		if !slices.Contains(fieldBehaviors, name) {
+			tableBehaviors = append(tableBehaviors, name)
+		}
+	}
+
 	for _, tc := range []struct {
 		name string
 		edit func(doc, ticket map[string]any)
@@ -110,7 +122,7 @@ func TestTimersChecks(t *testing.T) {
 	}{
 		{"a behavior the core does not run", func(_, ticket map[string]any) {
 			ticket["behaviors"] = append(ticket["behaviors"].([]any), map[string]any{"name": "Assignment", "implements": true})
-		}, "type Ticket implements Assignment, which the behaviors' core does not run: a table implements one of Reactions, Constants, StateRules, Approvals, Timers, Lease, Presence, Budget, Retries, Seats, Schedules, Pool, Rollups, Dependencies, Revisions, Comments, Derived, Provenance, Stock, Holds, Calendar, Payments, Recurrence, Blueprint, Moderation, Collaborative (D103)"},
+		}, "type Ticket implements Assignment, which the behaviors' core does not run: a table implements one of " + strings.Join(tableBehaviors, ", ") + " (D103)"},
 		{"a behavior with a value field", func(_, ticket map[string]any) {
 			ticket["behaviors"] = append(ticket["behaviors"].([]any), map[string]any{"name": "Workflow", "implements": true, "config": map[string]any{"states": []any{"a"}, "transitions": []any{}}})
 		}, "type Ticket implements Workflow, whose declaration names its value field status, so it is anchored on a field: write status: Workflow<{ ... }> (D103)"},

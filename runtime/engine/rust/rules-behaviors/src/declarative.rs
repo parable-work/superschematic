@@ -42,9 +42,10 @@
 //! The effects: `set` an owned field, `adjust` a counter by a number,
 //! `upsert` a sub-table row (add one, or update the one its key holds),
 //! `move` a Workflow status, `update` the row's own fields and `call` a
-//! built-in operation as the caller. Only operations can update or call.
-//! A call may name its result with `as`. Later calls' parameters and the
-//! operation's return value can read it with `{ "result": name, "path":
+//! built-in operation as the caller. A writing operation may also `emit`
+//! a typed event, `arm` one for later, or `clear` the pending deadline.
+//! A call may name its result with `as`. Later calls, event effects and
+//! the operation's return value can read it with `{ "result": name, "path":
 //! pointer }`, omitting the JSON pointer for the whole value.
 //! A declarative behavior's state is what any behavior's
 //! is: owned fields and sub-tables the layout maps (D103), written only by
@@ -82,7 +83,9 @@ use crate::values::equal;
 use crate::workflow;
 
 mod calls;
+mod delivery;
 use calls::{Argument, Call, Results};
+use delivery::Delivery;
 
 /// The member of a declaration that makes it declarative.
 pub const RULES: &str = "rules";
@@ -115,7 +118,9 @@ const OPERANDS: [&str; 7] = [
 const FUNCTIONS: [&str; 5] = ["count", "sum", "min", "max", "average"];
 
 // The effects an operation or a reaction has.
-const EFFECTS: [&str; 6] = ["adjust", "call", "move", "set", "update", "upsert"];
+const EFFECTS: [&str; 9] = [
+    "adjust", "arm", "call", "clear", "emit", "move", "set", "update", "upsert",
+];
 
 // The veto a oneWay rule refuses a move back with, as Constants does.
 const ONE_WAY: &str = "one_way";
@@ -327,6 +332,7 @@ enum Direction {
 #[derive(Clone, Debug)]
 enum Effect {
     Call(Call),
+    Delivery(Delivery),
     Set(Vec<(String, Operand)>),
     Adjust(Vec<(String, Operand)>),
     Upsert {
@@ -454,11 +460,9 @@ impl Rules {
                 "a declarative behavior takes no precondition (preconditionSchema)".to_owned(),
             );
         }
-        if declaration.arms_deadlines {
-            return Err("a declarative behavior arms no deadlines (armsDeadlines)".to_owned());
-        }
-        if !declaration.events.is_empty() || !declaration.signals.is_empty() {
-            return Err("a declarative behavior emits no events and sends no signals".to_owned());
+        delivery::check_events(file)?;
+        if !declaration.signals.is_empty() {
+            return Err("a declarative behavior sends no signals".to_owned());
         }
         if !declaration.contracts.is_empty() || !declaration.asks.is_empty() {
             return Err("a declarative behavior implements and asks no contract".to_owned());
@@ -538,14 +542,18 @@ impl Rules {
                     "rules.operations.{name} has effects, and {name} does not write (writes)"
                 ));
             }
-            if parsed.effects.iter().any(|e| matches!(e, Effect::Call(_))) {
-                // Hosts may load a declaration directly. A call must not
+            if parsed
+                .effects
+                .iter()
+                .any(|e| matches!(e, Effect::Call(_) | Effect::Delivery(_)))
+            {
+                // Hosts may load a declaration directly. These effects must not
                 // be exposed under D77's read policy for beside writes.
                 let asks_read = listed(file, "operations")
                     .any(|op| op["name"] == name.as_str() && op["asks"] == "read");
                 if operation.beside || asks_read {
                     return Err(format!(
-                        "rules.operations.{name} calls another use, so it cannot be beside the row or ask for read access"
+                        "rules.operations.{name} uses a call or event effect, so it cannot be beside the row or ask for read access"
                     ));
                 }
             }
@@ -568,6 +576,14 @@ impl Rules {
                 &format!("{at}.when"),
             )?;
             let then = effects(stated.get("then"), &format!("{at}.then"), &declared)?;
+            if then
+                .iter()
+                .any(|effect| matches!(effect, Effect::Delivery(_)))
+            {
+                return Err(format!(
+                    "{at}.then uses an event effect, allowed only in writing operations"
+                ));
+            }
             if then.iter().any(|effect| matches!(effect, Effect::Call(_))) {
                 return Err(format!(
                     "{at}.then calls an operation, which an operation alone does"
@@ -968,6 +984,9 @@ impl Effect {
         };
         match kind.as_str() {
             "call" => Ok(Effect::Call(Call::parse(body, &at, earlier)?)),
+            "emit" | "arm" | "clear" => Ok(Effect::Delivery(Delivery::parse(
+                kind, body, &at, declared, earlier,
+            )?)),
             "set" => Ok(Effect::Set(fields(body, true)?)),
             "adjust" => {
                 let adjusted = fields(body, true)?;
@@ -1069,6 +1088,7 @@ impl Effect {
     fn members(&self, add: &mut dyn FnMut(&str)) {
         match self {
             Effect::Call(call) => call.members(add),
+            Effect::Delivery(delivery) => delivery.members(add),
             Effect::Set(fields) | Effect::Adjust(fields) | Effect::Update(fields) => {
                 for (_, operand) in fields {
                     operand.members(add);
@@ -2032,6 +2052,25 @@ impl Behavior for Declarative {
         })
     }
 
+    fn deadline(&self, cx: &Cx<'_, DeclarativeConfig>, name: &str, payload: &Value) -> Hook<()> {
+        // A worker can only deliver a snapshot of an event this behavior
+        // arms. It cannot select an operation or schedule more work.
+        if !self.rules.operations.values().any(|operation| {
+            operation
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Delivery(delivery) if delivery.arms(name)))
+        }) {
+            return Err(Refusal::invalid_argument(format!(
+                "{} arms no deadline {name}",
+                self.name()
+            ))
+            .into());
+        }
+        delivery::check_payload(&self.file, name, payload)?;
+        cx.emit(name, payload.clone())
+    }
+
     fn heard(&self, cx: &Cx<'_, DeclarativeConfig>, heard: &Heard<'_>) -> Hook<()> {
         let Heard::Own { change } = heard else {
             return Ok(());
@@ -2225,6 +2264,7 @@ impl Declarative {
         };
         match effect {
             Effect::Call(call) => call.invoke(cx, &env, results)?,
+            Effect::Delivery(delivery) => delivery.apply(cx, &self.file, &env, results)?,
             Effect::Set(fields) => {
                 for (field, operand) in fields {
                     cx.set(field, env.value(operand).unwrap_or(Value::Null))?;

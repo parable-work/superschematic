@@ -131,19 +131,12 @@ type BehaviorDeclaration struct {
 	// Events are the events the behavior emits about a row
 	// (superschematic_rules::Cx::emit, D104): a table one of whose uses
 	// declares any gets an event queue, which a @behaviorWorker runs, handing
-	// each event to a method of the API's Workers. Only a behavior the
-	// behaviors' core alone implements (RulesPackage) declares them: an
-	// engine's declaration parser refuses the key.
+	// each event to a method of the API's Workers. A project can declare events for
+	// either an interpreted or a Rust implementation on the rules core.
 	Events []BehaviorEvent `json:"events,omitempty"`
-	// Contracts are the contracts between behaviors the declaration names
-	// (D103's interfaces, D104): each one the behaviors' core defines
-	// (Contracts), which the behavior implements, answering its queries
-	// about a row, or asks of the other uses of its type. The core
-	// resolves a type's implementers of a contract by these, never by a
-	// behavior's name. Any package's behavior may implement one, since an
-	// engine's declaration parser shifts the member out unread; only a
-	// behavior the behaviors' core alone implements (RulesPackage) asks
-	// one, and no extension's behavior names one (checkBehaviorContracts).
+	// Contracts name built-in interfaces or a provider's namespaced
+	// interface. Rust implementations answer queries over a row and its
+	// sub-tables. A consumer explicitly declares each interface it asks.
 	Contracts []BehaviorContract `json:"contracts,omitempty"`
 	// Signals are the messages about an instance an engine delivers to
 	// the event streams open on it and keeps nowhere (D77): a client's
@@ -509,20 +502,19 @@ const behaviorNameDescriptor = "a letter A-Z followed by letters and digits"
 // that is volatile, not the value field, or of a behavior an engine runs
 // (any Package but RulesPackage, which an engine's declaration parser
 // would refuse), and a value that names no field of the declaration; an
-// event of a behavior an engine runs (any Package but RulesPackage, D104),
+// event without a rules implementation,
 // or whose kind is not camelCase or repeats, or whose payloadSchema is
 // absent, does not compile, is not an object schema or does not set
 // "additionalProperties": false (checkBehaviorEvents); a contract that is
-// not one the behaviors' core defines, whose role is neither "implements"
-// nor "asks", that repeats, that an extension's behavior names, or that a
-// behavior an engine runs asks (checkBehaviorContracts, D104); a preconditionSchema that does not compile, is
+// outside its provider's namespace, whose role is neither "implements"
+// nor "asks", that repeats, or that an extension without a Rust crate
+// names (checkBehaviorContracts, D104); a preconditionSchema that does not compile, is
 // not an object schema or does not set "additionalProperties": false; a
 // sub-table whose name is not camelCase or repeats, whose key names no
 // string field of it, or whose field is untyped, volatile or named id
 // (checkBehaviorTables); a veto code that is not lowercase snake case of at
 // most 64 characters, or repeats; a Package that is not an npm package
-// name, or that is RulesPackage on an extension's behavior, which runs in
-// its engine; and a rules crate on a
+// name, or that is RulesPackage on an extension's behavior; a rules crate on a
 // core behavior, or one whose crate is not a Cargo package name, whose
 // path is empty, absolute or not clean, or whose register expression is
 // not a path into the crate (checkBehaviorRust). Finalize checks what needs
@@ -578,13 +570,13 @@ func (r *Registry) RegisterBehavior(spec BehaviorSpec) error {
 	if err := checkBehaviorFields(decl); err != nil {
 		return err
 	}
-	if spec.Package != RulesPackage {
+	if spec.Package != RulesPackage && !decl.Declarative() && !spec.Rules.Declared() {
 		if len(decl.Events) > 0 {
 			kinds := make([]string, len(decl.Events))
 			for i, event := range decl.Events {
 				kinds[i] = event.Kind
 			}
-			return fmt.Errorf("registry: behavior %s declares events (%s), which only a behavior the behaviors' core alone implements (package %s) declares: an engine's declaration parser refuses the key", decl.Name, strings.Join(kinds, ", "), RulesPackage)
+			return fmt.Errorf("registry: behavior %s declares events (%s), which require a rules implementation (package %s, a Rust crate or declarative rules)", decl.Name, strings.Join(kinds, ", "), RulesPackage)
 		}
 	}
 	if err := checkBehaviorTables(decl); err != nil {
@@ -913,20 +905,18 @@ func checkBehaviorEvents(decl BehaviorDeclaration) error {
 	return nil
 }
 
-// checkBehaviorContracts holds each contract a declaration names to its
-// rule (D104), in this order: a name the behaviors' core defines
-// (Contracts), a role of "implements" or "asks", named once, on no
-// extension's behavior, since the core alone asks and answers a contract
-// and an extension's behavior runs in its engine (D58), and asked only by a
-// behavior the core alone implements (RulesPackage), since no engine asks
-// one, or of a contract an engine's behaviors meet by operation names
-// (contractsEnginesMeet: Supply, which the engine's Holds invokes by name,
-// D70). A behavior of any core package implements one: an engine's
-// declaration parser shifts the member out unread, as it does tables.
+// A compiled extension may use the built-in contracts and define its
+// own in its namespace. An ask may cross namespaces. Finalize checks
+// its provider once all the extensions have registered.
 func checkBehaviorContracts(decl BehaviorDeclaration, spec BehaviorSpec) error {
 	seen := map[string]bool{}
 	for _, contract := range decl.Contracts {
-		if !slices.Contains(Contracts, contract.Name) {
+		owner, name, qualified := strings.Cut(contract.Name, ".")
+		if qualified {
+			if owner == "" || !behaviorBareName.MatchString(name) || spec.Extension == "" || (contract.Role == ContractRoleImplements && owner != spec.Extension) {
+				return fmt.Errorf("registry: behavior %s cannot declare contract %q: an extension defines contracts as <extension>.<Name> in its own namespace", decl.Name, contract.Name)
+			}
+		} else if !slices.Contains(Contracts, contract.Name) {
 			return fmt.Errorf("registry: behavior %s names contract %q, which is not one the behaviors' core defines (%s)", decl.Name, contract.Name, strings.Join(Contracts, ", "))
 		}
 		if contract.Role != ContractRoleImplements && contract.Role != ContractRoleAsks {
@@ -937,11 +927,39 @@ func checkBehaviorContracts(decl BehaviorDeclaration, spec BehaviorSpec) error {
 		}
 		seen[contract.Name] = true
 		if spec.Extension != "" {
-			return fmt.Errorf("registry: behavior %s of extension %s names contract %s, which the behaviors' core asks and answers: an extension's behavior runs in its engine (D58)", decl.Name, spec.Extension, contract.Name)
+			if !spec.Rules.Declared() || decl.Declarative() {
+				return fmt.Errorf("registry: behavior %s needs a Rust rules crate to use contract %s", decl.Name, contract.Name)
+			}
+			if contract.Name == "Supply" && contract.Role == ContractRoleImplements {
+				if err := checkSupplyOperations(decl); err != nil {
+					return err
+				}
+			}
+			continue
 		}
 		if contract.Role == ContractRoleAsks && spec.Package != RulesPackage && !slices.Contains(contractsEnginesMeet, contract.Name) {
 			return fmt.Errorf("registry: behavior %s asks contract %s, which only a behavior the behaviors' core alone implements (package %s) asks: an engine asks no contract", decl.Name, contract.Name, RulesPackage)
 		}
+	}
+	return nil
+}
+
+// Counted supplies additionally support returnFor. A time-based supply
+// (Calendar, for example) has nothing to return after commitment.
+func checkSupplyOperations(decl BehaviorDeclaration) error {
+	for _, name := range []string{"holdFor", "commitFor", "releaseFor", "checkHold", "returnFor"} {
+		i := slices.IndexFunc(decl.Operations, func(op BehaviorOperation) bool { return op.Name == name })
+		if i < 0 && name == "returnFor" {
+			continue
+		}
+		writes := name != "checkHold"
+		if i >= 0 {
+			op := decl.Operations[i]
+			if (op.Scope == "" || op.Scope == "instance") && !op.Beside && op.Writes == writes {
+				continue
+			}
+		}
+		return fmt.Errorf("registry: behavior %s implements Supply and must expose row operation %s with writes=%t", decl.Name, name, writes)
 	}
 	return nil
 }
@@ -1097,7 +1115,21 @@ func checkBehaviorVetoes(decl BehaviorDeclaration) error {
 func (r *Registry) checkBehaviorReferences() error {
 	policy := r.ToolInvocationPolicy()
 	crates := map[string]Behavior{}
-	for _, b := range r.Behaviors() {
+	behaviors := r.Behaviors()
+	providers := map[string]bool{}
+	for _, b := range behaviors {
+		for _, c := range b.Contracts {
+			if c.Role == ContractRoleImplements {
+				providers[c.Name] = true
+			}
+		}
+	}
+	for _, b := range behaviors {
+		for _, c := range b.Contracts {
+			if c.Role == ContractRoleAsks && strings.Contains(c.Name, ".") && !providers[c.Name] {
+				return fmt.Errorf("registry: behavior %s asks contract %s, which no registered behavior implements", b.Name, c.Name)
+			}
+		}
 		if b.Rules.Declared() {
 			if first, seen := crates[b.Rules.Crate]; seen && first.Rules.Path != b.Rules.Path {
 				return fmt.Errorf("registry: behaviors %s and %s name Rust crate %s at two paths, %q and %q", first.Name, b.Name, b.Rules.Crate, first.Rules.Path, b.Rules.Path)

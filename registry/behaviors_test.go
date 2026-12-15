@@ -72,7 +72,7 @@ func TestRegisterBehavior(t *testing.T) {
 	}
 	finalizeWithCoreGenerators(t, reg)
 
-	if got := reg.BehaviorNames(); !slices.Equal(got, []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Collaborative", "Comments", "Constants", "Dependencies", "Derived", "Holds", "Lease", "Moderation", "Numbering", "Payments", "Pinned", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "StateRules", "Stock", "Timers", "Workflow", "acme.Flag", "acme.Rating"}) {
+	if got := reg.BehaviorNames(); !slices.Equal(got, []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Checklist", "Collaborative", "Comments", "Constants", "Dependencies", "Derived", "EffectiveDates", "Evidence", "ExternalAction", "Holds", "Lease", "Moderation", "Numbering", "Payments", "Pinned", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "ServiceClock", "StateRules", "Stock", "Timers", "Waitlist", "Workflow", "acme.Flag", "acme.Rating"}) {
 		t.Fatalf("BehaviorNames() = %v", got)
 	}
 	rating, ok := reg.Behavior("acme.Rating")
@@ -405,9 +405,8 @@ func TestRegisterBehaviorPackage(t *testing.T) {
 
 // A behavior of the core's package declares the events it emits (D104),
 // each a camelCase kind declared once with a closed object payloadSchema
-// that compiles; any other behavior, an extension's or a core one an
-// engine runs, is refused events, since an engine's declaration parser
-// refuses the key.
+// that compiles. An engine-only implementation cannot receive these
+// events. TestRuleExtensionsCanDeclareTypedEvents covers project rules.
 func TestRegisterBehaviorEvents(t *testing.T) {
 	closedPayload := map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"name": map[string]any{"type": "string"}}}
 	event := func(kind string, payload any) map[string]any {
@@ -424,9 +423,9 @@ func TestRegisterBehaviorEvents(t *testing.T) {
 		events    []any
 		want      string
 	}{
-		{"an extension's", "acme", "", []any{event("run", closedPayload)}, `registry: behavior acme.Clock declares events (run), which only a behavior the behaviors' core alone implements (package @superschematic/rules) declares: an engine's declaration parser refuses the key`},
-		{"a core one an engine runs", "", ComposablePackage, []any{event("run", closedPayload), event("missed", closedPayload)}, `registry: behavior Clock declares events (run, missed), which only a behavior the behaviors' core alone implements (package @superschematic/rules) declares: an engine's declaration parser refuses the key`},
-		{"a core one of no package", "", "", []any{event("run", closedPayload)}, `registry: behavior Clock declares events (run), which only a behavior the behaviors' core alone implements`},
+		{"an extension's", "acme", "", []any{event("run", closedPayload)}, `registry: behavior acme.Clock declares events (run), which require a rules implementation (package @superschematic/rules, a Rust crate or declarative rules)`},
+		{"a core one an engine runs", "", ComposablePackage, []any{event("run", closedPayload), event("missed", closedPayload)}, `registry: behavior Clock declares events (run, missed), which require a rules implementation (package @superschematic/rules, a Rust crate or declarative rules)`},
+		{"a core one of no package", "", "", []any{event("run", closedPayload)}, `registry: behavior Clock declares events (run), which require a rules implementation`},
 		{"kind not camelCase", "", RulesPackage, []any{event("Run", closedPayload)}, `registry: behavior Clock event kind "Run" is not camelCase: a letter a-z, then letters and digits`},
 		{"kind snake case", "", RulesPackage, []any{event("run_due", closedPayload)}, `registry: behavior Clock event kind "run_due" is not camelCase: a letter a-z, then letters and digits`},
 		{"kind empty", "", RulesPackage, []any{event("", closedPayload)}, `registry: behavior Clock event kind "" is not camelCase`},
@@ -475,11 +474,8 @@ func TestRegisterBehaviorRefusesAContractItDoesNotKnow(t *testing.T) {
 	}
 }
 
-// Each other rule of a declaration's contracts (D104), in checkBehaviorContracts'
-// order: a role of implements or asks, a contract named once, none on an
-// extension's behavior, and asks only on a behavior the behaviors' core
-// alone implements; implements is taken from any core package, since an
-// engine's declaration parser shifts the member out unread.
+// Contracts name their role once. Extensions without Rust implementations
+// and engine-only askers cannot query a provider through the rules core.
 func TestRegisterBehaviorContracts(t *testing.T) {
 	contract := func(name, role string) map[string]any {
 		return map[string]any{"name": name, "role": role}
@@ -494,7 +490,7 @@ func TestRegisterBehaviorContracts(t *testing.T) {
 		{"a role neither", "", RulesPackage, []any{contract("Capacity", "answers")}, `registry: behavior Meter contract Capacity role "answers" is not "implements" or "asks"`},
 		{"no role", "", RulesPackage, []any{map[string]any{"name": "Capacity"}}, `registry: behavior Meter contract Capacity role "" is not "implements" or "asks"`},
 		{"a contract twice", "", RulesPackage, []any{contract("Capacity", "implements"), contract("Capacity", "asks")}, `registry: behavior Meter names contract Capacity twice`},
-		{"an extension's", "acme", "", []any{contract("Capacity", "implements")}, `registry: behavior acme.Meter of extension acme names contract Capacity, which the behaviors' core asks and answers: an extension's behavior runs in its engine (D58)`},
+		{"an extension's", "acme", "", []any{contract("Capacity", "implements")}, `registry: behavior acme.Meter needs a Rust rules crate to use contract Capacity`},
 		{"asked by a behavior an engine runs", "", ComposablePackage, []any{contract("Capacity", "asks")}, `registry: behavior Meter asks contract Capacity, which only a behavior the behaviors' core alone implements (package @superschematic/rules) asks: an engine asks no contract`},
 		{"asked by a behavior of no package", "", "", []any{contract("Capacity", "asks")}, `registry: behavior Meter asks contract Capacity, which only a behavior the behaviors' core alone implements (package @superschematic/rules) asks: an engine asks no contract`},
 		{"an entry's unknown key", "", RulesPackage, []any{map[string]any{"name": "Capacity", "role": "asks", "queries": []any{"hasRoom"}}}, `unknown field "queries"`},
@@ -537,7 +533,7 @@ func TestRegisterBehaviorContracts(t *testing.T) {
 // engine's Holds invokes holdFor and the rest by name, D70), so a behavior
 // of a package an engine runs may ask it, as Holds does
 // (contractsEnginesMeet, D103's step 4); Capacity stays asked by the
-// core's package alone, and an extension's behavior names neither.
+// rules core, and engine-only extensions name neither.
 func TestRegisterBehaviorAsksSupplyFromAnEnginesPackage(t *testing.T) {
 	for _, pkg := range []string{ComposablePackage, RulesPackage} {
 		reg := New(naming.Default())
@@ -558,7 +554,7 @@ func TestRegisterBehaviorAsksSupplyFromAnEnginesPackage(t *testing.T) {
 	}
 	extension := declaration("acme.Claim", map[string]any{"contracts": []any{map[string]any{"name": "Supply", "role": "asks"}}})
 	err = New(naming.Default()).RegisterBehavior(BehaviorSpec{Extension: "acme", Declaration: extension})
-	if want := `registry: behavior acme.Claim of extension acme names contract Supply, which the behaviors' core asks and answers: an extension's behavior runs in its engine (D58)`; err == nil || err.Error() != want {
+	if want := `registry: behavior acme.Claim needs a Rust rules crate to use contract Supply`; err == nil || err.Error() != want {
 		t.Fatalf("Supply asked by an extension's behavior: err = %v, want %q", err, want)
 	}
 }
@@ -773,7 +769,7 @@ func TestFinalizeChecksBehaviorReferences(t *testing.T) {
 		want  string
 	}{
 		{"requires unregistered", []json.RawMessage{declaration("acme.Review", map[string]any{"requires": []string{"acme.Rating"}})},
-			`behavior acme.Review requires "acme.Rating", which is not a registered behavior (registered: Aliased, Approvals, Assignment, Blueprint, Budget, Calendar, Collaborative, Comments, Constants, Dependencies, Derived, Holds, Lease, Moderation, Numbering, Payments, Pool, Presence, Provenance, Reactions, Reconcile, Recurrence, Retries, Revisions, Rollups, Schedules, Seats, StateRules, Stock, Timers, Workflow, acme.Review)`},
+			`behavior acme.Review requires "acme.Rating", which is not a registered behavior (registered: Aliased, Approvals, Assignment, Blueprint, Budget, Calendar, Checklist, Collaborative, Comments, Constants, Dependencies, Derived, EffectiveDates, Evidence, ExternalAction, Holds, Lease, Moderation, Numbering, Payments, Pool, Presence, Provenance, Reactions, Reconcile, Recurrence, Retries, Revisions, Rollups, Schedules, Seats, ServiceClock, StateRules, Stock, Timers, Waitlist, Workflow, acme.Review)`},
 		{"conflicts unregistered", []json.RawMessage{declaration("acme.Review", map[string]any{"conflicts": []string{"acme.Hidden"}})},
 			`behavior acme.Review conflicts "acme.Hidden", which is not a registered behavior`},
 		{"requires itself", []json.RawMessage{declaration("acme.Review", map[string]any{"requires": []string{"acme.Review"}})},
@@ -943,10 +939,79 @@ func TestRegisterBehaviorTables(t *testing.T) {
 			emitting = append(emitting, name)
 		}
 	}
-	if strings.Join(hearing, ",") != "Reactions,Recurrence,Schedules,Timers" {
+	if strings.Join(hearing, ",") != "Reactions,Recurrence,Schedules,ServiceClock,Timers" {
 		t.Errorf("the behaviors that hear changes = %v, want Reactions, Recurrence, Schedules and Timers", hearing)
 	}
-	if strings.Join(emitting, ",") != "Moderation,Pool,Recurrence,Schedules" {
-		t.Errorf("the behaviors that emit events = %v, want Moderation, Pool, Recurrence (D153) and Schedules", emitting)
+	if strings.Join(emitting, ",") != "ExternalAction,Moderation,Pool,Recurrence,Schedules,ServiceClock,Waitlist" {
+		t.Errorf("the behaviors that emit events = %v, want ExternalAction, Moderation, Pool, Recurrence, Schedules, ServiceClock and Waitlist", emitting)
+	}
+}
+
+func TestExtensionContracts(t *testing.T) {
+	compiled := func(name, contract, role string, ops ...map[string]any) BehaviorSpec {
+		prefix, _, _ := strings.Cut(name, ".")
+		return BehaviorSpec{
+			Extension: prefix, Rules: BehaviorRust{Crate: "project-rules", Path: "rules", Register: "project_rules::Meter"},
+			Declaration: declaration(name, map[string]any{"contracts": []any{map[string]any{"name": contract, "role": role}}, "operations": ops}),
+		}
+	}
+	reg := New(naming.Default())
+	for _, spec := range []BehaviorSpec{
+		compiled("acme.Meter", "Capacity", "implements"),
+		compiled("acme.Picker", "Capacity", "asks"),
+		compiled("client.Rating", "acme.Score", "asks"),
+		compiled("acme.Review", "acme.Score", "implements"),
+	} {
+		if err := reg.RegisterBehavior(spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := reg.checkBehaviorReferences(); err != nil {
+		t.Fatal(err)
+	}
+
+	reg = New(naming.Default())
+	if err := reg.RegisterBehavior(compiled("client.Ask", "acme.Unknown", "asks")); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.checkBehaviorReferences(); err == nil || !strings.Contains(err.Error(), "no registered behavior implements") {
+		t.Fatalf("missing provider: %v", err)
+	}
+
+	write := func(name string) map[string]any { return operation(name, map[string]any{"writes": true}) }
+	for _, tc := range []struct {
+		spec BehaviorSpec
+		want string
+	}{
+		{compiled("client.Score", "acme.Score", "implements"), "own namespace"},
+		{compiled("acme.Score", "acme.lower", "implements"), "own namespace"},
+		{compiled("acme.Store", "Supply", "implements"), "holdFor"},
+		{compiled("acme.Store", "Supply", "implements", write("holdFor"), write("commitFor"), write("releaseFor"), write("checkHold")), "checkHold with writes=false"},
+	} {
+		if err := New(naming.Default()).RegisterBehavior(tc.spec); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("got %v, want %q", err, tc.want)
+		}
+	}
+	ops := []map[string]any{write("holdFor"), write("commitFor"), write("releaseFor"), operation("checkHold", nil)}
+	for _, methods := range [][]map[string]any{ops, append(ops, write("returnFor"))} {
+		if err := New(naming.Default()).RegisterBehavior(compiled("acme.Store", "Supply", "implements", methods...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRuleExtensionsCanDeclareTypedEvents(t *testing.T) {
+	members := map[string]any{"events": []any{map[string]any{"kind": "reminder", "payloadSchema": closedObject}}}
+	for _, compiled := range []bool{true, false} {
+		spec := BehaviorSpec{Extension: "acme"}
+		if compiled {
+			spec.Rules = BehaviorRust{Crate: "acme-rules", Path: "rules", Register: "acme_rules::Reminder"}
+		} else {
+			members["rules"] = map[string]any{}
+		}
+		spec.Declaration = declaration("acme.Reminder", members)
+		if err := New(naming.Default()).RegisterBehavior(spec); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

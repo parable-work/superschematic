@@ -1,0 +1,292 @@
+{
+  "name": "Checklist",
+  "description": "Records evidence for a set of requirements and guards Workflow transitions.",
+  "configSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "frozenIn": {
+        "description": "States where checks and the fields they cover cannot change.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array",
+        "uniqueItems": true
+      },
+      "gates": {
+        "additionalProperties": {
+          "items": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "description": "States and the checks required to enter each of them.",
+        "minProperties": 1,
+        "propertyNames": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+        },
+        "type": "object"
+      },
+      "items": {
+        "additionalProperties": {
+          "additionalProperties": false,
+          "properties": {
+            "permission": {
+              "description": "Permission to record or withdraw this check.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "resetOn": {
+              "description": "Editing one of these own fields invalidates this item.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 64,
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "type": "object"
+        },
+        "description": "Named requirements, each with its own permission and reset rules.",
+        "maxProperties": 64,
+        "minProperties": 1,
+        "propertyNames": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+        },
+        "type": "object"
+      },
+      "status": {
+        "description": "Workflow field, required when the table has several.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "items",
+      "gates"
+    ],
+    "type": "object"
+  },
+  "references": [
+    {
+      "path": "items.*.resetOn[]",
+      "kind": "field"
+    },
+    {
+      "path": "status",
+      "kind": "workflow"
+    },
+    {
+      "path": "frozenIn[]",
+      "kind": "state"
+    }
+  ],
+  "requires": [
+    "Workflow"
+  ],
+  "tables": [
+    {
+      "name": "checks",
+      "description": "Latest evidence per requirement.",
+      "key": "item",
+      "fields": [
+        {
+          "name": "item",
+          "type": "string"
+        },
+        {
+          "name": "complete",
+          "type": "boolean"
+        },
+        {
+          "name": "evidence",
+          "type": "string"
+        },
+        {
+          "name": "actor",
+          "type": "string"
+        },
+        {
+          "name": "changedAt",
+          "type": "Temporal.DateTime"
+        },
+        {
+          "name": "invalidatedAt",
+          "type": "Temporal.DateTime"
+        },
+        {
+          "name": "inputs",
+          "description": "Digest of the own fields covered by this check, never returned to callers.",
+          "type": "string"
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "recordCheck",
+      "description": "Records the caller, time and evidence for one item, replacing its previous record.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "complete": {
+            "description": "False withdraws completion.",
+            "type": "boolean"
+          },
+          "evidence": {
+            "description": "Evidence or the reason for withdrawal.",
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "item": {
+            "description": "The name of a configured item.",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item",
+          "complete",
+          "evidence"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "checks": {
+            "description": "Latest record for each item that has been checked.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "actor": {
+                  "type": "string"
+                },
+                "changedAt": {
+                  "type": "integer"
+                },
+                "complete": {
+                  "type": "boolean"
+                },
+                "evidence": {
+                  "type": "string"
+                },
+                "invalidatedAt": {
+                  "type": "integer"
+                },
+                "item": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "item",
+                "complete",
+                "evidence",
+                "actor",
+                "changedAt"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "missing": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "description": "Outstanding requirements by destination state.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "checks",
+          "missing"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "permissions": [
+        "items.*.permission"
+      ]
+    },
+    {
+      "name": "getChecklist",
+      "description": "Lists the current checks and the items still needed to enter each gated state.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "checks": {
+            "description": "Latest record for each item that has been checked.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "actor": {
+                  "type": "string"
+                },
+                "changedAt": {
+                  "type": "integer"
+                },
+                "complete": {
+                  "type": "boolean"
+                },
+                "evidence": {
+                  "type": "string"
+                },
+                "invalidatedAt": {
+                  "type": "integer"
+                },
+                "item": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "item",
+                "complete",
+                "evidence",
+                "actor",
+                "changedAt"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "missing": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "description": "Outstanding requirements by destination state.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "checks",
+          "missing"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "vetoes": [
+    {
+      "code": "checks_missing",
+      "description": "Required checks are missing, withdrawn or invalidated."
+    },
+    {
+      "code": "checks_closed",
+      "description": "This state freezes checks and their underlying fields."
+    }
+  ]
+}

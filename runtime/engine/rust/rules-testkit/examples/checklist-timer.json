@@ -1,0 +1,68 @@
+{
+  "types": [
+    {
+      "name": "Ticket",
+      "fields": [{"name": "stateId", "type": "string", "relation": {"name": "state", "type": "Phase"}}],
+      "uses": [
+        {"behavior": "Workflow", "anchor": {"field": "status"}, "config": {"states": ["open", "escalated", "done"], "transitions": [{"from": "open", "to": "escalated"}, {"from": "escalated", "to": "open"}, {"from": "open", "to": "done"}], "named": {"field": "state", "category": "category"}}},
+        {"behavior": "Timers", "config": {"deadlines": {"respond": {"start": {"enters": "open"}, "afterMs": 1000, "then": {"transition": "escalated"}}}}},
+        {"behavior": "Checklist", "config": {"items": {"qa": {"resetOn": ["stateId"]}}, "gates": {"done": ["qa"]}}}
+      ]
+    },
+    {"name": "Phase", "fields": [{"name": "category", "type": "string"}]}
+  ],
+  "callers": {"requester": {"subject": "alice"}, "worker": {"subject": "worker"}},
+  "steps": [
+    {
+      "type": "Phase",
+      "caller": "requester",
+      "now": 10,
+      "action": {"kind": "create", "id": "o", "own": {"category": "open"}}
+    },
+    {
+      "type": "Phase",
+      "caller": "requester",
+      "now": 20,
+      "action": {"kind": "create", "id": "e", "own": {"category": "escalated"}}
+    },
+    {
+      "type": "Ticket",
+      "caller": "requester",
+      "now": 1000,
+      "action": {"kind": "create", "id": "t1", "own": {"stateId": "o"}},
+      "expect": {"deadlines": [{"kind": "arm", "name": "respond", "at": 2000}]}
+    },
+    {
+      "type": "Ticket",
+      "caller": "requester",
+      "now": 1200,
+      "action": {"kind": "operation", "key": "t1", "useId": "Checklist", "operation": "recordCheck", "params": {"item": "qa", "complete": true, "evidence": "test"}}
+    },
+    {
+      "caller": "worker",
+      "now": 2000,
+      "action": {"kind": "runDue"},
+      "expect": {"commands": [{"useId": "Timers", "name": "respond"}]}
+    },
+    {
+      "type": "Ticket",
+      "caller": "requester",
+      "now": 2100,
+      "action": {"kind": "operation", "key": "t1", "useId": "Checklist", "operation": "getChecklist", "params": {}},
+      "expect": {"result": {"checks": [{"item": "qa", "complete": false, "invalidatedAt": 2000}], "missing": {"done": ["qa"]}}}
+    },
+    {
+      "type": "Ticket",
+      "caller": "requester",
+      "now": 2200,
+      "action": {"kind": "operation", "key": "t1", "useId": "status", "operation": "transition", "params": {"to": "open"}}
+    },
+    {
+      "type": "Ticket",
+      "caller": "requester",
+      "now": 2300,
+      "action": {"kind": "operation", "key": "t1", "useId": "Checklist", "operation": "getChecklist", "params": {}},
+      "expect": {"result": {"checks": [{"item": "qa", "complete": false, "invalidatedAt": 2000}], "missing": {"done": ["qa"]}}}
+    }
+  ]
+}

@@ -318,6 +318,31 @@ mod tests {
     }
 
     #[test]
+    fn the_compiled_interfaces_match_the_project_declarations() {
+        let core = core();
+        for text in declarations().into_iter().skip(superschematic_rules_behaviors::DECLARATIONS.len()) {
+            let expected = superschematic_rules_behaviors::declaration_from_json(text);
+            let actual = core.declaration(&expected.name).expect("unregistered behavior");
+            for (label, got, want) in [
+                ("implements", &actual.contracts, &expected.contracts),
+                ("asks", &actual.asks, &expected.asks),
+                ("events", &actual.events, &expected.events),
+            ] {
+                let mut got = got.clone();
+                let mut want = want.clone();
+                got.sort();
+                want.sort();
+                assert_eq!(got, want, "{} {label}", expected.name);
+            }
+            assert_eq!(actual.arms_deadlines, expected.arms_deadlines, "{} armsDeadlines", expected.name);
+            assert_eq!(actual.hears_changes, expected.hears_changes, "{} hearsChanges", expected.name);
+            for op in &expected.operations {
+                assert_eq!(actual.find_operation(&op.name), Some(op), "{}.{}", expected.name, op.name);
+            }
+        }
+    }
+
+    #[test]
     fn the_abi_declares_every_composed_behavior() {
         let rules = superschematic_rules_wasm::Rules::new(core, declarations());
         let (out, ok) = superschematic_rules_wasm::run_json_on(

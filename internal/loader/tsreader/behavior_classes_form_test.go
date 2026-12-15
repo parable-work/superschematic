@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/registry"
 )
 
@@ -72,6 +73,7 @@ enum RatingVeto {
   requires: ["Workflow"],
   hearsChanges: true,
   vetoes: RatingVeto,
+  provides: { "acme.Score": "How many stars." },
   asks: { Supply: "Asks nothing really." },
   crate: { crate: "acme-rules", path: "crates/rules", register: "acme_rules::Rating" },
 })
@@ -227,6 +229,11 @@ export abstract class Rating<T, C extends RatingConfig> implements /** Room for 
       "description": "Room for more ratings."
     },
     {
+      "name": "acme.Score",
+      "role": "implements",
+      "description": "How many stars."
+    },
+    {
       "name": "Supply",
       "role": "asks",
       "description": "Asks nothing really."
@@ -362,5 +369,48 @@ export abstract class Tally<C extends {}> {
 				t.Fatalf("error %v, want one that says %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestClassRegistersTypedDeliveryEffects(t *testing.T) {
+	dir := writeBehaviorClasses(t, map[string]string{"reminder.behavior.ts": `
+import { declaresBehavior } from "@superschematic/db";
+@declaresBehavior({
+  name: "test.Reminder",
+  armsDeadlines: true,
+  rules: { operations: {
+    start: { effects: [
+      { emit: { kind: "started", payload: { by: { caller: true } } } },
+      { arm: { kind: "due", afterMs: 1000, payload: { by: { caller: true } } } },
+    ] },
+    stop: { effects: [{ clear: { kind: "due" } }] },
+  } }
+})
+export abstract class Reminder<C extends {}> {
+  /** @writes */
+  abstract start(): {};
+  /** @writes */
+  abstract stop(): {};
+  /** @event */
+  abstract started(payload: { by: string }): void;
+  /** @event */
+  abstract due(payload: { by: string }): void;
+}
+`})
+	classes, err := ReadBehaviorClasses(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := registry.CanonicalDeclaration(classes[0].Declaration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := registry.New(naming.Default())
+	if err := reg.RegisterBehavior(registry.BehaviorSpec{Extension: "test", Declaration: raw}); err != nil {
+		t.Fatal(err)
+	}
+	b, ok := reg.Behavior("test.Reminder")
+	if !ok || !b.ArmsDeadlines || len(b.Events) != 2 || !b.Declarative() {
+		t.Fatalf("reminder declaration = %s", raw)
 	}
 }

@@ -1262,7 +1262,7 @@ Each part of the class is one member of the declaration:
 - The class's JSDoc is its `description`. The options of
   `@declaresBehavior` give its `name` (the class's own when absent),
   `requires`, `conflicts`, `armsDeadlines`, `hearsChanges`, the contracts
-  it `asks`, its `vetoes` (an enum: each member is a code, and its JSDoc
+  it `provides` and `asks`, its `vetoes` (an enum: each member is a code, and its JSDoc
   is the code's description), and its `crate` or its `rules`.
 - The last type parameter's constraint is the config. A first one, when
   there are two, is the table the behavior sits on.
@@ -1359,6 +1359,61 @@ as it keeps a JSON Schema's. `make behaviors` writes the extension's
 `make behaviors-check` fails when the two differ. The
 [declarative behaviors](/superschematic/reference/declarative-behaviors/)
 reference lists the vocabulary.
+
+### Share a contract between Rust Behaviors
+
+A project Behavior can implement `Capacity` so Pool can ask whether a
+candidate has room. Import the `Capacity` type from `@superschematic/db`,
+add `implements Capacity` to the Behavior class and register
+`.contract(capacity::NAME)` in its Rust declaration. In the
+`Behavior::answer` hook, handle `capacity::HAS_ROOM` and return
+`capacity::Room { room, until }.to_json()`. An unavailable candidate
+can supply the next eligible time in `until`. The executable example
+in `rules-behaviors/tests/extension_capacity.rs` shows how Pool handles
+both a deferred candidate and a malformed answer.
+
+For `Supply`, expose the writing row operations `holdFor`, `commitFor`
+and `releaseFor`, plus the read-only `checkHold` operation and query.
+Counted supply also supports `returnFor`. Use the Rust `supply` module's
+request types and holder checks so an operation can verify the claim
+that authorized it.
+
+A project can also define a query in its own namespace. For example,
+a score provider and a reader declare their roles separately.
+
+```ts
+@declaresBehavior({
+  name: "acme.Rating",
+  provides: { "acme.Score": "Current average score and sample count." },
+  crate: { crate: "acme-rules", path: "crates/rules", register: "acme_rules::Rating" },
+})
+export abstract class Rating<C extends {}> {}
+
+@declaresBehavior({
+  name: "acme.Ranking",
+  asks: { "acme.Score": "Rank a row using its score." },
+  crate: { crate: "acme-rules", path: "crates/rules", register: "acme_rules::Ranking" },
+})
+export abstract class Ranking<C extends {}> {}
+```
+
+The provider registers `.contract("acme.Score")`. The reader registers
+`.asking("acme.Score")` and uses `View::ask` with a `ContractQuery`.
+The core visits the providers composed on the row's type in declaration
+order. Each answers from the row, its sub-tables and the command time.
+The reader should handle an empty list and validate each answer against
+the agreed query format. Only the owning namespace can define a new
+contract. Readers can ask across namespaces.
+
+The registry checks that each custom contract has a registered provider.
+Run `cargo test` in the generated project rules crate to compare its
+compiled providers, queries, operation scopes and write modes, event kinds
+and queue flags with the project declarations. The generated tests
+check the interface. Write domain tests for the answers and their effects
+on consumers.
+
+For events and one-shot reminders without a Rust crate, see
+[declarative effects](/superschematic/reference/declarative-behaviors/).
 
 ### A project's own behaviors
 

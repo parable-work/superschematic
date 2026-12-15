@@ -1266,6 +1266,66 @@ export type CalendarDaysOn = Readonly<
   Partial<Record<"mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun", readonly (readonly [string, string])[]>>
 >;
 
+/** Queue one unit of a linked supply per claim. Holds reserves it on entry to the offered state. */
+export interface WaitlistOn<T> {
+  readonly claimant: FieldOf<T>;
+  readonly offered: string;
+  readonly accepted: string;
+  readonly released: string;
+  readonly offerMs: number;
+  readonly offerPermission: string;
+}
+export type Waitlist<T, C extends WaitlistOn<T>> = NonNullable<unknown>;
+
+/** One business key per row with half-open validity intervals in calendar dates. */
+export interface EffectiveDatesOn {
+  readonly valueType: "integer" | "number" | "string" | "boolean" | "object";
+  readonly writePermission: string;
+  readonly readPermission?: string;
+}
+export type EffectiveDates<T, C extends EffectiveDatesOn> = NonNullable<unknown>;
+
+/** Persist one provider request per row and control recovery when its outcome is unknown. */
+export interface ExternalActionOn {
+  readonly recovery: "idempotent" | "query" | "manual";
+  readonly requestPermission: string;
+  readonly workerPermission: string;
+  readonly reviewPermission: string;
+  readonly leaseMs?: number;
+}
+export type ExternalAction<T, C extends ExternalActionOn> = NonNullable<unknown>;
+
+/** Count staffed time while a row is in active Workflow states. */
+export interface ServiceClockOn {
+  readonly status?: string;
+  readonly active: readonly string[];
+  readonly paused?: readonly string[];
+  readonly stopped: readonly string[];
+  readonly timeZone: string;
+  readonly hours: CalendarDaysOn;
+  readonly holidays?: readonly string[];
+  readonly calendarVersion: string;
+  readonly targetMs: number;
+  readonly warningMs?: number;
+  readonly permission?: string;
+}
+export type ServiceClock<T, C extends ServiceClockOn> = NonNullable<unknown>;
+
+/** A set of named requirements for entering Workflow states. */
+export interface ChecklistOn<T> {
+  readonly status?: string;
+  readonly items: Readonly<Record<string, { readonly permission?: string; readonly resetOn?: readonly FieldOf<T>[] }>>;
+  readonly gates: Readonly<Record<string, readonly string[]>>;
+  readonly frozenIn?: readonly string[];
+}
+export type Checklist<T, C extends ChecklistOn<T>> = NonNullable<unknown>;
+
+/** Use an empty config on a source and name the reviewed source types on the decision. */
+export type EvidenceOn =
+  | { readonly schemas?: never; readonly gatedStates?: never; readonly reviewPermission?: never; readonly status?: never }
+  | { readonly schemas: readonly string[]; readonly gatedStates: readonly string[]; readonly reviewPermission: string; readonly status?: string };
+export type Evidence<T, C extends EvidenceOn> = NonNullable<unknown>;
+
 /** Calendar's config on a table (D70, D103's step 4): weekly hours in an IANA time zone, how many holds may overlap, the grid and the length bounds of a hold, its buffers, the lead time and horizon, and the permission that sets a row's own hours and closures. */
 export interface CalendarOn<T> {
   /** The IANA time zone the hours are in, read in the database the core bundles. */

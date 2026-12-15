@@ -1,0 +1,178 @@
+{
+  "types": [
+    {
+      "name": "Release",
+      "fields": [
+        {
+          "name": "artifact",
+          "type": "string"
+        },
+        {
+          "name": "title",
+          "type": "string"
+        }
+      ],
+      "uses": [
+        {
+          "behavior": "Workflow",
+          "anchor": {
+            "field": "status"
+          },
+          "config": {
+            "states": [
+              "draft",
+              "released"
+            ],
+            "transitions": [
+              {
+                "from": "draft",
+                "to": "released"
+              }
+            ]
+          }
+        },
+        {
+          "behavior": "Checklist",
+          "config": {
+            "items": {
+              "qa": {
+                "permission": "release.qa",
+                "resetOn": [
+                  "artifact"
+                ]
+              },
+              "notes": {}
+            },
+            "gates": {
+              "released": [
+                "qa",
+                "notes"
+              ]
+            },
+            "frozenIn": [
+              "released"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "callers": {"author": {"subject": "alice"}, "tester": {"subject": "bob", "permissions": ["release.qa"]}},
+  "steps": [
+    {
+      "type": "Release",
+      "caller": "author",
+      "now": 1,
+      "action": {"kind": "create", "id": "r", "own": {"artifact": "v1", "title": "Draft"}}
+    },
+    {
+      "type": "Release",
+      "caller": "author",
+      "now": 2,
+      "action": {"kind": "operation", "key": "r", "useId": "status", "operation": "transition", "params": {"to": "released"}},
+      "expect": {"refusal": {"details": {"vetoCode": "checks_missing"}}, "rows": []}
+    },
+    {
+      "type": "Release",
+      "caller": "author",
+      "now": 3,
+      "action": {"kind": "operation", "key": "r", "useId": "Checklist", "operation": "recordCheck", "params": {"item": "qa", "complete": true, "evidence": "Run 1"}},
+      "expect": {"refusal": {"code": "forbidden"}}
+    },
+    {
+      "type": "Release",
+      "caller": "tester",
+      "now": 4,
+      "action": {"kind": "operation", "key": "r", "useId": "Checklist", "operation": "recordCheck", "params": {"item": "qa", "complete": true, "evidence": "Run 1"}},
+      "expect": {"result": {"missing": {"released": ["notes"]}}}
+    },
+    {
+      "type": "Release",
+      "caller": "author",
+      "now": 5,
+      "action": {"kind": "operation", "key": "r", "useId": "Checklist", "operation": "recordCheck", "params": {"item": "notes", "complete": true, "evidence": "Notes ready"}},
+      "expect": {"result": {"missing": {"released": []}}}
+    },
+    {
+      "type": "Release",
+      "caller": "author",
+      "now": 6,
+      "action": {"kind": "operation", "key": "r", "useId": "Checklist", "operation": "recordCheck", "params": {"item": "notes", "complete": false, "evidence": "Needs edits"}},
+      "expect": {"result": {"missing": {"released": ["notes"]}}}
+    },
+    {
+      "type": "Release",
+      "caller": "author",
+      "now": 7,
+      "action": {"kind": "operation", "key": "r", "useId": "Checklist", "operation": "recordCheck", "params": {"item": "notes", "complete": true, "evidence": "Published changelog"}},
+      "expect": {"result": {"missing": {"released": []}}}
+    },
+    {
+      "type": "Release",
+      "caller": "author",
+      "now": 8,
+      "action": {"kind": "update", "key": "r", "patch": {"title": "Ready"}}
+    },
+    {
+      "type": "Release",
+      "caller": "author",
+      "now": 9,
+      "action": {"kind": "operation", "key": "r", "useId": "Checklist", "operation": "getChecklist", "params": {}},
+      "expect": {"result": {"missing": {"released": []}}}
+    },
+    {
+      "type": "Release",
+      "caller": "author",
+      "now": 10,
+      "action": {"kind": "update", "key": "r", "patch": {"artifact": "v2"}}
+    },
+    {
+      "type": "Release",
+      "caller": "author",
+      "now": 11,
+      "action": {"kind": "update", "key": "r", "patch": {"artifact": "v1"}}
+    },
+    {
+      "type": "Release",
+      "caller": "author",
+      "now": 12,
+      "action": {"kind": "operation", "key": "r", "useId": "Checklist", "operation": "getChecklist", "params": {}},
+      "expect": {"result": {"missing": {"released": ["qa"]}}}
+    },
+    {
+      "type": "Release",
+      "caller": "author",
+      "now": 13,
+      "action": {"kind": "operation", "key": "r", "useId": "status", "operation": "transition", "params": {"to": "released"}},
+      "expect": {"refusal": {"details": {"vetoCode": "checks_missing"}}, "rows": []}
+    },
+    {
+      "type": "Release",
+      "caller": "tester",
+      "now": 14,
+      "action": {"kind": "operation", "key": "r", "useId": "Checklist", "operation": "recordCheck", "params": {"item": "qa", "complete": true, "evidence": "Run 2"}},
+      "expect": {"result": {"missing": {"released": []}}}
+    },
+    {
+      "type": "Release",
+      "caller": "author",
+      "now": 15,
+      "action": {"kind": "operation", "key": "r", "useId": "status", "operation": "transition", "params": {"to": "released"}},
+      "expect": {"row": {"owned": {"status": {"status": "released"}}}}
+    },
+    {
+      "type": "Release",
+      "caller": "author",
+      "now": 16,
+      "action": {"kind": "operation", "key": "r", "useId": "Checklist", "operation": "recordCheck", "params": {"item": "notes", "complete": true, "evidence": "Late edit"}},
+      "expect": {"refusal": {"details": {"vetoCode": "checks_closed"}}, "rows": []}
+    },
+    {
+      "type": "Release",
+      "caller": "author",
+      "now": 17,
+      "action": {"kind": "update", "key": "r", "patch": {"artifact": "v3"}},
+      "expect": {"refusal": {"details": {"vetoCode": "checks_closed"}}, "rows": []}
+    }
+  ]
+}

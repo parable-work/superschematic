@@ -95,10 +95,8 @@ func TestNativeDeclarationsAreTheFiles(t *testing.T) {
 	// The core registers its behaviors in one order (D104), the four only
 	// it implements after the engine's, then those D103's step 4 ports
 	// (Rollups, Dependencies, Numbering, Revisions, Comments); Reconcile's value field is optional, its column
-	// NULL before the behavior sets it, Schedules and Pool each declare the
-	// one event they emit, run and recheck, and Recurrence its three,
-	// opened, reminded and missed, whose payloads' schemas the
-	// declarations hold, Pool's pick and Lease's expireHolder run on the
+	// NULL before the behavior sets it. Event declarations hold their
+	// payloads' schemas. Pool's pick and Lease's expireHolder run on the
 	// table as a whole, and Budget implements the contract Capacity, which
 	// Pool asks.
 	var names []string
@@ -109,7 +107,7 @@ func TestNativeDeclarationsAreTheFiles(t *testing.T) {
 	}
 	// The declarative behaviors (D103's step 5) another test of this
 	// process handed the native core follow its own (rules.Declare).
-	if want := []string{"Workflow", "Reactions", "Constants", "StateRules", "Approvals", "Timers", "Lease", "Presence", "Budget", "Retries", "Seats", "Reconcile", "Schedules", "Pool", "Rollups", "Dependencies", "Numbering", "Revisions", "Comments", "Derived", "Provenance", "Stock", "Holds", "Calendar", "Payments", "Recurrence", "Blueprint", "Aliased", "Moderation", "Collaborative"}; len(names) < len(want) || !slices.Equal(names[:len(want)], want) {
+	if want := []string{"Workflow", "Reactions", "Constants", "StateRules", "Approvals", "Timers", "Lease", "Presence", "Budget", "Retries", "Seats", "Reconcile", "Schedules", "Pool", "Rollups", "Dependencies", "Numbering", "Revisions", "Comments", "Derived", "Provenance", "Stock", "Holds", "Calendar", "Payments", "Recurrence", "Blueprint", "Aliased", "Moderation", "Collaborative", "ServiceClock", "Checklist", "Evidence", "Waitlist", "EffectiveDates", "ExternalAction"}; len(names) < len(want) || !slices.Equal(names[:len(want)], want) {
 		t.Fatalf("the core declares %q, want %q first", names, want)
 	}
 	// Comments' writes are beside the row (D103's step 4).
@@ -122,9 +120,24 @@ func TestNativeDeclarationsAreTheFiles(t *testing.T) {
 	if reconcile.Value != "observed" || len(reconcile.Fields) == 0 || reconcile.Fields[0].Name != "observed" || !reconcile.Fields[0].Optional {
 		t.Fatalf("Reconcile's declaration = %+v, want its value field observed, optional", reconcile)
 	}
-	// Recurrence (D153) raises an occurrence's opened, reminded and missed;
-	// Moderation (#931) raises reported, removed and restored.
-	emitters := map[string][]string{"Schedules": {"run"}, "Pool": {"recheck"}, "Recurrence": {"opened", "reminded", "due", "missed"}, "Moderation": {"reported", "removed", "restored"}}
+	clock := byName["ServiceClock"]
+	if !clock.ArmsDeadlines || !clock.HearsChanges {
+		t.Fatalf("ServiceClock must arm deadlines and hear workflow changes")
+	}
+	for _, name := range []string{"Waitlist", "ExternalAction"} {
+		if d := byName[name]; !d.ArmsDeadlines || d.HearsChanges {
+			t.Fatalf("%s must arm deadlines and needs no change queue", name)
+		}
+	}
+	emitters := map[string][]string{
+		"Schedules":      {"run"},
+		"Pool":           {"recheck"},
+		"Recurrence":     {"opened", "reminded", "due", "missed"},
+		"Moderation":     {"reported", "removed", "restored"},
+		"ServiceClock":   {"warning", "breach"},
+		"Waitlist":       {"promotionRequested", "offered"},
+		"ExternalAction": {"dispatch", "actionUnknown", "actionCompleted"},
+	}
 	for name, kinds := range emitters {
 		var got []string
 		for _, event := range byName[name].Events {
@@ -139,7 +152,7 @@ func TestNativeDeclarationsAreTheFiles(t *testing.T) {
 	}
 	for _, declaration := range declarations {
 		if _, ok := emitters[declaration.Name]; len(declaration.Events) > 0 && !ok {
-			t.Fatalf("%s declares events %+v, and only Schedules, Pool, Recurrence and Moderation emit any", declaration.Name, declaration.Events)
+			t.Fatalf("%s declares unexpected events %+v", declaration.Name, declaration.Events)
 		}
 	}
 	scopes := map[string]string{}

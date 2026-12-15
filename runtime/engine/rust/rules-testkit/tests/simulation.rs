@@ -133,3 +133,84 @@ fn invalid_input_has_a_distinct_exit_status() {
         assert!(!output.stderr.is_empty());
     }
 }
+
+#[test]
+fn reminders_replace_clear_and_emit_once() {
+    let observed = report(&["examples/reminders.json", "--explain"], 0);
+    let steps = &observed["steps"];
+    let rejected = &steps[1]["outcome"];
+    assert_eq!(rejected["row"], steps[1]["explanation"]["before"]);
+    assert_eq!(rejected["events"], json!([]));
+    let latest = &steps[3]["outcome"]["deadlines"][0];
+    assert_eq!(latest["at"], steps[2]["outcome"]["deadlines"][0]["at"]);
+    let delivered = &steps[5]["outcome"]["commands"][0]["outcome"];
+    assert_eq!(delivered["events"][0]["payload"], latest["payload"]);
+    assert_eq!(delivered["events"][0]["payload"]["recipient"], "alice");
+    for index in [4, 6, 9] {
+        assert_eq!(steps[index]["outcome"]["commands"], json!([]));
+    }
+}
+
+#[test]
+fn checks_survive_unrelated_edits_but_cannot_be_revived_by_reverting_a_field() {
+    let observed = report(&["examples/checklist.json", "--explain"], 0);
+    let steps = &observed["steps"];
+    assert_eq!(
+        steps[8]["outcome"]["result"]["missing"]["released"],
+        json!([])
+    );
+    assert_eq!(
+        steps[11]["outcome"]["result"]["checks"],
+        json!([
+            {"item":"notes","actor":"alice","complete":true,"changedAt":7,"evidence":"Published changelog"},
+            {"item":"qa","actor":"bob","complete":false,"changedAt":4,"evidence":"Run 1","invalidatedAt":10}
+        ])
+    );
+    assert_eq!(
+        steps[13]["outcome"]["result"]["missing"]["released"],
+        json!([])
+    );
+    assert_eq!(observed["passed"], true);
+}
+
+#[test]
+fn a_timer_that_moves_a_named_workflow_state_invalidates_its_check() {
+    assert_eq!(
+        report(&["examples/checklist-timer.json"], 0)["passed"],
+        true
+    );
+}
+
+#[test]
+fn review_and_service_time_examples_pass() {
+    for example in ["examples/evidence.json", "examples/service-clock.json"] {
+        assert_eq!(report(&[example, "--explain"], 0)["passed"], true);
+    }
+}
+
+#[test]
+fn fulfillment_examples_cover_expiry_price_corrections_and_lost_responses() {
+    let waitlist = report(&["examples/waitlist.json", "--explain"], 0);
+    assert_eq!(waitlist["passed"], true);
+    let winner = &waitlist["steps"][13]["outcome"]["result"];
+    assert_eq!(winner, &json!({"state": "accepted", "position": 2}));
+    assert_eq!(
+        waitlist["steps"][14]["outcome"]["result"]["Stock"]["available"],
+        0
+    );
+
+    let prices = report(&["examples/effective-dates.json", "--explain"], 0);
+    assert_eq!(prices["passed"], true);
+    let original = &prices["steps"][5]["outcome"]["result"]["interval"];
+    let retired = &prices["steps"][8]["outcome"]["result"];
+    assert_eq!(retired["active"], false);
+    assert_eq!(&retired["interval"], original);
+
+    let action = report(&["examples/external-action.json", "--explain"], 0);
+    assert_eq!(action["passed"], true);
+    let result = &action["steps"][6]["outcome"]["result"];
+    assert_eq!(result["state"], "succeeded");
+    assert_eq!(result["attempt"], 1);
+    assert_eq!(result["history"][0]["outcome"], "unknown");
+    assert_eq!(result["history"][0]["recovery"]["method"], "query");
+}

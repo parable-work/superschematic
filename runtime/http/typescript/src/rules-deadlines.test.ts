@@ -377,11 +377,31 @@ for (const dialect of dialects) {
       await expect(inTransaction(host => execute(host, 'Alarm', deadline(at, at)))).rejects.toMatchObject({ refusal: { code: 'not_found' } });
     });
 
+    test('an unclaimed deadline cannot spend a replacement at the same time', async () => {
+      await inTransaction(host => runCreate(host, 'Alarm', { title: 'Bus' }, alice, { id: 'a13' }));
+      const [message] = await messages('a13');
+      const due = { key: 'a13', useId: 'Clock', name: 'ring', at: message!.at, payload: { n: 1 } };
+      let applies = 0;
+      const replace = (store: RulesStore): RulesStore => ({
+        ...store,
+        async apply(statements) {
+          if (applies++ === 0) {
+            await db.concurrently(`UPDATE alarm_deadline_queue SET id = ${p(1)}, payload = ${p(2)} WHERE id = ${p(3)}`, [crypto.randomUUID(), '{"n":2}', message!.id]);
+          }
+          return store.apply(statements);
+        },
+      });
+      await expect(inTransaction(host => runDeadline(host, 'Alarm', due, worker), replace)).rejects.toMatchObject({ refusal: { code: 'not_found' } });
+      expect(applies).toBe(1);
+      expect(await armed('a13')).toEqual([{ useId: 'Clock', name: 'ring', at: due.at, payload: { n: 2 } }]);
+      expect(await rings('a13')).toEqual([{ key: 'ring', values: { dueAt: due.at, fired: false } }]);
+    });
+
     test('a deadline runs at its time when the clock is behind it, so a worker whose clock lags the database never spends it as not due', async () => {
       await inTransaction(host => runCreate(host, 'Alarm', { title: 'Soup' }, alice, { id: 'a8' }));
       const [message] = await messages('a8');
       const behind = (store: RulesStore): RulesHost => ({ core: clock, layout, store, now: () => message!.at - 500 });
-      const run = await db.transaction(store => runDeadline(behind(store), 'Alarm', { key: 'a8', useId: 'Clock', name: 'ring', at: message!.at, payload: null }, worker));
+      const run = await db.transaction(store => runDeadline(behind(store), 'Alarm', { key: 'a8', useId: 'Clock', name: 'ring', at: message!.at, payload: { n: 1 } }, worker));
       expect(run.ran).toBe(true);
       expect(await messages('a8')).toEqual([]);
     });

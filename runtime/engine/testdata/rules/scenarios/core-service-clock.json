@@ -1,0 +1,104 @@
+{
+  "name": "core-service-clock",
+  "description": "A ticket pauses for a customer after a daylight saving weekend and Monday holiday. The worker delivers one event per threshold.",
+  "source": "runtime/engine/testdata/rules/scenarios/core-service-clock.json",
+  "shared": {},
+  "scenarios": [
+    {
+      "name": "ServiceClock > Friday at 16:30, Tuesday at 11:00 after a 30 minute pause",
+      "behaviors": ["Workflow", "ServiceClock"],
+      "principals": { "agent": { "subject": "agent", "permissions": ["ticket.clock"] } },
+      "steps": [
+        {
+          "call": "open", "as": "e1", "now": 1772832600000,
+          "args": [{
+            "path": "{{dir:1}}/engine.db", "policy": "allowAll", "clock": "fixed", "ids": "seeded",
+            "runner": { "principal": { "subject": "runner", "permissions": [] } }
+          }]
+        },
+        {
+          "engine": "e1", "call": "schemas.define", "principal": "agent",
+          "args": [{
+            "kind": "General", "name": "Ticket",
+            "types": {
+              "Ticket": {
+                "name": "Ticket", "role": "EmbeddedStruct",
+                "fields": [{ "name": "title", "typeRef": { "name": "string" }, "required": true }],
+                "behaviors": [
+                  {
+                    "name": "Workflow",
+                    "config": {
+                      "states": ["open", "waiting", "resolved"],
+                      "transitions": [
+                        { "from": "open", "to": "waiting" }, { "from": "waiting", "to": "open" },
+                        { "from": "open", "to": "resolved" }, { "from": "resolved", "to": "open" }
+                      ]
+                    }
+                  },
+                  {
+                    "name": "ServiceClock",
+                    "config": {
+                      "active": ["open"], "paused": ["waiting"], "stopped": ["resolved"],
+                      "targetMs": 7200000, "warningMs": 3600000, "permission": "ticket.clock",
+                      "calendarVersion": "east-1", "timeZone": "America/New_York",
+                      "hours": {
+                        "mon": [["09:00", "17:00"]], "tue": [["09:00", "17:00"]],
+                        "wed": [["09:00", "17:00"]], "thu": [["09:00", "17:00"]],
+                        "fri": [["09:00", "17:00"]]
+                      },
+                      "holidays": ["2026-03-09"]
+                    }
+                  }
+                ]
+              }
+            }
+          }],
+          "expect": { "namespace": "default", "name": "Ticket", "version": null, "instanceType": "Ticket" }
+        },
+        {
+          "engine": "e1", "call": "schemas.publish", "principal": "agent", "args": ["Ticket"],
+          "expect": { "namespace": "default", "name": "Ticket", "version": 1, "published": true }
+        },
+        {
+          "engine": "e1", "call": "instances.create", "principal": "agent",
+          "args": ["Ticket", {"title": "Delayed pickup"}, {"id": "t1"}],
+          "expect": {
+            "namespace": "default", "schema": "Ticket", "id": "t1", "data": {"title": "Delayed pickup"},
+            "behaviors": {"Workflow": {"status": "open", "enteredAt": 1772832600000}}
+          }
+        },
+        {
+          "engine": "e1", "call": "instances.invoke", "principal": "agent", "now": 1773147600000,
+          "args": ["Ticket", "t1", "transition", {"to": "waiting"}], "expect": {"from": "open", "to": "waiting"}
+        },
+        {
+          "engine": "e1", "call": "instances.invoke", "principal": "agent", "now": 1773149400000,
+          "args": ["Ticket", "t1", "transition", {"to": "open"}], "expect": {"from": "waiting", "to": "open"}
+        },
+        {
+          "engine": "e1", "call": "instances.invoke", "principal": "agent",
+          "args": ["Ticket", "t1", "getServiceClock", {}],
+          "expect": {
+            "cycle": 1, "state": "active", "calendarVersion": "east-1",
+            "targetMs": 7200000, "elapsedMs": 1800000, "activeSince": 1773149400000,
+            "warningAt": 1773151200000, "dueAt": 1773154800000, "warned": false, "breached": false
+          }
+        },
+        {
+          "engine": "e1", "call": "runner.runDue", "now": 1773151200000, "expect": {"failed": 0},
+          "events": [{
+            "schema": "Ticket", "id": "t1", "use": "ServiceClock", "kind": "warning", "at": 1773151200000,
+            "payload": { "cycle": 1, "calendarVersion": "east-1", "thresholdMs": 3600000, "dueAt": 1773151200000, "firedAt": 1773151200000 }
+          }]
+        },
+        {
+          "engine": "e1", "call": "runner.runDue", "now": 1773154800000, "expect": {"failed": 0},
+          "events": [{
+            "schema": "Ticket", "id": "t1", "use": "ServiceClock", "kind": "breach", "at": 1773154800000,
+            "payload": { "cycle": 1, "calendarVersion": "east-1", "thresholdMs": 7200000, "dueAt": 1773154800000, "firedAt": 1773154800000 }
+          }]
+        }
+      ]
+    }
+  ]
+}

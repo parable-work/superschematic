@@ -136,6 +136,7 @@ pub mod blueprint;
 pub mod budget;
 pub mod calendar;
 pub mod capacity;
+pub mod checklist;
 pub mod collaborative;
 pub mod comments;
 pub mod constants;
@@ -144,8 +145,12 @@ pub mod declarative;
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 mod declarative_jit;
 mod declared;
+pub use declared::declaration as declaration_from_json;
 pub mod dependencies;
 pub mod derived;
+pub mod effective_dates;
+pub mod evidence;
+pub mod external_action;
 mod flow;
 pub mod holds;
 pub mod lease;
@@ -167,12 +172,14 @@ pub mod rollups;
 pub mod schedules;
 mod schema;
 pub mod seats;
+pub mod service_clock;
 pub mod staterules;
 pub mod stock;
 pub mod subjects;
 pub mod supply;
 pub mod timers;
 mod values;
+pub mod waitlist;
 pub mod workflow;
 
 pub use aliased::{Aliased, AliasedConfig, Normalize};
@@ -180,6 +187,7 @@ pub use approvals::{Approvals, ApprovalsConfig, ApprovalsGate};
 pub use blueprint::{Blueprint, BlueprintConfig, BlueprintStep, BlueprintWhen};
 pub use budget::{Budget, BudgetConfig, BudgetMeter, BudgetReset, BudgetScope, INTEGER_SEGMENTS};
 pub use calendar::{Calendar, CalendarConfig};
+pub use checklist::{Checklist, ChecklistConfig};
 pub use collaborative::{Collaborative, CollaborativeConfig, CollaborativeHistoryConfig};
 pub use comments::{Comments, CommentsConfig};
 pub use constants::{
@@ -189,6 +197,9 @@ pub use constants::{
 pub use declarative::{is_declarative, Declarative, DeclarativeConfig};
 pub use dependencies::{BlockerRecord, Dependencies, DependenciesConfig};
 pub use derived::{Derived, DerivedConfig, DerivedField, DerivedInput};
+pub use effective_dates::{EffectiveDates, EffectiveDatesConfig};
+pub use evidence::{Evidence, EvidenceConfig};
+pub use external_action::{ExternalAction, ExternalActionConfig};
 pub use holds::{Holds, HoldsConfig};
 pub use lease::{Lease, LeaseConfig, HOLD_TYPES};
 pub use moderation::{Moderation, ModerationConfig};
@@ -211,12 +222,14 @@ pub use revisions::{Revisions, RevisionsConfig, RevisionsReview};
 pub use rollups::{RollupFunction, RollupSpec, Rollups, RollupsConfig, MAX_ROLLUP_READ};
 pub use schedules::{Schedules, SchedulesConfig, SchedulesKind, SchedulesRetry};
 pub use seats::{SeatRef, Seats, SeatsConfig, SeatsOnFull, SeatsSeat};
+pub use service_clock::{ServiceClock, ServiceClockConfig};
 pub use staterules::{StateRule, StateRules, StateRulesConfig};
 pub use stock::{Stock, StockConfig};
 pub use timers::{
     deadlines_field, parse_date_time, Timers, TimersConfig, TimersDeadline, TimersStart,
     TimersThen, TimersUntil,
 };
+pub use waitlist::{Waitlist, WaitlistConfig};
 pub use workflow::{
     entered_at_of, is_terminal_state, state_outcome, status_of, Workflow, WorkflowConfig,
     WorkflowOutcome, WorkflowRepeat, WorkflowTransition,
@@ -228,7 +241,7 @@ use superschematic_rules::Core;
 /// (`behaviors::NAMES`) of the ones ported so far, then the ones only the
 /// core implements (D104), then those D103's step 4 ports in its later
 /// waves, in the order they were ported.
-pub const NAMES: [&str; 30] = [
+pub const NAMES: [&str; 36] = [
     workflow::NAME,
     reactions::NAME,
     constants::NAME,
@@ -259,6 +272,12 @@ pub const NAMES: [&str; 30] = [
     aliased::NAME,
     moderation::NAME,
     collaborative::NAME,
+    service_clock::NAME,
+    checklist::NAME,
+    evidence::NAME,
+    waitlist::NAME,
+    effective_dates::NAME,
+    external_action::NAME,
 ];
 
 /// The declaration file of each behavior [`core`] registers, in its order:
@@ -266,7 +285,7 @@ pub const NAMES: [&str; 30] = [
 /// a binding hands its host whole (D103), each field's column type, the
 /// value field, the sub-tables, whether it arms deadlines and whether it
 /// hears its row's writes with the rest.
-pub const DECLARATIONS: [&str; 30] = [
+pub const DECLARATIONS: [&str; 36] = [
     workflow::DECLARATION,
     reactions::DECLARATION,
     constants::DECLARATION,
@@ -297,6 +316,12 @@ pub const DECLARATIONS: [&str; 30] = [
     aliased::DECLARATION,
     moderation::DECLARATION,
     collaborative::DECLARATION,
+    service_clock::DECLARATION,
+    checklist::DECLARATION,
+    evidence::DECLARATION,
+    waitlist::DECLARATION,
+    effective_dates::DECLARATION,
+    external_action::DECLARATION,
 ];
 
 /// The contracts between behaviors the core defines (D104), each a name a
@@ -339,6 +364,12 @@ pub fn core() -> Core {
         .with(Aliased)
         .with(Moderation)
         .with(Collaborative)
+        .with(ServiceClock)
+        .with(Checklist)
+        .with(Evidence)
+        .with(Waitlist)
+        .with(EffectiveDates)
+        .with(ExternalAction)
 }
 
 #[cfg(all(

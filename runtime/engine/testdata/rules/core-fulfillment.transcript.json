@@ -1,0 +1,2221 @@
+{
+  "file": "core-fulfillment",
+  "source": "runtime/engine/testdata/rules/scenarios/core-fulfillment.json",
+  "behaviors": [
+    "Workflow",
+    "Reactions",
+    "Constants",
+    "StateRules",
+    "Approvals",
+    "Timers",
+    "Lease",
+    "Presence",
+    "Budget",
+    "Retries",
+    "Seats",
+    "Reconcile",
+    "Schedules",
+    "Pool",
+    "Rollups",
+    "Dependencies",
+    "Numbering",
+    "Revisions",
+    "Comments",
+    "Derived",
+    "Provenance",
+    "Stock",
+    "Holds",
+    "Calendar",
+    "Payments",
+    "Recurrence",
+    "Blueprint",
+    "Aliased",
+    "Moderation",
+    "Collaborative",
+    "ServiceClock",
+    "Checklist",
+    "Evidence",
+    "Waitlist",
+    "EffectiveDates",
+    "ExternalAction"
+  ],
+  "scenarios": [
+    {
+      "name": "Price an item, expire a held offer, accept the next and reconcile dispatch",
+      "clock": {
+        "fixed": 1792573200000
+      },
+      "types": [
+        {
+          "name": "Inventory",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "versions": [
+            {
+              "name": "Inventory",
+              "uses": [
+                {
+                  "behavior": "Stock",
+                  "config": {
+                    "permission": "stock.adjust"
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "EffectiveDates",
+                  "config": {
+                    "valueType": "integer",
+                    "writePermission": "price.edit"
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "title",
+                  "type": "string"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Claim",
+          "fields": [
+            {
+              "name": "customer",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "stockId",
+              "type": "string"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Claim",
+              "uses": [
+                {
+                  "behavior": "Workflow",
+                  "config": {
+                    "states": [
+                      "draft",
+                      "offered",
+                      "accepted",
+                      "released"
+                    ],
+                    "transitions": [
+                      {
+                        "from": "draft",
+                        "to": "offered"
+                      },
+                      {
+                        "from": "draft",
+                        "to": "released"
+                      },
+                      {
+                        "from": "offered",
+                        "to": "accepted"
+                      },
+                      {
+                        "from": "offered",
+                        "to": "released"
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Holds",
+                  "config": {
+                    "holds": {
+                      "unit": {
+                        "link": "stock",
+                        "quantity": 1
+                      }
+                    },
+                    "takeOn": [
+                      "offered"
+                    ],
+                    "commitOn": [
+                      "accepted"
+                    ],
+                    "releaseOn": [
+                      "released"
+                    ]
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Waitlist",
+                  "config": {
+                    "claimant": "customer",
+                    "offered": "offered",
+                    "accepted": "accepted",
+                    "released": "released",
+                    "offerMs": 1000,
+                    "offerPermission": "stock.promote"
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "ExternalAction",
+                  "config": {
+                    "recovery": "query",
+                    "requestPermission": "shipment.request",
+                    "workerPermission": "shipment.send",
+                    "reviewPermission": "shipment.review",
+                    "leaseMs": 1000
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "customer",
+                  "type": "string"
+                },
+                {
+                  "name": "stockId",
+                  "type": "string",
+                  "relation": {
+                    "name": "stock",
+                    "type": "Inventory"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check",
+          "step": 2,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Inventory",
+            "uses": [
+              {
+                "behavior": "Stock",
+                "config": {
+                  "permission": "stock.adjust"
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "EffectiveDates",
+                "config": {
+                  "valueType": "integer",
+                  "writePermission": "price.edit"
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573200000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 3,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Inventory",
+            "uses": [
+              {
+                "behavior": "Stock",
+                "config": {
+                  "permission": "stock.adjust"
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "EffectiveDates",
+                "config": {
+                  "valueType": "integer",
+                  "writePermission": "price.edit"
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573200000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 4,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Claim",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "draft",
+                    "offered",
+                    "accepted",
+                    "released"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "draft",
+                      "to": "offered"
+                    },
+                    {
+                      "from": "draft",
+                      "to": "released"
+                    },
+                    {
+                      "from": "offered",
+                      "to": "accepted"
+                    },
+                    {
+                      "from": "offered",
+                      "to": "released"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Holds",
+                "config": {
+                  "holds": {
+                    "unit": {
+                      "link": "stock",
+                      "quantity": 1
+                    }
+                  },
+                  "takeOn": [
+                    "offered"
+                  ],
+                  "commitOn": [
+                    "accepted"
+                  ],
+                  "releaseOn": [
+                    "released"
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Waitlist",
+                "config": {
+                  "claimant": "customer",
+                  "offered": "offered",
+                  "accepted": "accepted",
+                  "released": "released",
+                  "offerMs": 1000,
+                  "offerPermission": "stock.promote"
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "ExternalAction",
+                "config": {
+                  "recovery": "query",
+                  "requestPermission": "shipment.request",
+                  "workerPermission": "shipment.send",
+                  "reviewPermission": "shipment.review",
+                  "leaseMs": 1000
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "customer",
+                "type": "string"
+              },
+              {
+                "name": "stockId",
+                "type": "string",
+                "relation": {
+                  "name": "stock",
+                  "type": "Inventory"
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573200000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 5,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Claim",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "draft",
+                    "offered",
+                    "accepted",
+                    "released"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "draft",
+                      "to": "offered"
+                    },
+                    {
+                      "from": "draft",
+                      "to": "released"
+                    },
+                    {
+                      "from": "offered",
+                      "to": "accepted"
+                    },
+                    {
+                      "from": "offered",
+                      "to": "released"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Holds",
+                "config": {
+                  "holds": {
+                    "unit": {
+                      "link": "stock",
+                      "quantity": 1
+                    }
+                  },
+                  "takeOn": [
+                    "offered"
+                  ],
+                  "commitOn": [
+                    "accepted"
+                  ],
+                  "releaseOn": [
+                    "released"
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Waitlist",
+                "config": {
+                  "claimant": "customer",
+                  "offered": "offered",
+                  "accepted": "accepted",
+                  "released": "released",
+                  "offerMs": 1000,
+                  "offerPermission": "stock.promote"
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "ExternalAction",
+                "config": {
+                  "recovery": "query",
+                  "requestPermission": "shipment.request",
+                  "workerPermission": "shipment.send",
+                  "reviewPermission": "shipment.review",
+                  "leaseMs": 1000
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "customer",
+                "type": "string"
+              },
+              {
+                "name": "stockId",
+                "type": "string",
+                "relation": {
+                  "name": "stock",
+                  "type": "Inventory"
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573200000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "command",
+          "step": 6,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Inventory",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573200000,
+            "action": {
+              "kind": "create",
+              "id": "seat",
+              "own": {
+                "title": "Seat"
+              },
+              "params": {}
+            },
+            "request": "request-1"
+          },
+          "expect": {
+            "key": "seat",
+            "row": {
+              "own": {
+                "title": "Seat"
+              },
+              "owned": {
+                "Stock": {
+                  "onHand": 0,
+                  "held": 0,
+                  "low": false
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 7,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Inventory",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573200000,
+            "action": {
+              "kind": "operation",
+              "key": "seat",
+              "useId": "EffectiveDates",
+              "operation": "schedule",
+              "params": {
+                "from": "2027-01-01",
+                "value": 1299
+              }
+            },
+            "request": "request-2"
+          },
+          "expect": {
+            "result": {
+              "version": "request-2:EffectiveDates:version:1",
+              "from": "2027-01-01",
+              "value": 1299
+            },
+            "row": {
+              "own": {
+                "title": "Seat"
+              },
+              "owned": {
+                "Stock": {
+                  "onHand": 0,
+                  "held": 0,
+                  "low": false
+                }
+              }
+            },
+            "subRows": {
+              "EffectiveDates": {
+                "intervals": [
+                  {
+                    "key": "request-2:EffectiveDates:version:1",
+                    "values": {
+                      "validFrom": "2027-01-01",
+                      "payload": 1299,
+                      "active": true
+                    }
+                  }
+                ]
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 8,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Inventory",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573200000,
+            "action": {
+              "kind": "operation",
+              "key": "seat",
+              "useId": "EffectiveDates",
+              "operation": "supersede",
+              "params": {
+                "from": "2027-02-01",
+                "value": 1599,
+                "version": "request-2:EffectiveDates:version:1"
+              }
+            },
+            "request": "request-3"
+          },
+          "expect": {
+            "result": {
+              "interval": {
+                "version": "request-3:EffectiveDates:version:1",
+                "from": "2027-02-01",
+                "value": 1599
+              },
+              "retained": [
+                "request-3:EffectiveDates:version:2"
+              ]
+            },
+            "row": {
+              "own": {
+                "title": "Seat"
+              },
+              "owned": {
+                "Stock": {
+                  "onHand": 0,
+                  "held": 0,
+                  "low": false
+                }
+              }
+            },
+            "subRows": {
+              "EffectiveDates": {
+                "intervals": [
+                  {
+                    "key": "request-2:EffectiveDates:version:1",
+                    "values": {
+                      "validFrom": "2027-01-01",
+                      "payload": 1299,
+                      "active": false
+                    }
+                  },
+                  {
+                    "key": "request-3:EffectiveDates:version:1",
+                    "values": {
+                      "validFrom": "2027-02-01",
+                      "payload": 1599,
+                      "active": true
+                    }
+                  },
+                  {
+                    "key": "request-3:EffectiveDates:version:2",
+                    "values": {
+                      "validFrom": "2027-01-01",
+                      "payload": 1299,
+                      "active": true,
+                      "validUntil": "2027-02-01"
+                    }
+                  }
+                ]
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 9,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Inventory",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573200000,
+            "action": {
+              "kind": "operation",
+              "key": "seat",
+              "useId": "EffectiveDates",
+              "operation": "resolveAt",
+              "params": {
+                "date": "2027-02-01"
+              }
+            },
+            "request": "request-4"
+          },
+          "expect": {
+            "result": {
+              "found": true,
+              "active": true,
+              "interval": {
+                "version": "request-3:EffectiveDates:version:1",
+                "from": "2027-02-01",
+                "value": 1599
+              }
+            },
+            "row": {
+              "own": {
+                "title": "Seat"
+              },
+              "owned": {
+                "Stock": {
+                  "onHand": 0,
+                  "held": 0,
+                  "low": false
+                }
+              }
+            },
+            "subRows": {
+              "EffectiveDates": {
+                "intervals": [
+                  {
+                    "key": "request-2:EffectiveDates:version:1",
+                    "values": {
+                      "validFrom": "2027-01-01",
+                      "payload": 1299,
+                      "active": false
+                    }
+                  },
+                  {
+                    "key": "request-3:EffectiveDates:version:1",
+                    "values": {
+                      "validFrom": "2027-02-01",
+                      "payload": 1599,
+                      "active": true
+                    }
+                  },
+                  {
+                    "key": "request-3:EffectiveDates:version:2",
+                    "values": {
+                      "validFrom": "2027-01-01",
+                      "payload": 1299,
+                      "active": true,
+                      "validUntil": "2027-02-01"
+                    }
+                  }
+                ]
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 10,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Inventory",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573200000,
+            "action": {
+              "kind": "operation",
+              "key": "seat",
+              "useId": "EffectiveDates",
+              "operation": "getEffectiveVersion",
+              "params": {
+                "version": "request-2:EffectiveDates:version:1"
+              }
+            },
+            "request": "request-5"
+          },
+          "expect": {
+            "result": {
+              "found": true,
+              "active": false,
+              "interval": {
+                "version": "request-2:EffectiveDates:version:1",
+                "from": "2027-01-01",
+                "value": 1299
+              }
+            },
+            "row": {
+              "own": {
+                "title": "Seat"
+              },
+              "owned": {
+                "Stock": {
+                  "onHand": 0,
+                  "held": 0,
+                  "low": false
+                }
+              }
+            },
+            "subRows": {
+              "EffectiveDates": {
+                "intervals": [
+                  {
+                    "key": "request-2:EffectiveDates:version:1",
+                    "values": {
+                      "validFrom": "2027-01-01",
+                      "payload": 1299,
+                      "active": false
+                    }
+                  },
+                  {
+                    "key": "request-3:EffectiveDates:version:1",
+                    "values": {
+                      "validFrom": "2027-02-01",
+                      "payload": 1599,
+                      "active": true
+                    }
+                  },
+                  {
+                    "key": "request-3:EffectiveDates:version:2",
+                    "values": {
+                      "validFrom": "2027-01-01",
+                      "payload": 1299,
+                      "active": true,
+                      "validUntil": "2027-02-01"
+                    }
+                  }
+                ]
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 11,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Inventory",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573200000,
+            "action": {
+              "kind": "operation",
+              "key": "seat",
+              "useId": "Stock",
+              "operation": "receiveStock",
+              "params": {
+                "quantity": 1,
+                "reason": "delivery"
+              }
+            },
+            "request": "request-6"
+          },
+          "expect": {
+            "result": {
+              "onHand": 1,
+              "held": 0,
+              "available": 1,
+              "movement": 1
+            },
+            "row": {
+              "own": {
+                "title": "Seat"
+              },
+              "owned": {
+                "Stock": {
+                  "onHand": 1,
+                  "held": 0,
+                  "low": false
+                }
+              }
+            },
+            "subRows": {
+              "EffectiveDates": {
+                "intervals": [
+                  {
+                    "key": "request-2:EffectiveDates:version:1",
+                    "values": {
+                      "validFrom": "2027-01-01",
+                      "payload": 1299,
+                      "active": false
+                    }
+                  },
+                  {
+                    "key": "request-3:EffectiveDates:version:1",
+                    "values": {
+                      "validFrom": "2027-02-01",
+                      "payload": 1599,
+                      "active": true
+                    }
+                  },
+                  {
+                    "key": "request-3:EffectiveDates:version:2",
+                    "values": {
+                      "validFrom": "2027-01-01",
+                      "payload": 1299,
+                      "active": true,
+                      "validUntil": "2027-02-01"
+                    }
+                  }
+                ]
+              },
+              "Stock": {
+                "movements": [
+                  {
+                    "key": "1",
+                    "values": {
+                      "kind": "receive",
+                      "delta": 1,
+                      "onHand": 1,
+                      "reason": "delivery",
+                      "actor": "agent",
+                      "at": 1792573200000
+                    }
+                  }
+                ]
+              }
+            },
+            "version": 4
+          }
+        },
+        {
+          "kind": "command",
+          "step": 12,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Claim",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573200000,
+            "action": {
+              "kind": "create",
+              "id": "c1",
+              "own": {
+                "customer": "alice",
+                "stockId": "seat"
+              },
+              "params": {}
+            },
+            "request": "request-7"
+          },
+          "expect": {
+            "key": "c1",
+            "row": {
+              "own": {
+                "customer": "alice",
+                "stockId": "seat"
+              },
+              "owned": {
+                "Holds": {
+                  "state": "pending",
+                  "total": {
+                    "amount": 0,
+                    "currency": null
+                  }
+                },
+                "Waitlist": {
+                  "state": "new"
+                },
+                "Workflow": {
+                  "status": "draft",
+                  "enteredAt": 1792573200000
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 13,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Claim",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573200000,
+            "action": {
+              "kind": "create",
+              "id": "c2",
+              "own": {
+                "customer": "bob",
+                "stockId": "seat"
+              },
+              "params": {}
+            },
+            "request": "request-8"
+          },
+          "expect": {
+            "key": "c2",
+            "row": {
+              "own": {
+                "customer": "bob",
+                "stockId": "seat"
+              },
+              "owned": {
+                "Holds": {
+                  "state": "pending",
+                  "total": {
+                    "amount": 0,
+                    "currency": null
+                  }
+                },
+                "Waitlist": {
+                  "state": "new"
+                },
+                "Workflow": {
+                  "status": "draft",
+                  "enteredAt": 1792573200000
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 14,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Claim",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1792573200010,
+            "action": {
+              "kind": "operation",
+              "key": "c1",
+              "useId": "Waitlist",
+              "operation": "join",
+              "params": {}
+            },
+            "request": "request-9"
+          },
+          "expect": {
+            "result": {
+              "state": "waiting",
+              "position": 1
+            },
+            "row": {
+              "own": {
+                "customer": "alice",
+                "stockId": "seat"
+              },
+              "owned": {
+                "Holds": {
+                  "state": "pending",
+                  "total": {
+                    "amount": 0,
+                    "currency": null
+                  }
+                },
+                "Waitlist": {
+                  "state": "waiting",
+                  "position": 1
+                },
+                "Workflow": {
+                  "status": "draft",
+                  "enteredAt": 1792573200000
+                }
+              }
+            },
+            "events": [
+              {
+                "type": "Claim",
+                "key": "c1",
+                "useId": "Waitlist",
+                "kind": "promotionRequested",
+                "at": 1792573200010,
+                "payload": {
+                  "claim": "c1",
+                  "position": 1
+                }
+              }
+            ],
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 15,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Claim",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "bob",
+              "permissions": []
+            },
+            "now": 1792573200020,
+            "action": {
+              "kind": "operation",
+              "key": "c2",
+              "useId": "Waitlist",
+              "operation": "join",
+              "params": {}
+            },
+            "request": "request-10"
+          },
+          "expect": {
+            "result": {
+              "state": "waiting",
+              "position": 2
+            },
+            "row": {
+              "own": {
+                "customer": "bob",
+                "stockId": "seat"
+              },
+              "owned": {
+                "Holds": {
+                  "state": "pending",
+                  "total": {
+                    "amount": 0,
+                    "currency": null
+                  }
+                },
+                "Waitlist": {
+                  "state": "waiting",
+                  "position": 2
+                },
+                "Workflow": {
+                  "status": "draft",
+                  "enteredAt": 1792573200000
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 16,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Claim",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573200030,
+            "action": {
+              "kind": "operation",
+              "key": "c1",
+              "useId": "Waitlist",
+              "operation": "offer",
+              "params": {}
+            },
+            "request": "request-11"
+          },
+          "expect": {
+            "result": {
+              "state": "offered",
+              "position": 1,
+              "expiresAt": 1792573201030
+            },
+            "row": {
+              "own": {
+                "customer": "alice",
+                "stockId": "seat"
+              },
+              "owned": {
+                "Holds": {
+                  "state": "held",
+                  "total": {
+                    "amount": 0,
+                    "currency": null
+                  }
+                },
+                "Waitlist": {
+                  "state": "offered",
+                  "position": 1,
+                  "expiresAt": 1792573201030
+                },
+                "Workflow": {
+                  "status": "offered",
+                  "enteredAt": 1792573200030
+                }
+              }
+            },
+            "subRows": {
+              "Holds": {
+                "items": [
+                  {
+                    "key": "unit/0",
+                    "values": {
+                      "hold": "unit",
+                      "item": 0,
+                      "supplySchema": "Inventory",
+                      "supplyId": "seat",
+                      "quantity": 1,
+                      "state": "held",
+                      "takenAt": 1792573200030
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "Waitlist",
+                "name": "expireOffer",
+                "at": 1792573201030,
+                "payload": {
+                  "position": 1,
+                  "expiresAt": 1792573201030
+                }
+              }
+            ],
+            "others": [
+              {
+                "type": "Inventory",
+                "key": "seat",
+                "row": {
+                  "own": {
+                    "title": "Seat"
+                  },
+                  "owned": {
+                    "Stock": {
+                      "onHand": 1,
+                      "held": 1,
+                      "low": false
+                    }
+                  }
+                }
+              }
+            ],
+            "events": [
+              {
+                "type": "Claim",
+                "key": "c1",
+                "useId": "Waitlist",
+                "kind": "promotionRequested",
+                "at": 1792573200030,
+                "payload": {
+                  "claim": "c2",
+                  "position": 2
+                }
+              },
+              {
+                "type": "Claim",
+                "key": "c1",
+                "useId": "Waitlist",
+                "kind": "offered",
+                "at": 1792573200030,
+                "payload": {
+                  "position": 1,
+                  "expiresAt": 1792573201030
+                }
+              }
+            ],
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 17,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Claim",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1792573201030,
+            "action": {
+              "kind": "deadline",
+              "key": "c1",
+              "useId": "Waitlist",
+              "name": "expireOffer",
+              "at": 1792573201030,
+              "payload": {
+                "position": 1,
+                "expiresAt": 1792573201030
+              }
+            },
+            "request": "request-12"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "customer": "alice",
+                "stockId": "seat"
+              },
+              "owned": {
+                "Holds": {
+                  "state": "released",
+                  "total": {
+                    "amount": 0,
+                    "currency": null
+                  }
+                },
+                "Waitlist": {
+                  "state": "expired",
+                  "position": 1
+                },
+                "Workflow": {
+                  "status": "released",
+                  "enteredAt": 1792573201030
+                }
+              }
+            },
+            "subRows": {
+              "Holds": {
+                "items": [
+                  {
+                    "key": "unit/0",
+                    "values": {
+                      "hold": "unit",
+                      "item": 0,
+                      "supplySchema": "Inventory",
+                      "supplyId": "seat",
+                      "quantity": 1,
+                      "state": "released",
+                      "takenAt": 1792573200030
+                    }
+                  }
+                ]
+              }
+            },
+            "others": [
+              {
+                "type": "Inventory",
+                "key": "seat",
+                "row": {
+                  "own": {
+                    "title": "Seat"
+                  },
+                  "owned": {
+                    "Stock": {
+                      "onHand": 1,
+                      "held": 0,
+                      "low": false
+                    }
+                  }
+                }
+              }
+            ],
+            "events": [
+              {
+                "type": "Claim",
+                "key": "c1",
+                "useId": "Waitlist",
+                "kind": "promotionRequested",
+                "at": 1792573201030,
+                "payload": {
+                  "claim": "c2",
+                  "position": 2
+                }
+              }
+            ],
+            "version": 4
+          }
+        },
+        {
+          "kind": "command",
+          "step": 18,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Claim",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573201040,
+            "action": {
+              "kind": "operation",
+              "key": "c2",
+              "useId": "Waitlist",
+              "operation": "offer",
+              "params": {}
+            },
+            "request": "request-13"
+          },
+          "expect": {
+            "result": {
+              "state": "offered",
+              "position": 2,
+              "expiresAt": 1792573202040
+            },
+            "row": {
+              "own": {
+                "customer": "bob",
+                "stockId": "seat"
+              },
+              "owned": {
+                "Holds": {
+                  "state": "held",
+                  "total": {
+                    "amount": 0,
+                    "currency": null
+                  }
+                },
+                "Waitlist": {
+                  "state": "offered",
+                  "position": 2,
+                  "expiresAt": 1792573202040
+                },
+                "Workflow": {
+                  "status": "offered",
+                  "enteredAt": 1792573201040
+                }
+              }
+            },
+            "subRows": {
+              "Holds": {
+                "items": [
+                  {
+                    "key": "unit/0",
+                    "values": {
+                      "hold": "unit",
+                      "item": 0,
+                      "supplySchema": "Inventory",
+                      "supplyId": "seat",
+                      "quantity": 1,
+                      "state": "held",
+                      "takenAt": 1792573201040
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "Waitlist",
+                "name": "expireOffer",
+                "at": 1792573202040,
+                "payload": {
+                  "position": 2,
+                  "expiresAt": 1792573202040
+                }
+              }
+            ],
+            "others": [
+              {
+                "type": "Inventory",
+                "key": "seat",
+                "row": {
+                  "own": {
+                    "title": "Seat"
+                  },
+                  "owned": {
+                    "Stock": {
+                      "onHand": 1,
+                      "held": 1,
+                      "low": false
+                    }
+                  }
+                }
+              }
+            ],
+            "events": [
+              {
+                "type": "Claim",
+                "key": "c2",
+                "useId": "Waitlist",
+                "kind": "offered",
+                "at": 1792573201040,
+                "payload": {
+                  "position": 2,
+                  "expiresAt": 1792573202040
+                }
+              }
+            ],
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 19,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Claim",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "bob",
+              "permissions": []
+            },
+            "now": 1792573201050,
+            "action": {
+              "kind": "operation",
+              "key": "c2",
+              "useId": "Waitlist",
+              "operation": "accept",
+              "params": {}
+            },
+            "request": "request-14"
+          },
+          "expect": {
+            "result": {
+              "state": "accepted",
+              "position": 2
+            },
+            "row": {
+              "own": {
+                "customer": "bob",
+                "stockId": "seat"
+              },
+              "owned": {
+                "Holds": {
+                  "state": "committed",
+                  "total": {
+                    "amount": 0,
+                    "currency": null
+                  }
+                },
+                "Waitlist": {
+                  "state": "accepted",
+                  "position": 2
+                },
+                "Workflow": {
+                  "status": "accepted",
+                  "enteredAt": 1792573201050
+                }
+              }
+            },
+            "subRows": {
+              "Holds": {
+                "items": [
+                  {
+                    "key": "unit/0",
+                    "values": {
+                      "hold": "unit",
+                      "item": 0,
+                      "supplySchema": "Inventory",
+                      "supplyId": "seat",
+                      "quantity": 1,
+                      "state": "committed",
+                      "takenAt": 1792573201040
+                    }
+                  }
+                ]
+              }
+            },
+            "others": [
+              {
+                "type": "Inventory",
+                "key": "seat",
+                "row": {
+                  "own": {
+                    "title": "Seat"
+                  },
+                  "owned": {
+                    "Stock": {
+                      "onHand": 0,
+                      "held": 0,
+                      "low": false
+                    }
+                  }
+                }
+              }
+            ],
+            "version": 4
+          }
+        },
+        {
+          "kind": "command",
+          "step": 20,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Claim",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573201060,
+            "action": {
+              "kind": "operation",
+              "key": "c2",
+              "useId": "ExternalAction",
+              "operation": "requestAction",
+              "params": {
+                "request": {
+                  "product": "seat",
+                  "priceVersion": "request-3:EffectiveDates:version:1",
+                  "amount": 1599
+                }
+              }
+            },
+            "request": "request-15"
+          },
+          "expect": {
+            "result": {
+              "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+              "attempt": 1,
+              "state": "pending",
+              "requestedBy": "agent",
+              "requestedAt": 1792573201060,
+              "recovery": "query",
+              "history": []
+            },
+            "row": {
+              "own": {
+                "customer": "bob",
+                "stockId": "seat"
+              },
+              "owned": {
+                "Holds": {
+                  "state": "committed",
+                  "total": {
+                    "amount": 0,
+                    "currency": null
+                  }
+                },
+                "Waitlist": {
+                  "state": "accepted",
+                  "position": 2
+                },
+                "Workflow": {
+                  "status": "accepted",
+                  "enteredAt": 1792573201050
+                }
+              }
+            },
+            "subRows": {
+              "ExternalAction": {
+                "actions": [
+                  {
+                    "key": "current",
+                    "values": {
+                      "record": {
+                        "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+                        "request": {
+                          "product": "seat",
+                          "priceVersion": "request-3:EffectiveDates:version:1",
+                          "amount": 1599
+                        },
+                        "requestedBy": "agent",
+                        "requestedAt": 1792573201060,
+                        "recovery": "query",
+                        "history": []
+                      }
+                    }
+                  }
+                ]
+              },
+              "Holds": {
+                "items": [
+                  {
+                    "key": "unit/0",
+                    "values": {
+                      "hold": "unit",
+                      "item": 0,
+                      "supplySchema": "Inventory",
+                      "supplyId": "seat",
+                      "quantity": 1,
+                      "state": "committed",
+                      "takenAt": 1792573201040
+                    }
+                  }
+                ]
+              }
+            },
+            "events": [
+              {
+                "type": "Claim",
+                "key": "c2",
+                "useId": "ExternalAction",
+                "kind": "dispatch",
+                "at": 1792573201060,
+                "payload": {
+                  "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+                  "attempt": 1
+                }
+              }
+            ],
+            "version": 5
+          }
+        },
+        {
+          "kind": "command",
+          "step": 21,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Claim",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573201070,
+            "action": {
+              "kind": "operation",
+              "key": "c2",
+              "useId": "ExternalAction",
+              "operation": "claimAction",
+              "params": {
+                "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+                "attempt": 1
+              }
+            },
+            "request": "request-16"
+          },
+          "expect": {
+            "result": {
+              "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+              "attempt": 1,
+              "leaseUntil": 1792573202070,
+              "request": {
+                "product": "seat",
+                "priceVersion": "request-3:EffectiveDates:version:1",
+                "amount": 1599
+              }
+            },
+            "row": {
+              "own": {
+                "customer": "bob",
+                "stockId": "seat"
+              },
+              "owned": {
+                "Holds": {
+                  "state": "committed",
+                  "total": {
+                    "amount": 0,
+                    "currency": null
+                  }
+                },
+                "Waitlist": {
+                  "state": "accepted",
+                  "position": 2
+                },
+                "Workflow": {
+                  "status": "accepted",
+                  "enteredAt": 1792573201050
+                }
+              }
+            },
+            "subRows": {
+              "ExternalAction": {
+                "actions": [
+                  {
+                    "key": "current",
+                    "values": {
+                      "record": {
+                        "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+                        "request": {
+                          "product": "seat",
+                          "priceVersion": "request-3:EffectiveDates:version:1",
+                          "amount": 1599
+                        },
+                        "requestedBy": "agent",
+                        "requestedAt": 1792573201060,
+                        "recovery": "query",
+                        "history": [
+                          {
+                            "attempt": 1,
+                            "holder": "agent",
+                            "claimedAt": 1792573201070,
+                            "leaseUntil": 1792573202070
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              },
+              "Holds": {
+                "items": [
+                  {
+                    "key": "unit/0",
+                    "values": {
+                      "hold": "unit",
+                      "item": 0,
+                      "supplySchema": "Inventory",
+                      "supplyId": "seat",
+                      "quantity": 1,
+                      "state": "committed",
+                      "takenAt": 1792573201040
+                    }
+                  }
+                ]
+              }
+            },
+            "deadlines": [
+              {
+                "useId": "ExternalAction",
+                "name": "lease",
+                "at": 1792573202070,
+                "payload": {
+                  "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+                  "attempt": 1
+                }
+              }
+            ],
+            "version": 6
+          }
+        },
+        {
+          "kind": "command",
+          "step": 22,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Claim",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1792573202070,
+            "action": {
+              "kind": "deadline",
+              "key": "c2",
+              "useId": "ExternalAction",
+              "name": "lease",
+              "at": 1792573202070,
+              "payload": {
+                "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+                "attempt": 1
+              }
+            },
+            "request": "request-17"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "customer": "bob",
+                "stockId": "seat"
+              },
+              "owned": {
+                "Holds": {
+                  "state": "committed",
+                  "total": {
+                    "amount": 0,
+                    "currency": null
+                  }
+                },
+                "Waitlist": {
+                  "state": "accepted",
+                  "position": 2
+                },
+                "Workflow": {
+                  "status": "accepted",
+                  "enteredAt": 1792573201050
+                }
+              }
+            },
+            "subRows": {
+              "ExternalAction": {
+                "actions": [
+                  {
+                    "key": "current",
+                    "values": {
+                      "record": {
+                        "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+                        "request": {
+                          "product": "seat",
+                          "priceVersion": "request-3:EffectiveDates:version:1",
+                          "amount": 1599
+                        },
+                        "requestedBy": "agent",
+                        "requestedAt": 1792573201060,
+                        "recovery": "query",
+                        "history": [
+                          {
+                            "attempt": 1,
+                            "holder": "agent",
+                            "claimedAt": 1792573201070,
+                            "leaseUntil": 1792573202070,
+                            "outcome": "unknown",
+                            "reportedAt": 1792573202070,
+                            "expired": true
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              },
+              "Holds": {
+                "items": [
+                  {
+                    "key": "unit/0",
+                    "values": {
+                      "hold": "unit",
+                      "item": 0,
+                      "supplySchema": "Inventory",
+                      "supplyId": "seat",
+                      "quantity": 1,
+                      "state": "committed",
+                      "takenAt": 1792573201040
+                    }
+                  }
+                ]
+              }
+            },
+            "events": [
+              {
+                "type": "Claim",
+                "key": "c2",
+                "useId": "ExternalAction",
+                "kind": "actionUnknown",
+                "at": 1792573202070,
+                "payload": {
+                  "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+                  "attempt": 1,
+                  "recovery": "query"
+                }
+              }
+            ],
+            "version": 7
+          }
+        },
+        {
+          "kind": "command",
+          "step": 23,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Claim",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "agent",
+              "permissions": [
+                "stock.adjust",
+                "price.edit",
+                "stock.promote",
+                "shipment.request",
+                "shipment.send"
+              ]
+            },
+            "now": 1792573202080,
+            "action": {
+              "kind": "operation",
+              "key": "c2",
+              "useId": "ExternalAction",
+              "operation": "reconcileAction",
+              "params": {
+                "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+                "attempt": 1,
+                "reference": "shipment-7",
+                "receipt": {
+                  "confirmed": true
+                },
+                "outcome": "succeeded"
+              }
+            },
+            "request": "request-18"
+          },
+          "expect": {
+            "result": {
+              "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+              "attempt": 1,
+              "state": "succeeded",
+              "requestedBy": "agent",
+              "requestedAt": 1792573201060,
+              "recovery": "query",
+              "history": [
+                {
+                  "attempt": 1,
+                  "holder": "agent",
+                  "claimedAt": 1792573201070,
+                  "leaseUntil": 1792573202070,
+                  "outcome": "unknown",
+                  "reportedAt": 1792573202070,
+                  "expired": true,
+                  "recovery": {
+                    "method": "query",
+                    "by": "agent",
+                    "at": 1792573202080,
+                    "decision": "succeeded",
+                    "reference": "shipment-7",
+                    "receipt": {
+                      "confirmed": true
+                    }
+                  }
+                }
+              ],
+              "reference": "shipment-7",
+              "receipt": {
+                "confirmed": true
+              }
+            },
+            "row": {
+              "own": {
+                "customer": "bob",
+                "stockId": "seat"
+              },
+              "owned": {
+                "Holds": {
+                  "state": "committed",
+                  "total": {
+                    "amount": 0,
+                    "currency": null
+                  }
+                },
+                "Waitlist": {
+                  "state": "accepted",
+                  "position": 2
+                },
+                "Workflow": {
+                  "status": "accepted",
+                  "enteredAt": 1792573201050
+                }
+              }
+            },
+            "subRows": {
+              "ExternalAction": {
+                "actions": [
+                  {
+                    "key": "current",
+                    "values": {
+                      "record": {
+                        "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+                        "request": {
+                          "product": "seat",
+                          "priceVersion": "request-3:EffectiveDates:version:1",
+                          "amount": 1599
+                        },
+                        "requestedBy": "agent",
+                        "requestedAt": 1792573201060,
+                        "recovery": "query",
+                        "history": [
+                          {
+                            "attempt": 1,
+                            "holder": "agent",
+                            "claimedAt": 1792573201070,
+                            "leaseUntil": 1792573202070,
+                            "outcome": "unknown",
+                            "reportedAt": 1792573202070,
+                            "expired": true,
+                            "recovery": {
+                              "method": "query",
+                              "by": "agent",
+                              "at": 1792573202080,
+                              "decision": "succeeded",
+                              "reference": "shipment-7",
+                              "receipt": {
+                                "confirmed": true
+                              }
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              },
+              "Holds": {
+                "items": [
+                  {
+                    "key": "unit/0",
+                    "values": {
+                      "hold": "unit",
+                      "item": 0,
+                      "supplySchema": "Inventory",
+                      "supplyId": "seat",
+                      "quantity": 1,
+                      "state": "committed",
+                      "takenAt": 1792573201040
+                    }
+                  }
+                ]
+              }
+            },
+            "events": [
+              {
+                "type": "Claim",
+                "key": "c2",
+                "useId": "ExternalAction",
+                "kind": "actionCompleted",
+                "at": 1792573202080,
+                "payload": {
+                  "key": "4e4b323efd90edbda0a1304c9f3a33618ad4df564e0f174ae310c9c0fd92f04a",
+                  "attempt": 1,
+                  "outcome": "succeeded"
+                }
+              }
+            ],
+            "version": 8
+          }
+        }
+      ],
+      "skipped": [
+        {
+          "step": 1,
+          "call": "open",
+          "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
+        }
+      ]
+    }
+  ]
+}

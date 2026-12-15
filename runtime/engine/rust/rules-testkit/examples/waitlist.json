@@ -1,0 +1,138 @@
+{
+  "types": [
+    {
+      "name": "Product",
+      "uses": [{ "behavior": "Stock", "config": { "permission": "inventory.adjust" } }]
+    },
+    {
+      "name": "Claim",
+      "fields": [
+        { "name": "customer", "type": "string" },
+        { "name": "stockId", "type": "string", "relation": { "name": "stock", "type": "Product" } }
+      ],
+      "uses": [
+        {
+          "behavior": "Workflow", "anchor": { "field": "status" },
+          "config": {
+            "states": ["draft", "offered", "accepted", "released"],
+            "transitions": [
+              { "from": "draft", "to": "offered" },
+              { "from": "draft", "to": "released" },
+              { "from": "offered", "to": "accepted" },
+              { "from": "offered", "to": "released" }
+            ]
+          }
+        },
+        {
+          "behavior": "Holds",
+          "config": {
+            "holds": { "unit": { "link": "stock", "quantity": 1 } },
+            "takeOn": ["offered"], "commitOn": ["accepted"], "releaseOn": ["released"]
+          }
+        },
+        {
+          "behavior": "Waitlist",
+          "config": {
+            "claimant": "customer", "offered": "offered", "accepted": "accepted", "released": "released",
+            "offerPermission": "queue.promote", "offerMs": 60000
+          }
+        }
+      ]
+    }
+  ],
+  "callers": {
+    "alice": { "subject": "alice" },
+    "bob": { "subject": "bob" },
+    "clerk": { "subject": "clerk", "permissions": ["inventory.adjust"] },
+    "worker": { "subject": "worker", "permissions": ["queue.promote"] }
+  },
+  "steps": [
+    {
+      "type": "Product", "caller": "clerk", "now": 1,
+      "action": { "kind": "create", "id": "p" }
+    },
+    {
+      "type": "Claim", "caller": "alice", "now": 2,
+      "action": { "kind": "create", "id": "a", "own": { "customer": "alice", "stockId": "p" } }
+    },
+    {
+      "type": "Claim", "caller": "bob", "now": 3,
+      "action": { "kind": "create", "id": "b", "own": { "customer": "bob", "stockId": "p" } }
+    },
+    {
+      "type": "Claim", "caller": "alice", "now": 4,
+      "action": { "kind": "operation", "key": "a", "useId": "Waitlist", "operation": "reserve" },
+      "expect": { "refusal": { "details": { "vetoCode": "unavailable" } }, "rows": [], "deadlines": [], "events": [] }
+    },
+    {
+      "type": "Claim", "caller": "alice", "now": 5,
+      "action": { "kind": "operation", "key": "a", "useId": "Waitlist", "operation": "join" },
+      "expect": {
+        "result": { "state": "waiting", "position": 1 },
+        "events": [{ "kind": "promotionRequested", "payload": { "claim": "a", "position": 1 } }]
+      }
+    },
+    {
+      "type": "Claim", "caller": "bob", "now": 5,
+      "action": { "kind": "operation", "key": "b", "useId": "Waitlist", "operation": "join" },
+      "expect": { "result": { "state": "waiting", "position": 2 } }
+    },
+    {
+      "type": "Claim", "caller": "worker", "now": 6,
+      "action": { "kind": "operation", "key": "a", "useId": "Waitlist", "operation": "offer" },
+      "expect": { "refusal": { "details": { "vetoCode": "unavailable" } }, "rows": [], "events": [], "deadlines": [] }
+    },
+    {
+      "type": "Product", "caller": "clerk", "now": 7,
+      "action": { "kind": "operation", "key": "p", "useId": "Stock", "operation": "receiveStock", "params": { "quantity": 1, "reason": "Returned unit" } }
+    },
+    {
+      "type": "Claim", "caller": "worker", "now": 8,
+      "action": { "kind": "operation", "key": "b", "useId": "Waitlist", "operation": "offer" },
+      "expect": { "refusal": { "details": { "vetoCode": "waitlist_order" } }, "rows": [] }
+    },
+    {
+      "type": "Claim", "caller": "worker", "now": 10,
+      "action": { "kind": "operation", "key": "a", "useId": "Waitlist", "operation": "offer" },
+      "expect": {
+        "result": { "state": "offered", "position": 1, "expiresAt": 60010 },
+        "row": { "owned": { "Holds": { "state": "held" }, "status": { "status": "offered" } } },
+        "events": [
+          { "kind": "promotionRequested", "payload": { "claim": "b", "position": 2 } },
+          { "kind": "offered", "payload": { "position": 1, "expiresAt": 60010 } }
+        ]
+      }
+    },
+    {
+      "type": "Claim", "caller": "alice", "now": 60010,
+      "action": { "kind": "operation", "key": "a", "useId": "Waitlist", "operation": "accept" },
+      "expect": { "refusal": { "details": { "vetoCode": "offer_expired" } }, "rows": [] }
+    },
+    {
+      "caller": "worker", "now": 60012,
+      "action": { "kind": "runDue" },
+      "expect": { "commands": [{ "name": "expireOffer", "outcome": {
+        "events": [{ "kind": "promotionRequested", "payload": { "claim": "b", "position": 2 } }]
+      } }] }
+    },
+    {
+      "type": "Claim", "caller": "worker", "now": 60013,
+      "action": { "kind": "operation", "key": "b", "useId": "Waitlist", "operation": "offer" },
+      "expect": { "result": { "state": "offered", "position": 2, "expiresAt": 120013 } }
+    },
+    {
+      "type": "Claim", "caller": "bob", "now": 60100,
+      "action": { "kind": "operation", "key": "b", "useId": "Waitlist", "operation": "accept" },
+      "expect": {
+        "result": { "state": "accepted", "position": 2 },
+        "row": { "owned": { "Holds": { "state": "committed" }, "status": { "status": "accepted" } } }
+      }
+    },
+    {
+      "type": "Product", "caller": "clerk", "now": 60101,
+      "action": { "kind": "read", "key": "p" },
+      "expect": { "row": { "owned": { "Stock": { "held": 0, "onHand": 0 } } } }
+    },
+    { "caller": "worker", "now": 120014, "action": { "kind": "runDue" }, "expect": { "commands": [] } }
+  ]
+}

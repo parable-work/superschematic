@@ -1,0 +1,99 @@
+{
+  "types": [{
+    "name": "Price",
+    "uses": [{
+      "behavior": "EffectiveDates",
+      "config": { "valueType": "integer", "writePermission": "price.edit", "readPermission": "price.read" }
+    }]
+  }],
+  "callers": {
+    "merchant": { "subject": "merchant", "permissions": ["price.edit"] },
+    "checkout": { "subject": "checkout", "permissions": ["price.read"] }
+  },
+  "steps": [
+    {
+      "type": "Price", "caller": "merchant", "now": 1,
+      "action": { "kind": "create", "id": "coffee-usd" }
+    },
+    {
+      "type": "Price", "caller": "merchant", "now": 2,
+      "action": {
+        "kind": "operation", "key": "coffee-usd", "useId": "EffectiveDates", "operation": "schedule",
+        "params": { "from": "2027-01-01", "value": 1299 }
+      },
+      "expect": { "result": { "version": "step-2:EffectiveDates:version:1", "from": "2027-01-01", "value": 1299 } }
+    },
+    {
+      "type": "Price", "caller": "merchant", "now": 3,
+      "action": {
+        "kind": "operation", "key": "coffee-usd", "useId": "EffectiveDates", "operation": "schedule",
+        "params": { "from": "2027-02-01", "value": 1399 }
+      },
+      "expect": { "refusal": { "details": { "vetoCode": "interval_overlap" } }, "rows": [] }
+    },
+    {
+      "type": "Price", "caller": "merchant", "now": 4,
+      "action": {
+        "kind": "operation", "key": "coffee-usd", "useId": "EffectiveDates", "operation": "supersede",
+        "params": { "version": "step-2:EffectiveDates:version:1", "from": "2027-02-01", "value": 1399 }
+      },
+      "expect": { "result": { "interval": { "version": "step-4:EffectiveDates:version:1", "value": 1399 }, "retained": ["step-4:EffectiveDates:version:2"] } }
+    },
+    {
+      "type": "Price", "caller": "checkout", "now": 5,
+      "action": {
+        "kind": "operation", "key": "coffee-usd", "useId": "EffectiveDates", "operation": "resolveAt",
+        "params": { "date": "2027-01-31" }
+      },
+      "expect": { "result": { "found": true, "interval": { "value": 1299, "until": "2027-02-01" } } }
+    },
+    {
+      "type": "Price", "caller": "checkout", "now": 6,
+      "action": {
+        "kind": "operation", "key": "coffee-usd", "useId": "EffectiveDates", "operation": "resolveAt",
+        "params": { "date": "2027-02-01" }
+      },
+      "expect": { "result": { "found": true, "interval": { "version": "step-4:EffectiveDates:version:1", "value": 1399 } } }
+    },
+    {
+      "type": "Price", "caller": "merchant", "now": 7,
+      "action": {
+        "kind": "operation", "key": "coffee-usd", "useId": "EffectiveDates", "operation": "supersede",
+        "params": { "version": "step-4:EffectiveDates:version:1", "from": "2027-02-01", "until": "2027-02-07", "value": 1199 }
+      },
+      "expect": { "result": { "interval": { "version": "step-7:EffectiveDates:version:1", "value": 1199 } } }
+    },
+    {
+      "type": "Price", "caller": "checkout", "now": 8,
+      "action": {
+        "kind": "operation", "key": "coffee-usd", "useId": "EffectiveDates", "operation": "resolveAt",
+        "params": { "date": "2027-02-01" }
+      },
+      "expect": { "result": { "interval": { "value": 1199 } } }
+    },
+    {
+      "type": "Price", "caller": "checkout", "now": 9,
+      "action": {
+        "kind": "operation", "key": "coffee-usd", "useId": "EffectiveDates", "operation": "getEffectiveVersion",
+        "params": { "version": "step-4:EffectiveDates:version:1" }
+      },
+      "expect": { "result": { "found": true, "active": false, "interval": { "from": "2027-02-01", "value": 1399 } } }
+    },
+    {
+      "type": "Price", "caller": "merchant", "now": 10,
+      "action": {
+        "kind": "operation", "key": "coffee-usd", "useId": "EffectiveDates", "operation": "cancel",
+        "params": { "version": "step-7:EffectiveDates:version:1" }
+      },
+      "expect": { "result": { "version": "step-7:EffectiveDates:version:1" } }
+    },
+    {
+      "type": "Price", "caller": "checkout", "now": 11,
+      "action": {
+        "kind": "operation", "key": "coffee-usd", "useId": "EffectiveDates", "operation": "resolveAt",
+        "params": { "date": "2027-02-01" }
+      },
+      "expect": { "result": { "found": false } }
+    }
+  ]
+}

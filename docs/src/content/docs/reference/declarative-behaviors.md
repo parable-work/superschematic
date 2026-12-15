@@ -110,8 +110,8 @@ operation has rules; a field an effect sets is a declared field with a
 type; a table an effect writes is a declared sub-table; a veto a rule
 refuses with is a code `vetoes` lists. A declarative behavior keeps state
 in its owned fields and sub-tables alone. It takes no create parameters and
-no precondition of its own and implements no contract. A command can
-invoke a built-in operation that arms deadlines or emits events.
+no precondition of its own and implements no contract. Writing operations
+can emit typed events and schedule them for later delivery.
 
 ## Operands
 
@@ -126,7 +126,7 @@ objects, each of one member:
 | `{ "now": true }` | The command's time, in epoch milliseconds. |
 | `{ "field": "ratingCount" }` | A field of the row, as the rules name fields (below). |
 | `{ "newKey": true }` | A new key, made from the request's id, for an upsert that adds a row. |
-| `{ "result": "lease", "path": "/token" }` | An earlier labeled call's result, or a member at a JSON pointer. Available in call parameters and the operation's return value. |
+| `{ "result": "lease", "path": "/token" }` | An earlier labeled call's result, or a member at a JSON pointer. Available in call parameters, event payloads, deadline delays and the operation's return value. |
 | `{ "literal": { ... } }` | A literal object, which no other operand is. |
 
 An operand with no value (a parameter not given, a field with none) is
@@ -228,6 +228,9 @@ name the action. Guards run after the field rules, in their order.
 | `{ "upsert": { "table", "key", "values" } }` | Adds the sub-table row of the key, or updates the one the key holds. A key from `{ "caller": true }` with no caller refuses the call as `forbidden`. |
 | `{ "move": { "to", "status"? } }` | Moves a Workflow use, the table's one or the one `status` names, through its `transition`, so its guards run. |
 | `{ "call": { "use", "operation", "params"?, "as"?, "leaseFrom"? } }` | Runs a built-in row operation as the caller in this command. |
+| `{ "emit": { "kind", "payload"? } }` | Adds an event to the table's outbox when the command commits. |
+| `{ "arm": { "kind", "afterMs", "payload"? } }` | Schedules a single event for later delivery, replacing any pending deadline for that kind on this row and use. |
+| `{ "clear": { "kind" } }` | Cancels the pending deadline for that kind on this row and use. Clearing an absent deadline succeeds. |
 | `{ "update": { "<field>": <operand> } }` | Writes the row's own fields, held to an update's validation and guards. An operation's alone. |
 
 An operation's effect that cannot act refuses the call: a move Workflow
@@ -282,6 +285,81 @@ A job with 50 CPU seconds remaining cannot reserve 60. Its version,
 status and lease token stay unchanged. A second job has enough budget
 and returns the token the worker needs for later writes.
 
+## Typed events and deadlines
+
+A task can remind the caller to review a draft. Declare an event with a
+closed payload schema. Set `armsDeadlines` to `true` to use `arm` and
+`clear`. Immediate events need only the `events` list.
+
+```json
+{
+  "armsDeadlines": true,
+  "events": [{
+    "kind": "reminderDue",
+    "payloadSchema": {
+      "type": "object",
+      "properties": {
+        "recipient": { "type": "string" },
+        "message": { "type": "string", "minLength": 1 }
+      },
+      "required": ["recipient", "message"],
+      "additionalProperties": false
+    }
+  }]
+}
+```
+
+Under `rules.operations`, give the writing operations `schedule` and
+`cancel` these effects. The delay starts at the command's time.
+
+```json
+{
+  "schedule": {
+    "effects": [{
+      "arm": {
+        "kind": "reminderDue",
+        "afterMs": { "param": "delayMs" },
+        "payload": { "recipient": { "caller": true }, "message": { "param": "message" } }
+      }
+    }]
+  },
+  "cancel": { "effects": [{ "clear": { "kind": "reminderDue" } }] }
+}
+```
+
+The command evaluates the payload when it arms the deadline. The
+recipient stays the original caller even when a different worker runs
+the queue. The worker checks the stored arming and due time, validates
+the saved payload again and spends the deadline in the same transaction
+that queues the event. A deadline cannot invoke an operation or rearm
+itself. A consumer should still handle redelivery from the event queue.
+Repeating a successful `emit` command queues a new event.
+
+- Use unique camelCase event kinds. Each payload is an object of operands
+  and defaults to `{}`. Every object schema must set
+  `additionalProperties` to `false`. Give each property an explicit
+  `type` and each array an `items` schema. The interpreter supports
+  `properties`, `required`, `enum`, `const`, numeric minimum and maximum,
+  and length, item count and property count bounds.
+- Each payload is limited to 65,536 bytes of compact JSON. `afterMs`
+  accepts an integer operand from 1 through 31,536,000,000 (365 days).
+  A payload or delay that fails validation aborts the entire command,
+  including earlier events and writes.
+- An operation can use up to 16 `emit`, `arm` and `clear` effects in
+  total. Only writing row operations can use them. Operations beside a
+  row and reactions cannot schedule or emit events.
+
+Run the complete example from the repository root.
+
+```sh
+superschematic simulate runtime/engine/rust/rules-testkit/examples/reminders.json --explain
+```
+
+The example also emits `reminderSet` immediately. An empty message rolls
+back that event. The next two requests schedule different messages for
+the same time. Only the latest message is delivered. A later cancellation
+leaves the worker with nothing to deliver.
+
 ## Reactions
 
 `reactions` lists `{ when, then }`. A table that composes the behavior hears
@@ -289,7 +367,7 @@ its row's writes, whoever makes them, from its change queue (D103), so its
 declaration says `hearsChanges: true`. A reaction runs for the write that
 brought the row to meet `when`: the row after the write meets it and the
 row before did not. It acts on the row as it is now, and not at all once
-the row has moved on. Its `then` is a list of effects, `update` and `call` aside, each
+the row has moved on. Its `then` lists `set`, `adjust`, `upsert` or `move` effects, each
 acting where it can: a move to the state the row is in, with no transition
 to it, or one a guard vetoes leaves the row as it is.
 

@@ -292,6 +292,29 @@ caller intersects.
 - **Deleting** a claim releases what it holds and leaves what it
   committed: units stay sold and time booked.
 
+## Fulfill a queued order
+
+When the last unit sells, a shop can give the next customer a choice
+to wait. Three Behaviors cover different parts of that order.
+
+1. After a reservation fails, let the customer opt into
+   [Waitlist](/superschematic/guides/waitlist/) with a separate `join`.
+   A worker offers a unit to the first claim in line. The offer takes
+   a real hold. If it expires, the worker can offer the unit to the next
+   customer. Retry promotion after a restock.
+2. Decide which business date sets the price. Call
+   [EffectiveDates](/superschematic/guides/effective-dates/) with
+   `resolveAt` for that date and save the returned version and amount
+   on the order. A later price correction leaves that receipt intact.
+3. When the order is ready to ship, record an
+   [ExternalAction](/superschematic/guides/external-action/) for the
+   shipment. The worker sends the request with its stable key. If the
+   response is lost, a worker can look up that key with a provider that
+   supports queries and record the shipment reference.
+
+The shared `core-fulfillment` scenario exercises these operations together.
+The application chooses when to price the order and request shipment.
+
 ## Totals and currency
 
 An amount is a whole number of a currency's minor units, 450 for £4.50,

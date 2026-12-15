@@ -13,6 +13,25 @@ use serde_json::{Map, Value};
 use crate::constants::OneWayKind;
 use crate::timers::parse_date_time;
 
+// A database round trip can turn 1.00 into 1. Trim only insignificant
+// zeros, never round a precise decimal or Int64 through an f64.
+pub(crate) fn normalize_numbers(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(normalize_numbers),
+        Value::Object(fields) => fields.values_mut().for_each(normalize_numbers),
+        Value::Number(number) => {
+            let text = number.as_str();
+            if text.contains('.') && !text.contains(['e', 'E']) {
+                let digits = text.trim_end_matches('0').trim_end_matches('.');
+                if let Ok(normal) = digits.parse() {
+                    *number = normal;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Whether two values that may be absent are one value, as the engine's
 /// `js_equal` compares them: absent and null are one value, none; objects
 /// by member, arrays in order, numbers by value, anything else as JSON.

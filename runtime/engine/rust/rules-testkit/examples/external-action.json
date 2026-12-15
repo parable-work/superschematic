@@ -1,0 +1,90 @@
+{
+  "types": [
+    {
+      "name": "Provision",
+      "uses": [{
+        "behavior": "ExternalAction",
+        "config": {
+          "recovery": "query",
+          "leaseMs": 1000,
+          "requestPermission": "provision.request",
+          "workerPermission": "provision.send",
+          "reviewPermission": "provision.resolve"
+        }
+      }]
+    }
+  ],
+  "callers": {
+    "user": { "subject": "alice", "permissions": ["provision.request"] },
+    "worker": { "subject": "adapter", "permissions": ["provision.send"] }
+  },
+  "steps": [
+    {
+      "type": "Provision", "caller": "user", "now": 0,
+      "action": { "kind": "create", "id": "p1" }
+    },
+    {
+      "type": "Provision", "caller": "user", "now": 1,
+      "action": {
+        "kind": "operation", "key": "p1", "useId": "ExternalAction", "operation": "requestAction",
+        "params": { "request": { "account": "desk-42" } }
+      },
+      "expect": {
+        "result": { "state": "pending", "attempt": 1 },
+        "events": [{ "kind": "dispatch", "payload": { "key": "243b057db835a31ea660c63d139fa855bdd42fcccaf7ad343d2513ad56aecb92", "attempt": 1 } }]
+      }
+    },
+    {
+      "type": "Provision", "caller": "worker", "now": 100,
+      "action": {
+        "kind": "operation", "key": "p1", "useId": "ExternalAction", "operation": "claimAction",
+        "params": { "key": "243b057db835a31ea660c63d139fa855bdd42fcccaf7ad343d2513ad56aecb92", "attempt": 1 }
+      },
+      "expect": {
+        "result": { "request": { "account": "desk-42" }, "leaseUntil": 1100 },
+        "deadlines": [{ "kind": "arm", "name": "lease", "at": 1100 }]
+      }
+    },
+    {
+      "caller": "worker", "now": 1100, "action": { "kind": "runDue" },
+      "expect": {
+        "commands": [{ "name": "lease", "outcome": {
+          "events": [{ "kind": "actionUnknown", "payload": { "attempt": 1, "recovery": "query" } }]
+        }}]
+      }
+    },
+    {
+      "type": "Provision", "caller": "worker", "now": 1101,
+      "action": {
+        "kind": "operation", "key": "p1", "useId": "ExternalAction", "operation": "retryAction",
+        "params": { "key": "243b057db835a31ea660c63d139fa855bdd42fcccaf7ad343d2513ad56aecb92", "attempt": 1 }
+      },
+      "expect": { "refusal": { "details": { "vetoCode": "recovery_required" } }, "events": [] }
+    },
+    {
+      "type": "Provision", "caller": "worker", "now": 1102,
+      "action": {
+        "kind": "operation", "key": "p1", "useId": "ExternalAction", "operation": "reconcileAction",
+        "params": {
+          "key": "243b057db835a31ea660c63d139fa855bdd42fcccaf7ad343d2513ad56aecb92", "attempt": 1,
+          "outcome": "succeeded", "reference": "acct-42", "receipt": { "lookup": "confirmed" }
+        }
+      },
+      "expect": {
+        "result": {
+          "state": "succeeded", "reference": "acct-42", "receipt": { "lookup": "confirmed" },
+          "history": [{ "outcome": "unknown", "expired": true, "recovery": { "method": "query", "decision": "succeeded" } }]
+        },
+        "events": [{ "kind": "actionCompleted", "payload": { "outcome": "succeeded" } }]
+      }
+    },
+    {
+      "type": "Provision", "caller": "user", "now": 1103,
+      "action": {
+        "kind": "operation", "key": "p1", "useId": "ExternalAction", "operation": "requestAction",
+        "params": { "request": { "account": "desk-42" } }
+      },
+      "expect": { "result": { "state": "succeeded", "attempt": 1 }, "events": [], "subRows": [], "rows": [] }
+    }
+  ]
+}

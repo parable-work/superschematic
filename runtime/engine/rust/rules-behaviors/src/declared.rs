@@ -29,7 +29,7 @@ use superschematic_rules::{Declaration, SignalAccess, TableDecl};
 /// The core's declaration of a declaration file's text. A member the file
 /// lacks reads as none, so a file that does not parse declares a behavior
 /// with no name, which a test of each behavior refuses.
-pub(crate) fn declaration(text: &str) -> Declaration {
+pub fn declaration(text: &str) -> Declaration {
     let file: Value = serde_json::from_str(text).unwrap_or(Value::Null);
     declaration_of(&file)
 }

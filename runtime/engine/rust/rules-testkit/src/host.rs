@@ -563,6 +563,13 @@ impl Store {
         self.deadlines.get(at).map(|armed| armed.at)
     }
 
+    // Re-arming can replace the payload without moving the due time.
+    fn armed_with(&self, key: &DeadlineKey, at: i64, payload: &Value) -> bool {
+        self.deadlines
+            .get(key)
+            .is_some_and(|current| current.at == at && current.payload == *payload)
+    }
+
     /// The deadlines due at a time, earliest first.
     pub fn due(&self, now: i64) -> Vec<(DeadlineKey, Armed)> {
         let mut due: Vec<(DeadlineKey, Armed)> = self
@@ -945,7 +952,7 @@ impl Store {
             use_id,
             name,
             at,
-            ..
+            payload,
         } = &command.action
         {
             // The deadline fell due: it is spent, right after the row's
@@ -959,7 +966,7 @@ impl Store {
                 use_id: use_id.clone(),
                 name: name.clone(),
             };
-            if self.armed_at(&armed) != Some(*at) {
+            if !self.armed_with(&armed, *at, payload) {
                 return Err(ApplyError::Moved);
             }
             self.deadlines.remove(&armed);
@@ -1580,7 +1587,7 @@ impl MemoryHost {
         let due = self.store.due(now);
         let mut ran = Vec::new();
         for (at, armed) in due {
-            if self.store.armed_at(&at) != Some(armed.at) {
+            if self.store.deadlines.get(&at) != Some(&armed) {
                 continue;
             }
             let command = Command::new(
@@ -1643,7 +1650,7 @@ impl MemoryHost {
             use_id,
             name,
             at,
-            ..
+            payload,
         } = &command.action
         else {
             return Ok(());
@@ -1654,7 +1661,7 @@ impl MemoryHost {
             use_id: use_id.clone(),
             name: name.clone(),
         };
-        if self.store.armed_at(&armed) != Some(*at) {
+        if !self.store.armed_with(&armed, *at, payload) {
             return Err(Refusal::not_found(format!(
                 "{type_name} {key} has no deadline {use_id}.{name} armed at {at}"
             )));

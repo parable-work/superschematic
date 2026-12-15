@@ -2224,7 +2224,7 @@ fn a_deadline_with_no_claim_runs_only_while_it_is_armed_at_its_time_and_spends_t
     let core = toy();
     let layout = Layout::new([toy_table()]);
     let host = Host::new(&core, &layout).with_clock(|| 9000);
-    let armed = r#"SELECT "at", "payload" FROM "order_deadline_queue" WHERE "row_key" = ?1 AND "use_id" = ?2 AND "name" = ?3 AND "state" IN ('ready', 'claimed')"#;
+    let armed = r#"SELECT "at", "payload", CAST("id" AS TEXT) FROM "order_deadline_queue" WHERE "row_key" = ?1 AND "use_id" = ?2 AND "name" = ?3 AND "state" IN ('ready', 'claimed')"#;
     let deadline = |at: i64, now: i64| {
         Command::new(
             alice(),
@@ -2266,7 +2266,11 @@ fn a_deadline_with_no_claim_runs_only_while_it_is_armed_at_its_time_and_spends_t
         )
     );
     // Armed at another time, it is not armed at this one.
-    let moved = store(vec![vec![Cell::Int(4000), Cell::Null]]);
+    let moved = store(vec![vec![
+        Cell::Int(4000),
+        Cell::Null,
+        Cell::Text("m0".into()),
+    ]]);
     let refused = refusal(block(run::execute(
         &host,
         &moved,
@@ -2275,8 +2279,28 @@ fn a_deadline_with_no_claim_runs_only_while_it_is_armed_at_its_time_and_spends_t
         &ExecuteOptions::default(),
     )));
     assert_eq!(refused.code, Code::NotFound);
+    // Re-armed at the same time with a new payload, the previous delivery
+    // must not consume the replacement.
+    let replaced = store(vec![vec![
+        Cell::Int(3000),
+        Cell::Text(r#"{"new":true}"#.into()),
+        Cell::Text("m1".into()),
+    ]]);
+    let refused = refusal(block(run::execute(
+        &host,
+        &replaced,
+        "Order",
+        deadline(3000, 9000),
+        &ExecuteOptions::default(),
+    )));
+    assert_eq!(refused.code, Code::NotFound);
+    assert!(replaced.applied().is_empty());
     // Armed at its time, and not yet due.
-    let early = store(vec![vec![Cell::Int(3000), Cell::Null]]);
+    let early = store(vec![vec![
+        Cell::Int(3000),
+        Cell::Null,
+        Cell::Text("m2".into()),
+    ]]);
     let refused = refusal(block(run::execute(
         &host,
         &early,
@@ -2291,7 +2315,11 @@ fn a_deadline_with_no_claim_runs_only_while_it_is_armed_at_its_time_and_spends_t
         ))
     );
 
-    let due = store(vec![vec![Cell::Int(3000), Cell::Text("null".into())]]);
+    let due = store(vec![vec![
+        Cell::Int(3000),
+        Cell::Text("null".into()),
+        Cell::Text("m3".into()),
+    ]]);
     let executed = block(run::execute(
         &host,
         &due,
@@ -2305,13 +2333,8 @@ fn a_deadline_with_no_claim_runs_only_while_it_is_armed_at_its_time_and_spends_t
     assert_eq!(
         unit[1],
         write(
-            r#"DELETE FROM "order_deadline_queue" WHERE "row_key" = ?1 AND "use_id" = ?2 AND "name" = ?3 AND "at" = ?4 AND "state" IN ('ready', 'claimed')"#,
-            vec![
-                text(KEY_COLUMN),
-                text("Toy"),
-                text("expire"),
-                Bind::Int(3000)
-            ]
+            r#"DELETE FROM "order_deadline_queue" WHERE "id" = ?1 AND "state" IN ('ready', 'claimed')"#,
+            vec![text("m3")]
         )
     );
 
