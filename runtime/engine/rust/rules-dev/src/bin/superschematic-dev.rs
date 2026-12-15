@@ -23,6 +23,7 @@
 //! publish's answer as JSON. The store is read and left as it was.
 //!
 //! ```text
+//! superschematic-dev move --preview --db FILE
 //! superschematic-dev move --to FILE|URL (--db FILE | --postgres URL --schema NAME)
 //!                         [--service NAME] [--rows] [--jit] [--allow HAZARD]...
 //! ```
@@ -36,7 +37,7 @@ use superschematic_rules_dev::server::{dev_callers, router, Options};
 use superschematic_rules_dev::Dev;
 use superschematic_rules_handler::{Policy, Store};
 
-const USAGE: &str = "usage: superschematic-dev [--db FILE | --memory] [--listen ADDR] [--policy JSON|@FILE] [--as SUBJECT] [--permissions P1,P2] [--jit] [--postgres URL --schema NAME]\n       superschematic-dev move --to FILE|URL (--db FILE | --postgres URL --schema NAME) [--service NAME] [--rows] [--jit] [--allow HAZARD]...";
+const USAGE: &str = "usage: superschematic-dev [--db FILE | --memory] [--listen ADDR] [--policy JSON|@FILE] [--as SUBJECT] [--permissions P1,P2] [--jit] [--postgres URL --schema NAME]\n       superschematic-dev move --to FILE|URL (--db FILE | --postgres URL --schema NAME) [--service NAME] [--rows] [--jit] [--allow HAZARD]...\n       superschematic-dev move --preview --db FILE";
 
 struct Args {
     db: Option<String>,
@@ -175,11 +176,12 @@ async fn shutdown() {
     }
 }
 
-const MOVE_USAGE: &str = "usage: superschematic-dev move --to FILE|URL (--db FILE | --postgres URL --schema NAME) [--service NAME] [--rows] [--jit] [--allow HAZARD]...";
+const MOVE_USAGE: &str = "usage: superschematic-dev move --to FILE|URL (--db FILE | --postgres URL --schema NAME) [--service NAME] [--rows] [--jit] [--allow HAZARD]...\n       superschematic-dev move --preview --db FILE";
 
 /// What `move` takes: the store, the runtime database it moves to, and the
 /// publish's service, rows and allowed hazards.
 struct MoveArgs {
+    preview: bool,
     db: Option<String>,
     postgres: Option<String>,
     schema: String,
@@ -192,6 +194,7 @@ struct MoveArgs {
 
 fn move_args(mut given: impl Iterator<Item = String>) -> Result<MoveArgs, String> {
     let mut args = MoveArgs {
+        preview: false,
         db: None,
         postgres: None,
         schema: "superschematic_dev".to_owned(),
@@ -208,6 +211,7 @@ fn move_args(mut given: impl Iterator<Item = String>) -> Result<MoveArgs, String
             "--postgres" => args.postgres = Some(value()?),
             "--schema" => args.schema = value()?,
             "--to" => args.to = value()?,
+            "--preview" => args.preview = true,
             "--service" => args.service = Some(value()?),
             "--rows" => args.rows = true,
             "--jit" => args.jit = true,
@@ -216,7 +220,18 @@ fn move_args(mut given: impl Iterator<Item = String>) -> Result<MoveArgs, String
             other => return Err(format!("unknown flag {other}\n{MOVE_USAGE}")),
         }
     }
-    if args.to.is_empty() {
+    if args.preview {
+        if args.db.is_none()
+            || !args.to.is_empty()
+            || args.service.is_some()
+            || args.jit
+            || !args.allow.is_empty()
+        {
+            return Err(format!(
+                "--preview reads a SQLite --db file without publishing\n{MOVE_USAGE}"
+            ));
+        }
+    } else if args.to.is_empty() {
         return Err(format!(
             "move needs --to, the runtime database\n{MOVE_USAGE}"
         ));
@@ -247,11 +262,19 @@ fn moved<S: Store>(
 fn run_move(args: MoveArgs) -> Result<serde_json::Value, String> {
     use superschematic_rules_runtime::{Publish, Runtime};
     let refused = |refusal: superschematic_rules::Refusal| refusal.message;
+    let declarations = superschematic_rules_handler::Declarations::ported();
     // A store that is not there is refused before the runtime database is
     // opened, which would create a file.
     if let Some(path) = &args.db {
         if !std::path::Path::new(path).exists() {
             return Err(format!("--db {path}: no such development store"));
+        }
+        if args.preview {
+            let mut store =
+                superschematic_rules_dev::SqliteStore::open_read_only(path, &declarations)
+                    .map_err(|error| format!("--db {path}: {error}"))?;
+            return superschematic_rules_runtime::preview_replay(&mut store, &declarations)
+                .map_err(refused);
         }
     }
     let postgres_url = args.to.starts_with("postgres://") || args.to.starts_with("postgresql://");
@@ -282,7 +305,6 @@ fn run_move(args: MoveArgs) -> Result<serde_json::Value, String> {
         allow: args.allow,
         ..Publish::default()
     };
-    let declarations = superschematic_rules_handler::Declarations::ported();
     match (args.db, args.postgres) {
         (Some(path), _) => {
             let mut store = superschematic_rules_dev::SqliteStore::open(&path, &declarations)

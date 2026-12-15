@@ -81,13 +81,15 @@ and to `--out` as JSON.
 | --- | --- | --- |
 | `--from` | none | the previous version: another checkout of the service directory, or a model JSON file |
 | `--from-ref` | none | the previous version: the schemas root at this git ref; cannot be combined with `--from` |
+| `--from-documents` | none | a published schema document for comparing Behaviors with `--from <model.json>`. Repeat for every document |
+| `--timer-snapshot` | none | JSON file of pending deadlines for a [Behavior review](#review-behavior-changes) |
 | `--from-database` | none | the previous version: a SQLite file built by hand, read into a model ([A file built by hand](#a-file-built-by-hand)); needs `--dialect sqlite`, and cannot be combined with `--from` or `--from-ref` |
 | `--drop` | none | with `--from-database`: an object of the file that a model has no form of, for the plan to drop first, as `trigger:<name>`, `view:<name>`, `index:<name>` or `virtual-table:<name>`; repeatable |
 | `--rename` | none | `old=new` for a table, `oldTable.oldColumn=newTable.newColumn` for a column ([Renames](#renames)); repeatable |
 | `--reader` | none | an API or General service directory outside the schemas root whose `@source` views read the database ([Readers](#readers)); repeatable |
 | `--dialect` | `postgres` | the database dialect: `postgres`, or `sqlite` for a service whose `outputs.sql.dialects` lists it ([SQLite](#sqlite)) |
 | `--out` | none | write the plan JSON to this file, in canonical form |
-| `--format` | `sql` | print the plan to stdout as `json`, `sql` or `markdown` |
+| `--format` | `sql` | print the plan as `json`, `sql` or `markdown`, or print the separate JSON review with `behaviors` |
 | `--fail-on` | none | hazard classes, comma-separated, or `all`: exit non-zero when the plan has a hazard of one of them that no `--allow` names |
 | `--allow` | none | a hazard id `--fail-on` lets pass; repeatable |
 | `--print-model` | false | print the new version's model as canonical JSON and plan nothing; with `--from-database`, print the file's model, with the `--rename` and `--drop` its plan is given |
@@ -109,6 +111,87 @@ json` prints what `--out` writes.
 With `--fail-on`, the command prints the plan first, then lists each
 hazard that stops it on stderr, with its id, its reason and the `--allow`
 that lets it pass, and exits 1.
+
+### Review Behavior changes
+
+Shortening a ticket's response time from 24 hours to 4 hours can leave
+the SQL plan empty. A pending deadline keeps its original due time until
+its start changes or someone explicitly resets it. The new duration
+applies the next time the deadline is armed. When a pending deadline
+fires, the current rules determine its effect.
+
+```sh
+superschematic migrate plan ./schemas/services/support-db --from-ref origin/main \
+  --format behaviors --out plan.json > review.json
+```
+
+The review lists added, removed and changed uses by SQL table, use ID
+and Behavior name. It includes each use's previous and next configuration
+and follows explicit table renames. A field anchor's name is its use ID.
+Changing that name removes a use and adds another. SQL and Markdown
+include a short summary when both schemas are available. The executable
+JSON in `plan.json` and `--format json` is unchanged. Only SQL hazards
+participate in `--fail-on`.
+
+A recorded SQL model has no Behavior configurations. For a review with
+`--from applied.json`, pass the actual published documents with
+`--from-documents old.schema.json`, repeating the flag as needed. The
+planner checks that they resolve to the recorded model. The same model
+can describe several versions of a rule, so retain the documents from
+the correct publish. For `--request`, set `behaviorImpact` to `true` and
+include `fromDocuments` when `from` is a model. The response includes
+`behaviorImpact` alongside `plan`.
+
+#### Count pending timers
+
+For counts, add `--timer-snapshot pending.json` or put the same object
+in the request's `timerSnapshot`. Include every pending deadline from
+the previous version, one per table, row key and deadline name. Use
+epoch milliseconds for the snapshot time, stored start and actual due
+time, including snoozes. With no snapshot, counts are unknown and omitted.
+
+```json
+{
+  "service": "support-db",
+  "asOfMs": 18000000,
+  "pending": [
+    {"table":"ticket","row":"a","deadline":"respond","baseAt":0,"dueAt":86400000},
+    {"table":"ticket","row":"b","deadline":"respond","baseAt":10800000,"dueAt":97200000}
+  ]
+}
+```
+
+For example, export the result of this Postgres query as a single JSON
+value for a service where only `Ticket` implements `Timers`. Use the
+table names and key columns from the previous build's `create.sql`.
+
+```sql
+SELECT json_build_object(
+  'service', 'support-db',
+  'asOfMs', floor(extract(epoch FROM statement_timestamp()) * 1000),
+  'pending', coalesce(json_agg(json_build_object(
+    'table', 'ticket', 'row', ticket_id::text, 'deadline', name,
+    'baseAt', floor(extract(epoch FROM base_at) * 1000),
+    'dueAt', floor(extract(epoch FROM due_at) * 1000)
+  )), '[]'::json)
+)
+FROM ticket_timers_deadlines
+WHERE due_at IS NOT NULL AND fired IS NOT TRUE
+```
+
+With the example snapshot and a new `afterMs` of `14400000`, both
+deadlines stay pending under `preserve`. In `ifRecomputed`, both would
+change and one would be immediately due. `newlyDue` counts only those
+previously due later than `asOfMs`. The estimate uses `baseAt + afterMs`
+and assumes the stored start still applies. A change to the start,
+status binding or cancellation rule calls for review of current row
+values, so the planner omits that estimate.
+
+Planning never resets a deadline. Before a separate backfill, decide how
+to handle late notifications and snoozes. Recheck each row and its pending
+state before calling `resetTimer` with the configured permission. A reset
+can rearm a fired timer. Without a configured permission no caller can
+reset timers.
 
 ### Gate a pull request
 

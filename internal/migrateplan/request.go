@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
+	"github.com/parable-work/superschematic/ir"
 )
 
 // RequestVersion is the version of the request and the response forms of
@@ -39,6 +40,11 @@ type Request struct {
 	// empty database. It is required, so a request that leaves it out by
 	// mistake is not planned from an empty database.
 	From json.RawMessage `json:"from"`
+	// BehaviorImpact requests a separate review of rule changes. A SQL
+	// model alone cannot reconstruct a previous Behavior configuration.
+	BehaviorImpact bool              `json:"behaviorImpact,omitempty"`
+	FromDocuments  []json.RawMessage `json:"fromDocuments,omitempty"`
+	TimerSnapshot  *TimerSnapshot    `json:"timerSnapshot,omitempty"`
 	// Renames are the renames the publish means, as --rename takes them
 	// (purchase=order, order.total=order.amount).
 	Renames []string `json:"renames,omitempty"`
@@ -87,18 +93,20 @@ type Response struct {
 	Refused []string
 	// Layout is the layout document of the documents' tables, which a
 	// request with layout asks for; nil otherwise.
-	Layout json.RawMessage
+	Layout         json.RawMessage
+	BehaviorImpact *BehaviorImpact
 	// Error says why there is no plan; empty when there is one.
 	Error string
 }
 
 // planned and refusal are a Response's two JSON forms.
 type planned struct {
-	Version int                  `json:"version"`
-	Plan    json.RawMessage      `json:"plan"`
-	Hazards []*sqlmigrate.Hazard `json:"hazards"`
-	Refused []string             `json:"refused"`
-	Layout  json.RawMessage      `json:"layout,omitempty"`
+	Version        int                  `json:"version"`
+	Plan           json.RawMessage      `json:"plan"`
+	Hazards        []*sqlmigrate.Hazard `json:"hazards"`
+	Refused        []string             `json:"refused"`
+	Layout         json.RawMessage      `json:"layout,omitempty"`
+	BehaviorImpact *BehaviorImpact      `json:"behaviorImpact,omitempty"`
 }
 
 type refusal struct {
@@ -113,7 +121,7 @@ func ErrorResponse(err error) *Response {
 }
 
 // JSON writes the response as one line of JSON: version, plan, hazards,
-// refused and, when the request asked for it, layout when it holds a plan,
+// refused and any requested layout or Behavior review when it holds a plan,
 // else version and error. The plan's bytes are its canonical JSON,
 // unescaped.
 func (r *Response) JSON() ([]byte, error) {
@@ -126,7 +134,7 @@ func (r *Response) JSON() ([]byte, error) {
 		if refused == nil {
 			refused = []string{}
 		}
-		value = planned{Version: RequestVersion, Plan: r.Plan, Hazards: hazards, Refused: refused, Layout: r.Layout}
+		value = planned{Version: RequestVersion, Plan: r.Plan, Hazards: hazards, Refused: refused, Layout: r.Layout, BehaviorImpact: r.BehaviorImpact}
 	}
 	var b bytes.Buffer
 	encoder := json.NewEncoder(&b)
@@ -272,6 +280,26 @@ func Answer(req *Request, env Env) (*Response, error) {
 	if req.Layout {
 		if response.Layout, err = Layout(schema, env); err != nil {
 			return nil, err
+		}
+	}
+	if req.BehaviorImpact || req.FromDocuments != nil || req.TimerSnapshot != nil {
+		if from != nil && len(req.FromDocuments) == 0 {
+			return nil, errors.New("behaviorImpact: give fromDocuments with the recorded model to compare previous Behavior configurations")
+		}
+		var before *ir.Schema
+		if req.FromDocuments != nil {
+			previous := make([]Source, len(req.FromDocuments))
+			for i, doc := range req.FromDocuments {
+				previous[i] = Source{Name: fmt.Sprintf("fromDocuments[%d]", i), Data: doc}
+			}
+			before, err = BehaviorBaseline(previous, from, env)
+			if err != nil {
+				return nil, fmt.Errorf("fromDocuments: %w", err)
+			}
+		}
+		response.BehaviorImpact, err = CompareBehaviors(before, schema, renames, req.TimerSnapshot)
+		if err != nil {
+			return nil, fmt.Errorf("behaviorImpact: %w", err)
 		}
 	}
 	return response, nil

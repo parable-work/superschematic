@@ -1283,6 +1283,7 @@ impl<'a> Run<'a> {
                 writer: Some(frame.uses[index].spec.id()),
             },
             false,
+            None,
         )?;
         let written: Map<String, Value> = patch
             .keys()
@@ -1523,12 +1524,16 @@ impl<'a> Run<'a> {
         writable: bool,
         fired: bool,
         as_caller: bool,
+        precondition: Option<(&str, &Value)>,
         use_id: &str,
         operation: &str,
         params: &Value,
     ) -> Hook<Value> {
         self.off_table(from, from_index, &format!("call({use_id}.{operation})"))?;
         let (index, declared) = self.find_operation(from, use_id, operation)?;
+        if let Some(entry) = precondition {
+            self.check_entries(from, [entry], declared.beside.then_some((index, operation)))?;
+        }
         if declared.writes && !writable {
             return Err(self.defect_of(
                 from,
@@ -1543,6 +1548,7 @@ impl<'a> Run<'a> {
                 caller_type: None,
                 fired,
                 as_caller,
+                precondition,
             };
             self.invoke(from, index, declared, params, calling, writable)
                 .map(|invoked| invoked.result)
@@ -1576,7 +1582,7 @@ impl<'a> Run<'a> {
         }
         if from.spec.name == type_name && from.key == Some(key) {
             return self.call(
-                from, from_index, writable, fired, false, use_id, operation, params,
+                from, from_index, writable, fired, false, None, use_id, operation, params,
             );
         }
         let caller = from.uses[from_index].spec.id();
@@ -1605,6 +1611,7 @@ impl<'a> Run<'a> {
                     caller_type: Some(caller_type),
                     fired: false,
                     as_caller: false,
+                    precondition: None,
                 };
                 let invoked = self.invoke(frame, index, declared, params, calling, writable)?;
                 // A call its use settled wrote nothing: the row is not
@@ -1761,6 +1768,7 @@ impl<'a> Run<'a> {
                     writer: None,
                 },
                 false,
+                None,
             )?;
             let written: Map<String, Value> = patch
                 .keys()
@@ -2886,12 +2894,6 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         let frame = self.top;
-        let taking: Vec<String> = frame
-            .uses
-            .iter()
-            .filter(|bound| bound.registered.declaration.preconditions)
-            .map(|bound| bound.spec.id().to_owned())
-            .collect();
         // An operation beside its row asks its own use's guard alone, so it
         // takes no other use's precondition (D77's primitive 1).
         let beside = match &self.command.action {
@@ -2901,10 +2903,30 @@ impl<'a> Run<'a> {
                 self.declaration(frame, index)
                     .find_operation(operation)
                     .filter(|declared| declared.beside)
-                    .map(|declared| (index, declared.name.clone()))
+                    .map(|declared| (index, declared.name.as_str()))
             }),
             _ => None,
         };
+        self.check_entries(
+            frame,
+            preconditions.iter().map(|(id, entry)| (id.as_str(), entry)),
+            beside,
+        )
+    }
+
+    // A precondition from an earlier call is held to the same checks.
+    fn check_entries<'p>(
+        &self,
+        frame: Frame<'_>,
+        preconditions: impl IntoIterator<Item = (&'p str, &'p Value)>,
+        beside: Option<(usize, &str)>,
+    ) -> Hook<()> {
+        let taking: Vec<String> = frame
+            .uses
+            .iter()
+            .filter(|bound| bound.registered.declaration.preconditions)
+            .map(|bound| bound.spec.id().to_owned())
+            .collect();
         let mut issues = Vec::new();
         for (id, entry) in preconditions {
             let Some((index, _)) = frame.spec.use_of(id) else {
@@ -3016,7 +3038,7 @@ impl<'a> Run<'a> {
                     ..
                 }
         );
-        self.guards_presenting(frame, request, presents)
+        self.guards_presenting(frame, request, presents, None)
     }
 
     // guards_presenting asks every use's guard, handing each its entry of
@@ -3026,11 +3048,15 @@ impl<'a> Run<'a> {
         frame: Frame<'_>,
         request: &GuardRequest<'_>,
         presents: bool,
+        fresh: Option<(&str, &Value)>,
     ) -> Hook<()> {
         let action = request.action();
         for (index, bound) in frame.uses.iter().enumerate() {
             let precondition = if presents {
-                self.command.preconditions.get(bound.spec.id())
+                fresh
+                    .filter(|(id, _)| *id == bound.spec.id())
+                    .map(|(_, value)| value)
+                    .or_else(|| self.command.preconditions.get(bound.spec.id()))
             } else {
                 None
             };
@@ -3049,7 +3075,13 @@ impl<'a> Run<'a> {
     // own_guard asks one use's guard alone, about an operation of its own
     // beside its row, handing it its entry of the command's preconditions
     // for the caller's own request, as guards does.
-    fn own_guard(&self, frame: Frame<'_>, index: usize, request: &GuardRequest<'_>) -> Hook<()> {
+    fn own_guard(
+        &self,
+        frame: Frame<'_>,
+        index: usize,
+        request: &GuardRequest<'_>,
+        fresh: Option<(&str, &Value)>,
+    ) -> Hook<()> {
         let presents = matches!(
             request,
             GuardRequest::Operation { caller: None, .. }
@@ -3062,7 +3094,9 @@ impl<'a> Run<'a> {
         let action = request.action();
         let scope = Scope {
             precondition: if presents {
-                self.command.preconditions.get(bound.spec.id())
+                fresh
+                    .map(|(_, value)| value)
+                    .or_else(|| self.command.preconditions.get(bound.spec.id()))
             } else {
                 None
             },
@@ -3103,6 +3137,7 @@ impl<'a> Run<'a> {
             caller_type,
             fired,
             as_caller,
+            precondition,
         } = calling;
         self.nested(
             frame,
@@ -3165,7 +3200,9 @@ impl<'a> Run<'a> {
                 // One beside the row asks its own use's guard alone: it
                 // changes nothing another use's guard protects.
                 if declared.beside {
-                    self.own_guard(frame, index, &request)?;
+                    self.own_guard(frame, index, &request, precondition)?;
+                } else if let Some(entry) = precondition {
+                    self.guards_presenting(frame, &request, as_caller, Some(entry))?;
                 } else {
                     self.guards(frame, &request)?;
                 }
@@ -3201,6 +3238,7 @@ struct Calling<'c> {
     caller_type: Option<&'c str>,
     fired: bool,
     as_caller: bool,
+    precondition: Option<(&'c str, &'c Value)>,
 }
 
 // Given are the values a create gives field anchors (given_at_create): each

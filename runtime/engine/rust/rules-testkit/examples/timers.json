@@ -1,0 +1,62 @@
+{
+  "types": [
+    {
+      "name": "Ticket",
+      "uses": [
+        {
+          "behavior": "Workflow",
+          "anchor": { "field": "status" },
+          "config": { "states": ["open", "escalated"], "transitions": [{ "from": "open", "to": "escalated" }] }
+        },
+        {
+          "behavior": "Timers",
+          "config": {
+            "deadlines": {
+              "respond": { "start": { "enters": "open" }, "afterMs": 1000, "then": { "transition": "escalated" } }
+            }
+          }
+        },
+        { "behavior": "Comments", "config": { "events": true } }
+      ]
+    }
+  ],
+  "callers": {
+    "requester": { "subject": "alice" },
+    "worker": { "subject": "worker" }
+  },
+  "steps": [
+    {
+      "type": "Ticket",
+      "caller": "requester",
+      "now": 1000,
+      "action": { "kind": "create", "id": "t1" },
+      "expect": { "deadlines": [{ "kind": "arm", "name": "respond", "at": 2000 }] }
+    },
+    {
+      "type": "Ticket",
+      "caller": "requester",
+      "now": 1200,
+      "action": { "kind": "operation", "key": "t1", "useId": "Comments", "operation": "post", "params": { "body": "Any news?", "mentions": ["support"] } },
+      "expect": { "deadlines": [], "events": [{ "kind": "mentioned", "payload": { "subjects": ["support"] } }] }
+    },
+    {
+      "caller": "worker",
+      "now": 1500,
+      "action": { "kind": "runChanges" },
+      "expect": { "commands": [{ "key": "t1", "change": { "write": "insert" }, "outcome": { "deadlines": [] } }] }
+    },
+    {
+      "caller": "worker",
+      "now": 2000,
+      "action": { "kind": "runDue" },
+      "expect": { "commands": [{ "useId": "Timers", "name": "respond" }] }
+    },
+    {
+      "type": "Ticket",
+      "caller": "requester",
+      "now": 2000,
+      "action": { "kind": "read", "key": "t1" },
+      "expect": { "row": { "owned": { "status": { "status": "escalated" } } } }
+    }
+  ]
+}

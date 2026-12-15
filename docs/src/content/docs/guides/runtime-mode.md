@@ -346,6 +346,21 @@ TypeScript library writes too, or its `PgStore`. `superschematic-dev move`
 runs it from the command line
 ([Moving to runtime mode](/superschematic/guides/development-mode/#moving-to-runtime-mode)).
 
+Before moving rows, inspect the default namespace of a development SQLite
+file with `superschematic-dev move --preview --db dev.db`. This reads the
+file in a read-only transaction and opens no runtime database. Rust callers
+can use `preview_replay(&mut dev, &declarations)` with a development store
+and the Behavior declarations it uses.
+
+The JSON report gives the row count, key and own fields for each live
+type. Each entry in `reset` identifies a Behavior use whose state starts
+fresh on create. Check `subRows` for revision history or messages,
+`armedDeadlines` for pending deadlines, and `rowsWithHolder` for leases
+with a recorded holder, including ones still awaiting expiry processing.
+Shared tables are listed by name. A warning flags Blueprint creates that
+can stamp child rows again. The preview runs no creates, so the actual
+move still determines which rows pass validation.
+
 ```rust
 let mut dev = superschematic_rules_dev::SqliteStore::open("dev.db", &Declarations::ported())?;
 let moved = runtime.publish_from(&mut dev, &Publish::default().service("jobs-db"))?;

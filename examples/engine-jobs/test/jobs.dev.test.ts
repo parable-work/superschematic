@@ -10,7 +10,7 @@
 // and a batch stamps a job per step (Blueprint on the core, D149), each
 // claimed in its order, a transient failure retried, until the runner's
 // Reactions settle the batch. A claim is the declared read of the queued
-// jobs and Lease's acquire (D104), and the search is a list's text filter,
+// jobs and the atomic startJob command, and the search is a list's text filter,
 // since D103 folds Queue and Search into schema features. src/dev.ts says
 // how each is built.
 import assert from 'node:assert/strict';
@@ -18,7 +18,7 @@ import { afterEach, test } from 'node:test';
 
 import type { Dev, SqliteConnection } from '@superschematic/rules-handler';
 
-import { claim, devClient, fail, finish, openJobsDev, type DevClient } from '../src/dev.ts';
+import { claim, devCallers, devClient, fail, finish, openJobsDev, type DevClient } from '../src/dev.ts';
 
 /** A SQLite database in memory: bun:sqlite's under Bun, node:sqlite's under Node.js. */
 async function memory(): Promise<SqliteConnection & { close(): void }> {
@@ -87,6 +87,50 @@ async function beat(worker: DevClient): Promise<void> {
   const beaten = await worker.call('POST', `/schemas/Worker/instances/${worker.subject}/operations/beat`, {});
   assert.equal(beaten.status, 200, JSON.stringify(beaten.body));
 }
+
+test('the MCP command is available to a worker and hidden from a reader', async () => {
+  const { dev, operator } = await start();
+  const id = await create(operator, { title: 'Reindex' });
+  const reader = { subject: 'reader', permissions: ['jobs.read'] };
+  assert.equal(dev.callTool(reader, 'job_start_job', { id, params: {} }), undefined);
+  const started = dev.callTool(devCallers['worker-1']!, 'job_start_job', { id, params: {} });
+  assert.ok(started?.ok, JSON.stringify(started));
+  assert.deepEqual(started.response, { token: 1 });
+  assert.equal((await job(operator, id)).budgetMeters.cpuSeconds.reserved, 60);
+});
+
+test('a failed reservation rolls back startJob and the next candidate can win', async () => {
+  const { operator, worker1, worker2 } = await start();
+  const low = await create(operator, { title: 'Nearly spent', priority: 10 });
+  const ready = await create(operator, { title: 'Ready', priority: 1 });
+  const used = await worker1.job(low, 'recordUsage', { meter: 'cpuSeconds', amount: 550 });
+  assert.equal(used.status, 200, JSON.stringify(used.body));
+  const before = await job(operator, low);
+  const refused = await worker1.job(low, 'startJob');
+  assert.deepEqual([refused.status, refused.body.details?.vetoCode], [409, 'over_limit']);
+  assert.deepEqual(await job(operator, low), before);
+
+  const claims = await Promise.all([claim(worker1), claim(worker2)]);
+  const won = claims.filter((value) => value !== null);
+  assert.deepEqual(won.map(({ id, token }) => [id, token]), [[ready, 1]]);
+  const running = await job(operator, ready);
+  assert.equal(running.budgetMeters.cpuSeconds.reserved, 60);
+  // Even a repeat by the winner after a lost response cannot reserve twice.
+  const winner = claims[0] === null ? worker2 : worker1;
+  assert.equal((await winner.job(ready, 'startJob')).status, 409);
+  assert.deepEqual(await job(operator, ready), running);
+  assert.deepEqual(await job(operator, low), before);
+});
+
+test('a page full of over-budget jobs cannot hide a ready job on the next page', async () => {
+  const { operator, worker1 } = await start();
+  const ready = await create(operator, { title: 'Ready', priority: 1 });
+  for (let i = 0; i < 50; i++) {
+    const id = await create(operator, { title: `Waiting ${i}`, priority: 2 });
+    assert.equal((await worker1.job(id, 'recordUsage', { meter: 'cpuSeconds', amount: 550 })).status, 200);
+  }
+  assert.equal((await claim(worker1))?.id, ready);
+});
 
 test('a worker claims the most urgent job of its topic, works it and finishes it', async () => {
   const { operator, worker1 } = await start();

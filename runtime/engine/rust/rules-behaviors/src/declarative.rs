@@ -41,8 +41,12 @@
 //!
 //! The effects: `set` an owned field, `adjust` a counter by a number,
 //! `upsert` a sub-table row (add one, or update the one its key holds),
-//! `move` a Workflow status, and `update` the row's own fields, an
-//! operation's alone. A declarative behavior's state is what any behavior's
+//! `move` a Workflow status, `update` the row's own fields and `call` a
+//! built-in operation as the caller. Only operations can update or call.
+//! A call may name its result with `as`. Later calls' parameters and the
+//! operation's return value can read it with `{ "result": name, "path":
+//! pointer }`, omitting the JSON pointer for the whole value.
+//! A declarative behavior's state is what any behavior's
 //! is: owned fields and sub-tables the layout maps (D103), written only by
 //! its operations. Its config and parameters are held to the declaration's
 //! configSchema and paramsSchema ([`crate::ajv`]), so a declaration and the
@@ -77,6 +81,9 @@ use crate::subjects::{holds_subject, names_subject};
 use crate::values::equal;
 use crate::workflow;
 
+mod calls;
+use calls::{Argument, Call, Results};
+
 /// The member of a declaration that makes it declarative.
 pub const RULES: &str = "rules";
 
@@ -108,7 +115,7 @@ const OPERANDS: [&str; 7] = [
 const FUNCTIONS: [&str; 5] = ["count", "sum", "min", "max", "average"];
 
 // The effects an operation or a reaction has.
-const EFFECTS: [&str; 5] = ["adjust", "move", "set", "update", "upsert"];
+const EFFECTS: [&str; 6] = ["adjust", "call", "move", "set", "update", "upsert"];
 
 // The veto a oneWay rule refuses a move back with, as Constants does.
 const ONE_WAY: &str = "one_way";
@@ -272,8 +279,8 @@ struct OperationRules {
 
 #[derive(Clone, Debug)]
 enum Returned {
-    Members(Vec<(String, Operand)>),
-    One(Operand),
+    Members(Vec<(String, Argument)>),
+    One(Argument),
 }
 
 #[derive(Clone, Debug)]
@@ -319,6 +326,7 @@ enum Direction {
 
 #[derive(Clone, Debug)]
 enum Effect {
+    Call(Call),
     Set(Vec<(String, Operand)>),
     Adjust(Vec<(String, Operand)>),
     Upsert {
@@ -530,6 +538,17 @@ impl Rules {
                     "rules.operations.{name} has effects, and {name} does not write (writes)"
                 ));
             }
+            if parsed.effects.iter().any(|e| matches!(e, Effect::Call(_))) {
+                // Hosts may load a declaration directly. A call must not
+                // be exposed under D77's read policy for beside writes.
+                let asks_read = listed(file, "operations")
+                    .any(|op| op["name"] == name.as_str() && op["asks"] == "read");
+                if operation.beside || asks_read {
+                    return Err(format!(
+                        "rules.operations.{name} calls another use, so it cannot be beside the row or ask for read access"
+                    ));
+                }
+            }
             rules.operations.insert(name.clone(), parsed);
         }
         if members
@@ -549,6 +568,11 @@ impl Rules {
                 &format!("{at}.when"),
             )?;
             let then = effects(stated.get("then"), &format!("{at}.then"), &declared)?;
+            if then.iter().any(|effect| matches!(effect, Effect::Call(_))) {
+                return Err(format!(
+                    "{at}.then calls an operation, which an operation alone does"
+                ));
+            }
             if then.is_empty() {
                 return Err(format!("{at}.then lists at least one effect"));
             }
@@ -844,19 +868,32 @@ impl OperationRules {
             params.only_given(&format!("{at}.params"))?;
         }
         let effects = effects(stated.get("effects"), &format!("{at}.effects"), declared)?;
+        let calls = effects.iter().any(|e| matches!(e, Effect::Call(_)));
+        if calls && effects.iter().any(|e| matches!(e, Effect::Move { .. })) {
+            return Err(format!(
+                "{at} mixes call and move, use call for Workflow.transition"
+            ));
+        }
         let result = match stated.get("result") {
             None => None,
-            Some(Value::Object(members)) if operand_kind(members).is_none() => {
+            Some(Value::Object(members))
+                if operand_kind(members).is_none()
+                    && !(calls && members.get("result").is_some_and(Value::is_string)) =>
+            {
                 let mut out = Vec::new();
                 for (name, operand) in members {
                     out.push((
                         name.clone(),
-                        Operand::parse(operand, &format!("{at}.result.{name}"))?,
+                        Argument::parse(operand, &format!("{at}.result.{name}"), &effects)?,
                     ));
                 }
                 Some(Returned::Members(out))
             }
-            Some(one) => Some(Returned::One(Operand::parse(one, &format!("{at}.result"))?)),
+            Some(one) => Some(Returned::One(Argument::parse(
+                one,
+                &format!("{at}.result"),
+                &effects,
+            )?)),
         };
         Ok(OperationRules {
             params,
@@ -873,14 +910,25 @@ fn effects(raw: Option<&Value>, at: &str, declared: &Declared<'_>) -> Result<Vec
     let Some(list) = raw.as_array() else {
         return Err(format!("{at} is a list of effects"));
     };
-    list.iter()
-        .enumerate()
-        .map(|(i, effect)| Effect::parse(effect, &format!("{at}[{i}]"), declared))
-        .collect()
+    let mut out = Vec::new();
+    for (i, effect) in list.iter().enumerate() {
+        out.push(Effect::parse(
+            effect,
+            &format!("{at}[{i}]"),
+            declared,
+            &out,
+        )?);
+    }
+    Ok(out)
 }
 
 impl Effect {
-    fn parse(raw: &Value, at: &str, declared: &Declared<'_>) -> Result<Effect, String> {
+    fn parse(
+        raw: &Value,
+        at: &str,
+        declared: &Declared<'_>,
+        earlier: &[Effect],
+    ) -> Result<Effect, String> {
         let Some((kind, body)) = raw
             .as_object()
             .filter(|object| object.len() == 1)
@@ -919,6 +967,7 @@ impl Effect {
             Ok(out)
         };
         match kind.as_str() {
+            "call" => Ok(Effect::Call(Call::parse(body, &at, earlier)?)),
             "set" => Ok(Effect::Set(fields(body, true)?)),
             "adjust" => {
                 let adjusted = fields(body, true)?;
@@ -1019,6 +1068,7 @@ impl Effect {
 
     fn members(&self, add: &mut dyn FnMut(&str)) {
         match self {
+            Effect::Call(call) => call.members(add),
             Effect::Set(fields) | Effect::Adjust(fields) | Effect::Update(fields) => {
                 for (_, operand) in fields {
                     operand.members(add);
@@ -1633,6 +1683,16 @@ impl Behavior for Declarative {
             return Err(ConfigError::Schema(issues));
         }
         let rules = &self.rules;
+        for (name, operation) in &rules.operations {
+            for (i, effect) in operation.effects.iter().enumerate() {
+                if let Effect::Call(call) = effect {
+                    call.check(
+                        target,
+                        &format!("rules.operations.{name}.effects[{i}].call"),
+                    )?;
+                }
+            }
+        }
         let permission = rules.permission.as_ref().and_then(|given| given.of(raw));
         // Constants' rules, over the lists the declaration or the config
         // gives.
@@ -1934,8 +1994,16 @@ impl Behavior for Declarative {
             )));
         };
         let mut written = BTreeSet::new();
+        let mut results = Results::new();
         for effect in &rules.effects {
-            self.apply(cx, effect, Some(params), Strictness::Strict, &mut written)?;
+            self.apply(
+                cx,
+                effect,
+                Some(params),
+                Strictness::Strict,
+                &mut written,
+                &mut results,
+            )?;
         }
         self.derive(cx, &written)?;
         let config = cx.config();
@@ -1949,13 +2017,13 @@ impl Behavior for Declarative {
         };
         Ok(match &rules.result {
             None => Value::Null,
-            Some(Returned::One(operand)) => env.value(operand).unwrap_or(Value::Null),
+            Some(Returned::One(operand)) => operand.value(&env, &results)?.unwrap_or(Value::Null),
             // A member whose operand gives no value is absent, as a row's
             // field with none is.
             Some(Returned::Members(members)) => {
                 let mut out = Map::new();
                 for (member, operand) in members {
-                    if let Some(value) = env.value(operand) {
+                    if let Some(value) = operand.value(&env, &results)? {
                         out.insert(member.clone(), value);
                     }
                 }
@@ -2038,7 +2106,14 @@ impl Behavior for Declarative {
                 continue;
             }
             for effect in &reaction.then {
-                self.apply(cx, effect, None, Strictness::WhereItCan, &mut written)?;
+                self.apply(
+                    cx,
+                    effect,
+                    None,
+                    Strictness::WhereItCan,
+                    &mut written,
+                    &mut Results::new(),
+                )?;
             }
         }
         self.derive(cx, &written)
@@ -2137,6 +2212,7 @@ impl Declarative {
         params: Option<&Value>,
         strictness: Strictness,
         written: &mut BTreeSet<String>,
+        results: &mut Results,
     ) -> Hook<()> {
         let config = cx.config();
         let read = |field: &str| read_view(cx, config, field);
@@ -2148,6 +2224,7 @@ impl Declarative {
             row: &read,
         };
         match effect {
+            Effect::Call(call) => call.invoke(cx, &env, results)?,
             Effect::Set(fields) => {
                 for (field, operand) in fields {
                     cx.set(field, env.value(operand).unwrap_or(Value::Null))?;

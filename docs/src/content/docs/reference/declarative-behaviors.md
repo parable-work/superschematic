@@ -110,8 +110,8 @@ operation has rules; a field an effect sets is a declared field with a
 type; a table an effect writes is a declared sub-table; a veto a rule
 refuses with is a code `vetoes` lists. A declarative behavior keeps state
 in its owned fields and sub-tables alone. It takes no create parameters and
-no precondition, arms no deadlines, emits no events and implements no
-contract; a behavior that needs one is written in Rust.
+no precondition of its own and implements no contract. A command can
+invoke a built-in operation that arms deadlines or emits events.
 
 ## Operands
 
@@ -126,6 +126,7 @@ objects, each of one member:
 | `{ "now": true }` | The command's time, in epoch milliseconds. |
 | `{ "field": "ratingCount" }` | A field of the row, as the rules name fields (below). |
 | `{ "newKey": true }` | A new key, made from the request's id, for an upsert that adds a row. |
+| `{ "result": "lease", "path": "/token" }` | An earlier labeled call's result, or a member at a JSON pointer. Available in call parameters and the operation's return value. |
 | `{ "literal": { ... } }` | A literal object, which no other operand is. |
 
 An operand with no value (a parameter not given, a field with none) is
@@ -226,10 +227,60 @@ name the action. Guards run after the field rules, in their order.
 | `{ "adjust": { "<field>": <operand> } }` | Adds a number to an owned field that holds one, none counting as 0. Two integers add exactly. |
 | `{ "upsert": { "table", "key", "values" } }` | Adds the sub-table row of the key, or updates the one the key holds. A key from `{ "caller": true }` with no caller refuses the call as `forbidden`. |
 | `{ "move": { "to", "status"? } }` | Moves a Workflow use, the table's one or the one `status` names, through its `transition`, so its guards run. |
+| `{ "call": { "use", "operation", "params"?, "as"?, "leaseFrom"? } }` | Runs a built-in row operation as the caller in this command. |
 | `{ "update": { "<field>": <operand> } }` | Writes the row's own fields, held to an update's validation and guards. An operation's alone. |
 
 An operation's effect that cannot act refuses the call: a move Workflow
 vetoes is that veto.
+
+## Atomic commands
+
+A worker can claim a job with one request. Declare a writing instance
+operation `startJob` with an empty parameter object and an integer
+`token` in its result. Give it these rules under `rules.operations`.
+
+```json
+{
+  "startJob": {
+    "effects": [
+      { "call": { "use": "Lease", "operation": "acquire", "as": "lease" } },
+      { "call": { "use": "status", "operation": "transition", "params": { "to": "running" }, "leaseFrom": "lease" } },
+      { "call": { "use": "Budget", "operation": "reserve", "params": { "meter": "cpuSeconds" }, "leaseFrom": "lease" } }
+    ],
+    "result": { "token": { "result": "lease", "path": "/token" } }
+  }
+}
+```
+
+The host checks access to `startJob` once. Grant it only to callers
+allowed to perform the whole command. Each call runs under the original
+identity with the target's parameter checks, permissions and row guards.
+It does not make another HTTP request or check the route policy for
+each nested operation. A later call sees earlier changes in order. A
+refusal aborts the entire request, including pending events and deadlines.
+Success writes one final row version. Retrying a request runs the
+checks again. A label has no effect on retries.
+
+- Name the exact use on the same row. `status` is the field that carries
+  Workflow. Clients cannot choose the use or operation. A command can
+  have up to 16 calls. Targets must be built-in row operations. Calls
+  cannot target another command, run beside the row, appear in a
+  reaction or share an operation with an internal `move`.
+- `as` gives a result a unique label for this invocation. Use
+  `{ "result": "lease" }` for the whole value or give a JSON pointer
+  in `path`. A missing path refuses the command.
+- Only a preceding labeled `Lease.acquire` can supply `leaseFrom`.
+  This presents its new fencing token to that call alone. Each following
+  protected call needs its own `leaseFrom`.
+- The compiler checks target operations, required parameters, literal
+  values and statically known parameter types. The engine checks dynamic
+  values against the live row.
+
+Run the [scenario](/superschematic/guides/behavior-simulation/) with
+`superschematic simulate examples/engine-jobs/claim.json --explain`.
+A job with 50 CPU seconds remaining cannot reserve 60. Its version,
+status and lease token stay unchanged. A second job has enough budget
+and returns the token the worker needs for later writes.
 
 ## Reactions
 
@@ -238,7 +289,7 @@ its row's writes, whoever makes them, from its change queue (D103), so its
 declaration says `hearsChanges: true`. A reaction runs for the write that
 brought the row to meet `when`: the row after the write meets it and the
 row before did not. It acts on the row as it is now, and not at all once
-the row has moved on. Its `then` is a list of effects, `update` aside, each
+the row has moved on. Its `then` is a list of effects, `update` and `call` aside, each
 acting where it can: a move to the state the row is in, with no transition
 to it, or one a guard vetoes leaves the row as it is.
 

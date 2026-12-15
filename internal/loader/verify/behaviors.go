@@ -149,6 +149,9 @@ func checkTypeBehaviors(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool
 
 	opOwner := map[string]string{}
 	for _, behavior := range declared {
+		if behavior.Declarative() {
+			checkBehaviorCalls(td, behavior, reg, r)
+		}
 		for _, required := range behavior.Requires {
 			if !slices.Contains(listed, required) {
 				r.errorf(td.Owner, "type %s: behavior %s requires behavior %s, which the type does not list", td.Name, behavior.Name, required)
