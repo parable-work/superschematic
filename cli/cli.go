@@ -101,6 +101,7 @@ kinds, decorators, documents, generators, auth providers and subcommands.`, name
 	root.AddCommand(newJSONSchemaCmd(a))
 	root.AddCommand(newFormatCmd(a))
 	root.AddCommand(newBehaviorsCmd(a))
+	root.AddCommand(newSimulateCmd())
 	root.AddCommand(newStackCmd(a))
 	root.AddCommand(newIdentityCmd(a))
 	root.AddCommand(newErasureCmd(a))

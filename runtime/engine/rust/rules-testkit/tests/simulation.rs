@@ -1,0 +1,135 @@
+//! Exercise the executable with the files shipped in the simulation guide.
+
+use std::process::Command;
+
+use serde_json::{json, Value};
+
+const SIMULATE: &str = env!("CARGO_BIN_EXE_superschematic-simulate");
+
+fn report(args: &[&str], status: i32) -> Value {
+    let output = Command::new(SIMULATE).args(args).output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(status),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout),
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn claim_is_atomic_even_when_the_last_effect_is_refused() {
+    let observed = report(
+        &["../../../../examples/engine-jobs/claim.json", "--explain"],
+        0,
+    );
+    let rejected = &observed["steps"][2];
+    assert_eq!(
+        rejected["outcome"]["row"],
+        rejected["explanation"]["before"]
+    );
+    assert_eq!(rejected["outcome"]["rows"], json!([]));
+    assert_eq!(rejected["outcome"]["subRows"], json!([]));
+    assert_eq!(
+        rejected["explanation"]["rulePath"],
+        "/declarations/0/rules/operations/startJob"
+    );
+    assert_eq!(
+        rejected["explanation"]["rules"]["effects"][2]["call"]["use"],
+        "Budget"
+    );
+    let accepted = &observed["steps"][4]["outcome"];
+    assert_eq!(accepted["deadlines"][0]["name"], "expire");
+    assert_eq!(accepted["result"]["token"], 1);
+}
+
+#[test]
+fn lease_expiry_and_veto_are_reproducible() {
+    let args = ["examples/lease.json", "--explain"];
+    let observed = report(&args, 0);
+    assert_eq!(observed, report(&args, 0));
+    assert_eq!(observed["passed"], true);
+    let steps = &observed["steps"];
+    assert_eq!(steps[1]["explanation"]["uses"][0]["config"]["ttlMs"], 3000);
+    assert_eq!(steps[1]["explanation"]["locks"], json!([]));
+    let rejected = &steps[2];
+    assert_eq!(
+        rejected["explanation"]["before"],
+        rejected["outcome"]["row"]
+    );
+    let refusal = &rejected["outcome"]["refusal"];
+    assert_eq!(refusal["status"], 409);
+    assert_eq!(refusal["details"]["vetoCode"], "held_by_another");
+    assert_eq!(refusal["details"]["vetoDetails"]["expiresAt"], 4000);
+    assert_eq!(steps[4]["outcome"]["result"]["Lease"]["active"], false);
+}
+
+#[test]
+fn shorter_lease_changes_the_deadline_and_admits_the_second_caller() {
+    let observed = report(
+        &[
+            "examples/lease.json",
+            "--against",
+            "examples/lease-shorter.json",
+            "--explain",
+        ],
+        1,
+    );
+    assert_eq!(observed["passed"], false);
+    assert_eq!(observed["failures"], json!([]));
+    let changes = observed["differences"].as_array().unwrap();
+    assert_eq!(changes.len(), 4);
+    // A config change alone does not count. The first affected step is acquire.
+    assert_eq!(changes[0]["step"], 2);
+    assert_eq!(changes[0]["after"]["deadlines"][0]["at"], 3000);
+    assert_eq!(changes[1]["before"]["refusal"]["code"], "vetoed");
+    assert_eq!(changes[1]["after"]["result"]["token"], 3);
+    assert_eq!(changes[2]["after"]["commands"], json!([]));
+    assert_eq!(changes[3]["after"]["result"]["Lease"]["active"], true);
+}
+
+#[test]
+fn comment_emits_an_event_and_leaves_the_original_timer_armed() {
+    let observed = report(
+        &[
+            "examples/timers.json",
+            "--against",
+            "examples/timers-later.json",
+        ],
+        1,
+    );
+    assert_eq!(observed["failures"], json!([]));
+    let steps = &observed["steps"];
+    assert!(steps[0].get("explanation").is_none());
+    assert_eq!(steps[1]["outcome"]["events"][0]["kind"], "mentioned");
+    assert!(!steps[1]["outcome"]["subRows"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(steps[0]["outcome"]["pendingChanges"], 1);
+    assert_eq!(steps[2]["outcome"]["pendingChanges"], 0);
+    assert_eq!(steps[2]["outcome"]["commands"][0]["queuedBy"], Value::Null);
+    assert_eq!(steps[2]["outcome"]["commands"][0]["change"]["at"], 1000);
+    let changes = &observed["differences"];
+    assert_eq!(changes[0]["after"]["deadlines"][0]["at"], 4000);
+    assert_eq!(changes[1]["step"], 4);
+    assert_eq!(
+        changes[2]["after"]["row"]["owned"]["status"]["status"],
+        "open"
+    );
+}
+
+#[test]
+fn invalid_input_has_a_distinct_exit_status() {
+    for args in [
+        vec!["examples/lease-shorter.json"],
+        vec!["examples/lease.json", "--against"],
+        vec!["--unknown"],
+    ] {
+        let output = Command::new(SIMULATE).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+    }
+}

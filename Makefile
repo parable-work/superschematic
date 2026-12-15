@@ -46,7 +46,7 @@ CORE_BIN := bin/superschematic-core
 # cache entries, as they were. release.yml builds with the same two flags.
 GO_BUILD_FLAGS := -trimpath -buildvcs=false
 
-.PHONY: all setup build cli test lint fmt vet go-build go-test go-vet go-fmt-check go-lint map-walk-check \
+.PHONY: all setup build cli simulator test lint fmt vet go-build go-test go-vet go-fmt-check go-lint map-walk-check \
         go-goldens catalog-check schema-file-types schema-file-types-check behavior-config-types behavior-config-types-check \
         behaviors behaviors-check \
         gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check tailscale-schemas tailscale-schemas-check kubernetes-schemas kubernetes-schemas-check generic-schemas generic-schemas-check ts python rust rust-fast-dev rules-rust \
@@ -74,7 +74,13 @@ setup:
 	cd runtime/schema/python && uv sync
 	cd runtime/versiongraph/python && uv sync
 
-build: go-build $(BIN)
+build: go-build $(BIN) simulator
+
+# The CLI can also run scenarios with the Rust reference host.
+simulator:
+	mkdir -p bin
+	cd runtime/engine/rust && cargo build --locked -p superschematic-rules-testkit --bin superschematic-simulate && \
+		install -m 0755 "$${CARGO_TARGET_DIR:-target}/debug/superschematic-simulate" "$(CURDIR)/bin/superschematic-simulate"
 
 # The CLI alone, for a checkout without Rust (D82): bin/superschematic and
 # the migration runner bin/superschematic-migrate, over superscalar's static

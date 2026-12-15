@@ -21,8 +21,8 @@ carries extensions. A binary hands the error `Execute` returns to
 that already said why, such as `superschematic-identity`, exits with that
 program's status.
 
-The core has twenty commands: `init`, `check`, `build`, `build-all`,
-`json-schema`, `format`, `behaviors`, `env`, `catalog` and the
+The core has twenty-one commands: `init`, `check`, `build`, `build-all`,
+`json-schema`, `format`, `behaviors`, `simulate`, `env`, `catalog` and the
 `new`, `migrate`, `queries`, `stack`, `identity`, `tasks`, `conformance`,
 `erasure`, `audit`, `provider` and `builder` groups, beside cobra's own `help` and
 `completion`. `--version` prints the binary's name and release,
@@ -2249,6 +2249,18 @@ tree, loads no schema and runs no build.
 | `--commits` | `100` | the most commits to measure |
 | `--rev` | `HEAD` | the commit to walk back from |
 | `--json` | false | write every measured commit as one JSON document |
+
+## `simulate <scenario.json> [--against <variant.json>] [--explain]`
+
+Run the [Behavior scenario](/superschematic/guides/behavior-simulation/) on a fresh
+in-memory host. The report goes to standard output as JSON. Add
+`--against` to replay the same steps on another configuration and
+`--explain` to include execution details. The runner exits 1 on a
+difference or failed expectation and 2 on invalid input.
+
+`make simulator` builds the Rust runner in `bin/`. The CLI uses
+`SUPERSCHEMATIC_SIMULATE` if set, then looks for
+`superschematic-simulate` beside the CLI and on `PATH`.
 
 ## `conformance check <schemas> --trace <file>`
 

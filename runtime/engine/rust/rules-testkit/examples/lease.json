@@ -1,0 +1,57 @@
+{
+  "types": [
+    {
+      "name": "Job",
+      "uses": [
+        { "behavior": "Lease", "config": { "ttlMs": 3000, "requireToken": true } }
+      ]
+    }
+  ],
+  "callers": {
+    "alice": { "subject": "alice" },
+    "bob": { "subject": "bob" },
+    "worker": { "subject": "worker" }
+  },
+  "steps": [
+    {
+      "type": "Job",
+      "caller": "alice",
+      "now": 0,
+      "action": { "kind": "create", "id": "j1" },
+      "expect": { "version": 1 }
+    },
+    {
+      "type": "Job",
+      "caller": "alice",
+      "now": 1000,
+      "action": { "kind": "operation", "key": "j1", "useId": "Lease", "operation": "acquire" },
+      "expect": {
+        "result": { "token": 1, "expiresAt": 4000 },
+        "deadlines": [{ "kind": "arm", "name": "expire", "at": 4000 }]
+      }
+    },
+    {
+      "type": "Job",
+      "caller": "bob",
+      "now": 3500,
+      "action": { "kind": "operation", "key": "j1", "useId": "Lease", "operation": "acquire" },
+      "expect": {
+        "refusal": { "code": "vetoed", "details": { "behavior": "Lease", "vetoCode": "held_by_another" } },
+        "row": { "owned": { "Lease": { "holder": "alice", "token": 1 } } }
+      }
+    },
+    {
+      "caller": "worker",
+      "now": 4000,
+      "action": { "kind": "runDue" },
+      "expect": { "commands": [{ "key": "j1", "useId": "Lease", "name": "expire" }] }
+    },
+    {
+      "type": "Job",
+      "caller": "bob",
+      "now": 4000,
+      "action": { "kind": "read", "key": "j1" },
+      "expect": { "result": { "Lease": { "active": false } }, "row": { "owned": { "Lease": { "token": 2 } } } }
+    }
+  ]
+}

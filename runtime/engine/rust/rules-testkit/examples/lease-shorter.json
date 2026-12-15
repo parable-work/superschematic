@@ -1,0 +1,10 @@
+{
+  "types": [
+    {
+      "name": "Job",
+      "uses": [
+        { "behavior": "Lease", "config": { "ttlMs": 2000, "requireToken": true } }
+      ]
+    }
+  ]
+}

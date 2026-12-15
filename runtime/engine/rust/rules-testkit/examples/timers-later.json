@@ -1,0 +1,23 @@
+{
+  "types": [
+    {
+      "name": "Ticket",
+      "uses": [
+        {
+          "behavior": "Workflow",
+          "anchor": { "field": "status" },
+          "config": { "states": ["open", "escalated"], "transitions": [{ "from": "open", "to": "escalated" }] }
+        },
+        {
+          "behavior": "Timers",
+          "config": {
+            "deadlines": {
+              "respond": { "start": { "enters": "open" }, "afterMs": 3000, "then": { "transition": "escalated" } }
+            }
+          }
+        },
+        { "behavior": "Comments", "config": { "events": true } }
+      ]
+    }
+  ]
+}
