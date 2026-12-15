@@ -702,6 +702,9 @@ the file or on stdin with `-`:
 | `documents` | yes | every schema document of one DB service, each as `format --to=json` writes it, or development mode's General documents |
 | `service` | no | the DB service General documents lower into; the name they share when it is left out. A DB service's documents must name it when it is given |
 | `from` | yes | the model the database recorded, as `superschematic-migrate status --model` prints it, or `null` for an empty database |
+| `behaviorImpact` | no | `true` to include a [Behavior review](/superschematic/reference/migrations/#review-behavior-changes) alongside the sealed plan |
+| `fromDocuments` | no | previous published documents, required for a Behavior review with a recorded model. Supplying them requests a review |
+| `timerSnapshot` | no | [pending timers](/superschematic/reference/migrations/#count-pending-timers) to count in the review. Supplying a snapshot requests a review |
 | `renames` | no | renames, as `--rename` takes them |
 | `failOn` | no | hazard classes, or `all`, as `--fail-on` takes them |
 | `allow` | no | hazard ids, as `--allow` takes them |
@@ -750,13 +753,15 @@ superschematic migrate plan --request - < request.json > response.json
 | --- | --- | --- |
 | `--from` | none | the previous version: another checkout of the service directory, or a model JSON file as `superschematic-migrate status --model` prints it |
 | `--from-ref` | none | the previous version: the schemas root at this git ref, read with `git archive`; cannot be combined with `--from` |
+| `--from-documents` | none | a published schema document to compare Behaviors with `--from <model.json>`. Repeat for each document |
+| `--timer-snapshot` | none | JSON file of [pending timers](/superschematic/reference/migrations/#count-pending-timers) for the review |
 | `--from-database` | none | the previous version: a SQLite file built by hand, read into a model through `superschematic-migrate inspect`; needs `--dialect sqlite`, and cannot be combined with `--from` or `--from-ref` |
 | `--drop` | none | with `--from-database`: an object of the file that a model has no form of, for the plan to drop first, as `trigger:<name>`, `view:<name>`, `index:<name>` or `virtual-table:<name>`; repeatable |
 | `--rename` | none | a rename: `old=new` for a table, `oldTable.oldColumn=newTable.newColumn` for a column; repeatable |
 | `--reader` | none | an API or General service directory outside the schemas root whose `@source` views read the database; repeatable |
 | `--dialect` | `postgres` | the database dialect: `postgres`, or `sqlite` for a service whose `outputs.sql.dialects` lists it |
 | `--out` | none | write the plan JSON, in canonical form, to this file |
-| `--format` | `sql` | print the plan to stdout as `json`, `sql` or `markdown` |
+| `--format` | `sql` | print the plan as `json`, `sql` or `markdown`, or use `behaviors` for a separate JSON [Behavior review](/superschematic/reference/migrations/#review-behavior-changes) |
 | `--fail-on` | none | hazard classes, comma-separated, or `all`; exit 1 when the plan has a hazard of one that no `--allow` names |
 | `--allow` | none | a hazard id `--fail-on` lets pass; repeatable |
 | `--print-model` | false | print the new version's model as canonical JSON, for `superschematic-migrate adopt`, and plan nothing; takes none of the plan flags. With `--from-database` it prints the file's model, and takes the `--rename` and `--drop` the plan from the file is given |

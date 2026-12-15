@@ -68,6 +68,7 @@ pub struct SqliteStore {
     conn: Connection,
     layout: Layout,
     namespace: String,
+    read_only: bool,
 }
 
 fn failed(error: rusqlite::Error) -> Refusal {
@@ -155,6 +156,20 @@ impl SqliteStore {
         Self::over(Connection::open(path)?, declarations)
     }
 
+    /// Inspect an existing file without initializing tables or recording
+    /// the current layout version.
+    pub fn open_read_only(
+        path: impl AsRef<Path>,
+        declarations: &Declarations,
+    ) -> rusqlite::Result<Self> {
+        Ok(SqliteStore {
+            conn: Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?,
+            layout: Layout::sqlite(declarations),
+            namespace: superschematic_rules_handler::access::DEFAULT_NAMESPACE.to_owned(),
+            read_only: true,
+        })
+    }
+
     /// The store in a SQLite database in memory, which goes with it.
     pub fn memory(declarations: &Declarations) -> rusqlite::Result<Self> {
         Self::over(Connection::open_in_memory()?, declarations)
@@ -174,6 +189,7 @@ impl SqliteStore {
             conn,
             layout,
             namespace: superschematic_rules_handler::access::DEFAULT_NAMESPACE.to_owned(),
+            read_only: false,
         })
     }
 
@@ -263,7 +279,12 @@ impl Store for SqliteStore {
     }
 
     fn begin(&mut self) -> Result<(), Refusal> {
-        self.conn.execute_batch("BEGIN IMMEDIATE").map_err(failed)
+        let sql = if self.read_only {
+            "BEGIN DEFERRED"
+        } else {
+            "BEGIN IMMEDIATE"
+        };
+        self.conn.execute_batch(sql).map_err(failed)
     }
 
     fn commit(&mut self) -> Result<(), Refusal> {

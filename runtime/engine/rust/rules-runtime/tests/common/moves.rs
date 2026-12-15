@@ -448,6 +448,16 @@ pub fn a_create_makes_its_rows_again<S: Store>(
             params: Default::default(),
         },
     );
+    let preview = superschematic_rules_runtime::preview_replay(
+        dev.store(),
+        &superschematic_rules_handler::Declarations::ported(),
+    )
+    .expect("a replay preview");
+    assert_eq!(preview["rows"], 4);
+    assert!(preview["warnings"][0]
+        .as_str()
+        .unwrap()
+        .contains("Batch.Blueprint"));
     let mut runtime = host(open, binaries, &Clock::now());
     let moved = runtime
         .publish_from(dev.store(), &Publish::default().service("jobs-db"))

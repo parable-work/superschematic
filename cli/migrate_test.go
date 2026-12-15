@@ -111,7 +111,7 @@ func TestMigratePlanFlagErrors(t *testing.T) {
 		want string
 	}{
 		{[]string{"--from", "a", "--from-ref", "main"}, "--from and --from-ref both name the previous version"},
-		{[]string{"--format", "yaml"}, `--format "yaml": want json, sql or markdown`},
+		{[]string{"--format", "yaml"}, `--format "yaml": want json, sql, markdown or behaviors`},
 		{[]string{"--dialect", "mysql"}, `--dialect "mysql": want postgres or sqlite`},
 		{[]string{"--fail-on", "destructive,oops"}, `--fail-on "oops" is not a hazard class: want destructive, blocking, compat, data-dependent, copy-table, api-breaking, history, raw-sql, or all`},
 		{[]string{"--allow", "table/order"}, `--allow "table/order" is not a hazard id`},

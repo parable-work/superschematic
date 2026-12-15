@@ -31,9 +31,10 @@ fn binaries() -> Option<Binaries> {
     })
 }
 
-fn dir() -> PathBuf {
+fn dir(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("rules-dev-move")
+        .join(name)
         .join(std::process::id().to_string());
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("the test's directory");
@@ -74,12 +75,71 @@ fn ids(runtime: &mut Runtime) -> Vec<String> {
 }
 
 #[test]
+fn preview_counts_resets_without_creating_or_changing_a_database() {
+    let dir = dir("preview");
+    let file = dir.join("notes.dev.db");
+    let preview = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_superschematic-dev"));
+        cmd.args(["move", "--preview", "--db"]).arg(&file);
+        cmd
+    };
+    assert!(!preview().output().unwrap().status.success());
+    assert!(!file.exists());
+    // Even an existing empty file must not be initialized by a preview.
+    std::fs::write(&file, []).unwrap();
+    assert!(!preview().output().unwrap().status.success());
+    assert_eq!(file.metadata().unwrap().len(), 0);
+    {
+        let mut dev = Dev::open(&file).unwrap();
+        let mut document = notes();
+        document["types"]["Note"]["behaviors"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name": "Lease"}));
+        let me = Caller::new("alice", Vec::<String>::new());
+        let mut run = |request| {
+            dev.request(&me, &serde_json::from_value(request).unwrap())
+                .unwrap()
+        };
+        run(json!({"kind": "define", "document": document}));
+        run(json!({"kind": "publish", "type": "Note"}));
+        let row =
+            run(json!({"kind": "create", "type": "Note", "data": {"title": "private title"}}));
+        run(json!({
+            "kind": "operation", "type": "Note", "id": row["id"],
+            "use": "Lease", "operation": "acquire", "params": {}
+        }));
+    }
+    let before = std::fs::read(&file).unwrap();
+    let result = preview().output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(!report.to_string().contains("private title"));
+    assert_eq!(report["rows"], 1);
+    let note = &report["types"][0];
+    assert_eq!(note["key"], "id");
+    assert_eq!(note["ownFields"], json!(["title", "body", "tags"]));
+    assert_eq!(note["reset"][2]["subRows"]["revisions"], 1);
+    assert_eq!(note["reset"][3]["rowsWithHolder"], 1);
+    assert_eq!(note["reset"][3]["armedDeadlines"], 1);
+    let target = dir.join("no-runtime.db");
+    let invalid = preview().arg("--to").arg(&target).output().unwrap();
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(!target.exists());
+    assert_eq!(std::fs::read(file).unwrap(), before);
+}
+
+#[test]
 fn a_development_file_moves_to_runtime_mode() {
     let Some(binaries) = binaries() else {
         println!("set SUPERSCHEMATIC_BIN and SUPERSCHEMATIC_MIGRATE_BIN, or run make cli, to run the move");
         return;
     };
-    let dir = dir();
+    let dir = dir("move");
     let file = dir.join("notes.dev.db");
     let mut made = Vec::new();
     {

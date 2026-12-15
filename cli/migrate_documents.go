@@ -26,6 +26,7 @@ var documentsRefusedFlags = []string{"from-ref", "from-database", "drop", "reade
 var requestRefusedFlags = []string{
 	"from", "from-ref", "from-database", "drop", "rename", "reader", "dialect", "out", "format",
 	"fail-on", "allow", "print-model", "database-url", "documents", "service",
+	"from-documents", "timer-snapshot",
 }
 
 // checkDocumentsFlags refuses, before anything loads, a flag --documents
@@ -95,6 +96,10 @@ func runMigratePlanDocuments(cmd *cobra.Command, a *app, flags *migratePlanFlags
 		}
 	}
 	plan, err := sqlmigrate.Diff(fromModel, toModel, sqlmigrate.Options{Renames: in.renames})
+	if err != nil {
+		return err
+	}
+	in.impact, err = flags.behaviorImpact(cmd, nil, schema, fromModel, in.renames, env)
 	if err != nil {
 		return err
 	}

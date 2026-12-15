@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -13,12 +14,15 @@ import (
 
 	"github.com/parable-work/superschematic/internal/migrateplan"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
+	"github.com/parable-work/superschematic/ir"
 )
 
 // migratePlanFlags holds one migrate plan command's flag values.
 type migratePlanFlags struct {
-	from    string
-	fromRef string
+	from          string
+	fromRef       string
+	fromDocuments []string
+	timerSnapshot string
 	// fromDatabase names a SQLite file built by hand to plan from, and
 	// drops name the objects of it the plan drops first (D116).
 	fromDatabase string
@@ -53,10 +57,11 @@ type migratePlanInputs struct {
 	renames []sqlmigrate.Rename
 	drops   []sqlmigrate.Drop
 	failOn  []sqlmigrate.HazardClass
+	impact  *migrateplan.BehaviorImpact
 }
 
 // migrateFormats are the values of --format.
-var migrateFormats = []string{"json", "sql", "markdown"}
+var migrateFormats = []string{"json", "sql", "markdown", "behaviors"}
 
 // newMigrateCmd groups the schema migration commands (D27). The runner,
 // superschematic-migrate, applies what they write.
@@ -159,6 +164,13 @@ version and error.
 as json, sql or markdown. --fail-on exits non-zero, after printing, when
 the plan has a hazard of a listed class that no --allow names.
 
+--format behaviors prints a separate JSON review of Behavior changes,
+including timer policies, even when the plan has no SQL. With a recorded
+model, give its published schema documents with --from-documents. Add
+--timer-snapshot for pending counts and a preview of recalculation.
+No deadline is reset. A request can ask for behaviorImpact and provide
+fromDocuments and timerSnapshot alongside the model.
+
 A Postgres plan of a service that declares queries (@query) prepares
 each of them on the new version's create.sql first, as queries verify
 does, and fails, naming each query that no longer prepares or no longer
@@ -205,13 +217,15 @@ Examples:
 	}
 	cmd.Flags().StringVar(&flags.from, "from", "", "the previous version: another checkout of the service directory, or a model JSON file")
 	cmd.Flags().StringVar(&flags.fromRef, "from-ref", "", "the previous version: the service as it is at this git ref")
+	cmd.Flags().StringArrayVar(&flags.fromDocuments, "from-documents", nil, "a previous schema document to compare Behaviors with --from <model.json> (repeatable)")
+	cmd.Flags().StringVar(&flags.timerSnapshot, "timer-snapshot", "", "JSON file of pending timers to count when comparing Behaviors")
 	cmd.Flags().StringVar(&flags.fromDatabase, "from-database", "", "the previous version: a SQLite file built by hand, read into a model (with --dialect sqlite)")
 	cmd.Flags().StringArrayVar(&flags.drops, "drop", nil, "an object of the --from-database file that a model has no form of, for the plan to drop first: trigger:<name>, view:<name>, index:<name> or virtual-table:<name> (repeatable)")
 	cmd.Flags().StringArrayVar(&flags.renames, "rename", nil, "a rename: old=new for a table, oldTable.oldColumn=newTable.newColumn for a column (repeatable)")
 	cmd.Flags().StringArrayVar(&flags.readers, "reader", nil, "an API or General service directory outside the schemas root whose @source views read the database (repeatable)")
 	cmd.Flags().StringVar(&flags.dialect, "dialect", string(sqlmigrate.Postgres), "the database dialect: postgres or sqlite")
 	cmd.Flags().StringVar(&flags.out, "out", "", "write the plan JSON to this file")
-	cmd.Flags().StringVar(&flags.format, "format", "sql", "print the plan to stdout as json, sql or markdown")
+	cmd.Flags().StringVar(&flags.format, "format", "sql", "print the plan as json, sql or markdown, or the Behavior review as behaviors")
 	cmd.Flags().StringSliceVar(&flags.failOn, "fail-on", nil, "exit non-zero when the plan has a hazard of these classes that --allow does not name (comma-separated; all for every class)")
 	cmd.Flags().StringArrayVar(&flags.allow, "allow", nil, "a hazard id --fail-on lets pass (repeatable)")
 	cmd.Flags().BoolVar(&flags.printModel, "print-model", false, "print the new version's model, or with --from-database the file's, as canonical JSON and plan nothing")
@@ -237,6 +251,7 @@ func (f *migratePlanFlags) parse(cmd *cobra.Command) (migratePlanInputs, error) 
 		if f.fromDatabase != "" {
 			what, refused = "the file's model", []string{"from", "from-ref", "reader", "out", "format", "fail-on", "allow", "database-url"}
 		}
+		refused = append(refused, "from-documents", "timer-snapshot")
 		var given []string
 		for _, name := range refused {
 			if cmd.Flags().Changed(name) {
@@ -248,7 +263,13 @@ func (f *migratePlanFlags) parse(cmd *cobra.Command) (migratePlanInputs, error) 
 		}
 	}
 	if !slices.Contains(migrateFormats, f.format) {
-		return in, fmt.Errorf("--format %q: want json, sql or markdown", f.format)
+		return in, fmt.Errorf("--format %q: want json, sql, markdown or behaviors", f.format)
+	}
+	if len(f.fromDocuments) > 0 && f.from == "" {
+		return in, fmt.Errorf("--from-documents needs --from <model.json>")
+	}
+	if f.format == "json" && (len(f.fromDocuments) > 0 || f.timerSnapshot != "") {
+		return in, fmt.Errorf("--format json prints only the executable plan; use --format behaviors --out plan.json for both outputs")
 	}
 	switch dialect := sqlmigrate.Dialect(f.dialect); dialect {
 	case sqlmigrate.Postgres, sqlmigrate.SQLite:
@@ -356,10 +377,12 @@ func runMigratePlan(cmd *cobra.Command, a *app, flags *migratePlanFlags, service
 	}
 
 	fromModel := prev.model
+	var beforeSchema *ir.Schema
 	if prev.found {
 		if fromModel, err = prev.version.model(name, in.dialect); err != nil {
 			return fmt.Errorf("%s: %w", prev.label, err)
 		}
+		beforeSchema = prev.version.schemas[name]
 	}
 
 	// Expand steps are checked against the readers before the rollout,
@@ -415,6 +438,11 @@ func runMigratePlan(cmd *cobra.Command, a *app, flags *migratePlanFlags, service
 			return err
 		}
 	}
+	env := migrateplan.Env{Registry: current.reg, Naming: current.names}
+	in.impact, err = flags.behaviorImpact(cmd, beforeSchema, current.schemas[name], fromModel, in.renames, env)
+	if err != nil {
+		return err
+	}
 	return writeMigratePlan(cmd, flags, in, plan)
 }
 
@@ -433,10 +461,16 @@ func writeMigratePlan(cmd *cobra.Command, flags *migratePlanFlags, in migratePla
 	switch flags.format {
 	case "json":
 		text = string(canonical) + "\n"
+	case "behaviors":
+		data, err := json.MarshalIndent(in.impact, "", "  ")
+		if err != nil {
+			return err
+		}
+		text = string(data) + "\n"
 	case "markdown":
-		text = plan.Markdown()
+		text = plan.Markdown() + behaviorNotes(in.impact, true)
 	default:
-		text = plan.SQL()
+		text = plan.SQL() + behaviorNotes(in.impact, false)
 	}
 	if _, err := io.WriteString(cmd.OutOrStdout(), text); err != nil {
 		return err

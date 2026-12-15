@@ -46,8 +46,15 @@ pub(crate) struct Development {
 
 /// Reads a development store in a transaction it rolls back.
 pub(crate) fn read<S: Store>(dev: &mut S) -> Result<Development, Refusal> {
+    snapshot(dev, read_in)
+}
+
+fn snapshot<S: Store, T>(
+    dev: &mut S,
+    inspect: impl FnOnce(&mut S) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
     dev.begin()?;
-    let read = read_in(dev);
+    let read = inspect(dev);
     let rolled = dev.rollback();
     let read = read?;
     rolled?;
@@ -79,6 +86,89 @@ fn read_in<S: Store>(dev: &mut S) -> Result<Development, Refusal> {
 /// General document whose only type it is, as development mode reads it.
 pub fn development_documents<S: Store>(dev: &mut S) -> Result<Vec<Value>, Refusal> {
     Ok(documents_of(&read(dev)?.versions))
+}
+
+/// Inventory what a replay of the live development schemas would carry
+/// and reset. Reads the same snapshot as a move, including the behavior
+/// tables and deadlines a move leaves behind. No publish or create runs.
+pub fn preview_replay<S: Store>(
+    dev: &mut S,
+    declarations: &Declarations,
+) -> Result<Value, Refusal> {
+    snapshot(dev, |dev| {
+        let held = read_in(dev)?;
+        let documents = documents_of(&held.versions);
+        let deadlines = dev.due(i64::MAX)?;
+        let mut types = Vec::new();
+        let mut warnings = Vec::new();
+        for (name, rows) in &held.rows {
+            let document = type_document(&documents, name)
+                .ok_or_else(|| internal(format!("no live document for {name}")))?;
+            let model = document::read(&document, declarations)?;
+            let fields: Vec<_> = model.fields.iter().map(|field| &field.name).collect();
+            let mut uses = Vec::new();
+            for used in &model.uses {
+                let id = used.id();
+                let behavior = &used.spec.behavior;
+                let declared = declarations
+                    .get(behavior)
+                    .ok_or_else(|| internal(format!("missing declaration for {behavior}")))?;
+                let mut sub_rows = BTreeMap::new();
+                let mut shared = Vec::new();
+                for table in &declared.tables {
+                    if table.shared {
+                        shared.push(&table.name);
+                        continue;
+                    }
+                    let StoreAnswer::TableSubRows(found) = dev.read(&StoreRead::TableSubRows {
+                        type_name: name.clone(),
+                        use_id: id.to_owned(),
+                        table: table.name.clone(),
+                    })?
+                    else {
+                        return Err(internal(format!("no sub-table answer for {name}.{id}")));
+                    };
+                    sub_rows.insert(&table.name, found.len());
+                }
+                let armed = deadlines
+                    .iter()
+                    .filter(|d| d.type_name == *name && d.use_id == id)
+                    .count();
+                let owned = rows.iter().filter_map(|row| row.owned.get(id));
+                let mut reset = json!({
+                    "behavior": behavior,
+                    "useId": id,
+                    "rowsWithOwnedFields": owned.clone().filter(|fields| !fields.is_empty()).count(),
+                    "subRows": sub_rows,
+                    "sharedTables": shared,
+                    "armedDeadlines": armed,
+                });
+                if behavior == "Lease" {
+                    let holders = owned
+                        .filter(|fields| fields.get("holder").is_some_and(Value::is_string))
+                        .count();
+                    reset["rowsWithHolder"] = json!(holders);
+                }
+                if behavior == "Blueprint" && !rows.is_empty() {
+                    warnings.push(format!(
+                        "{name}.{id} stamps child rows again on create. \
+                         The original children also replay and may be duplicated."
+                    ));
+                }
+                uses.push(reset);
+            }
+            types.push(json!({
+                "type": name, "rows": rows.len(), "key": model.key.name,
+                "ownFields": fields, "reset": uses,
+            }));
+        }
+        Ok(json!({
+            "namespace": dev.namespace(),
+            "rows": held.rows.values().map(Vec::len).sum::<usize>(),
+            "types": types,
+            "warnings": warnings,
+        }))
+    })
 }
 
 pub(crate) fn documents_of(versions: &[Version]) -> Vec<Value> {

@@ -68,7 +68,7 @@ func TestMigratePlanDocumentsFlagErrors(t *testing.T) {
 		{[]string{"--documents", "a.schema.json", "--from-ref", "main"}, "--documents plans from the model a database recorded (--from <model.json>) or an empty database, with no schemas root beside the documents; drop --from-ref"},
 		{[]string{"--documents", "a.schema.json", "--reader", "shop-api", "--database-url", "postgres://x"}, "drop --reader, --database-url"},
 		{[]string{"--documents", "a.schema.json", "--dialect", "sqlite", "--from-database", "app.db", "--drop", "view:v"}, "drop --from-database, --drop"},
-		{[]string{"--documents", "a.schema.json", "--format", "yaml"}, `--format "yaml": want json, sql or markdown`},
+		{[]string{"--documents", "a.schema.json", "--format", "yaml"}, `--format "yaml": want json, sql, markdown or behaviors`},
 		{[]string{"--documents", "a.schema.json", "--fail-on", "oops"}, `--fail-on "oops" is not a hazard class`},
 		{[]string{"--documents", "a.schema.json", "--print-model", "--from", "m.json"}, "--print-model prints the new version's model and plans nothing; drop --from"},
 		{[]string{"--request", "-", "a.schema.json"}, "--request holds the documents; give no arguments with it"},

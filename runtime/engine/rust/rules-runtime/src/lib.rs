@@ -88,7 +88,7 @@ use crate::conn::{run_binary, Conn, SqliteConn};
 use crate::db::Db;
 pub use crate::http::Served;
 pub use crate::record::{type_document, Record, RECORD_TABLE};
-pub use crate::replay::development_documents;
+pub use crate::replay::{development_documents, preview_replay};
 pub use crate::runner::{
     Applied, Applying, Directory, Execution, JobDatabase, JobRunner, JobStore, Launch, PlanRunner,
     ProcessLaunch, Started,
