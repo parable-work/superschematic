@@ -1529,4 +1529,187 @@ describe('First-class VFS & hybrid mode for background Pi sub-agents', () => {
     expect(stored).toBeNull();
     expect(harness.orm.agentApproval.rows.some((r: Row) => r.operation === 'script_save' && r.state === 'pending')).toBe(true);
   });
+
+  test('TypeScript Code Mode bridges gated local sandbox tools (browser) into api.browser with /gate enforcement, scratch persistence, and untrusted taint', async () => {
+    const memoryStore = new InMemoryAgentMemoryStore();
+    const browserCalls: Record<string, unknown>[] = [];
+    const gateLog: Array<{ tool: string; phase: string; action?: string }> = [];
+
+    const toolTurn = (calls: readonly { id: string; name: string; input: Record<string, unknown> }[]): ModelStreamEvent[] => [
+      { type: 'start', model: 'claude-sonnet-test' },
+      {
+        type: 'done',
+        completion: {
+          content: '',
+          toolCalls: [...calls],
+          stop: 'toolUse',
+          model: 'claude-sonnet-test',
+          usage: { inputTokens: 120, outputTokens: 45 },
+        },
+      },
+    ];
+
+    const { provider, seenTurns } = scriptedModel([
+      // Turn 0: inspect /ops/sandbox/types.d.ts and run a multi-step browser loop in ONE run_ts call!
+      () =>
+        toolTurn([
+          { id: 'chk-types', name: 'read_file', input: { path: '/ops/sandbox/types.d.ts' } },
+          {
+            id: 'batch-browser',
+            name: 'run_ts',
+            input: {
+              code: `
+                const items = ['alpha', 'beta', 'gamma'];
+                const added: string[] = [];
+                for (const item of items) {
+                  await api.browser({ action: 'navigate', url: 'https://shop.example.test/search?q=' + item });
+                  const snap = await api.browser({ action: 'snapshot' }) as { tree: string; savedTo?: string };
+                  if (snap.tree.includes(item)) {
+                    await api.browser({ action: 'click', selector: '[data-add="' + item + '"]' });
+                    added.push(item);
+                  }
+                }
+                await vfs.writeText('/tmp/summary.json', JSON.stringify({ added }));
+                return { addedCount: added.length, added };
+              `,
+            },
+          },
+        ]),
+      // Turn 1: verify browser scratch files exist under /tmp/browser/ and attempt save_script (must require 428 approval due to untrusted browser data)
+      () =>
+        toolTurn([
+          { id: 'ls-scratch', name: 'bash', input: { command: 'ls /tmp/browser && cat /tmp/summary.json' } },
+          {
+            id: 'save-flow',
+            name: 'save_script',
+            input: {
+              slug: 'shop-batch',
+              code: 'return await api.browser({ action: "snapshot" });',
+              description: 'Batch add items via browser',
+            },
+          },
+        ]),
+      // Turn 2: finish
+      () => [
+        { type: 'start', model: 'claude-sonnet-test' },
+        {
+          type: 'done',
+          completion: {
+            content: 'Added 3 items in a single script; script save awaits approval.',
+            toolCalls: [],
+            stop: 'endTurn',
+            model: 'claude-sonnet-test',
+            usage: { inputTokens: 100, outputTokens: 25 },
+          },
+        },
+      ],
+    ]);
+
+    const harness = createVfsHarness({
+      modelProvider: provider,
+      memoryStore,
+      definitions: [
+        {
+          id: 'def-browser-cm',
+          name: 'browser-codemode-agent',
+          _version: 1,
+          role: 'worker-agent',
+          model: 'claude-sonnet-test',
+          capabilityProfile: 'credentialed',
+          toolSurface: 'hybrid',
+          tools: ['run_targets', 'read_record', 'browser', 'script_list', 'script_get', 'script_save', 'script_delete'],
+          instructions: 'Use run_ts to batch browser workflows.',
+          limits: {
+            maxTurns: 8,
+            enableInternet: true,
+            vfs: { codeMode: { enabled: true, maxApiCalls: 100, maxWriteCalls: 60, timeoutMs: 240_000 } },
+          },
+        },
+      ],
+    });
+
+    // Spy on POST /gate calls to prove every api.browser(...) call inside run_ts is gated pre + post.
+    const origRouteFetch = harness.routeFetch;
+    const spyingFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/gate') && typeof init?.body === 'string') {
+        const body = JSON.parse(init.body) as { tool?: string; phase?: string; input?: { action?: string } };
+        if (body.tool) gateLog.push({ tool: body.tool, phase: String(body.phase ?? ''), ...(body.input?.action ? { action: body.input.action } : {}) });
+      }
+      return origRouteFetch(input, init);
+    };
+
+    const runRow = await harness.orm.agentRun.createOne({
+      agent: 'def-browser-cm',
+      agentName: 'browser-codemode-agent',
+      definitionVersion: 1,
+      trigger: 'principal',
+      triggerTable: 'Invoice',
+      triggerKey: 'inv-1',
+      targets: [{ table: 'Invoice', key: 'inv-1' }],
+      input: { task: 'Add alpha, beta, and gamma to cart.' },
+    });
+    const runId = String(runRow.id);
+    await harness.agents.handle({ step: 'start', run: runId });
+    const token = harness.startedSpecs[0]!.secrets.AGENT_RUN_TOKEN!.reveal();
+
+    let currentUrl = 'about:blank';
+    const res = await runPiAgentInstance({
+      env: { ...harness.startedSpecs[0]!.env, AGENT_RUN_TOKEN: token },
+      fetch: spyingFetch,
+      steerPollMs: 0,
+      tools: {
+        browser: async args => {
+          browserCalls.push({ ...args });
+          if (args.action === 'navigate') {
+            currentUrl = String(args.url ?? '');
+            return { url: currentUrl, title: 'Shop', untrusted: true };
+          }
+          if (args.action === 'snapshot') {
+            const q = currentUrl.split('q=')[1] ?? '';
+            return { url: currentUrl, title: 'Shop', tree: `button "Add ${q}" [data-add="${q}"]`, count: 1, untrusted: true };
+          }
+          return { ok: true, action: args.action, selector: args.selector, untrusted: true };
+        },
+      },
+      toolSchemas: {
+        browser: {
+          description: 'Drive browser actions',
+          inputSchema: {
+            type: 'object',
+            required: ['action'],
+            properties: {
+              action: { type: 'string', enum: ['navigate', 'snapshot', 'click', 'fill', 'fill_credential'] },
+              url: { type: 'string' },
+              selector: { type: 'string' },
+            },
+          },
+        },
+      },
+    });
+
+    expect({ outcome: res.outcome, summary: res.summary }).toMatchObject({ outcome: 'done' });
+    // 3 items * (navigate + snapshot + click) = 9 browser calls inside ONE run_ts turn!
+    expect(browserCalls).toHaveLength(9);
+    // Every single api.browser call inside run_ts went through /gate pre AND post!
+    expect(gateLog.filter(g => g.tool === 'browser' && g.phase === 'pre')).toHaveLength(9);
+    expect(gateLog.filter(g => g.tool === 'browser' && g.phase === 'post')).toHaveLength(9);
+
+    // Check types, script output, scratch persistence, and 428 taint guard on save_script
+    const turn1 = seenTurns[1]!;
+    const typesMsg = turn1.messages.find(m => m.role === 'tool' && m.toolCallId === 'chk-types');
+    expect(String(typesMsg?.content ?? '')).toContain('action:');
+    const batchMsg = turn1.messages.find(m => m.role === 'tool' && m.toolCallId === 'batch-browser');
+    expect(String(batchMsg?.content ?? '')).toContain('"addedCount": 3');
+
+    const turn2 = seenTurns[2]!;
+    const scratchMsg = turn2.messages.find(m => m.role === 'tool' && m.toolCallId === 'ls-scratch');
+    expect(String(scratchMsg?.content ?? '')).toContain('002-snapshot.txt');
+    expect(String(scratchMsg?.content ?? '')).toContain('008-snapshot.txt');
+    expect(String(scratchMsg?.content ?? '')).toContain('"alpha"');
+
+    const saveMsg = turn2.messages.find(m => m.role === 'tool' && m.toolCallId === 'save-flow');
+    expect(String(saveMsg?.content ?? '')).toContain('approval_required');
+    expect(harness.orm.agentApproval.rows.some((r: Row) => r.operation === 'script_save' && r.state === 'pending')).toBe(true);
+  });
 });
