@@ -2675,6 +2675,14 @@ fn format_summary(status: &ExecutionView, logs: &str) -> String {
             .unwrap_or_else(|| "none".to_string()),
         att_note
     );
+    let head = if status.state == "lost" {
+        format!(
+            "{head} execution={} outcome=unknown replay_suppressed=true",
+            status.id
+        )
+    } else {
+        head
+    };
     let succeeded = status.state == "exited" && status.exit_code == Some(0);
     let tail = format_log_tail(succeeded, logs);
     if tail.is_empty() {
