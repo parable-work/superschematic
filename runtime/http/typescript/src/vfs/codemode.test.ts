@@ -8,6 +8,8 @@ import {
   createVfsSession,
   InMemoryVfsScriptStore,
   stripTypeScriptTypes,
+  VfsExtraToolProblemError,
+  type VfsExtraApiTool,
 } from './index.js';
 
 function makeMockToolSet(
@@ -553,5 +555,92 @@ describe('VFS Code Mode end-to-end with QuickJS-WASM executor', () => {
     await expect(
       memScripts.save(scope, { slug: 'job', code: 'return 2;', description: 'v2', expectedVersion: 99 })
     ).rejects.toThrow('version mismatch');
+  });
+
+  it('propagates VfsExtraToolProblemError HTTP 428 as uncatchable abort with mutations receipt and supports 300s timeout cap', async () => {
+    const mock = makeMockToolSet(SAMPLE_TOOLS, {});
+    const extraCalls: Record<string, unknown>[] = [];
+    const extraTools = new Map<string, VfsExtraApiTool>([
+      [
+        'browser',
+        {
+          tool: {
+            name: 'browser',
+            description: 'Browser automation tool',
+            annotations: { readOnlyHint: false },
+            _meta: { 'superschematic/namespace': 'sandbox', untrusted: true },
+            inputSchema: {
+              type: 'object',
+              required: ['action'],
+              properties: {
+                action: { type: 'string' },
+                selector: { type: 'string' },
+              },
+            },
+          },
+          call: async args => {
+            extraCalls.push({ ...args });
+            if (args.action === 'submit') {
+              throw new VfsExtraToolProblemError({
+                type: 'about:blank',
+                title: 'approval_required',
+                status: 428,
+                code: 'approval_required',
+                detail: 'Submitting checkout requires human approval',
+                approval: 'appr-browser-1',
+              });
+            }
+            return { ok: true, action: args.action, untrusted: true };
+          },
+        },
+      ],
+    ]);
+
+    const session = await createVfsSession({
+      toolSet: mock.set,
+      extraTools,
+      codeMode: {
+        executor: createQuickJsCodeExecutor(),
+        timeoutMs: 240_000,
+        maxApiCalls: 150,
+        maxWriteCalls: 100,
+      },
+    });
+
+    try {
+      const typesRes = await session.exec('cat /ops/sandbox/types.d.ts');
+      expect(typesRes.exitCode).toBe(0);
+      expect(typesRes.stdout).toContain('action: string');
+
+      const res = await session.callTool('run_ts', {
+        timeoutMs: 240_000,
+        code: `
+          await api.browser({ action: 'click', selector: '#add-1' });
+          try {
+            await api.browser({ action: 'submit', selector: '#checkout' });
+            return { caught: false };
+          } catch (e) {
+            return { caught: true, message: String(e) };
+          }
+        `,
+      });
+      expect(res.ok).toBe(false);
+      expect(res.exitCode).toBe(2);
+      expect(res.untrusted).toBe(true);
+      expect(res.confirmationRequired?.tool).toBe('browser');
+      expect(res.confirmationRequired?.problem.approval).toBe('appr-browser-1');
+      expect(res.text).toContain('appr-browser-1');
+      expect(extraCalls).toEqual([
+        { action: 'click', selector: '#add-1' },
+        { action: 'submit', selector: '#checkout' },
+      ]);
+
+      // Verify `api browser` CLI also exits 2 on HTTP 428 VfsExtraToolProblemError
+      const cliRes = await session.exec('api browser --action submit --selector "#checkout"');
+      expect(cliRes.exitCode).toBe(2);
+      expect(cliRes.stdout).toContain('appr-browser-1');
+    } finally {
+      await session.close();
+    }
   });
 });

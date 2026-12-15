@@ -955,6 +955,81 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
     return { result };
   };
 
+  type GatePreResult =
+    | { readonly allowed: true; readonly untrusted: boolean }
+    | { readonly allowed: false; readonly suspended: true; readonly approvalId: string; readonly reason: string }
+    | { readonly allowed: false; readonly suspended?: false; readonly reason: string; readonly status: number };
+
+  const gatePre = async (
+    name: string,
+    args: unknown,
+    toolCallId: string,
+    signal?: AbortSignal,
+    opts?: { readonly failFastOn428?: boolean }
+  ): Promise<GatePreResult> => {
+    const suspendAt = Date.now() + (options.suspendAfterMs ?? 0);
+    const waitUntil = Date.now() + (options.approvalWaitMs ?? 60_000);
+    for (;;) {
+      if (signal?.aborted) return { allowed: false, reason: 'tool call aborted', status: 499 };
+      const response = await post('gate', { tool: name, input: args ?? {}, phase: 'pre', toolCallId }, undefined, signal);
+      const text = await response.text().catch(() => '');
+      const parsed = safeJsonParse<{ allowed?: boolean; status?: number; code?: string; detail?: string; approval?: string; untrusted?: boolean }>(text) ?? {};
+      if (response.status === 428) {
+        if (opts?.failFastOn428 || (boot.suspendOnApproval && Date.now() >= suspendAt)) {
+          return {
+            allowed: false,
+            suspended: true,
+            approvalId: String(parsed.approval ?? ''),
+            reason: parsed.detail ?? 'suspended awaiting approval',
+          };
+        }
+        if (Date.now() > waitUntil) {
+          return { allowed: false, reason: parsed.detail ?? `approval timed out (${parsed.code ?? 'approval_required'})`, status: 428 };
+        }
+        const pollInterval = options.pollMs ?? 1000;
+        const waitMs = boot.suspendOnApproval ? Math.min(pollInterval, Math.max(1, suspendAt - Date.now())) : pollInterval;
+        await sleep(waitMs);
+        continue;
+      }
+      // Fail closed: local tools require explicit HTTP 200 and allowed === true from /gate.
+      if (!response.ok || parsed.allowed !== true) {
+        return {
+          allowed: false,
+          reason: parsed.detail ?? parsed.code ?? `blocked by gate (${response.status})`,
+          status: response.status,
+        };
+      }
+      return { allowed: true, untrusted: Boolean(parsed.untrusted || LOCAL_UNTRUSTED_TOOLS.has(name)) };
+    }
+  };
+
+  let vfsLocalCallSeq = 0;
+  const sanitizeLocalResultForVfs = (result: unknown): unknown => {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+    const rec = result as Record<string, unknown>;
+    if (!Array.isArray(rec.contentBlocks)) return result;
+    return {
+      ...rec,
+      contentBlocks: rec.contentBlocks.map(block => {
+        if (
+          block &&
+          typeof block === 'object' &&
+          (block as { type?: unknown }).type === 'image' &&
+          typeof (block as { data?: unknown }).data === 'string'
+        ) {
+          const img = block as { type: 'image'; data: string; mimeType?: string };
+          return {
+            type: 'image',
+            ...(img.mimeType ? { mimeType: img.mimeType } : {}),
+            bytes: Math.floor((img.data.length * 3) / 4),
+            omittedInScript: true,
+          };
+        }
+        return block;
+      }),
+    };
+  };
+
   if (effectiveToolSurface === 'vfs' || effectiveToolSurface === 'hybrid') {
     const vfsMod = await import('../vfs/index.js');
     const vfsToolName: 'bash' | 'vfs_bash' = selectedBuiltins.has('bash') || customToolNames.has('bash') ? 'vfs_bash' : 'bash';
@@ -1225,9 +1300,110 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
           }
         : undefined);
 
+    // Bridge allowed local sandbox tools (e.g. `browser`, `fetch`, `http_request`) into
+    // VFS `extraTools` so TypeScript Code Mode scripts and `api <tool>` can orchestrate
+    // them through the exact same `/gate` pre/post enforcement, credential sealing,
+    // `/tmp/browser/` persistence, and untrusted taint propagation.
+    const vfsExtraTools = new Map<string, import('../vfs/index.js').VfsExtraApiTool>();
+    for (const [name, handler] of Object.entries(customTools)) {
+      if (discoveredMcpByName.has(name)) continue;
+      if (!isToolAllowed(boot.allowedTools, name)) continue;
+      const schemaMeta = options.toolSchemas?.[name];
+      const toolUntrusted = LOCAL_UNTRUSTED_TOOLS.has(name);
+      const readOnly = name === 'fetch';
+      const descriptor: McpTool = {
+        name,
+        description: schemaMeta?.description ?? name,
+        inputSchema: schemaMeta?.inputSchema ?? { type: 'object', additionalProperties: true, properties: {} },
+        annotations: { readOnlyHint: readOnly },
+        _meta: {
+          'superschematic/namespace': 'sandbox',
+          ...(toolUntrusted ? { untrusted: true } : {}),
+        },
+      };
+      vfsExtraTools.set(name, {
+        tool: descriptor,
+        call: async rawArgs => {
+          const rawParams = asJsonObject(rawArgs);
+          const toolCallId = `vfs-local-${++vfsLocalCallSeq}`;
+          const gated = await gatePre(name, rawParams, toolCallId, undefined, { failFastOn428: true });
+          if (!gated.allowed) {
+            if ('suspended' in gated && gated.suspended) {
+              throw new vfsMod.VfsExtraToolProblemError({
+                type: 'about:blank',
+                title: 'approval_required',
+                status: 428,
+                code: 'approval_required',
+                detail: gated.reason,
+                ...(gated.approvalId ? { approval: gated.approvalId } : {}),
+              });
+            }
+            throw new vfsMod.VfsExtraToolProblemError({
+              type: 'about:blank',
+              title: 'forbidden',
+              status: gated.status || 403,
+              detail: gated.reason,
+            });
+          }
+          try {
+            const rawResult = await handler(rawParams, ctx);
+            const persisted = name === 'browser' ? await persistBrowserResultToVfs(rawParams, rawResult) : { result: rawResult };
+            const sanitized = sanitizeLocalResultForVfs(persisted.result);
+            const resultUntrusted = Boolean(
+              gated.untrusted ||
+                toolUntrusted ||
+                (sanitized && typeof sanitized === 'object' && !Array.isArray(sanitized) && (sanitized as Record<string, unknown>).untrusted === true)
+            );
+            await post('gate', {
+              tool: name,
+              input: rawParams,
+              phase: 'post',
+              toolCallId,
+              outcome: 'done',
+              ...(resultUntrusted ? { untrusted: true } : {}),
+            }).catch(() => undefined);
+            const preview = typeof sanitized === 'string' ? sanitized.slice(0, 600) : JSON.stringify(sanitized ?? null).slice(0, 600);
+            appendVfsHistory({
+              kind: 'tool',
+              tool: name,
+              args: rawParams,
+              ...(persisted.savedTo ? { savedTo: persisted.savedTo } : {}),
+              preview,
+            });
+            if (resultUntrusted) {
+              if (sanitized && typeof sanitized === 'object' && !Array.isArray(sanitized)) {
+                return { untrusted: true, ...(sanitized as Record<string, unknown>) };
+              }
+              return { untrusted: true, content: sanitized };
+            }
+            return sanitized;
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            await post('gate', {
+              tool: name,
+              input: rawParams,
+              phase: 'post',
+              toolCallId,
+              outcome: 'failed',
+              ...(gated.untrusted || toolUntrusted ? { untrusted: true } : {}),
+            }).catch(() => undefined);
+            appendVfsHistory({
+              kind: 'tool',
+              tool: name,
+              args: rawParams,
+              isError: true,
+              preview: errMsg.slice(0, 400),
+            });
+            throw err;
+          }
+        },
+      });
+    }
+
     vfsSession = await vfsMod.createVfsSession({
       toolSet: vfsToolSet,
       tools: vfsToolsAsMcp,
+      ...(vfsExtraTools.size > 0 ? { extraTools: vfsExtraTools } : {}),
       toolName: vfsToolName,
       ...(vfsOpts.mode ? { mode: vfsOpts.mode } : {}),
       ...(vfsOpts.maxInlineChars !== undefined ? { maxInlineChars: vfsOpts.maxInlineChars } : {}),
@@ -1282,6 +1458,11 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
     }
     vfsWorkspacePrompt = [
       vfsSession.systemPrompt(),
+      ...(codeModeEnabled && vfsExtraTools.size > 0
+        ? [
+            `Local sandbox tools (${[...vfsExtraTools.keys()].join(', ')}) are also exposed as typed \`api.<tool>(...)\` calls inside \`run_ts\` (see \`/ops/sandbox/types.d.ts\`). Prefer batching repetitive multi-step workflows (such as iterating through search/click/extract loops) into a single TypeScript script via \`run_ts\` rather than one tool call per turn.`,
+          ]
+        : []),
       'Scratch persistence: browser outputs (snapshots, extracted text, screenshot metadata) are automatically saved under `/tmp/browser/` and the full run log is appended to `/tmp/history.jsonl`. Both survive compaction — use `grep`, `cat`, `head`, `awk`, or `jq` in `bash` to inspect prior outputs instead of re-running browser calls.',
     ].join('\n\n');
   }
@@ -1325,48 +1506,6 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
         })
       : null;
   const autoNodeScriptToolName = autoNodeScriptPack?.definitions[0]?.name ?? null;
-
-  type GatePreResult =
-    | { readonly allowed: true; readonly untrusted: boolean }
-    | { readonly allowed: false; readonly suspended: true; readonly approvalId: string; readonly reason: string }
-    | { readonly allowed: false; readonly suspended?: false; readonly reason: string; readonly status: number };
-
-  const gatePre = async (name: string, args: unknown, toolCallId: string, signal?: AbortSignal): Promise<GatePreResult> => {
-    const suspendAt = Date.now() + (options.suspendAfterMs ?? 0);
-    const waitUntil = Date.now() + (options.approvalWaitMs ?? 60_000);
-    for (;;) {
-      if (signal?.aborted) return { allowed: false, reason: 'tool call aborted', status: 499 };
-      const response = await post('gate', { tool: name, input: args ?? {}, phase: 'pre', toolCallId }, undefined, signal);
-      const text = await response.text().catch(() => '');
-      const parsed = safeJsonParse<{ allowed?: boolean; status?: number; code?: string; detail?: string; approval?: string; untrusted?: boolean }>(text) ?? {};
-      if (response.status === 428) {
-        if (boot.suspendOnApproval && Date.now() >= suspendAt) {
-          return {
-            allowed: false,
-            suspended: true,
-            approvalId: String(parsed.approval ?? ''),
-            reason: parsed.detail ?? 'suspended awaiting approval',
-          };
-        }
-        if (Date.now() > waitUntil) {
-          return { allowed: false, reason: parsed.detail ?? `approval timed out (${parsed.code ?? 'approval_required'})`, status: 428 };
-        }
-        const pollInterval = options.pollMs ?? 1000;
-        const waitMs = boot.suspendOnApproval ? Math.min(pollInterval, Math.max(1, suspendAt - Date.now())) : pollInterval;
-        await sleep(waitMs);
-        continue;
-      }
-      // Fail closed: local tools require explicit HTTP 200 and allowed === true from /gate.
-      if (!response.ok || parsed.allowed !== true) {
-        return {
-          allowed: false,
-          reason: parsed.detail ?? parsed.code ?? `blocked by gate (${response.status})`,
-          status: response.status,
-        };
-      }
-      return { allowed: true, untrusted: Boolean(parsed.untrusted || LOCAL_UNTRUSTED_TOOLS.has(name)) };
-    }
-  };
 
   let attemptedTurns = boot.turnsUsed;
   let completedTurns = boot.turnsUsed;

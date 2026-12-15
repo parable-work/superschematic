@@ -9,7 +9,7 @@
 //
 // Zero `node:*` or `bun:*` imports — compatible with Node, Bun, and Cloudflare Workers.
 import type { McpTool, McpToolSet } from '../mcp.js';
-import type { VfsApiCallRecord, VfsExtraApiTool } from './api-command.js';
+import { VfsExtraToolProblemError, type VfsApiCallRecord, type VfsExtraApiTool } from './api-command.js';
 import { byteLengthUtf8, isSecretTmpPath } from './spill.js';
 import {
   createPortableTsCompiler,
@@ -23,7 +23,7 @@ export const DEFAULT_CODE_MAX_CONCURRENT_API_CALLS = 6;
 export const DEFAULT_CODE_TIMEOUT_MS = 30_000;
 export const DEFAULT_CODE_MEMORY_LIMIT_BYTES = 64 * 1024 * 1024;
 const MIN_CODE_TIMEOUT_MS = 250;
-const MAX_CODE_TIMEOUT_MS = 120_000;
+const MAX_CODE_TIMEOUT_MS = 300_000;
 const MAX_SCRIPT_WRITE_BYTES = 2 * 1024 * 1024;
 
 export interface VfsCodeHostBridge {
@@ -256,8 +256,8 @@ export interface VfsCodeRunner {
 export function createVfsCodeRunner(options: VfsCodeRunnerOptions): VfsCodeRunner {
   const compiler = options.compiler ?? createPortableTsCompiler();
   const extras = options.extraTools ?? new Map<string, VfsExtraApiTool>();
-  const maxApiCalls = clampInt(options.maxApiCalls, DEFAULT_CODE_MAX_API_CALLS, 1, 1_000);
-  const maxWriteCalls = clampInt(options.maxWriteCalls, DEFAULT_CODE_MAX_WRITE_CALLS, 0, 500);
+  const maxApiCalls = clampInt(options.maxApiCalls, DEFAULT_CODE_MAX_API_CALLS, 1, 2_000);
+  const maxWriteCalls = clampInt(options.maxWriteCalls, DEFAULT_CODE_MAX_WRITE_CALLS, 0, 1_000);
   const maxConcurrentApiCalls = clampInt(options.maxConcurrentApiCalls, DEFAULT_CODE_MAX_CONCURRENT_API_CALLS, 1, 32);
   const defaultTimeoutMs = clampInt(options.timeoutMs, DEFAULT_CODE_TIMEOUT_MS, MIN_CODE_TIMEOUT_MS, MAX_CODE_TIMEOUT_MS);
   const memoryLimitBytes = clampInt(
@@ -529,22 +529,59 @@ export function createVfsCodeRunner(options: VfsCodeRunnerOptions): VfsCodeRunne
 
           try {
             if (found.kind === 'extra') {
-              const res = await found.extra.call(argObj);
-              const durationMs = Date.now() - callStart;
-              const untrusted = toolUntrusted || isPayloadMarkedUntrusted(res);
-              if (untrusted) markRunUntrusted();
-              options.onApiCall?.({
-                tool: handle,
-                args: argObj,
-                durationMs,
-                ok: true,
-                status: 200,
-                ...(untrusted ? { untrusted: true } : {}),
-              });
-              if (!readOnly) {
-                mutations.push({ tool: handle, args: argObj, ok: true, status: 200, durationMs });
+              try {
+                const res = await found.extra.call(argObj);
+                const durationMs = Date.now() - callStart;
+                const untrusted = toolUntrusted || isPayloadMarkedUntrusted(res);
+                if (untrusted) markRunUntrusted();
+                options.onApiCall?.({
+                  tool: handle,
+                  args: argObj,
+                  durationMs,
+                  ok: true,
+                  status: 200,
+                  ...(untrusted ? { untrusted: true } : {}),
+                });
+                if (!readOnly) {
+                  mutations.push({ tool: handle, args: argObj, ok: true, status: 200, durationMs });
+                }
+                return res;
+              } catch (extraErr) {
+                if (extraErr instanceof VfsExtraToolProblemError) {
+                  const p = extraErr.problem;
+                  const durationMs = Date.now() - callStart;
+                  const untrusted = toolUntrusted || isPayloadMarkedUntrusted(p);
+                  if (untrusted) markRunUntrusted();
+                  options.onApiCall?.({
+                    tool: handle,
+                    args: argObj,
+                    durationMs,
+                    ok: false,
+                    status: p.status,
+                    error: p.detail || p.title,
+                    ...(untrusted ? { untrusted: true } : {}),
+                  });
+                  if (p.status === 428) {
+                    if (!pendingConfirmation) {
+                      pendingConfirmation = { tool: handle, args: argObj, problem: p };
+                    }
+                    execAbort.abort(new Error(`HTTP 428 confirmation required for ${handle}`));
+                    throw new Error(`HTTP 428 confirmation required for ${handle}: ${p.detail || p.title}`);
+                  }
+                  if (!readOnly) {
+                    mutations.push({
+                      tool: handle,
+                      args: argObj,
+                      ok: false,
+                      status: p.status,
+                      durationMs,
+                      error: p.detail || p.title,
+                    });
+                  }
+                  throw new Error(`HTTP ${p.status} ${p.title}${p.detail ? ` — ${p.detail}` : ''}`);
+                }
+                throw extraErr;
               }
-              return res;
             }
 
             const normalized = options.normalizeArgs ? options.normalizeArgs(handle, argObj) : argObj;
