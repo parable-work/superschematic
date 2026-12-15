@@ -1424,6 +1424,7 @@ dependencies = [
  "superschematic-tasks-runner-types",
  "superschematic-tasks-sandbox-api-sdk",
  "superschematic-tasks-sandbox-api-types",
+ "tempfile",
  "tokio",
 ]
 

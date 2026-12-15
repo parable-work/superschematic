@@ -293,6 +293,26 @@ A plan is stored as `plans/<sha>.json`. Before a task's command, each
 to 8 at a time) and unpacked into `repo`. Any other value is written to
 `$TASK_USES/<task>/<output>` with a trailing newline.
 
+When sandbox checks in one runner pool need the same archive at the same
+time, the runner downloads and verifies it once per repository and SHA-256.
+Each check still uploads the archive to its own Pod and extracts archives
+in claim order. The last uploader releases the temporary file. A later
+check fetches the archive again. The host executor continues to use private
+workspace files.
+
+A missing archive or failed digest check fails the checks waiting for that
+download. If the downloader is cancelled, a waiter can start a fresh
+download. The runner never retries a command as part of this recovery.
+
+To measure this path after building the schemas, run the following from
+`runtime/tasks-runner/rust`. The loopback benchmark uses twelve checks,
+one 128 KiB archive and two object-store slots with a 40 ms delay per read.
+It reports the number of HTTP reads, bytes downloaded and total runner time.
+
+```sh
+cargo test --locked --test restore_base_credentials benchmark_sandbox_restore_fanout -- --ignored --nocapture
+```
+
 | `--output-store-url` | Store |
 | --- | --- |
 | none | the local directory `--output-store` |

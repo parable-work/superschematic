@@ -32,6 +32,7 @@ use crate::pods::{
     CredentialBindingSpec, CredentialDeliveryMode, CredentialSourceKind, ExecutionView,
     PodResourcesInput, PodsClient, ServiceContainerSpec, StartExecutionInput,
 };
+use crate::restore::ArchiveDownloads;
 use crate::store::{open_output_store_with_auth, LocalFileStore, OutputStore};
 use crate::telemetry::{
     apply_task_trace_env, check_result_outcome, record_test_report_telemetry, runner_pool_label,
@@ -74,6 +75,7 @@ struct WorkerContext {
     forge: ForgeClient,
     pods: Option<PodsClient>,
     store: Arc<dyn OutputStore>,
+    downloads: Arc<ArchiveDownloads>,
     default_template_id: Option<String>,
     sandbox_profile: String,
     lease_renew_interval: Duration,
@@ -400,6 +402,7 @@ impl Runner {
             forge: self.forge.clone(),
             pods: self.pods.clone(),
             store: Arc::clone(&self.store),
+            downloads: Arc::new(ArchiveDownloads::default()),
             default_template_id: self.template_id.clone(),
             sandbox_profile: self.sandbox_profile.clone(),
             lease_renew_interval: self.lease_renew_interval,
@@ -1397,7 +1400,7 @@ impl WorkerContext {
         let (unique_blobs, scalar_files) = partition_claim_uses(uses);
         let artifact_count = unique_blobs.len() + scalar_files.len();
         let (remote_archives, total_bytes) = self
-            .stage_use_files_concurrently(pod_id, &claim.check.id, unique_blobs, scalar_files)
+            .stage_use_files_concurrently(pod_id, &claim.repository, unique_blobs, scalar_files)
             .await?;
 
         if !remote_archives.is_empty() {
@@ -1434,7 +1437,7 @@ impl WorkerContext {
     async fn stage_use_files_concurrently(
         &self,
         pod_id: &str,
-        check_id: &str,
+        repository: &str,
         unique_blobs: Vec<RestoreBlobJob>,
         scalar_files: Vec<(String, Vec<u8>)>,
     ) -> Result<(Vec<String>, u64), Error> {
@@ -1457,7 +1460,7 @@ impl WorkerContext {
 
         let mut join_set: JoinSet<Result<u64, Error>> = JoinSet::new();
         let mut total_bytes: u64 = 0;
-        let check_slug = sanitize_component(check_id);
+
         let tmp_dir = self.tmp_dir();
         let inline_limit = self.config.inline_file_limit_bytes;
 
@@ -1469,36 +1472,33 @@ impl WorkerContext {
             let pods = pods_client.clone();
             let store = Arc::clone(&self.store);
             let pod_id = pod_id.to_string();
-            let check_slug = check_slug.clone();
+            let downloads = Arc::clone(&self.downloads);
+            let repository = repository.to_owned();
             let tmp_dir = tmp_dir.clone();
             join_set.spawn(async move {
                 match task {
                     StageUseTask::Blob(job) => {
-                        let short = &job.hex[..job.hex.len().min(12)];
-                        let tmp_blob = tmp_dir
-                            .join(format!("restore-{check_slug}-{}-{short}.tar.gz", job.index));
-                        let found = store.get_blob_to_file(&job.hex, &tmp_blob).await?;
-                        if !found {
-                            let _ = fs::remove_file(&tmp_blob);
-                            return Err(Error::Execution(format!(
-                                "missing output blob for {}.{} (blob:{}) in output store",
-                                job.task, job.output, job.hex
-                            )));
-                        }
-                        let size_bytes = tokio::fs::metadata(&tmp_blob).await?.len();
-                        let upload_res = pods
-                            .upload_file_from_path_with_digest(
-                                &pod_id,
-                                &job.remote_rel,
-                                &tmp_blob,
-                                Some("0644"),
-                                inline_limit,
-                                Some((&job.hex, size_bytes)),
-                            )
-                            .await;
-                        let _ = fs::remove_file(&tmp_blob);
-                        upload_res?;
-                        Ok(size_bytes)
+                        let download = downloads.acquire(&repository, &job.hex);
+                        let blob =
+                            download
+                                .fetch(store.as_ref(), &tmp_dir)
+                                .await?
+                                .ok_or_else(|| {
+                                    Error::Execution(format!(
+                                        "missing output blob for {}.{} (blob:{}) in output store",
+                                        job.task, job.output, job.hex
+                                    ))
+                                })?;
+                        pods.upload_file_from_path_with_digest(
+                            &pod_id,
+                            &job.remote_rel,
+                            &blob.path,
+                            Some("0644"),
+                            inline_limit,
+                            Some((&job.hex, blob.bytes)),
+                        )
+                        .await?;
+                        Ok(blob.bytes)
                     }
                     StageUseTask::Scalar {
                         remote_rel,

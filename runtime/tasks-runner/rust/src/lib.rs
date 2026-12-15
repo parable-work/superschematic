@@ -18,6 +18,7 @@ pub mod host_exec;
 pub mod log_stream;
 pub mod plan;
 pub mod pods;
+mod restore;
 pub mod runner;
 pub mod store;
 pub mod telemetry;
