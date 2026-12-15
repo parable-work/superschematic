@@ -179,6 +179,10 @@ writes them, and `test/corpus.test.ts` does not list them.
   cases the same way (`examples/acme-schematic/testdata/rules/acme-rating.json`),
   whose transcript is `../acme-rating.transcript.json`.
 
+- `core-fulfillment.json` combines a price change on a business date,
+  an expiring offer for the only unit in stock and a shipment whose
+  acknowledgment is lost. The second claimant accepts the unit and
+  the worker confirms the shipment by its original provider key.
 - `core-timers-write.json` (#813): Timers' write start, a deadline due
   afterMs after the last command that wrote the row: the create, an
   update and a transition each starting it again, an idle row moved by

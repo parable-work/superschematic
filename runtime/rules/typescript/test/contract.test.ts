@@ -255,7 +255,7 @@ test("a change of a task is heard by its project's allTerminal through task.proj
 
 test('declarations are the registered files, each field typed and the value field named', () => {
   const declarations: BehaviorDeclaration[] = core.declarations();
-  expect(declarations.map(d => d.name)).toEqual(['Workflow', 'Reactions', 'Constants', 'StateRules', 'Approvals', 'Timers', 'Lease', 'Presence', 'Budget', 'Retries', 'Seats', 'Reconcile', 'Schedules', 'Pool', 'Rollups', 'Dependencies', 'Numbering', 'Revisions', 'Comments', 'Derived', 'Provenance', 'Stock', 'Holds', 'Calendar', 'Payments', 'Recurrence', 'Blueprint', 'Aliased', 'Moderation', 'Collaborative', 'ServiceClock', 'Checklist', 'Evidence']);
+  expect(declarations.map(d => d.name)).toEqual(['Workflow', 'Reactions', 'Constants', 'StateRules', 'Approvals', 'Timers', 'Lease', 'Presence', 'Budget', 'Retries', 'Seats', 'Reconcile', 'Schedules', 'Pool', 'Rollups', 'Dependencies', 'Numbering', 'Revisions', 'Comments', 'Derived', 'Provenance', 'Stock', 'Holds', 'Calendar', 'Payments', 'Recurrence', 'Blueprint', 'Aliased', 'Moderation', 'Collaborative', 'ServiceClock', 'Checklist', 'Evidence', 'Waitlist', 'EffectiveDates', 'ExternalAction']);
   const byName = (name: string) => declarations.find(d => d.name === name)!;
   const workflow = declarations[0]!;
   expect(workflow.value).toBe('status');
@@ -412,7 +412,12 @@ test('declarations are the registered files, each field typed and the value fiel
   // Lease's expireHolder runs on the table as a whole, which the core now
   // runs as a command without a row.
   expect(lease.operations?.find(o => o.name === 'expireHolder')?.scope).toBe('schema');
-  expect(declarations.filter(d => (d.events ?? []).length > 0).map(d => d.name)).toEqual(['Schedules', 'Pool', 'Recurrence', 'Moderation', 'ServiceClock']);
+  expect(declarations.filter(d => (d.events ?? []).length > 0).map(d => d.name)).toEqual(['Schedules', 'Pool', 'Recurrence', 'Moderation', 'ServiceClock', 'Waitlist', 'ExternalAction']);
+  const waitlist = byName('Waitlist');
+  expect(waitlist.requires).toEqual(['Workflow', 'Holds']);
+  expect(waitlist.events?.map(e => e.kind)).toEqual(['promotionRequested', 'offered']);
+  expect(byName('ExternalAction').events?.map(e => e.kind)).toEqual(['dispatch', 'actionUnknown', 'actionCompleted']);
+  expect(byName('EffectiveDates').operations?.map(op => op.name)).toEqual(['schedule', 'supersede', 'cancel', 'resolveAt', 'getEffectiveVersion']);
   const clock = byName('ServiceClock');
   expect([clock.armsDeadlines, clock.hearsChanges, clock.requires]).toEqual([true, true, ['Workflow']]);
   expect(clock.tables?.map(t => `${t.name} by ${t.key}`)).toEqual(['clocks by name']);

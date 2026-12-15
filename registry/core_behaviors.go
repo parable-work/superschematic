@@ -77,6 +77,9 @@ var coreBehaviors = []struct{ file, pkg string }{
 	{"serviceclock", RulesPackage},
 	{"checklist", RulesPackage},
 	{"evidence", RulesPackage},
+	{"waitlist", RulesPackage},
+	{"effectivedates", RulesPackage},
+	{"externalaction", RulesPackage},
 }
 
 // GeneralSchemaComposes reports whether a General schema's @behavior may
@@ -175,6 +178,7 @@ var RulesBehaviors = []string{"Workflow", "Reactions", "Constants", "StateRules"
 	// #697's Collaborative, the core's alone.
 	"Collaborative",
 	"ServiceClock", "Checklist", "Evidence",
+	"Waitlist", "EffectiveDates", "ExternalAction",
 }
 
 // tableCreatesRows are the behaviors a table's create of a row runs that

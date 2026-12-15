@@ -1,0 +1,431 @@
+{
+  "name": "EffectiveDates",
+  "description": "One business key per row, with non-overlapping, half-open date ranges. Corrections retain the original version for records that already used it.",
+  "configSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "readPermission": {
+        "description": "Permission to resolve dates and retrieve old versions. Omit for public reads.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "valueType": {
+        "description": "The kind of value this row's intervals carry. Use integer for minor currency units.",
+        "enum": [
+          "integer",
+          "number",
+          "string",
+          "boolean",
+          "object"
+        ]
+      },
+      "writePermission": {
+        "description": "Permission to schedule, supersede or cancel an interval.",
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "valueType",
+      "writePermission"
+    ],
+    "type": "object"
+  },
+  "tables": [
+    {
+      "name": "intervals",
+      "description": "History for one business key. Only active versions take part in date resolution.",
+      "key": "version",
+      "fields": [
+        {
+          "name": "version",
+          "description": "Immutable version identifier.",
+          "type": "string"
+        },
+        {
+          "name": "validFrom",
+          "description": "Inclusive business date.",
+          "type": "string"
+        },
+        {
+          "name": "validUntil",
+          "description": "Exclusive business date if any.",
+          "type": "string"
+        },
+        {
+          "name": "payload",
+          "description": "The scheduled scalar or structured value.",
+          "type": "Generic.JSON"
+        },
+        {
+          "name": "active",
+          "description": "False after superseding or cancelling this version.",
+          "type": "boolean"
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "schedule",
+      "description": "Adds an interval in an uncovered range.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "description": "First business date on which the value applies.",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "type": "string"
+          },
+          "until": {
+            "description": "First business date on which the value no longer applies. Omit for an open end.",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "type": "string"
+          },
+          "value": {
+            "description": "Value matching the configured valueType.",
+            "type": [
+              "number",
+              "string",
+              "boolean",
+              "object"
+            ]
+          }
+        },
+        "required": [
+          "from",
+          "value"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "description": "Inclusive start date.",
+            "type": "string"
+          },
+          "until": {
+            "description": "Exclusive end date, omitted if open.",
+            "type": "string"
+          },
+          "value": {
+            "description": "The value originally scheduled for this interval.",
+            "type": [
+              "number",
+              "string",
+              "boolean",
+              "object"
+            ]
+          },
+          "version": {
+            "description": "An immutable identifier within this business key.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "from",
+          "value"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "permissions": [
+        "writePermission"
+      ]
+    },
+    {
+      "name": "supersede",
+      "description": "Replaces part or all of an active version while preserving its history.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "description": "First business date of the replacement.",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "type": "string"
+          },
+          "until": {
+            "description": "Exclusive end of the replacement. Defaults to the original end.",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "type": "string"
+          },
+          "value": {
+            "description": "New value matching the configured valueType.",
+            "type": [
+              "number",
+              "string",
+              "boolean",
+              "object"
+            ]
+          },
+          "version": {
+            "description": "Active version to replace, in whole or in part.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "from",
+          "value"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "interval": {
+            "additionalProperties": false,
+            "description": "The replacement interval.",
+            "properties": {
+              "from": {
+                "description": "Inclusive start date.",
+                "type": "string"
+              },
+              "until": {
+                "description": "Exclusive end date, omitted if open.",
+                "type": "string"
+              },
+              "value": {
+                "description": "The value originally scheduled for this interval.",
+                "type": [
+                  "number",
+                  "string",
+                  "boolean",
+                  "object"
+                ]
+              },
+              "version": {
+                "description": "An immutable identifier within this business key.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "version",
+              "from",
+              "value"
+            ],
+            "type": "object"
+          },
+          "retained": {
+            "description": "New versions of the untouched prefix and suffix, in date order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "interval",
+          "retained"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "permissions": [
+        "writePermission"
+      ]
+    },
+    {
+      "name": "cancel",
+      "description": "Retires a version, leaving a gap in the schedule.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "Exact version returned by an earlier write or resolution.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "Exact version returned by an earlier write or resolution.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "permissions": [
+        "writePermission"
+      ]
+    },
+    {
+      "name": "resolveAt",
+      "description": "Resolves the currently applicable version for a business date.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "description": "Whether this version is still part of the current schedule.",
+            "type": "boolean"
+          },
+          "found": {
+            "description": "Whether a matching interval exists.",
+            "type": "boolean"
+          },
+          "interval": {
+            "additionalProperties": false,
+            "description": "The immutable snapshot to keep with the consuming record.",
+            "properties": {
+              "from": {
+                "description": "Inclusive start date.",
+                "type": "string"
+              },
+              "until": {
+                "description": "Exclusive end date, omitted if open.",
+                "type": "string"
+              },
+              "value": {
+                "description": "The value originally scheduled for this interval.",
+                "type": [
+                  "number",
+                  "string",
+                  "boolean",
+                  "object"
+                ]
+              },
+              "version": {
+                "description": "An immutable identifier within this business key.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "version",
+              "from",
+              "value"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "found"
+        ],
+        "type": "object"
+      },
+      "permissions": [
+        "readPermission"
+      ]
+    },
+    {
+      "name": "getEffectiveVersion",
+      "description": "Looks up the original interval even after correction or cancellation.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "Exact version returned by an earlier write or resolution.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "description": "Whether this version is still part of the current schedule.",
+            "type": "boolean"
+          },
+          "found": {
+            "description": "Whether a matching interval exists.",
+            "type": "boolean"
+          },
+          "interval": {
+            "additionalProperties": false,
+            "description": "The immutable snapshot to keep with the consuming record.",
+            "properties": {
+              "from": {
+                "description": "Inclusive start date.",
+                "type": "string"
+              },
+              "until": {
+                "description": "Exclusive end date, omitted if open.",
+                "type": "string"
+              },
+              "value": {
+                "description": "The value originally scheduled for this interval.",
+                "type": [
+                  "number",
+                  "string",
+                  "boolean",
+                  "object"
+                ]
+              },
+              "version": {
+                "description": "An immutable identifier within this business key.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "version",
+              "from",
+              "value"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "found"
+        ],
+        "type": "object"
+      },
+      "permissions": [
+        "readPermission"
+      ]
+    }
+  ],
+  "vetoes": [
+    {
+      "code": "invalid_interval",
+      "description": "The date is invalid or the end is not after the start."
+    },
+    {
+      "code": "interval_overlap",
+      "description": "An interval already covers part of this range."
+    },
+    {
+      "code": "inactive_version",
+      "description": "The requested interval is absent or has already been retired."
+    },
+    {
+      "code": "outside_interval",
+      "description": "The replacement extends outside the version being corrected."
+    },
+    {
+      "code": "invalid_value",
+      "description": "The value does not match the configured type."
+    }
+  ]
+}

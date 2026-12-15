@@ -1819,6 +1819,52 @@
           "if": {
             "properties": {
               "name": {
+                "const": "EffectiveDates"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "additionalProperties": false,
+                "properties": {
+                  "readPermission": {
+                    "description": "Permission to resolve dates and retrieve old versions. Omit for public reads.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "valueType": {
+                    "description": "The kind of value this row's intervals carry. Use integer for minor currency units.",
+                    "enum": [
+                      "integer",
+                      "number",
+                      "string",
+                      "boolean",
+                      "object"
+                    ]
+                  },
+                  "writePermission": {
+                    "description": "Permission to schedule, supersede or cancel an interval.",
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "valueType",
+                  "writePermission"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "config"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
                 "const": "Evidence"
               }
             }
@@ -1862,6 +1908,63 @@
                 "type": "object"
               }
             }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
+                "const": "ExternalAction"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "additionalProperties": false,
+                "properties": {
+                  "leaseMs": {
+                    "description": "Lease duration for one send, in milliseconds. Defaults to 60000.",
+                    "maximum": 86400000,
+                    "minimum": 1000,
+                    "type": "integer"
+                  },
+                  "recovery": {
+                    "description": "Provider guarantee to use after an uncertain result. Pinned at request time.",
+                    "enum": [
+                      "idempotent",
+                      "query",
+                      "manual"
+                    ]
+                  },
+                  "requestPermission": {
+                    "description": "Permission to create an intent.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "reviewPermission": {
+                    "description": "Permission for an operator to resolve an uncertain outcome.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "workerPermission": {
+                    "description": "Permission to claim, report and recover as the adapter.",
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "recovery",
+                  "requestPermission",
+                  "workerPermission",
+                  "reviewPermission"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "config"
+            ]
           }
         },
         {
@@ -4681,6 +4784,67 @@
           "if": {
             "properties": {
               "name": {
+                "const": "Waitlist"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "additionalProperties": false,
+                "properties": {
+                  "accepted": {
+                    "description": "Entering this state commits the held unit.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "claimant": {
+                    "description": "Own field containing the subject who may join and respond to this claim.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "offerMs": {
+                    "description": "Lifetime of each offer, in milliseconds.",
+                    "maximum": 31536000000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "offerPermission": {
+                    "description": "Permission to offer a unit to the oldest waiting claim.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "offered": {
+                    "description": "Entering this Workflow state takes the one unit specified by Holds.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "released": {
+                    "description": "Withdrawal, decline and expiry move here. Holds releases any reservation.",
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "claimant",
+                  "offered",
+                  "accepted",
+                  "released",
+                  "offerMs",
+                  "offerPermission"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "config"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
                 "const": "Workflow"
               }
             }
@@ -4880,7 +5044,9 @@
             "Constants",
             "Dependencies",
             "Derived",
+            "EffectiveDates",
             "Evidence",
+            "ExternalAction",
             "Holds",
             "Lease",
             "Moderation",
@@ -4901,6 +5067,7 @@
             "StateRules",
             "Stock",
             "Timers",
+            "Waitlist",
             "Workflow"
           ],
           "type": "string"

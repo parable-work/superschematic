@@ -724,7 +724,7 @@ func TestTranscriptsReplayOverSqliteInMemory(t *testing.T) {
 func TestTranscriptsReplayOverASqliteFile(t *testing.T) {
 	dir := t.TempDir()
 	n := 0
-	replayAll(t, "a SQLite file", []string{"core-workflow", "core-timers", "core-approvals", "core-schedules", "core-service-clock", "core-pool"}, func(t *testing.T) *SqliteStore {
+	replayAll(t, "a SQLite file", []string{"core-workflow", "core-timers", "core-approvals", "core-schedules", "core-service-clock", "core-fulfillment", "core-pool"}, func(t *testing.T) *SqliteStore {
 		n++
 		return openStore(t, filepath.Join(dir, fmt.Sprintf("s%d.db", n)))
 	})

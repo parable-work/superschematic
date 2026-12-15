@@ -347,6 +347,12 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 				// none of (D147).
 				r.errorf(td.Owner, "type %s implements %s, which a field carries, its name the field's value a create gives: write name: %s<string> (D147)", td.Name, ref.Name, ref.Name)
 				continue
+			case "Waitlist":
+				if behavior.ValidateConfig(ref.Config) == nil {
+					if why := waitlistProblem(schema, td, ref, uses); why != "" {
+						r.errorf(td.Owner, "type %s: behavior Waitlist config: %s", td.Name, why)
+					}
+				}
 			case timersBehavior:
 				checkTimersConfig(td, ref, r)
 			case reactionsBehavior:

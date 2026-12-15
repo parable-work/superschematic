@@ -1,0 +1,1193 @@
+{
+  "name": "ExternalAction",
+  "description": "One durable external request per row. A worker claims a send and reports the result. An expired claim needs recovery, even if the worker crashed before it could record the provider's acknowledgment.",
+  "configSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "leaseMs": {
+        "description": "Lease duration for one send, in milliseconds. Defaults to 60000.",
+        "maximum": 86400000,
+        "minimum": 1000,
+        "type": "integer"
+      },
+      "recovery": {
+        "description": "Provider guarantee to use after an uncertain result. Pinned at request time.",
+        "enum": [
+          "idempotent",
+          "query",
+          "manual"
+        ]
+      },
+      "requestPermission": {
+        "description": "Permission to create an intent.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "reviewPermission": {
+        "description": "Permission for an operator to resolve an uncertain outcome.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "workerPermission": {
+        "description": "Permission to claim, report and recover as the adapter.",
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "recovery",
+      "requestPermission",
+      "workerPermission",
+      "reviewPermission"
+    ],
+    "type": "object"
+  },
+  "tables": [
+    {
+      "name": "actions",
+      "description": "The intent and its bounded attempt history, keyed by current.",
+      "key": "name",
+      "fields": [
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "record",
+          "type": "Generic.JSON"
+        }
+      ]
+    }
+  ],
+  "armsDeadlines": true,
+  "operations": [
+    {
+      "name": "requestAction",
+      "description": "Queues a new intent once. Repeating the same request returns its current status.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "request": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "history": {
+            "description": "Bounded history of claims, reports, expiries and recovery decisions.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "attempt": {
+                  "type": "integer"
+                },
+                "claimedAt": {
+                  "type": "integer"
+                },
+                "expired": {
+                  "type": "boolean"
+                },
+                "holder": {
+                  "type": "string"
+                },
+                "leaseUntil": {
+                  "type": "integer"
+                },
+                "outcome": {
+                  "enum": [
+                    "succeeded",
+                    "failed",
+                    "unknown"
+                  ]
+                },
+                "receipt": {
+                  "type": "object"
+                },
+                "recovery": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "at": {
+                      "type": "integer"
+                    },
+                    "by": {
+                      "type": "string"
+                    },
+                    "decision": {
+                      "enum": [
+                        "succeeded",
+                        "failed",
+                        "retry"
+                      ]
+                    },
+                    "method": {
+                      "enum": [
+                        "idempotent",
+                        "query",
+                        "manual"
+                      ]
+                    },
+                    "receipt": {
+                      "type": "object"
+                    },
+                    "reference": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "decision",
+                    "by",
+                    "at"
+                  ],
+                  "type": "object"
+                },
+                "reference": {
+                  "type": "string"
+                },
+                "reportedAt": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "attempt",
+                "holder",
+                "claimedAt",
+                "leaseUntil"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "key": {
+            "type": "string"
+          },
+          "receipt": {
+            "type": "object"
+          },
+          "recovery": {
+            "enum": [
+              "idempotent",
+              "query",
+              "manual"
+            ]
+          },
+          "reference": {
+            "type": "string"
+          },
+          "requestedAt": {
+            "type": "integer"
+          },
+          "requestedBy": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "pending",
+              "claimed",
+              "unknown",
+              "succeeded",
+              "failed"
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "history"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "permissions": [
+        "requestPermission"
+      ]
+    },
+    {
+      "name": "claimAction",
+      "description": "Claims a pending send. Commit this operation before contacting the provider.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "description": "Send number from one, unchanged until a retry is authorized.",
+            "maximum": 16,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "key": {
+            "description": "Stable idempotency key for the lifetime of the intent.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "attempt"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          },
+          "leaseUntil": {
+            "description": "End of this attempt's exclusive lease, in epoch milliseconds.",
+            "type": "integer"
+          },
+          "request": {
+            "description": "Immutable provider request, up to 16 KiB of JSON.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "key",
+          "attempt",
+          "request",
+          "leaseUntil"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "permissions": [
+        "workerPermission"
+      ]
+    },
+    {
+      "name": "reportAction",
+      "description": "Records the active holder's outcome before lease expiry.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "key": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "outcome": {
+            "description": "Failed means definitive failure. A timeout is unknown.",
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ]
+          },
+          "receipt": {
+            "description": "Required for a definitive result. Up to 2 KiB of JSON.",
+            "type": "object"
+          },
+          "reference": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "attempt",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "history": {
+            "description": "Bounded history of claims, reports, expiries and recovery decisions.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "attempt": {
+                  "type": "integer"
+                },
+                "claimedAt": {
+                  "type": "integer"
+                },
+                "expired": {
+                  "type": "boolean"
+                },
+                "holder": {
+                  "type": "string"
+                },
+                "leaseUntil": {
+                  "type": "integer"
+                },
+                "outcome": {
+                  "enum": [
+                    "succeeded",
+                    "failed",
+                    "unknown"
+                  ]
+                },
+                "receipt": {
+                  "type": "object"
+                },
+                "recovery": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "at": {
+                      "type": "integer"
+                    },
+                    "by": {
+                      "type": "string"
+                    },
+                    "decision": {
+                      "enum": [
+                        "succeeded",
+                        "failed",
+                        "retry"
+                      ]
+                    },
+                    "method": {
+                      "enum": [
+                        "idempotent",
+                        "query",
+                        "manual"
+                      ]
+                    },
+                    "receipt": {
+                      "type": "object"
+                    },
+                    "reference": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "decision",
+                    "by",
+                    "at"
+                  ],
+                  "type": "object"
+                },
+                "reference": {
+                  "type": "string"
+                },
+                "reportedAt": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "attempt",
+                "holder",
+                "claimedAt",
+                "leaseUntil"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "key": {
+            "type": "string"
+          },
+          "receipt": {
+            "type": "object"
+          },
+          "recovery": {
+            "enum": [
+              "idempotent",
+              "query",
+              "manual"
+            ]
+          },
+          "reference": {
+            "type": "string"
+          },
+          "requestedAt": {
+            "type": "integer"
+          },
+          "requestedBy": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "pending",
+              "claimed",
+              "unknown",
+              "succeeded",
+              "failed"
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "history"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "permissions": [
+        "workerPermission"
+      ]
+    },
+    {
+      "name": "retryAction",
+      "description": "Queues another send with the same key for an idempotent provider.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "description": "Send number from one, unchanged until a retry is authorized.",
+            "maximum": 16,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "key": {
+            "description": "Stable idempotency key for the lifetime of the intent.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "attempt"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "history": {
+            "description": "Bounded history of claims, reports, expiries and recovery decisions.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "attempt": {
+                  "type": "integer"
+                },
+                "claimedAt": {
+                  "type": "integer"
+                },
+                "expired": {
+                  "type": "boolean"
+                },
+                "holder": {
+                  "type": "string"
+                },
+                "leaseUntil": {
+                  "type": "integer"
+                },
+                "outcome": {
+                  "enum": [
+                    "succeeded",
+                    "failed",
+                    "unknown"
+                  ]
+                },
+                "receipt": {
+                  "type": "object"
+                },
+                "recovery": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "at": {
+                      "type": "integer"
+                    },
+                    "by": {
+                      "type": "string"
+                    },
+                    "decision": {
+                      "enum": [
+                        "succeeded",
+                        "failed",
+                        "retry"
+                      ]
+                    },
+                    "method": {
+                      "enum": [
+                        "idempotent",
+                        "query",
+                        "manual"
+                      ]
+                    },
+                    "receipt": {
+                      "type": "object"
+                    },
+                    "reference": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "decision",
+                    "by",
+                    "at"
+                  ],
+                  "type": "object"
+                },
+                "reference": {
+                  "type": "string"
+                },
+                "reportedAt": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "attempt",
+                "holder",
+                "claimedAt",
+                "leaseUntil"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "key": {
+            "type": "string"
+          },
+          "receipt": {
+            "type": "object"
+          },
+          "recovery": {
+            "enum": [
+              "idempotent",
+              "query",
+              "manual"
+            ]
+          },
+          "reference": {
+            "type": "string"
+          },
+          "requestedAt": {
+            "type": "integer"
+          },
+          "requestedBy": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "pending",
+              "claimed",
+              "unknown",
+              "succeeded",
+              "failed"
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "history"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "permissions": [
+        "workerPermission"
+      ]
+    },
+    {
+      "name": "reconcileAction",
+      "description": "Records a provider lookup. Only confirmed absence permits another send.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "key": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "outcome": {
+            "description": "Absent means the provider confirmed it did not perform the action.",
+            "enum": [
+              "succeeded",
+              "failed",
+              "absent"
+            ]
+          },
+          "receipt": {
+            "description": "Evidence of the provider lookup, up to 2 KiB of JSON.",
+            "type": "object"
+          },
+          "reference": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "attempt",
+          "outcome",
+          "receipt"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "history": {
+            "description": "Bounded history of claims, reports, expiries and recovery decisions.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "attempt": {
+                  "type": "integer"
+                },
+                "claimedAt": {
+                  "type": "integer"
+                },
+                "expired": {
+                  "type": "boolean"
+                },
+                "holder": {
+                  "type": "string"
+                },
+                "leaseUntil": {
+                  "type": "integer"
+                },
+                "outcome": {
+                  "enum": [
+                    "succeeded",
+                    "failed",
+                    "unknown"
+                  ]
+                },
+                "receipt": {
+                  "type": "object"
+                },
+                "recovery": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "at": {
+                      "type": "integer"
+                    },
+                    "by": {
+                      "type": "string"
+                    },
+                    "decision": {
+                      "enum": [
+                        "succeeded",
+                        "failed",
+                        "retry"
+                      ]
+                    },
+                    "method": {
+                      "enum": [
+                        "idempotent",
+                        "query",
+                        "manual"
+                      ]
+                    },
+                    "receipt": {
+                      "type": "object"
+                    },
+                    "reference": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "decision",
+                    "by",
+                    "at"
+                  ],
+                  "type": "object"
+                },
+                "reference": {
+                  "type": "string"
+                },
+                "reportedAt": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "attempt",
+                "holder",
+                "claimedAt",
+                "leaseUntil"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "key": {
+            "type": "string"
+          },
+          "receipt": {
+            "type": "object"
+          },
+          "recovery": {
+            "enum": [
+              "idempotent",
+              "query",
+              "manual"
+            ]
+          },
+          "reference": {
+            "type": "string"
+          },
+          "requestedAt": {
+            "type": "integer"
+          },
+          "requestedBy": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "pending",
+              "claimed",
+              "unknown",
+              "succeeded",
+              "failed"
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "history"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "permissions": [
+        "workerPermission"
+      ]
+    },
+    {
+      "name": "resolveAction",
+      "description": "Records an operator decision. At most 16 sends can be authorized.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "decision": {
+            "description": "An explicit decision after investigating an uncertain result.",
+            "enum": [
+              "succeeded",
+              "failed",
+              "retry"
+            ]
+          },
+          "key": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "receipt": {
+            "description": "The operator's reason or supporting evidence, up to 2 KiB of JSON.",
+            "type": "object"
+          },
+          "reference": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "attempt",
+          "decision",
+          "receipt"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "history": {
+            "description": "Bounded history of claims, reports, expiries and recovery decisions.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "attempt": {
+                  "type": "integer"
+                },
+                "claimedAt": {
+                  "type": "integer"
+                },
+                "expired": {
+                  "type": "boolean"
+                },
+                "holder": {
+                  "type": "string"
+                },
+                "leaseUntil": {
+                  "type": "integer"
+                },
+                "outcome": {
+                  "enum": [
+                    "succeeded",
+                    "failed",
+                    "unknown"
+                  ]
+                },
+                "receipt": {
+                  "type": "object"
+                },
+                "recovery": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "at": {
+                      "type": "integer"
+                    },
+                    "by": {
+                      "type": "string"
+                    },
+                    "decision": {
+                      "enum": [
+                        "succeeded",
+                        "failed",
+                        "retry"
+                      ]
+                    },
+                    "method": {
+                      "enum": [
+                        "idempotent",
+                        "query",
+                        "manual"
+                      ]
+                    },
+                    "receipt": {
+                      "type": "object"
+                    },
+                    "reference": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "decision",
+                    "by",
+                    "at"
+                  ],
+                  "type": "object"
+                },
+                "reference": {
+                  "type": "string"
+                },
+                "reportedAt": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "attempt",
+                "holder",
+                "claimedAt",
+                "leaseUntil"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "key": {
+            "type": "string"
+          },
+          "receipt": {
+            "type": "object"
+          },
+          "recovery": {
+            "enum": [
+              "idempotent",
+              "query",
+              "manual"
+            ]
+          },
+          "reference": {
+            "type": "string"
+          },
+          "requestedAt": {
+            "type": "integer"
+          },
+          "requestedBy": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "pending",
+              "claimed",
+              "unknown",
+              "succeeded",
+              "failed"
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "history"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "permissions": [
+        "reviewPermission"
+      ]
+    },
+    {
+      "name": "getAction",
+      "description": "Returns the status and history to a requester, worker or reviewer.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "history": {
+            "description": "Bounded history of claims, reports, expiries and recovery decisions.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "attempt": {
+                  "type": "integer"
+                },
+                "claimedAt": {
+                  "type": "integer"
+                },
+                "expired": {
+                  "type": "boolean"
+                },
+                "holder": {
+                  "type": "string"
+                },
+                "leaseUntil": {
+                  "type": "integer"
+                },
+                "outcome": {
+                  "enum": [
+                    "succeeded",
+                    "failed",
+                    "unknown"
+                  ]
+                },
+                "receipt": {
+                  "type": "object"
+                },
+                "recovery": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "at": {
+                      "type": "integer"
+                    },
+                    "by": {
+                      "type": "string"
+                    },
+                    "decision": {
+                      "enum": [
+                        "succeeded",
+                        "failed",
+                        "retry"
+                      ]
+                    },
+                    "method": {
+                      "enum": [
+                        "idempotent",
+                        "query",
+                        "manual"
+                      ]
+                    },
+                    "receipt": {
+                      "type": "object"
+                    },
+                    "reference": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "method",
+                    "decision",
+                    "by",
+                    "at"
+                  ],
+                  "type": "object"
+                },
+                "reference": {
+                  "type": "string"
+                },
+                "reportedAt": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "attempt",
+                "holder",
+                "claimedAt",
+                "leaseUntil"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "key": {
+            "type": "string"
+          },
+          "receipt": {
+            "type": "object"
+          },
+          "recovery": {
+            "enum": [
+              "idempotent",
+              "query",
+              "manual"
+            ]
+          },
+          "reference": {
+            "type": "string"
+          },
+          "requestedAt": {
+            "type": "integer"
+          },
+          "requestedBy": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "pending",
+              "claimed",
+              "unknown",
+              "succeeded",
+              "failed"
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "history"
+        ],
+        "type": "object"
+      },
+      "permissions": [
+        "requestPermission",
+        "workerPermission",
+        "reviewPermission"
+      ]
+    }
+  ],
+  "events": [
+    {
+      "kind": "dispatch",
+      "description": "A send is ready to claim. The request stays on the row.",
+      "payloadSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "description": "Send number from one, unchanged until a retry is authorized.",
+            "maximum": 16,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "key": {
+            "description": "Stable idempotency key for the lifetime of the intent.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "attempt"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "kind": "actionUnknown",
+      "description": "A report or lease expiry requires recovery. The final attempt requires review.",
+      "payloadSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          },
+          "recovery": {
+            "enum": [
+              "idempotent",
+              "query",
+              "manual"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "attempt",
+          "recovery"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "kind": "actionCompleted",
+      "description": "A definitive result was recorded. Read the receipt with getAction.",
+      "payloadSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "succeeded",
+              "failed"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "attempt",
+          "outcome"
+        ],
+        "type": "object"
+      }
+    }
+  ],
+  "vetoes": [
+    {
+      "code": "intent_exists",
+      "description": "An intent with a different request already exists on this row."
+    },
+    {
+      "code": "stale_attempt",
+      "description": "The key, attempt, holder, lease or current state no longer matches."
+    },
+    {
+      "code": "recovery_required",
+      "description": "This recovery path is not permitted or the attempt limit has been reached."
+    },
+    {
+      "code": "action_pending",
+      "description": "An outstanding action must be resolved before deleting its row."
+    }
+  ]
+}

@@ -35,6 +35,9 @@
     "ServiceClock",
     "Checklist",
     "Evidence",
+    "Waitlist",
+    "EffectiveDates",
+    "ExternalAction",
     "acme.Rating"
   ],
   "declarations": [

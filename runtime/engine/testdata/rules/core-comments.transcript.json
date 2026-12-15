@@ -34,7 +34,10 @@
     "Collaborative",
     "ServiceClock",
     "Checklist",
-    "Evidence"
+    "Evidence",
+    "Waitlist",
+    "EffectiveDates",
+    "ExternalAction"
   ],
   "scenarios": [
     {
