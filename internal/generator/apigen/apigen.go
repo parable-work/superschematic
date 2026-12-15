@@ -524,8 +524,8 @@ type APIOutput struct {
 	// users otherwise than open registration with no roles does (D81), and
 	// nil otherwise: the identity wiring passes it to the runtime.
 	Registration *ir.UserSessionsConfig
-	// Subscriptions carries outputs.api.subscriptions (#927), nil when unset.
-	Subscriptions *SubscriptionsConfig
+	// SubscriptionSettings carries outputs.api.subscriptions (#927).
+	SubscriptionSettings
 	// RoleReview is the API's reviewed role-edits policy (#625), when
 	// enabled on @userAdministration or inherited from the authDb's
 	// UserRole trait; nil otherwise.
@@ -1168,26 +1168,26 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 	}
 
 	output := &APIOutput{
-		SchemaName:          opts.SchemaName,
-		ModulePath:          opts.ModulePath,
-		TypesModule:         opts.TypesModule,
-		Subscriptions:       opts.Subscriptions,
-		ModuleDependencies:  append([]string{}, opts.ModuleDependencies...),
-		ORMModule:           ormModule,
-		IsPublic:            opts.IsPublic,
-		UpstreamSchema:      opts.UpstreamSchema,
-		UpstreamTypesModule: upstreamTypesModule,
-		Naming:              opts.Naming,
-		Provider:            opts.Provider,
-		ToolInvocation:      opts.ToolInvocation,
-		RateLimitKeys:       opts.RateLimitKeys,
-		IdempotencyTable:    opts.IdempotencyTable,
-		Endpoints:           []EndpointInfo{},
-		Timestamp:           opts.Clock.RFC3339(),
-		SystemUserUUID:      "00000000-0000-4000-8000-000000000000",
-		UUIDTypeExpr:        resolveUUIDTypeExpr(schema),
-		TableDerivers:       opts.TableDerivers,
-		ConformanceTrace:    opts.ConformanceTrace,
+		SchemaName:           opts.SchemaName,
+		ModulePath:           opts.ModulePath,
+		TypesModule:          opts.TypesModule,
+		SubscriptionSettings: SubscriptionSettings{Subscriptions: opts.Subscriptions},
+		ModuleDependencies:   append([]string{}, opts.ModuleDependencies...),
+		ORMModule:            ormModule,
+		IsPublic:             opts.IsPublic,
+		UpstreamSchema:       opts.UpstreamSchema,
+		UpstreamTypesModule:  upstreamTypesModule,
+		Naming:               opts.Naming,
+		Provider:             opts.Provider,
+		ToolInvocation:       opts.ToolInvocation,
+		RateLimitKeys:        opts.RateLimitKeys,
+		IdempotencyTable:     opts.IdempotencyTable,
+		Endpoints:            []EndpointInfo{},
+		Timestamp:            opts.Clock.RFC3339(),
+		SystemUserUUID:       "00000000-0000-4000-8000-000000000000",
+		UUIDTypeExpr:         resolveUUIDTypeExpr(schema),
+		TableDerivers:        opts.TableDerivers,
+		ConformanceTrace:     opts.ConformanceTrace,
 	}
 
 	if opts.UpstreamSchema != "" && opts.UpstreamIR == nil {

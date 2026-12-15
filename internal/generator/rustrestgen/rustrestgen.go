@@ -751,8 +751,8 @@ type APIOutput struct {
 	// serves them at POST /api/mcp.
 	MCP *MCPInfo
 
-	// Subscriptions carries outputs.api.subscriptions (#927), nil when unset.
-	Subscriptions *apigen.SubscriptionsConfig
+	// SubscriptionSettings carries outputs.api.subscriptions (#927).
+	apigen.SubscriptionSettings
 
 	// ScalarParse is how the router reads a filter's dates and decimals by
 	// the scalar core (D106): nil unless a filter has a field of either

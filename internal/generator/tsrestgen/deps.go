@@ -1,9 +1,7 @@
 package tsrestgen
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -518,12 +516,9 @@ func eventKeyIsUUID(schema *ir.Schema, w *ir.Worker) bool {
 // jobsOf reads the API's jobs, sorted by name.
 func jobsOf(schema *ir.Schema) []JobInfo {
 	var jobs []JobInfo
-	for _, job := range schema.Jobs {
-		if job != nil {
-			jobs = append(jobs, JobInfo{Name: job.Name, Method: tsutil.ToCamelCase(job.Name), Schedule: job.Schedule})
-		}
+	for _, job := range apigen.SortedJobs(schema) {
+		jobs = append(jobs, JobInfo{Name: job.Name, Method: tsutil.ToCamelCase(job.Name), Schedule: job.Schedule})
 	}
-	slices.SortFunc(jobs, func(a, b JobInfo) int { return strings.Compare(a.Name, b.Name) })
 	return jobs
 }
 
@@ -532,10 +527,7 @@ func jobsOf(schema *ir.Schema) []JobInfo {
 // deps (apigen.BehaviorWorkerOf).
 func workersOf(schema *ir.Schema, deps map[string]*ir.Schema) []WorkerInfo {
 	var workers []WorkerInfo
-	for _, w := range schema.Workers {
-		if w == nil {
-			continue
-		}
+	for _, w := range apigen.SortedWorkers(schema) {
 		concurrency := w.Concurrency
 		if concurrency <= 0 {
 			concurrency = ir.DefaultWorkerConcurrency
@@ -551,7 +543,6 @@ func workersOf(schema *ir.Schema, deps map[string]*ir.Schema) []WorkerInfo {
 		}
 		workers = append(workers, info)
 	}
-	slices.SortFunc(workers, func(a, b WorkerInfo) int { return strings.Compare(a.Name, b.Name) })
 	return workers
 }
 
@@ -1030,19 +1021,7 @@ func (o *APIOutput) ImplementationDependencies() []tsutil.Dependency {
 // ImplementationExists reports whether dir holds a TypeScript package: a
 // .ts file.
 func ImplementationExists(dir string) (bool, error) {
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read implementation package %s: %w", dir, err)
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".ts") {
-			return true, nil
-		}
-	}
-	return false, nil
+	return apigen.ImplementationHasFile(dir, ".ts")
 }
 
 // PlainBuckets reports whether Deps holds a bucket that is not content
