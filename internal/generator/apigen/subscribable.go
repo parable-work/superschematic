@@ -67,72 +67,72 @@ func (c *SubscriptionsConfig) EffectiveMaxSubsPerConnection() int {
 	return ir.DefaultSubscribableMaxSubsPerConnection
 }
 
-// SubscriptionsSSEEnabled reports whether per-route SSE is enabled for this API.
-func (o *APIOutput) SubscriptionsSSEEnabled() bool {
-	if o == nil {
-		return true
-	}
-	return o.Subscriptions.EffectiveSSE()
+// SubscriptionSettings is outputs.api.subscriptions as an API output reads
+// it (#927). The APIOutput of apigen, tsrestgen and rustrestgen each embed
+// it, so their templates and the server planner read the settings through
+// one set of accessors.
+type SubscriptionSettings struct {
+	// Subscriptions carries outputs.api.subscriptions (#927), nil when unset.
+	Subscriptions *SubscriptionsConfig
 }
 
-// MultiplexWebSocketPath returns the configured multiplexed WebSocket path, or "".
-func (o *APIOutput) MultiplexWebSocketPath() string {
-	if o == nil || o.Subscriptions == nil {
+// SubscriptionsSSEEnabled reports whether per-route SSE is enabled (default true).
+func (s SubscriptionSettings) SubscriptionsSSEEnabled() bool {
+	return s.Subscriptions.EffectiveSSE()
+}
+
+// MultiplexWebSocketPath returns outputs.api.subscriptions.multiplexWebSocket, or "".
+func (s SubscriptionSettings) MultiplexWebSocketPath() string {
+	if s.Subscriptions == nil {
 		return ""
 	}
-	return o.Subscriptions.MultiplexWebSocket
+	return s.Subscriptions.MultiplexWebSocket
+}
+
+// MultiplexMaxSubsPerConnection returns the effective per-socket subscription cap.
+func (s SubscriptionSettings) MultiplexMaxSubsPerConnection() int {
+	return s.Subscriptions.EffectiveMaxSubsPerConnection()
+}
+
+// SubscriptionsDrainJitterMs returns outputs.api.subscriptions.drainJitterMs, or 0.
+func (s SubscriptionSettings) SubscriptionsDrainJitterMs() int {
+	if s.Subscriptions == nil || s.Subscriptions.DrainJitterMs < 0 {
+		return 0
+	}
+	return s.Subscriptions.DrainJitterMs
+}
+
+// SubscriptionsSingleflightAuthCacheMs returns
+// outputs.api.subscriptions.singleflightAuthCacheMs, or 0.
+func (s SubscriptionSettings) SubscriptionsSingleflightAuthCacheMs() int {
+	if s.Subscriptions == nil || s.Subscriptions.SingleflightAuthCacheMs < 0 {
+		return 0
+	}
+	return s.Subscriptions.SingleflightAuthCacheMs
+}
+
+// SubscriptionsMaxQueueFrames returns outputs.api.subscriptions.maxQueueFrames,
+// or 0 for the runtime's default.
+func (s SubscriptionSettings) SubscriptionsMaxQueueFrames() int {
+	return s.Subscriptions.EffectiveMaxQueueFrames()
+}
+
+// SubscriptionsMaxQueueBytes returns outputs.api.subscriptions.maxQueueBytes,
+// or 0 for the runtime's default.
+func (s SubscriptionSettings) SubscriptionsMaxQueueBytes() int {
+	return s.Subscriptions.EffectiveMaxQueueBytes()
+}
+
+// HasSubscriptionQueueLimits reports whether the API sets either
+// slow-consumer bound (#927).
+func (s SubscriptionSettings) HasSubscriptionQueueLimits() bool {
+	return s.SubscriptionsMaxQueueFrames() > 0 || s.SubscriptionsMaxQueueBytes() > 0
 }
 
 // HasMultiplexWebSocket reports whether this API mounts a multiplexed WebSocket
 // subscription endpoint (#927).
 func (o *APIOutput) HasMultiplexWebSocket() bool {
 	return o.HasSubscribableEndpoints() && o.MultiplexWebSocketPath() != ""
-}
-
-// MultiplexMaxSubsPerConnection returns the effective per-socket subscription cap.
-func (o *APIOutput) MultiplexMaxSubsPerConnection() int {
-	if o == nil {
-		return ir.DefaultSubscribableMaxSubsPerConnection
-	}
-	return o.Subscriptions.EffectiveMaxSubsPerConnection()
-}
-
-// SubscriptionsDrainJitterMs returns outputs.api.subscriptions.drainJitterMs, or 0.
-func (o *APIOutput) SubscriptionsDrainJitterMs() int {
-	if o == nil || o.Subscriptions == nil || o.Subscriptions.DrainJitterMs < 0 {
-		return 0
-	}
-	return o.Subscriptions.DrainJitterMs
-}
-
-// SubscriptionsSingleflightAuthCacheMs returns outputs.api.subscriptions.singleflightAuthCacheMs, or 0.
-func (o *APIOutput) SubscriptionsSingleflightAuthCacheMs() int {
-	if o == nil || o.Subscriptions == nil || o.Subscriptions.SingleflightAuthCacheMs < 0 {
-		return 0
-	}
-	return o.Subscriptions.SingleflightAuthCacheMs
-}
-
-// SubscriptionsMaxQueueFrames returns outputs.api.subscriptions.maxQueueFrames, or 0.
-func (o *APIOutput) SubscriptionsMaxQueueFrames() int {
-	if o == nil {
-		return 0
-	}
-	return o.Subscriptions.EffectiveMaxQueueFrames()
-}
-
-// SubscriptionsMaxQueueBytes returns outputs.api.subscriptions.maxQueueBytes, or 0.
-func (o *APIOutput) SubscriptionsMaxQueueBytes() int {
-	if o == nil {
-		return 0
-	}
-	return o.Subscriptions.EffectiveMaxQueueBytes()
-}
-
-// HasSubscriptionQueueLimits reports whether the API sets either
-// slow-consumer bound (#927).
-func (o *APIOutput) HasSubscriptionQueueLimits() bool {
-	return o.SubscriptionsMaxQueueFrames() > 0 || o.SubscriptionsMaxQueueBytes() > 0
 }
 
 // HasSubscribableEndpoints reports whether any routed handler endpoint carries

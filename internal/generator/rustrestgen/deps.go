@@ -273,10 +273,7 @@ func (w WorkerInfo) CallerFunc() string {
 // jobsOf reads the API's jobs, sorted by name.
 func jobsOf(schema *ir.Schema) ([]JobInfo, error) {
 	var jobs []JobInfo
-	for _, job := range schema.Jobs {
-		if job == nil {
-			continue
-		}
+	for _, job := range apigen.SortedJobs(schema) {
 		timeout := ir.DefaultJobTimeoutSeconds
 		if job.Timeout != "" {
 			seconds, err := registry.TimeoutSeconds(job.Timeout)
@@ -294,7 +291,6 @@ func jobsOf(schema *ir.Schema) ([]JobInfo, error) {
 			Retries:        job.Retries,
 		})
 	}
-	slices.SortFunc(jobs, func(a, b JobInfo) int { return strings.Compare(a.Name, b.Name) })
 	return jobs, nil
 }
 
@@ -304,10 +300,7 @@ func jobsOf(schema *ir.Schema) ([]JobInfo, error) {
 // queue and event queue (D104), in that order, and the behaviors that arm
 // and hear them from its database among deps (apigen.BehaviorWorkerOf).
 func workersOf(schema *ir.Schema, deps map[string]*ir.Schema) (workers, behaviorWorkers []WorkerInfo, err error) {
-	for _, w := range schema.Workers {
-		if w == nil {
-			continue
-		}
+	for _, w := range apigen.SortedWorkers(schema) {
 		if err := registry.CheckWorker(w); err != nil {
 			return nil, nil, fmt.Errorf("rustrestgen: worker %s: %w", w.Name, err)
 		}
@@ -348,9 +341,6 @@ func workersOf(schema *ir.Schema, deps map[string]*ir.Schema) (workers, behavior
 		}
 		workers = append(workers, info)
 	}
-	byName := func(a, b WorkerInfo) int { return strings.Compare(a.Name, b.Name) }
-	slices.SortFunc(workers, byName)
-	slices.SortFunc(behaviorWorkers, byName)
 	return workers, behaviorWorkers, nil
 }
 

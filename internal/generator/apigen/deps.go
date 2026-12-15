@@ -173,15 +173,28 @@ type JobInfo struct {
 	Schedule string
 }
 
+// SortedJobs returns the schema's jobs, sorted by name: the order each
+// generator declares them in.
+func SortedJobs(schema *ir.Schema) []*ir.Job {
+	jobs := slices.DeleteFunc(slices.Clone(schema.Jobs), func(job *ir.Job) bool { return job == nil })
+	slices.SortFunc(jobs, func(a, b *ir.Job) int { return strings.Compare(a.Name, b.Name) })
+	return jobs
+}
+
+// SortedWorkers returns the schema's workers, @worker and @behaviorWorker
+// classes alike, sorted by name: the order each generator declares them in.
+func SortedWorkers(schema *ir.Schema) []*ir.Worker {
+	workers := slices.DeleteFunc(slices.Clone(schema.Workers), func(worker *ir.Worker) bool { return worker == nil })
+	slices.SortFunc(workers, func(a, b *ir.Worker) int { return strings.Compare(a.Name, b.Name) })
+	return workers
+}
+
 // jobsOf reads the API's jobs, sorted by name.
 func jobsOf(schema *ir.Schema) []JobInfo {
 	var jobs []JobInfo
-	for _, job := range schema.Jobs {
-		if job != nil {
-			jobs = append(jobs, JobInfo{Name: job.Name, Method: goutil.GoPublicIdentifier(job.Name), Schedule: job.Schedule})
-		}
+	for _, job := range SortedJobs(schema) {
+		jobs = append(jobs, JobInfo{Name: job.Name, Method: goutil.GoPublicIdentifier(job.Name), Schedule: job.Schedule})
 	}
-	slices.SortFunc(jobs, func(a, b JobInfo) int { return strings.Compare(a.Name, b.Name) })
 	return jobs
 }
 
@@ -564,10 +577,7 @@ func workersOf(schema *ir.Schema, deps map[string]*ir.Schema) []WorkerInfo {
 	if db, _, ok := schema.Database(); ok {
 		dbSchema = deps[db]
 	}
-	for _, worker := range schema.Workers {
-		if worker == nil {
-			continue
-		}
+	for _, worker := range SortedWorkers(schema) {
 		concurrency := worker.Concurrency
 		if concurrency <= 0 {
 			concurrency = ir.DefaultWorkerConcurrency
@@ -583,7 +593,6 @@ func workersOf(schema *ir.Schema, deps map[string]*ir.Schema) []WorkerInfo {
 		}
 		workers = append(workers, info)
 	}
-	slices.SortFunc(workers, func(a, b WorkerInfo) int { return strings.Compare(a.Name, b.Name) })
 	return workers
 }
 
@@ -910,6 +919,13 @@ func DeclaresFunc(dir, name string) (bool, error) {
 
 // ImplementationExists reports whether dir holds a Go package: a .go file.
 func ImplementationExists(dir string) (bool, error) {
+	return ImplementationHasFile(dir, ".go")
+}
+
+// ImplementationHasFile reports whether the implementation package dir
+// holds a file whose name ends in suffix; a dir that does not exist holds
+// none.
+func ImplementationHasFile(dir, suffix string) (bool, error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -918,7 +934,7 @@ func ImplementationExists(dir string) (bool, error) {
 		return false, fmt.Errorf("read implementation package %s: %w", dir, err)
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".go") {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), suffix) {
 			return true, nil
 		}
 	}

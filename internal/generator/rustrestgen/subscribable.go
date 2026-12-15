@@ -40,68 +40,10 @@ func (e EndpointInfo) SubscribableConstName() string {
 	return "SUBSCRIBABLE_" + strings.ToUpper(e.SnakeName())
 }
 
-// SubscriptionsSSEEnabled reports whether per-route SSE is enabled (default true, #927).
-func (o *APIOutput) SubscriptionsSSEEnabled() bool {
-	if o == nil || o.Subscriptions == nil {
-		return true
-	}
-	return o.Subscriptions.SSE
-}
-
 // HasMultiplexWebSocket reports whether this API mounts a multiplexed WebSocket
 // subscription endpoint (#927).
 func (o *APIOutput) HasMultiplexWebSocket() bool {
 	return o.HasSubscribableEndpoints() && o.MultiplexWebSocketPath() != ""
-}
-
-// MultiplexWebSocketPath returns outputs.api.subscriptions.multiplexWebSocket, or "".
-func (o *APIOutput) MultiplexWebSocketPath() string {
-	if o == nil || o.Subscriptions == nil {
-		return ""
-	}
-	return o.Subscriptions.MultiplexWebSocket
-}
-
-// MultiplexMaxSubsPerConnection returns the effective per-socket subscription cap (#927).
-func (o *APIOutput) MultiplexMaxSubsPerConnection() int {
-	if o == nil {
-		return 64
-	}
-	return o.Subscriptions.EffectiveMaxSubsPerConnection()
-}
-
-// SubscriptionsDrainJitterMs returns outputs.api.subscriptions.drainJitterMs, or 0 (#927).
-func (o *APIOutput) SubscriptionsDrainJitterMs() int {
-	if o == nil || o.Subscriptions == nil || o.Subscriptions.DrainJitterMs < 0 {
-		return 0
-	}
-	return o.Subscriptions.DrainJitterMs
-}
-
-// SubscriptionsSingleflightAuthCacheMs returns outputs.api.subscriptions.singleflightAuthCacheMs, or 0 (#927).
-func (o *APIOutput) SubscriptionsSingleflightAuthCacheMs() int {
-	if o == nil || o.Subscriptions == nil || o.Subscriptions.SingleflightAuthCacheMs < 0 {
-		return 0
-	}
-	return o.Subscriptions.SingleflightAuthCacheMs
-}
-
-// SubscriptionsMaxQueueFrames returns outputs.api.subscriptions.maxQueueFrames,
-// or 0 for the runtime's default (#927).
-func (o *APIOutput) SubscriptionsMaxQueueFrames() int {
-	if o == nil {
-		return 0
-	}
-	return o.Subscriptions.EffectiveMaxQueueFrames()
-}
-
-// SubscriptionsMaxQueueBytes returns outputs.api.subscriptions.maxQueueBytes,
-// or 0 for the runtime's default (#927).
-func (o *APIOutput) SubscriptionsMaxQueueBytes() int {
-	if o == nil {
-		return 0
-	}
-	return o.Subscriptions.EffectiveMaxQueueBytes()
 }
 
 // SubscribableConfigExpr renders the Rust static OperationSubscribable literal
