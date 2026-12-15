@@ -234,8 +234,8 @@ func TestWorkersBindTheirHyperdriveConfig(t *testing.T) {
 				t.Errorf("%s's binding %s = %v, want %v", from, name, bindings[name], want)
 			}
 		}
-		if flags := node(t, env, from+".version").Properties["compatibilityFlags"]; !reflect.DeepEqual(flags, []any{"nodejs_als"}) && !reflect.DeepEqual(flags, []string{"nodejs_als"}) {
-			t.Errorf("%s's version names %v, want nodejs_als alone at %s", from, flags, cloudflare.CompatibilityDate)
+		if flags := node(t, env, from+".version").Properties["compatibilityFlags"]; !reflect.DeepEqual(flags, []any{"nodejs_als", "global_fetch_strictly_public"}) && !reflect.DeepEqual(flags, []string{"nodejs_als", "global_fetch_strictly_public"}) {
+			t.Errorf("%s's version names %v, want %v at %s", from, flags, cloudflare.WorkersCompatibilityFlags, cloudflare.CompatibilityDate)
 		}
 	}
 	for worker, want := range map[string][2]string{
@@ -261,8 +261,8 @@ func TestWorkersBindTheirHyperdriveConfig(t *testing.T) {
 		t.Fatal(errs)
 	}
 	version := node(t, production, "finances-api.version")
-	if got := version.Properties["compatibilityFlags"]; !reflect.DeepEqual(got, []any{"nodejs_als", "nodejs_compat"}) && !reflect.DeepEqual(got, []string{"nodejs_als", "nodejs_compat"}) {
-		t.Errorf("Production's server, at compatibility date 2026-06-01, names %v, want nodejs_als and nodejs_compat", got)
+	if got := version.Properties["compatibilityFlags"]; !reflect.DeepEqual(got, []any{"nodejs_als", "global_fetch_strictly_public", "nodejs_compat"}) && !reflect.DeepEqual(got, []string{"nodejs_als", "global_fetch_strictly_public", "nodejs_compat"}) {
+		t.Errorf("Production's server, at compatibility date 2026-06-01, names %v, want WorkersCompatibilityFlags and nodejs_compat", got)
 	}
 	if got := versionBindings(t, version)["FINANCES_DB_DATABASE"]["id"]; got != productionHyperdrive {
 		t.Errorf("Production's server binds Hyperdrive config %v, want %s", got, productionHyperdrive)
@@ -417,9 +417,9 @@ func TestWorkersDrainAQueueOnD1(t *testing.T) {
 
 // TestWorkersServeTheUserModelOverD1 (D92, #670): a server on Workers over an
 // authDb placed on D1 resolves cleanly, leaves its identity config unbound,
-// binds the D1 database, keeps nodejs_als alone at CompatibilityDate, and adds
-// nodejs_compat when compatibilityDate predates NodeModulesDate (while a
-// non-identity D1 Worker does not).
+// binds the D1 database, keeps WorkersCompatibilityFlags alone at
+// CompatibilityDate, and adds nodejs_compat when compatibilityDate predates
+// NodeModulesDate (while a non-identity D1 Worker does not).
 func TestWorkersServeTheUserModelOverD1(t *testing.T) {
 	reg := assemble(t)
 	d1Stack := func(compatDate string) (*ir.Stack, []stack.Service) {
@@ -456,8 +456,8 @@ func TestWorkersServeTheUserModelOverD1(t *testing.T) {
 	if b := versionBindings(t, version)["FINANCES_DB_DATABASE"]; b == nil || b["type"] != "d1" {
 		t.Errorf("finances-api binds FINANCES_DB_DATABASE as %v, want a d1 binding", b)
 	}
-	if flags := version.Properties["compatibilityFlags"]; !reflect.DeepEqual(flags, []any{"nodejs_als"}) && !reflect.DeepEqual(flags, []string{"nodejs_als"}) {
-		t.Errorf("D1 identity at %s names %v, want nodejs_als alone", cloudflare.CompatibilityDate, flags)
+	if flags := version.Properties["compatibilityFlags"]; !reflect.DeepEqual(flags, []any{"nodejs_als", "global_fetch_strictly_public"}) && !reflect.DeepEqual(flags, []string{"nodejs_als", "global_fetch_strictly_public"}) {
+		t.Errorf("D1 identity at %s names %v, want %v", cloudflare.CompatibilityDate, flags, cloudflare.WorkersCompatibilityFlags)
 	}
 
 	// Earlier than NodeModulesDate, the identity runtime needs nodejs_compat.
@@ -466,8 +466,8 @@ func TestWorkersServeTheUserModelOverD1(t *testing.T) {
 	if errs != nil {
 		t.Fatalf("D1 identity at 2026-06-01: %v", errs)
 	}
-	if flags := node(t, envOld, "finances-api.version").Properties["compatibilityFlags"]; !reflect.DeepEqual(flags, []any{"nodejs_als", "nodejs_compat"}) && !reflect.DeepEqual(flags, []string{"nodejs_als", "nodejs_compat"}) {
-		t.Errorf("D1 identity at 2026-06-01 names %v, want nodejs_als and nodejs_compat", flags)
+	if flags := node(t, envOld, "finances-api.version").Properties["compatibilityFlags"]; !reflect.DeepEqual(flags, []any{"nodejs_als", "global_fetch_strictly_public", "nodejs_compat"}) && !reflect.DeepEqual(flags, []string{"nodejs_als", "global_fetch_strictly_public", "nodejs_compat"}) {
+		t.Errorf("D1 identity at 2026-06-01 names %v, want WorkersCompatibilityFlags and nodejs_compat", flags)
 	}
 
 	// Without identity, a D1 Worker at 2026-06-01 does not add nodejs_compat.
@@ -479,8 +479,8 @@ func TestWorkersServeTheUserModelOverD1(t *testing.T) {
 	if errs != nil {
 		t.Fatalf("plain D1 at 2026-06-01: %v", errs)
 	}
-	if flags := node(t, envPlain, "finances-api.version").Properties["compatibilityFlags"]; !reflect.DeepEqual(flags, []any{"nodejs_als"}) && !reflect.DeepEqual(flags, []string{"nodejs_als"}) {
-		t.Errorf("plain D1 Worker at 2026-06-01 names %v, want nodejs_als alone", flags)
+	if flags := node(t, envPlain, "finances-api.version").Properties["compatibilityFlags"]; !reflect.DeepEqual(flags, []any{"nodejs_als", "global_fetch_strictly_public"}) && !reflect.DeepEqual(flags, []string{"nodejs_als", "global_fetch_strictly_public"}) {
+		t.Errorf("plain D1 Worker at 2026-06-01 names %v, want %v", flags, cloudflare.WorkersCompatibilityFlags)
 	}
 }
 

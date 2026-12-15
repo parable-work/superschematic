@@ -51,19 +51,30 @@ import (
 // variables (CONTAINER_ENV_KEYS, which list the OTEL_ bindings), for the
 // Go or Rust process, which reads it as OpenTelemetry's own.
 //
-// Every Worker version of a server or a job names WorkersCompatibilityFlags:
-// the runtime carries a span's context through AsyncLocalStorage, which
-// workerd gives under nodejs_als without the rest of Node, whether or not
-// the environment exports, since the bundle is the same in every
-// environment.
+// Every Worker version of a server, job or drainer names
+// WorkersCompatibilityFlags:
+//
+//   - nodejs_als: the runtime carries a span's context through
+//     AsyncLocalStorage, which workerd gives under nodejs_als without the
+//     rest of Node, whether or not the environment exports, since the
+//     bundle is the same in every environment.
+//   - global_fetch_strictly_public: global fetch() routes as a public
+//     Internet request instead of failing with Cloudflare Error 1042
+//     (HTTP 404) when a Worker fetches another Worker on the same zone or
+//     workers.dev subdomain.
 
 // WorkersCompatibilityFlags are the compatibility flags every Worker
-// version of a server or a job names: nodejs_als, workerd's
-// AsyncLocalStorage alone, which the runtime's ./workers-telemetry imports
-// as node:async_hooks. workerd gives node: modules with no flag from
-// compatibility date 2026-08-04, CompatibilityDate among them; the flag
-// keeps a server whose settings name an earlier date running.
-var WorkersCompatibilityFlags = []string{"nodejs_als"}
+// version of a server, job or drainer names:
+//
+//   - nodejs_als: workerd's AsyncLocalStorage alone, which the runtime's
+//     ./workers-telemetry imports as node:async_hooks. workerd gives node:
+//     modules with no flag from compatibility date 2026-08-04,
+//     CompatibilityDate among them; the flag keeps a server whose settings
+//     name an earlier date running.
+//   - global_fetch_strictly_public: ensures global fetch() routes through
+//     Cloudflare's public front door so Workers can call sibling Workers on
+//     the same account's workers.dev subdomain or zone without Error 1042.
+var WorkersCompatibilityFlags = []string{"nodejs_als", "global_fetch_strictly_public"}
 
 // The variables the target sets on a Worker that exports.
 var telemetryVariables = []string{

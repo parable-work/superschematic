@@ -444,7 +444,8 @@
           ],
           "compatibilityDate": "2026-09-15",
           "compatibilityFlags": [
-            "nodejs_als"
+            "nodejs_als",
+            "global_fetch_strictly_public"
           ],
           "mainModule": "main.js",
           "modules": [
@@ -763,7 +764,8 @@
           ],
           "compatibilityDate": "2026-09-15",
           "compatibilityFlags": [
-            "nodejs_als"
+            "nodejs_als",
+            "global_fetch_strictly_public"
           ],
           "mainModule": "main.js",
           "modules": [
@@ -980,7 +982,8 @@
           ],
           "compatibilityDate": "2026-09-15",
           "compatibilityFlags": [
-            "nodejs_als"
+            "nodejs_als",
+            "global_fetch_strictly_public"
           ],
           "mainModule": "main.js",
           "modules": [
@@ -1272,6 +1275,7 @@
           "compatibilityDate": "2026-06-01",
           "compatibilityFlags": [
             "nodejs_als",
+            "global_fetch_strictly_public",
             "nodejs_compat"
           ],
           "mainModule": "main.js",
