@@ -145,10 +145,11 @@ pub mod declarative;
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 mod declarative_jit;
 mod declared;
+pub use declared::declaration as declaration_from_json;
 pub mod dependencies;
 pub mod derived;
-mod flow;
 pub mod evidence;
+mod flow;
 pub mod holds;
 pub mod lease;
 pub mod moderation;
@@ -169,8 +170,8 @@ pub mod rollups;
 pub mod schedules;
 mod schema;
 pub mod seats;
-pub mod staterules;
 pub mod service_clock;
+pub mod staterules;
 pub mod stock;
 pub mod subjects;
 pub mod supply;
@@ -183,8 +184,8 @@ pub use approvals::{Approvals, ApprovalsConfig, ApprovalsGate};
 pub use blueprint::{Blueprint, BlueprintConfig, BlueprintStep, BlueprintWhen};
 pub use budget::{Budget, BudgetConfig, BudgetMeter, BudgetReset, BudgetScope, INTEGER_SEGMENTS};
 pub use calendar::{Calendar, CalendarConfig};
-pub use collaborative::{Collaborative, CollaborativeConfig, CollaborativeHistoryConfig};
 pub use checklist::{Checklist, ChecklistConfig};
+pub use collaborative::{Collaborative, CollaborativeConfig, CollaborativeHistoryConfig};
 pub use comments::{Comments, CommentsConfig};
 pub use constants::{
     Constants, ConstantsConfig, ConstantsOneWay, OneWayDirection, OneWayKind, ONE_WAY_BOOLEANS,
@@ -193,8 +194,8 @@ pub use constants::{
 pub use declarative::{is_declarative, Declarative, DeclarativeConfig};
 pub use dependencies::{BlockerRecord, Dependencies, DependenciesConfig};
 pub use derived::{Derived, DerivedConfig, DerivedField, DerivedInput};
-pub use holds::{Holds, HoldsConfig};
 pub use evidence::{Evidence, EvidenceConfig};
+pub use holds::{Holds, HoldsConfig};
 pub use lease::{Lease, LeaseConfig, HOLD_TYPES};
 pub use moderation::{Moderation, ModerationConfig};
 pub use moves::StatusMove;
@@ -216,8 +217,8 @@ pub use revisions::{Revisions, RevisionsConfig, RevisionsReview};
 pub use rollups::{RollupFunction, RollupSpec, Rollups, RollupsConfig, MAX_ROLLUP_READ};
 pub use schedules::{Schedules, SchedulesConfig, SchedulesKind, SchedulesRetry};
 pub use seats::{SeatRef, Seats, SeatsConfig, SeatsOnFull, SeatsSeat};
-pub use staterules::{StateRule, StateRules, StateRulesConfig};
 pub use service_clock::{ServiceClock, ServiceClockConfig};
+pub use staterules::{StateRule, StateRules, StateRulesConfig};
 pub use stock::{Stock, StockConfig};
 pub use timers::{
     deadlines_field, parse_date_time, Timers, TimersConfig, TimersDeadline, TimersStart,
@@ -265,10 +266,10 @@ pub const NAMES: [&str; 33] = [
     aliased::NAME,
     moderation::NAME,
     collaborative::NAME,
-];
     service_clock::NAME,
     checklist::NAME,
     evidence::NAME,
+];
 
 /// The declaration file of each behavior [`core`] registers, in its order:
 /// the text the compiler registers and each behavior reads in place, which
@@ -306,10 +307,10 @@ pub const DECLARATIONS: [&str; 33] = [
     aliased::DECLARATION,
     moderation::DECLARATION,
     collaborative::DECLARATION,
-];
     service_clock::DECLARATION,
     checklist::DECLARATION,
     evidence::DECLARATION,
+];
 
 /// The contracts between behaviors the core defines (D104), each a name a
 /// declaration's `contracts` may give: what one behavior asks of the uses
@@ -351,10 +352,10 @@ pub fn core() -> Core {
         .with(Aliased)
         .with(Moderation)
         .with(Collaborative)
-}
         .with(ServiceClock)
         .with(Checklist)
         .with(Evidence)
+}
 
 #[cfg(all(
     target_arch = "wasm32",

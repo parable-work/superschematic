@@ -24,8 +24,8 @@ pub(super) struct Call {
     lease_from: Option<String>,
 }
 
-// A result is available to call parameters and return values only. In
-// particular, a guard or reaction can never depend on an intermediate.
+// A result is local to an operation. Its later calls, event effects and
+// return value can read it. Guards and reactions never see intermediates.
 #[derive(Clone, Debug)]
 pub(super) enum Argument {
     Operand(Operand),

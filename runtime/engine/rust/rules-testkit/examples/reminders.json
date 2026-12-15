@@ -1,0 +1,116 @@
+{
+  "declarations": [
+    {
+      "name": "tasks.Reminders",
+      "description": "Tell a worker when a task reminder is set and when it falls due.",
+      "configSchema": { "type": "object", "additionalProperties": false },
+      "armsDeadlines": true,
+      "events": [
+        {
+          "kind": "reminderSet",
+          "description": "A caller requested a reminder.",
+          "payloadSchema": {
+            "type": "object",
+            "properties": { "recipient": { "type": "string" } },
+            "required": ["recipient"],
+            "additionalProperties": false
+          }
+        },
+        {
+          "kind": "reminderDue",
+          "description": "Deliver the message captured when the reminder was set.",
+          "payloadSchema": {
+            "type": "object",
+            "properties": { "recipient": { "type": "string" }, "message": { "type": "string", "minLength": 1 } },
+            "required": ["recipient", "message"],
+            "additionalProperties": false
+          }
+        }
+      ],
+      "operations": [
+        {
+          "name": "schedule",
+          "writes": true,
+          "paramsSchema": {
+            "type": "object",
+            "properties": { "message": { "type": "string" }, "delayMs": { "type": "integer" } },
+            "required": ["message", "delayMs"],
+            "additionalProperties": false
+          },
+          "resultSchema": { "type": "null" }
+        },
+        {
+          "name": "cancel",
+          "writes": true,
+          "paramsSchema": { "type": "object", "additionalProperties": false },
+          "resultSchema": { "type": "null" }
+        }
+      ],
+      "rules": {
+        "operations": {
+          "schedule": {
+            "effects": [
+              { "emit": { "kind": "reminderSet", "payload": { "recipient": { "caller": true } } } },
+              {
+                "arm": {
+                  "kind": "reminderDue",
+                  "afterMs": { "param": "delayMs" },
+                  "payload": { "recipient": { "caller": true }, "message": { "param": "message" } }
+                }
+              }
+            ]
+          },
+          "cancel": { "effects": [{ "clear": { "kind": "reminderDue" } }] }
+        }
+      }
+    }
+  ],
+  "types": [{ "name": "Task", "uses": [{ "behavior": "tasks.Reminders" }] }],
+  "callers": { "alice": { "subject": "alice" }, "worker": { "subject": "worker" } },
+  "steps": [
+    {
+      "type": "Task", "caller": "alice", "now": 0,
+      "action": { "kind": "create", "id": "t1" }
+    },
+    {
+      "type": "Task", "caller": "alice", "now": 100,
+      "action": { "kind": "operation", "key": "t1", "useId": "tasks.Reminders", "operation": "schedule", "params": { "message": "", "delayMs": 3000 } },
+      "expect": { "refusal": { "code": "invalid_argument" }, "events": [], "deadlines": [], "row": { "version": 1 } }
+    },
+    {
+      "type": "Task", "caller": "alice", "now": 1000,
+      "action": { "kind": "operation", "key": "t1", "useId": "tasks.Reminders", "operation": "schedule", "params": { "message": "First draft", "delayMs": 3000 } },
+      "expect": {
+        "events": [{ "kind": "reminderSet", "payload": { "recipient": "alice" } }],
+        "deadlines": [{ "kind": "arm", "name": "reminderDue", "at": 4000 }]
+      }
+    },
+    {
+      "type": "Task", "caller": "alice", "now": 1500,
+      "action": { "kind": "operation", "key": "t1", "useId": "tasks.Reminders", "operation": "schedule", "params": { "message": "Review draft", "delayMs": 2500 } },
+      "expect": { "deadlines": [{ "kind": "arm", "name": "reminderDue", "at": 4000 }] }
+    },
+    { "caller": "worker", "now": 3999, "action": { "kind": "runDue" }, "expect": { "commands": [] } },
+    {
+      "caller": "worker", "now": 4000,
+      "action": { "kind": "runDue" },
+      "expect": {
+        "commands": [{
+          "name": "reminderDue",
+          "outcome": { "events": [{ "kind": "reminderDue", "payload": { "recipient": "alice", "message": "Review draft" } }] }
+        }]
+      }
+    },
+    { "caller": "worker", "now": 4000, "action": { "kind": "runDue" }, "expect": { "commands": [] } },
+    {
+      "type": "Task", "caller": "alice", "now": 5000,
+      "action": { "kind": "operation", "key": "t1", "useId": "tasks.Reminders", "operation": "schedule", "params": { "message": "Next draft", "delayMs": 1000 } }
+    },
+    {
+      "type": "Task", "caller": "alice", "now": 5500,
+      "action": { "kind": "operation", "key": "t1", "useId": "tasks.Reminders", "operation": "cancel" },
+      "expect": { "deadlines": [{ "kind": "clear", "name": "reminderDue" }] }
+    },
+    { "caller": "worker", "now": 6000, "action": { "kind": "runDue" }, "expect": { "commands": [] } }
+  ]
+}

@@ -221,6 +221,7 @@ export type {
   Capacity,
   Const,
   DeclarativeCall,
+  DeclarativeEvent,
   DeclarativeOperation,
   DeclarativeRules,
   DeclaresBehaviorOptions,

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -135,14 +136,14 @@ func holdProblem(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, name
 	if target == nil || target.Role != ir.RoleDBTable || target.JsonField {
 		return fmt.Sprintf("%s names %s, which is not a table of %s: a hold takes what a table that implements %s gives (D103)", at, supply, schema.Name, supplyContract)
 	}
-	var suppliers []string
+	var suppliers []registry.Behavior
 	for _, use := range target.TableBehaviors() {
 		behavior, ok := reg.Behavior(use.Name)
 		if !ok {
 			continue
 		}
 		if contract, ok := behavior.Contract(supplyContract); ok && contract.Role == registry.ContractRoleImplements {
-			suppliers = append(suppliers, use.Name)
+			suppliers = append(suppliers, behavior)
 		}
 	}
 	if len(suppliers) == 0 {
@@ -151,9 +152,11 @@ func holdProblem(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, name
 	counted := len(spec.Quantity) > 0
 	for _, supplier := range suppliers {
 		switch {
-		case counted && supplier == calendarBehavior:
+		case counted && supplier.Name == calendarBehavior:
 			return fmt.Sprintf("%s asks a quantity of %s, whose %s holds time: a hold of time asks an interval", at, supply, calendarBehavior)
-		case !counted && supplier == stockBehavior:
+		case counted && !slices.ContainsFunc(supplier.Operations, func(op registry.BehaviorOperation) bool { return op.Name == "returnFor" }):
+			return fmt.Sprintf("%s asks a quantity of %s, whose %s lacks the returnFor operation required for counted supply", at, supply, supplier.Name)
+		case !counted && supplier.Name == stockBehavior:
 			return fmt.Sprintf("%s asks an interval of %s, whose %s holds units: a hold of units asks a quantity", at, supply, stockBehavior)
 		}
 	}

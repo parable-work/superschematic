@@ -17,6 +17,7 @@ import (
 // declares and testdata/counter implements.
 const counterDeclaration = `{
   "name": "test.Counter",
+  "contracts": [{"name":"test.Tally","role":"implements"}],
   "description": "A count on the row that bump raises.",
   "fields": [{ "name": "count", "description": "How many bumps.", "type": "number" }],
   "operations": [{
@@ -100,7 +101,7 @@ func TestBuildAssemblesTheCoreAndTheComposedBehaviorsCrates(t *testing.T) {
 		}
 	}
 	lib := string(files[LibFile])
-	for _, want := range []string{`pub const COMPOSED: [&str; 1] = ["test.Counter"];`, ".with(test_counter_rules::Counter)", `include_str!("../declarations/test.Counter.behavior.json")`, "export_rules_abi!(core = crate::core, declarations = crate::declarations);"} {
+	for _, want := range []string{`pub const COMPOSED: [&str; 1] = ["test.Counter"];`, ".with(test_counter_rules::Counter)", "fn the_compiled_interfaces_match_the_project_declarations()", `include_str!("../declarations/test.Counter.behavior.json")`, "export_rules_abi!(core = crate::core, declarations = crate::declarations);"} {
 		if !strings.Contains(lib, want) {
 			t.Errorf("src/lib.rs lacks %q:\n%s", want, lib)
 		}

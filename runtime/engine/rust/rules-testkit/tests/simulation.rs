@@ -135,6 +135,23 @@ fn invalid_input_has_a_distinct_exit_status() {
 }
 
 #[test]
+fn reminders_replace_clear_and_emit_once() {
+    let observed = report(&["examples/reminders.json", "--explain"], 0);
+    let steps = &observed["steps"];
+    let rejected = &steps[1]["outcome"];
+    assert_eq!(rejected["row"], steps[1]["explanation"]["before"]);
+    assert_eq!(rejected["events"], json!([]));
+    let latest = &steps[3]["outcome"]["deadlines"][0];
+    assert_eq!(latest["at"], steps[2]["outcome"]["deadlines"][0]["at"]);
+    let delivered = &steps[5]["outcome"]["commands"][0]["outcome"];
+    assert_eq!(delivered["events"][0]["payload"], latest["payload"]);
+    assert_eq!(delivered["events"][0]["payload"]["recipient"], "alice");
+    for index in [4, 6, 9] {
+        assert_eq!(steps[index]["outcome"]["commands"], json!([]));
+    }
+}
+
+#[test]
 fn checks_survive_unrelated_edits_but_cannot_be_revived_by_reverting_a_field() {
     let observed = report(&["examples/checklist.json", "--explain"], 0);
     let steps = &observed["steps"];

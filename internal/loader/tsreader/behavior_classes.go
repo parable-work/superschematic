@@ -167,8 +167,8 @@ func (r *behaviorClassReader) read(node *astNode, marker decoratorRef) BehaviorC
 	doc := readDoc(node)
 	decl.Description = doc.text
 	r.readOptions(name, marker, &out)
-	// The contracts it implements come first, then those it asks.
-	asks := decl.Contracts
+	// The interfaces in the implements clause come first.
+	options := decl.Contracts
 	decl.Contracts = nil
 
 	// The config is the last type parameter's constraint; a first of two
@@ -213,7 +213,7 @@ func (r *behaviorClassReader) read(node *astNode, marker decoratorRef) BehaviorC
 			decl.Contracts = append(decl.Contracts, registry.BehaviorContract{Name: id.name, Role: registry.ContractRoleImplements, Description: readDoc(t).text})
 		}
 	}
-	decl.Contracts = append(decl.Contracts, asks...)
+	decl.Contracts = append(decl.Contracts, options...)
 
 	for _, member := range class.Members.Nodes {
 		switch member.Kind {
@@ -295,15 +295,19 @@ func (r *behaviorClassReader) readOptions(class string, marker decoratorRef, out
 			} else {
 				decl.HearsChanges = true
 			}
-		case "asks":
-			asks, ok := value.(map[string]any)
+		case "asks", "provides":
+			role := registry.ContractRoleAsks
+			if key == "provides" {
+				role = registry.ContractRoleImplements
+			}
+			contracts, ok := value.(map[string]any)
 			if !ok {
-				bad("the contracts it asks, by name, each with what it means here")
+				bad("the contracts it " + key + ", by name, each with what it means here")
 				continue
 			}
-			for _, contract := range slices.Sorted(maps.Keys(asks)) {
-				text, _ := asks[contract].(string)
-				decl.Contracts = append(decl.Contracts, registry.BehaviorContract{Name: contract, Role: registry.ContractRoleAsks, Description: text})
+			for _, contract := range slices.Sorted(maps.Keys(contracts)) {
+				text, _ := contracts[contract].(string)
+				decl.Contracts = append(decl.Contracts, registry.BehaviorContract{Name: contract, Role: role, Description: text})
 			}
 		case "crate":
 			crate, ok := value.(map[string]any)
@@ -330,7 +334,7 @@ func (r *behaviorClassReader) readOptions(class string, marker decoratorRef, out
 			}
 			decl.Rules = data
 		default:
-			r.fail(p, "behavior class %s: @declaresBehavior has no option %s (name, requires, conflicts, armsDeadlines, hearsChanges, vetoes, asks, crate, rules)", class, key)
+			r.fail(p, "behavior class %s: @declaresBehavior has no option %s (name, requires, conflicts, armsDeadlines, hearsChanges, vetoes, provides, asks, crate, rules)", class, key)
 		}
 	}
 	// A behavior's rules are its crate's hooks or its declaration's, not
