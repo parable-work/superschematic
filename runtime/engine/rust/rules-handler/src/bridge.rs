@@ -666,7 +666,7 @@ impl Bridge<'_> {
             use_id,
             name,
             at,
-            ..
+            payload,
         } = &command.action
         {
             let read = StoreRead::Armed {
@@ -679,7 +679,11 @@ impl Bridge<'_> {
                 Some(StoreAnswer::Armed(armed)) => armed,
                 _ => return Ran::Read(vec![read]),
             };
-            if armed.as_ref().map(|armed| armed.at) != Some(*at) {
+            // A replacement can keep the same due time and change the payload.
+            if !armed
+                .as_ref()
+                .is_some_and(|current| current.at == *at && current.payload == *payload)
+            {
                 return Ran::Refused(Refusal::not_found(format!(
                     "{type_name} {key} has no deadline {use_id}.{name} armed at {at}"
                 )));

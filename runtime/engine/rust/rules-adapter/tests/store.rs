@@ -2000,6 +2000,21 @@ async fn a_deadline_armed_again_survives_its_spend_and_a_rows_go_with_it(mut db:
         .await
         .expect("deleted");
     assert!(db.messages(TIMED_QUEUE, "d3").await.is_empty());
+
+    // A stale snapshot with the right time cannot fire the new message.
+    db.create(&host, "Timed", json!({}), Some("d4"))
+        .await
+        .expect("created");
+    let stale = db
+        .run_deadline(&host, "Timed", &expire("d4", json!({"again":true})), None)
+        .await;
+    assert_eq!(refusal(stale).code, Code::NotFound);
+    let current = db
+        .run_deadline(&host, "Timed", &expire("d4", Value::Null), None)
+        .await
+        .expect("ran");
+    assert!(matches!(current, DeadlineRun::Ran(_)));
+    assert!(db.messages(TIMED_QUEUE, "d4").await.is_empty());
 }
 
 /// The queue Held's deadlines are armed in.

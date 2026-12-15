@@ -287,6 +287,12 @@ var errClaimLost = errors.New("rules: the claim of the deadline's message is los
 // execute is Execute, a deadline command spending claim's message in its
 // unit when claim is set, in place of the arming at the time it names.
 func execute(ctx context.Context, host Host, typeName string, command Command, opts *ExecuteOptions, claim *Claim) (*Result, error) {
+	return executeWithSpend(ctx, host, typeName, command, opts, claim, new(Statement))
+}
+
+// Keep the exact message read on this attempt for RunDeadline. When a row
+// or use is gone, the caller spends that message in a unit of its own.
+func executeWithSpend(ctx context.Context, host Host, typeName string, command Command, opts *ExecuteOptions, claim *Claim, spend *Statement) (*Result, error) {
 	if err := host.check(); err != nil {
 		return nil, err
 	}
@@ -338,9 +344,13 @@ func execute(ctx context.Context, host Host, typeName string, command Command, o
 	case change:
 		claimed = table.Changes.Table
 	}
+	if claimed != "" {
+		*spend = claimSpend(host.Store.Dialect(), claimed, claim)
+	}
 	for attempt := 1; attempt <= MaxAttempts; attempt++ {
 		if deadline && claim == nil {
-			if err := stillArmed(ctx, host.Store, table, run); err != nil {
+			*spend, err = readDeadlineSpend(ctx, host.Store, table, run)
+			if err != nil {
 				return nil, busyOr(err, typeName, run, attempt)
 			}
 		}
@@ -358,7 +368,7 @@ func execute(ctx context.Context, host Host, typeName string, command Command, o
 		if err != nil {
 			return nil, err
 		}
-		statements, err := statementsOf(ctx, host, typeName, run, changes, opts, claim)
+		statements, err := statementsOf(ctx, host, typeName, run, changes, opts, *spend)
 		if err != nil {
 			return nil, busyOr(err, typeName, run, attempt)
 		}
@@ -1726,7 +1736,7 @@ func live(table *Table) string {
 // UpdatedAt to that clock (#818). A create of a key the table holds is refused as
 // conflict; an event of a row whose table keeps no event queue, and a kind
 // of write the adapter does not know, refuse the command as internal.
-func statementsOf(ctx context.Context, host Host, typeName string, command Command, changes *ChangeSet, opts *ExecuteOptions, claim *Claim) ([]Statement, error) {
+func statementsOf(ctx context.Context, host Host, typeName string, command Command, changes *ChangeSet, opts *ExecuteOptions, spend Statement) ([]Statement, error) {
 	dialect := host.Store.Dialect()
 	commandKey := keyOfCommand(command)
 	var statements []Statement
@@ -1900,26 +1910,8 @@ func statementsOf(ctx context.Context, host Host, typeName string, command Comma
 		return false
 	}
 
-	switch {
-	case command.Action.Kind == ActionDeadline:
-		table, err := host.Layout.table(typeName)
-		if err != nil {
-			return nil, err
-		}
-		spend, err := spendOf(dialect, table, command.Action, claim)
-		if err != nil {
-			return nil, err
-		}
+	if spend.Text != "" {
 		statements = append(statements, spend)
-	case command.Action.Kind == ActionChange && claim != nil:
-		table, err := host.Layout.table(typeName)
-		if err != nil {
-			return nil, err
-		}
-		if table.Changes == nil {
-			return nil, Internal("a change of %s ran for a claim of its change queue, and the behaviors' layout gives %s no change queue", typeName, typeName)
-		}
-		statements = append(statements, claimSpend(dialect, table.Changes.Table, claim))
 	}
 
 	for _, write := range changes.SubRows {

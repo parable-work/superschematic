@@ -710,6 +710,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_unclaimed_deadline_cannot_spend_a_same_time_replacement() {
+        let (core, layout) = (both(), db_layout());
+        let host = Host::new(&core, &layout).with_clock(|| 5000);
+        let conn = open();
+        create(&host, &conn, "Toy");
+        conn.execute(
+            r#"INSERT INTO order_deadline_queue (row_key, use_id, name, at, payload)
+               VALUES (?1, 'Toy', 'expire', 3000, '{"n":1}')"#,
+            [KEY_COLUMN],
+        )
+        .expect("armed");
+        let moving = Moving::new(
+            &conn,
+            r#"UPDATE order_deadline_queue SET id = 'new', payload = '{"n":2}'"#,
+            Vec::new(),
+            1,
+        );
+        let due = Deadline {
+            key: KEY.into(),
+            use_id: "Toy".into(),
+            name: "expire".into(),
+            at: 3000,
+            payload: json!({"n":1}),
+        };
+        let refused = refusal(finish(run::run_deadline(
+            &host,
+            &moving,
+            "Toy",
+            &due,
+            alice(),
+            None,
+        )));
+        assert_eq!(refused.code, Code::NotFound);
+        assert_eq!(moving.applies.get(), 1);
+        assert_eq!(title(&conn, "toy").1, 1);
+        let id: String = conn
+            .query_row("SELECT id FROM order_deadline_queue", [], |row| row.get(0))
+            .expect("still armed");
+        assert_eq!(id, "new");
+    }
+
     /// An event of a command whose row moved is written by the run that
     /// applies alone, the moved run's undone with its unit, and none of a
     /// command that kept moving (D104).

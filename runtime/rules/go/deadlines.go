@@ -1,10 +1,12 @@
 package rules
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 )
 
@@ -98,7 +100,8 @@ func RunDeadline(ctx context.Context, host Host, typeName string, deadline Deadl
 		Now:    max(host.now(), deadline.At),
 		Action: Action{Kind: ActionDeadline, Key: deadline.Key, UseID: deadline.UseID, Name: deadline.Name, At: deadline.At, Payload: deadline.Payload},
 	}
-	result, runErr := execute(ctx, host, typeName, command, opts, claim)
+	var spend Statement
+	result, runErr := executeWithSpend(ctx, host, typeName, command, opts, claim, &spend)
 	switch {
 	case runErr == nil:
 		return &DeadlineRun{Ran: true, Result: result}, nil
@@ -109,7 +112,7 @@ func RunDeadline(ctx context.Context, host Host, typeName string, deadline Deadl
 	if ok && refusal.Code == CodeVetoed && claim != nil {
 		return releaseVetoed(ctx, host, typeName, refusal, claim)
 	}
-	if !ok || refusal.Code != CodeNotFound {
+	if !ok || refusal.Code != CodeNotFound || spend.Text == "" {
 		return nil, runErr
 	}
 	table, err := host.Layout.table(typeName)
@@ -122,10 +125,6 @@ func RunDeadline(ctx context.Context, host Host, typeName string, deadline Deadl
 	}
 	if !gone {
 		return nil, runErr
-	}
-	spend, err := spendOf(host.Store.Dialect(), table, command.Action, claim)
-	if err != nil {
-		return nil, err
 	}
 	applied, err := host.Store.Apply(ctx, []Statement{spend})
 	if err != nil {
@@ -190,31 +189,6 @@ func deadlineGone(ctx context.Context, store Store, table *Table, action Action)
 	return row == nil, nil
 }
 
-// spendOf is the statement that spends a deadline command's arming, held
-// to delete one message: with a claim, the claimed message by its id and
-// token; without, the live message of the row, use and name armed at the
-// command's time.
-func spendOf(dialect Dialect, table *Table, action Action, claim *Claim) (Statement, error) {
-	queue := table.Deadlines
-	if queue == nil {
-		return Statement{}, Internal("a deadline %s.%s of %s ran, and the behaviors' layout gives %s no deadline queue", action.UseID, action.Name, table.Type, table.Type)
-	}
-	if claim != nil {
-		return claimSpend(dialect, queue.Table, claim), nil
-	}
-	key, err := keyValue(table, action.Key)
-	if err != nil {
-		return Statement{}, err
-	}
-	return Statement{
-		Text: fmt.Sprintf(`DELETE FROM %s WHERE %s = %s AND %s = %s AND %s = %s AND %s = %s AND "state" IN ('ready', 'claimed')`,
-			quote(queue.Table), quote(queue.RowKey), placeholder(dialect, 1), quote(queue.Use), placeholder(dialect, 2),
-			quote(queue.Name), placeholder(dialect, 3), quote(queue.At), placeholder(dialect, 4)),
-		Values: []any{key, action.UseID, action.Name, action.At},
-		Expect: 1,
-	}, nil
-}
-
 // claimSpend is the statement that completes a claimed message of the
 // queue table queue by its id and claim token, deleting it, held to delete
 // one row: a message the claim no longer holds moves the unit.
@@ -247,39 +221,60 @@ func claimHeld(ctx context.Context, store Store, queue string, claim *Claim) (bo
 	return len(rows) > 0, nil
 }
 
-// stillArmed refuses a deadline command whose deadline is not armed at the
-// time it names, as not_found, or whose time falls after the command's, as
-// invalid_argument, in the reference host's words
-// (superschematic-rules-testkit's MemoryHost).
-func stillArmed(ctx context.Context, store Store, table *Table, command Command) error {
+// readDeadlineSpend verifies an unclaimed snapshot and returns the spend
+// of the message it read. A replacement while running moves the entire unit,
+// even when the deadline is armed at exactly the same time.
+func readDeadlineSpend(ctx context.Context, store Store, table *Table, command Command) (Statement, error) {
 	action := command.Action
 	queue := table.Deadlines
 	dialect := store.Dialect()
 	key, err := keyValue(table, action.Key)
 	if err != nil {
-		return err
+		return Statement{}, err
 	}
-	rows, err := store.Query(ctx, fmt.Sprintf(`SELECT %s, %s FROM %s WHERE %s = %s AND %s = %s AND %s = %s AND "state" IN ('ready', 'claimed')`,
+	rows, err := store.Query(ctx, fmt.Sprintf(`SELECT %s, CAST(%s AS TEXT), CAST("id" AS TEXT) FROM %s WHERE %s = %s AND %s = %s AND %s = %s AND "state" IN ('ready', 'claimed')`,
 		quote(queue.At), quote(queue.Payload), quote(queue.Table), quote(queue.RowKey), placeholder(dialect, 1),
 		quote(queue.Use), placeholder(dialect, 2), quote(queue.Name), placeholder(dialect, 3)), key, action.UseID, action.Name)
 	if err != nil {
-		return err
+		return Statement{}, err
 	}
-	armed := false
 	for _, row := range rows {
 		at, err := int64Of(row[0])
 		if err != nil {
-			return Internal("%s's deadline %s.%s: %v", table.Type, action.UseID, action.Name, err)
+			return Statement{}, Internal("%s's deadline %s.%s: %v", table.Type, action.UseID, action.Name, err)
 		}
-		armed = armed || at == action.At
+		if at != action.At || !matchesPayload(row[1], action.Payload) {
+			continue
+		}
+		if action.At > command.Now {
+			return Statement{}, &Refusal{Code: CodeInvalidArgument, Status: 400, Class: "EngineError", Message: fmt.Sprintf("deadline %s.%s of %s %s falls due at %d, after %d", action.UseID, action.Name, table.Type, action.Key, action.At, command.Now)}
+		}
+		return Statement{
+			Text:   fmt.Sprintf(`DELETE FROM %s WHERE "id" = %s AND "state" IN ('ready', 'claimed')`, quote(queue.Table), uuidPlaceholder(dialect, 1)),
+			Values: []any{textOf(row[2])},
+			Expect: 1,
+		}, nil
 	}
-	if !armed {
-		return &Refusal{Code: CodeNotFound, Status: 404, Class: "EngineError", Message: fmt.Sprintf("%s %s has no deadline %s.%s armed at %d", table.Type, action.Key, action.UseID, action.Name, action.At)}
+	return Statement{}, &Refusal{Code: CodeNotFound, Status: 404, Class: "EngineError", Message: fmt.Sprintf("%s %s has no deadline %s.%s armed at %d", table.Type, action.Key, action.UseID, action.Name, action.At)}
+}
+
+// Compare JSON values independent of object key order. Keep numeric text
+// intact so distinct large integer tokens cannot round to the same value.
+func matchesPayload(stored any, expected json.RawMessage) bool {
+	if stored == nil {
+		return isNull(expected)
 	}
-	if action.At > command.Now {
-		return &Refusal{Code: CodeInvalidArgument, Status: 400, Class: "EngineError", Message: fmt.Sprintf("deadline %s.%s of %s %s falls due at %d, after %d", action.UseID, action.Name, table.Type, action.Key, action.At, command.Now)}
+	actual := json.RawMessage(textOf(stored))
+	if isNull(expected) {
+		return isNull(actual)
 	}
-	return nil
+	decode := func(raw json.RawMessage, into *any) bool {
+		reader := json.NewDecoder(bytes.NewReader(raw))
+		reader.UseNumber()
+		return json.Valid(raw) && reader.Decode(into) == nil
+	}
+	var a, b any
+	return decode(actual, &a) && decode(expected, &b) && reflect.DeepEqual(a, b)
 }
 
 // deadlineStatements are the statements of one deadline change: an arm's

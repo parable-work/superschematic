@@ -905,6 +905,15 @@ fn a_deadline_falls_due_through_the_runner() {
         .all(|ran| matches!(ran.request, Request::Change { .. })));
     assert_eq!(host.get("Ticket", &id).expect("read")["status"], "open");
     host.now += HOUR;
+    let stale = host.refused(&Request::Deadline {
+        type_name: "Ticket".into(),
+        id: id.clone(),
+        use_id: "Timers".into(),
+        name: "respond".into(),
+        at: host.now,
+        payload: json!({"previous": true}),
+    });
+    assert_eq!(stale.code, Code::NotFound);
     let ran = host.run_due();
     assert!(
         ran.iter()

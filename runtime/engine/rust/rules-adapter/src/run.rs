@@ -463,7 +463,7 @@ async fn attempts<S: Store>(
             use_id,
             name,
             at,
-            ..
+            payload,
         } => Some(Due {
             table,
             queue: queue_of(table, use_id, name)?,
@@ -471,6 +471,7 @@ async fn attempts<S: Store>(
             use_id,
             name,
             at: *at,
+            payload,
         }),
         _ => None,
     };
@@ -484,12 +485,7 @@ async fn attempts<S: Store>(
         let busy = |error| busy_or(store, error, type_name, &run, attempt);
         let spend = match (&due, spent) {
             (_, Spent::Change(claim)) => Some(spend_claim(store.dialect(), table, claim)?),
-            (Some(due), _) => {
-                if claim.is_none() {
-                    due.armed(store, run.now).await.map_err(busy)?;
-                }
-                Some(due.spend(store.dialect(), claim)?)
-            }
+            (Some(due), _) => Some(due.spend(store, run.now, claim).await.map_err(busy)?),
             (None, _) => None,
         };
         let (changes, answers, captures) = match settle(host, store, &table.spec, &run).await {
@@ -666,6 +662,7 @@ struct Due<'a> {
     use_id: &'a str,
     name: &'a str,
     at: i64,
+    payload: &'a Value,
 }
 
 impl Due<'_> {
@@ -680,13 +677,32 @@ impl Due<'_> {
         Ok(read_row_of(store, self.table, self.key).await?.is_none())
     }
 
-    /// Refuses the command unless the deadline is armed at its `at` and has
-    /// fallen due by `now`, in the reference host's words.
-    async fn armed<S: Store>(&self, store: &S, now: i64) -> Result<(), Error> {
+    /// A claim spends its message by id and token. Without one, read the
+    /// live message before settling and bind its id to the spend so a
+    /// replacement made while settling moves the entire unit.
+    async fn spend<S: Store>(
+        &self,
+        store: &S,
+        now: i64,
+        claim: Option<&Claim>,
+    ) -> Result<Statement, Error> {
         let dialect = store.dialect();
         let q = self.queue;
+        if let Some(claim) = claim {
+            return Ok(Statement::write(
+                format!(
+                    "DELETE FROM {} WHERE {}",
+                    quote(&q.table),
+                    claimed_where(dialect)
+                ),
+                vec![
+                    Bind::Text(claim.id.clone()),
+                    Bind::Text(claim.token.clone()),
+                ],
+            ));
+        }
         let text = format!(
-            "SELECT {}, {} FROM {} WHERE {} = {} AND {} = {} AND {} = {} AND \"state\" IN ('ready', 'claimed')",
+            "SELECT {}, {}, CAST(\"id\" AS TEXT) FROM {} WHERE {} = {} AND {} = {} AND {} = {} AND \"state\" IN ('ready', 'claimed')",
             quote(&q.at),
             quote(&q.payload),
             quote(&q.table),
@@ -703,16 +719,25 @@ impl Due<'_> {
             Bind::Text(self.name.to_owned()),
         ];
         let rows = store.query(&text, &values).await?;
-        let armed = rows
-            .iter()
-            .any(|cells| cells.first().and_then(integer_of) == Some(self.at));
-        if !armed {
+        // An unclaimed deadline can be replaced at the very same time.
+        // As well as the timestamp check the payload the worker read.
+        let armed = rows.iter().find(|cells| {
+            cells.first().and_then(integer_of) == Some(self.at)
+                && match cells.get(1) {
+                    Some(Cell::Null) => self.payload.is_null(),
+                    Some(Cell::Json(value)) => value == self.payload,
+                    Some(Cell::Text(text)) => serde_json::from_str::<Value>(text)
+                        .is_ok_and(|value| value == *self.payload),
+                    _ => false,
+                }
+        });
+        let Some(Cell::Text(id)) = armed.and_then(|cells| cells.get(2)) else {
             return Err(Refusal::not_found(format!(
                 "{} {} has no deadline {}.{} armed at {}",
                 self.table.type_name, self.key, self.use_id, self.name, self.at
             ))
             .into());
-        }
+        };
         if self.at > now {
             return Err(Refusal::invalid_argument(format!(
                 "deadline {}.{} of {} {} falls due at {}, after {now}",
@@ -720,40 +745,17 @@ impl Due<'_> {
             ))
             .into());
         }
-        Ok(())
-    }
-
-    /// The statement that spends the arming, expecting one row: with a
-    /// claim, the claimed message by its id and token; without one, the
-    /// live message armed at `at`.
-    fn spend(&self, dialect: Dialect, claim: Option<&Claim>) -> Result<Statement, Error> {
-        let q = self.queue;
-        Ok(match claim {
-            Some(claim) => Statement::write(
-                format!("DELETE FROM {} WHERE {}", quote(&q.table), claimed_where(dialect)),
-                vec![Bind::Text(claim.id.clone()), Bind::Text(claim.token.clone())],
+        let bound = match dialect {
+            Dialect::Postgres => "$1::uuid",
+            Dialect::Sqlite => "?1",
+        };
+        Ok(Statement::write(
+            format!(
+                "DELETE FROM {} WHERE \"id\" = {bound} AND \"state\" IN ('ready', 'claimed')",
+                quote(&q.table)
             ),
-            None => Statement::write(
-                format!(
-                    "DELETE FROM {} WHERE {} = {} AND {} = {} AND {} = {} AND {} = {} AND \"state\" IN ('ready', 'claimed')",
-                    quote(&q.table),
-                    quote(&q.row_key),
-                    placeholder(dialect, 1),
-                    quote(&q.use_id),
-                    placeholder(dialect, 2),
-                    quote(&q.name),
-                    placeholder(dialect, 3),
-                    quote(&q.at),
-                    placeholder(dialect, 4)
-                ),
-                vec![
-                    key_value(self.table, self.key)?,
-                    Bind::Text(self.use_id.to_owned()),
-                    Bind::Text(self.name.to_owned()),
-                    Bind::Int(self.at),
-                ],
-            ),
-        })
+            vec![Bind::Text(id.clone())],
+        ))
     }
 
     /// The statement that releases the claimed message of a vetoed fire,

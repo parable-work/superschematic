@@ -983,16 +983,59 @@ func TestADeadlineCommandWithoutAClaimRunsOnlyWhileArmed(t *testing.T) {
 		}
 		p := db.P
 		wantStatements(t, "the arming's read", rec.queries[:1], []rules.Statement{{
-			Text:   fmt.Sprintf(`SELECT "at", "payload" FROM "ticket_deadline_queue" WHERE "row_key" = %s AND "use_id" = %s AND "name" = %s AND "state" IN ('ready', 'claimed')`, p(1), p(2), p(3)),
+			Text:   fmt.Sprintf(`SELECT "at", CAST("payload" AS TEXT), CAST("id" AS TEXT) FROM "ticket_deadline_queue" WHERE "row_key" = %s AND "use_id" = %s AND "name" = %s AND "state" IN ('ready', 'claimed')`, p(1), p(2), p(3)),
 			Values: []any{uuidColumn, "Timers", "respond"},
 		}})
+		id := p(1)
+		if db.Dialect == rules.DialectPostgres {
+			id += "::uuid"
+		}
 		wantStatements(t, "the spend", rec.applied[0][1:2], []rules.Statement{{
-			Text:   fmt.Sprintf(`DELETE FROM "ticket_deadline_queue" WHERE "row_key" = %s AND "use_id" = %s AND "name" = %s AND "at" = %s AND "state" IN ('ready', 'claimed')`, p(1), p(2), p(3), p(4)),
-			Values: []any{uuidColumn, "Timers", "respond", int64(5000)},
+			Text:   fmt.Sprintf(`DELETE FROM "ticket_deadline_queue" WHERE "id" = %s AND "state" IN ('ready', 'claimed')`, id),
+			Values: []any{messageID},
 			Expect: 1,
 		}})
 		if got := messages(t, db, uuidColumn); len(got) != 1 || got[0].At != 9000 {
 			t.Errorf("the messages = %+v, want respond armed again at 9000 alone", got)
+		}
+	})
+}
+
+func TestUnclaimedDeadlineCannotSpendASameTimeReplacement(t *testing.T) {
+	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
+		createTickets(t, db)
+		insertTicket(t, db, uuidColumn, "Printer")
+		insertMessage(t, db, messageID, uuidColumn, "respond", 5000, "")
+		db.Exec(t, `UPDATE "ticket_deadline_queue" SET payload = '{"token":9007199254740992,"n":1}'`)
+		due := respondDue
+		due.Payload = json.RawMessage(`{"n":1,"token":9007199254740992}`)
+		core := script(t, changed(fmt.Sprintf(`{"rows":[%s]}`, touched(1))))
+		var rec *recorded
+		err := inTx(t, db, deadlineHost(core, ticketLayout(false)), func(tx *rulestest.Tx, store rules.Store) rules.Store {
+			wrapped, r := record(store)
+			rec = r
+			wrapped.before = func(ctx context.Context, n int) error {
+				// Replace between the arming read and the spend. On retry,
+				// the new payload differs only in a large integer token.
+				_, err := tx.Exec(ctx, `UPDATE "ticket_deadline_queue" SET id = '0b9c6f0e-5d55-4f2a-9a43-6a1f3c0c1009', payload = '{"n":1,"token":9007199254740993}'`)
+				return err
+			}
+			return wrapped
+		}, func(host rules.Host, _ *rulestest.Tx) error {
+			_, err := rules.RunDeadline(context.Background(), host, "Ticket", due, rules.Caller{}, nil, nil)
+			if refusal := refusalOf(t, err); refusal.Code != rules.CodeNotFound {
+				t.Fatalf("got %+v, want not_found", refusal)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rec.applied) != 1 || ticketVersion(t, db, uuidColumn) != 1 {
+			t.Fatal("expected one rolled-back attempt")
+		}
+		if got := messages(t, db, uuidColumn); len(got) != 1 || got[0].At != 5000 {
+			t.Fatalf("lost replacement: %+v", got)
 		}
 	})
 }

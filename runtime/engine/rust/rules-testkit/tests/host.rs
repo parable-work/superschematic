@@ -659,6 +659,15 @@ fn a_deadline_cleared_or_moved_before_it_falls_due_does_not() {
         )
     };
     let before = host.store().clone();
+    let mut stale = due(NOW + 2_000);
+    if let Action::Deadline { payload, .. } = &mut stale.action {
+        *payload = json!({"later": false});
+    }
+    assert_eq!(
+        host.execute("Counter", stale).unwrap_err().code,
+        Code::NotFound
+    );
+    assert_eq!(host.store(), &before);
     let moved = host.execute("Counter", due(NOW + 1)).unwrap_err();
     assert_eq!(moved.code, Code::NotFound);
     assert_eq!(

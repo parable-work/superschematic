@@ -1,3 +1,4 @@
+import { canonicalJson } from './canonicaljson.js';
 import type { SqlDatabase, SqlValue } from './d1.js';
 import type { OrmOptions, OrmQueryable } from './orm.js';
 import { localDateTimeOfDate, wallDateTimeText } from './pgtext.js';
@@ -1383,10 +1384,9 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
   // The queue table a claim's message is in: the deadline queue for a
   // deadline, the change queue for a change.
   const queue = spending.claim === undefined ? undefined : deadline !== undefined ? deadlinesOf(table).table : run.action.kind === 'change' ? changesOf(table).table : undefined;
-  const spend =
-    deadline !== undefined ? spendOf(host, table, deadline, spending.claim) : queue !== undefined && spending.claim !== undefined ? claimSpend(host, queue, spending.claim) : undefined;
+  const claimedSpend = queue !== undefined && spending.claim !== undefined ? claimSpend(host, queue, spending.claim) : undefined;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    if (deadline !== undefined && spending.claim === undefined) await stillArmed(host, table, run, deadline);
+    const spend = deadline !== undefined && spending.claim === undefined ? await readDeadlineSpend(host, table, run, deadline) : claimedSpend;
     let settled: Awaited<ReturnType<typeof settle>>;
     try {
       settled = await settle(host, table.spec, run, options.expectedVersion);
@@ -1608,39 +1608,27 @@ function eventsOf(table: RulesTable): RulesEvents {
 const LIVE_MESSAGE = `"state" IN ('ready', 'claimed')`;
 
 /**
- * Refuses a deadline command run without a claim whose deadline is no
- * longer armed at the time it names (not_found), or not due yet at the
- * command's time (invalid_argument), in the reference host's words: the
- * host's check, never the core's (D103).
+ * A deadline without a claim must still have the same due time and
+ * payload. Spend the message by its id so a replacement during the
+ * command moves the entire unit, even if the due time stays the same.
  */
-async function stillArmed(host: RulesHost, table: RulesTable, command: CoreCommand, deadline: Extract<CoreAction, { kind: 'deadline' }>): Promise<void> {
+async function readDeadlineSpend(host: RulesHost, table: RulesTable, command: CoreCommand, deadline: Extract<CoreAction, { kind: 'deadline' }>): Promise<RulesStatement> {
   const q = deadlinesOf(table);
-  const p = (n: number) => placeholder(host.store.dialect, n);
-  const text = `SELECT ${quote(q.at)}, ${quote(q.payload)} FROM ${quote(q.table)} WHERE ${quote(q.rowKey)} = ${p(1)} AND ${quote(q.use)} = ${p(2)} AND ${quote(q.name)} = ${p(3)} AND ${LIVE_MESSAGE}`;
+  const dialect = host.store.dialect;
+  const p = (n: number) => placeholder(dialect, n);
+  const text = `SELECT ${quote(q.at)}, ${quote(q.payload)}, "id" FROM ${quote(q.table)} WHERE ${quote(q.rowKey)} = ${p(1)} AND ${quote(q.use)} = ${p(2)} AND ${quote(q.name)} = ${p(3)} AND ${LIVE_MESSAGE}`;
   const rows = await host.store.query(text, [keyValue(table, deadline.key), deadline.useId, deadline.name]);
   const where = `${deadline.useId}.${deadline.name}`;
-  if (!rows.some(row => Number(row[q.at]) === deadline.at)) {
+  const armed = rows.find(row => Number(row[q.at]) === deadline.at && canonicalJson(payloadOf(dialect, row[q.payload])) === canonicalJson(deadline.payload ?? null));
+  if (!armed) {
     throw new RulesRefusal({ code: 'not_found', status: 404, class: 'EngineError', message: `${table.type} ${deadline.key} has no deadline ${where} armed at ${deadline.at}` });
   }
   if (deadline.at > command.now) {
     throw new RulesRefusal({ code: 'invalid_argument', status: 400, class: 'EngineError', message: `deadline ${where} of ${table.type} ${deadline.key} falls due at ${deadline.at}, after ${command.now}` });
   }
-}
-
-/**
- * The statement a deadline command's unit spends its arming with, right
- * after the command's own fenced row write, which must delete one
- * message: the claimed message by its id and the claim's token, or
- * without a claim the live message armed at the deadline's time.
- */
-function spendOf(host: RulesHost, table: RulesTable, deadline: Extract<CoreAction, { kind: 'deadline' }>, claim: DeadlineClaim | undefined): RulesStatement {
-  const q = deadlinesOf(table);
-  const dialect = host.store.dialect;
-  const p = (n: number) => placeholder(dialect, n);
-  if (claim !== undefined) return claimSpend(host, q.table, claim);
   return {
-    text: `DELETE FROM ${quote(q.table)} WHERE ${quote(q.rowKey)} = ${p(1)} AND ${quote(q.use)} = ${p(2)} AND ${quote(q.name)} = ${p(3)} AND ${quote(q.at)} = ${p(4)} AND ${LIVE_MESSAGE}`,
-    values: [keyValue(table, deadline.key), deadline.useId, deadline.name, deadline.at],
+    text: `DELETE FROM ${quote(q.table)} WHERE "id" = ${dialect === 'postgres' ? '$1::uuid' : '?1'} AND ${LIVE_MESSAGE}`,
+    values: [armed.id],
     expect: 1,
   };
 }

@@ -1662,7 +1662,10 @@ impl<'a> Handler<'a> {
             let Some(StoreAnswer::Armed(armed)) = reads.ask(read) else {
                 return Ok(take(reads).wait());
             };
-            let writes = if armed.is_some() {
+            let writes = if armed
+                .as_ref()
+                .is_some_and(|current| current.at == at && current.payload == *payload)
+            {
                 vec![StoreWrite::Release {
                     type_name: type_name.to_owned(),
                     id: id.to_owned(),
