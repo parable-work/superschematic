@@ -2000,8 +2000,14 @@ async fn a_deadline_armed_again_survives_its_spend_and_a_rows_go_with_it(mut db:
         .await
         .expect("deleted");
     assert!(db.messages(TIMED_QUEUE, "d3").await.is_empty());
+}
 
-    // A stale snapshot with the right time cannot fire the new message.
+/// An unclaimed run must match the payload as well as the deadline's time.
+/// Refusing a stale snapshot leaves the current message available to run.
+async fn a_stale_payload_cannot_spend_the_current_deadline(mut db: Db) {
+    let core = common::core();
+    let layout = common::store_layout();
+    let host = Host::new(&core, &layout).with_clock(|| 3_000_000);
     db.create(&host, "Timed", json!({}), Some("d4"))
         .await
         .expect("created");
@@ -2369,6 +2375,7 @@ on_each_dialect!(a_change_of_a_row_that_is_gone_clears_its_deadlines_and_a_soft_
 on_each_dialect!(a_refused_change_leaves_its_message_claimed);
 on_each_dialect!(a_deadline_runs_on_its_claim_and_a_lost_claim_runs_nothing);
 on_each_dialect!(a_deadline_armed_again_survives_its_spend_and_a_rows_go_with_it);
+on_each_dialect!(a_stale_payload_cannot_spend_the_current_deadline);
 on_each_dialect!(a_vetoed_fire_is_released_counting_no_attempt);
 
 // ---- a behavior's own events (D104) ----
