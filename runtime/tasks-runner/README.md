@@ -185,6 +185,13 @@ Each check runs in a pod of the `tasks-sandbox-api` backend at `--pods-url`.
   When the backend answers `400` naming unknown fields, the runner drops the
   fields it names (or every optional field, when it names none) and tries
   again with another idempotency key, up to three more times.
+  For a keyed create request, transient connection failures before the
+  request is sent can retry after 500 ms, 1.5 s and 3 s within the original
+  120-second HTTP timeout. Each retry keeps the same key, body and trace.
+  Use the final Pods URL. Creation refuses redirects because a connection
+  failure on a redirect could follow an accepted request. The SDK still
+  handles `429` and `Retry-After` with its own three retries. A lost reply,
+  a response timeout or a `5xx` ends the attempt. The Pod may already exist.
 - **Readiness.** The runner waits until the pod's `state` is `running` and
   its `readiness.commands_ready` is true, for up to
   `--pod-ready-timeout-secs`, and fails on `failed`, `terminated`, `errored`

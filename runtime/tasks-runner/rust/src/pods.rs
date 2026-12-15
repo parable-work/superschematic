@@ -38,6 +38,7 @@ pub struct PodsClient {
     base_url: String,
     token: Option<String>,
     sdk: TasksSandboxApiSdk,
+    pod_create: TasksSandboxApiSdk,
     file_read: Arc<FileEndpoint>,
     file_write: Arc<FileEndpoint>,
     transfer_create: Arc<FileEndpoint>,
@@ -152,6 +153,78 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     (!wait.is_zero()).then_some(wait.min(MAX_RATE_LIMIT_WAIT))
 }
 
+// A failed connection is safe to retry only before sending the POST. A
+// server can commit a Pod before its idempotency result is durable. Never
+// replay after a dropped reply, a body timeout or a server error.
+fn transient_connect_failure(err: &reqwest::Error) -> bool {
+    use std::error::Error as _;
+    use std::io::ErrorKind;
+
+    if !err.is_connect() {
+        return false;
+    }
+    if err.is_timeout() {
+        return true;
+    }
+    let mut cause = err.source();
+    while let Some(error) = cause {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            return matches!(
+                io.kind(),
+                ErrorKind::ConnectionRefused
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::HostUnreachable
+                    | ErrorKind::NetworkUnreachable
+                    | ErrorKind::TimedOut
+            );
+        }
+        cause = error.source();
+    }
+    false
+}
+
+// Retry inside one SDK send so the SDK still owns the one 429 budget
+// and Retry-After. Cloning the built request preserves its exact body,
+// Idempotency-Key and traceparent. Dropping this future stops all retries.
+async fn send_pod_create(
+    client: reqwest::Client,
+    mut request: reqwest::Request,
+) -> reqwest::Result<reqwest::Response> {
+    let key = request
+        .headers()
+        .get("Idempotency-Key")
+        .and_then(|k| k.to_str().ok());
+    if key.is_none_or(|key| key.trim().is_empty()) {
+        return client.execute(request).await;
+    }
+    let timeout = request
+        .timeout()
+        .copied()
+        .unwrap_or(Duration::from_millis(DEFAULT_PODS_TIMEOUT_MS));
+    let started = tokio::time::Instant::now();
+    for delay in DEFAULT_TRANSIENT_RETRY_DELAYS_MS.map(Duration::from_millis) {
+        let Some(mut retry) = request.try_clone() else {
+            return client.execute(request).await;
+        };
+        let err = match client.execute(request).await {
+            Err(err) if transient_connect_failure(&err) => err,
+            result => return result,
+        };
+        if timeout.saturating_sub(started.elapsed()) <= delay {
+            return Err(err);
+        }
+        tokio::time::sleep(delay).await;
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(err);
+        }
+        *retry.timeout_mut() = Some(remaining);
+        request = retry;
+    }
+    client.execute(request).await
+}
+
 fn build_upload_http_client() -> Result<reqwest::Client, Error> {
     reqwest::Client::builder()
         .connect_timeout(STREAM_TRANSFER_CONNECT_TIMEOUT)
@@ -181,12 +254,22 @@ impl PodsClient {
             token.clone(),
             Some(DEFAULT_PODS_TIMEOUT_MS),
         );
+        // With redirects, a connect error could follow a successful POST.
+        // Only pod creation uses this transport. Executions keep the base SDK.
+        let pod_create = TasksSandboxApiSdk::new_without_redirects(ClientConfig {
+            transport: Some(Arc::new(|client, request| {
+                Box::pin(send_pod_create(client, request))
+            })),
+            ..config.clone()
+        })
+        .map_err(|err| map_sdk_error("pods.init", err))?;
         let sdk = TasksSandboxApiSdk::new(config).map_err(|err| map_sdk_error("pods.init", err))?;
         let http_upload = build_upload_http_client()?;
         let http_download = build_download_http_client(STREAM_TRANSFER_READ_TIMEOUT)?;
         Ok(Self {
             base_url,
             token,
+            pod_create,
             file_read: FileEndpoint::new(&sdk),
             file_write: FileEndpoint::new(&sdk),
             transfer_create: FileEndpoint::new(&sdk),
@@ -338,7 +421,7 @@ impl PodsClient {
             None => RequestOptions::with_header("Idempotency-Key", idempotency_key, None, None),
         };
         let view = self
-            .sdk
+            .pod_create
             .pods
             .create_pod(req, Some(&opts))
             .await
@@ -1190,5 +1273,43 @@ fn same_origin(base: &str, candidate: &str) -> bool {
     match (extract_origin(base), extract_origin(candidate)) {
         (Some(a), Some(b)) => a.0.eq_ignore_ascii_case(b.0) && a.1.eq_ignore_ascii_case(b.1),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod provision_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn provision_backoff_cannot_extend_the_original_request_deadline() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let client = reqwest::Client::new();
+        let request = client
+            .post(format!(
+                "http://{}/api/v1/pods",
+                socket.local_addr().unwrap()
+            ))
+            .header("Idempotency-Key", "check-short-budget")
+            .timeout(Duration::from_secs(1))
+            .build()
+            .unwrap();
+        let mut task = tokio::spawn(send_pod_create(client, request));
+        assert!(tokio::time::timeout(Duration::from_millis(150), &mut task)
+            .await
+            .is_err());
+        let listener = socket.listen(4).unwrap();
+        let (_connection, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        // The initial refusal and backoff already spent at least 500 ms.
+        // Withhold the reply. The retry must not get a fresh one-second timeout.
+        let error = tokio::time::timeout(Duration::from_millis(850), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(error.is_timeout());
     }
 }
