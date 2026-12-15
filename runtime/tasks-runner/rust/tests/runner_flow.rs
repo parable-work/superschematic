@@ -856,6 +856,45 @@ async fn end_to_end_plan_build_test_and_blob_restore_flow() {
 
 #[tokio::test]
 async fn failed_task_reports_failed_and_always_terminates_pod() {
+    run_lint(Readiness::Normal).await;
+}
+
+#[tokio::test]
+async fn exhausted_gateway_failure_replaces_only_a_confirmed_terminated_pod() {
+    run_lint(Readiness::Replace).await;
+}
+
+#[tokio::test]
+async fn readiness_recovery_stops_on_repeat_failure_or_lost_authority() {
+    for case in [
+        Readiness::Services,
+        Readiness::Repeat,
+        Readiness::Cancelled,
+        Readiness::CleanupFailed,
+        Readiness::Failed,
+        Readiness::Expired,
+        Readiness::Revoked,
+    ] {
+        run_lint(case).await;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Readiness {
+    Normal,
+    Services,
+    Replace,
+    Repeat,
+    Cancelled,
+    CleanupFailed,
+    Failed,
+    Expired,
+    Revoked,
+}
+
+async fn run_lint(case: Readiness) {
+    let events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let forge_events = events.clone();
     let sha = "b".repeat(40);
     let img = "sha256:6a1f0c5d2b7e4f8093a1c6d5e4b3a29187f6e5d4c3b2a1908f7e6d5c4b3a2918";
     let task_file_json = json!({
@@ -895,10 +934,26 @@ async fn failed_task_reports_failed_and_always_terminates_pod() {
                     "cores": 1,
                     "memoryGb": 1,
                     "timeoutSeconds": 120,
+                    "services": if case == Readiness::Services {json!([{"name":"db","image":"local:db","command":["start"]}])}else{Value::Null},
                     "leaseToken": "lease-lint"
                 }))
             } else {
                 ok_json(Value::Null)
+            }
+        }
+        ("POST", "/api/checks/chk-lint/heartbeat") => {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            assert_eq!(body["leaseToken"], "lease-lint");
+            let mut log = forge_events.lock().unwrap();
+            let renewing_after_ready = log.iter().any(|e| e == "ready");
+            log.push("renew".into());
+            if case == Readiness::Revoked && renewing_after_ready {
+                return ok_json(json!({"ok":false}));
+            }
+            if case == Readiness::Cancelled {
+                (409, "application/json".into(), r#"{"error":"cancelled"}"#.into())
+            } else {
+                ok_json(json!({"ok":true}))
             }
         }
         ("POST", "/api/checks/chk-lint/report") => {
@@ -919,15 +974,50 @@ async fn failed_task_reports_failed_and_always_terminates_pod() {
     let d_ref = Arc::clone(&deleted);
     let e_ref = Arc::clone(&exec_count);
     let file_b64 = BASE64.encode(task_file_json.as_bytes());
+    let pod_events = events.clone();
     let pods_url = start_mock_server(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/v1/capabilities") => {
             ok_json(json!({"profiles": [{"profileId": "sandbox-v1"}]}))
         }
-        ("POST", "/api/v1/pods") => created_json(json!({"podId": "pod-fail-1"})),
-        ("GET", "/api/v1/pods/pod-fail-1") => ok_json(
-            json!({"state": "running", "runtimeEpoch": 1, "readiness": {"commands_ready": true}}),
-        ),
-        ("POST", "/api/v1/pods/pod-fail-1/executions") => {
+        ("POST", "/api/v1/pods") => {
+            let key = req.headers["idempotency-key"].clone();
+            let first = key == "check-chk-lint";
+            pod_events.lock().unwrap().push(key);
+            let id = if first && case != Readiness::Normal { "initial" } else { "pod-fail-1" };
+            created_json(json!({"podId": id}))
+        }
+        ("GET", "/api/v1/pods/initial") => {
+            let mut log = pod_events.lock().unwrap();
+            if case == Readiness::Failed {
+                return ok_json(json!({"state":"failed"}));
+            }
+            if log.iter().any(|e| e=="delete") {
+                if case == Readiness::Expired || !log.iter().any(|e| e == "terminating") {
+                    if case != Readiness::Expired { log.push("terminating".into()); }
+                    return ok_json(json!({"state":"terminating"}));
+                }
+                log.push("confirmed".into());
+                return ok_json(json!({"state":"terminated"}));
+            }
+            log.push("gateway".into());
+            (503, "application/json".into(), r#"{"error":"unavailable"}"#.into())
+        }
+        ("DELETE", "/api/v1/pods/initial") => {
+            pod_events.lock().unwrap().push("delete".into());
+            if case == Readiness::CleanupFailed {
+                return (403, "application/json".into(), r#"{"error":"rejected"}"#.into());
+            }
+            ok_json(json!({"podId":"initial"}))
+        }
+        ("GET", "/api/v1/pods/pod-fail-1") => {
+            if case == Readiness::Repeat {
+                return (502, "application/json".into(), r#"{"error":"unavailable"}"#.into());
+            }
+            pod_events.lock().unwrap().push("ready".into());
+            ok_json(json!({"state": "running", "runtimeEpoch": 1, "readiness": {"commands_ready": true}}))
+        }
+        ("POST", path) if path.ends_with("/executions") => {
+            pod_events.lock().unwrap().push(path.into());
             let mut n = e_ref.lock().unwrap();
             *n += 1;
             let id = format!("exec-{}", *n);
@@ -993,7 +1083,7 @@ async fn failed_task_reports_failed_and_always_terminates_pod() {
         labels: vec![],
         poll_interval_ms: 10,
         git_mode: GitMode::Clone,
-        pod_ready_timeout_secs: 30,
+        pod_ready_timeout_secs: if case == Readiness::Expired { 1 } else { 30 },
         once: true,
     };
 
@@ -1002,10 +1092,47 @@ async fn failed_task_reports_failed_and_always_terminates_pod() {
         ForgeClient::new(&forge_url, None).unwrap(),
         PodsClient::new(&pods_url, None)
             .unwrap()
+            .with_retry_delays(vec![Duration::ZERO])
             .with_poll_interval(Duration::from_millis(5)),
     );
-    let count = runner.run().await.expect("runner completes");
-    assert_eq!(count, 1);
+    let outcome = runner.run().await;
+    let log = events.lock().unwrap();
+    if case == Readiness::Replace {
+        assert_eq!(
+            *log,
+            [
+                "check-chk-lint",
+                "gateway",
+                "gateway",
+                "delete",
+                "terminating",
+                "confirmed",
+                "renew",
+                "check-chk-lint-replacement",
+                "ready",
+                "renew",
+                "/api/v1/pods/pod-fail-1/executions",
+                "/api/v1/pods/pod-fail-1/executions"
+            ]
+        );
+    }
+    if !matches!(case, Readiness::Normal | Readiness::Replace) {
+        assert_eq!(outcome.expect("check errors keep the runner alive"), 1);
+        let replaced = matches!(case, Readiness::Repeat | Readiness::Revoked);
+        assert_eq!(
+            log.iter().filter(|e| e.starts_with("check-")).count(),
+            1 + usize::from(replaced),
+            "{case:?} {log:?}"
+        );
+        assert!(log.iter().any(|e| e == "delete"));
+        assert_eq!(deleted.lock().unwrap().len(), usize::from(replaced));
+        assert_eq!(*exec_count.lock().unwrap(), 0);
+        let reps = reports.lock().unwrap();
+        assert_eq!(reps.len(), 1);
+        assert_eq!(reps[0]["result"], "errored");
+        return;
+    }
+    assert_eq!(outcome.expect("runner completes"), 1);
 
     let reps = reports.lock().unwrap();
     assert_eq!(reps.len(), 1);

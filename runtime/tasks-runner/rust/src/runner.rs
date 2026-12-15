@@ -671,68 +671,53 @@ impl WorkerContext {
             .telemetry
             .start_span("ci.pod.provision", parent_ctx.as_ref());
         let prov_traceparent = prov_span.traceparent();
-        let pod_id = match self.provision_pod(claim, prov_traceparent.as_deref()).await {
-            Ok(id) => id,
-            Err(err) => {
-                prov_span.set_error(err.to_string());
-                self.telemetry.record_phase_duration(
-                    prov_span.elapsed_secs(),
-                    "pod.provision",
-                    &pool,
-                    false,
-                );
-                prov_span.end();
-                lease_guard.stop().await;
-                self.report_errored_check(
+        let mut pod_id = None;
+        let ready = self
+            .provision_ready_pod(claim, prov_traceparent.as_deref(), &mut pod_id)
+            .await;
+        if let Err(ref err) = ready {
+            prov_span.set_error(err.to_string());
+        }
+        self.telemetry.record_phase_duration(
+            prov_span.elapsed_secs(),
+            "pod.provision",
+            &pool,
+            false,
+        );
+        prov_span.end();
+
+        let outcome = match ready {
+            Err(err) => Err(err),
+            Ok((id, epoch)) if is_plan => self
+                .run_plan_in_pod(
+                    id,
                     claim,
                     start,
-                    "unprovisioned",
-                    &err,
+                    &mut lease_guard,
                     parent_ctx.as_ref(),
+                    epoch,
                     &pool,
                 )
-                .await;
-                root_span.set_str("ci.check.outcome", "errored");
-                root_span.set_error(err.to_string());
-                self.record_check_or_plan_metrics(
-                    is_plan,
-                    root_span.elapsed_secs(),
-                    tier,
+                .await
+                .map(|()| CheckResult::Passed),
+            Ok((id, epoch)) => {
+                self.run_task_in_pod(
+                    id,
+                    claim,
+                    start,
+                    &mut lease_guard,
+                    parent_ctx.as_ref(),
+                    &mut root_span,
+                    epoch,
                     &pool,
-                    "errored",
-                );
-                root_span.end();
-                return Err(err);
+                )
+                .await
             }
         };
-        let outcome = if is_plan {
-            self.run_plan_in_pod(
-                &pod_id,
-                claim,
-                start,
-                &mut lease_guard,
-                parent_ctx.as_ref(),
-                prov_span,
-                &pool,
-            )
-            .await
-            .map(|()| CheckResult::Passed)
-        } else {
-            self.run_task_in_pod(
-                &pod_id,
-                claim,
-                start,
-                &mut lease_guard,
-                parent_ctx.as_ref(),
-                &mut root_span,
-                prov_span,
-                &pool,
-            )
-            .await
-        };
-        let delete_res = self.pods()?.delete_pod(&pod_id).await;
-        if let Err(ref err) = delete_res {
-            eprintln!("warning: failed to terminate pod {pod_id}: {err}");
+        if let Some(id) = &pod_id {
+            if let Err(err) = self.pods()?.delete_pod(id).await {
+                eprintln!("warning: failed to terminate pod {id}: {err}");
+            }
         }
         lease_guard.stop().await;
         match outcome {
@@ -754,8 +739,15 @@ impl WorkerContext {
             }
             Err(err) => {
                 // Best-effort error report so the check does not hang in running state.
-                self.report_errored_check(claim, start, &pod_id, &err, parent_ctx.as_ref(), &pool)
-                    .await;
+                self.report_errored_check(
+                    claim,
+                    start,
+                    pod_id.as_deref().unwrap_or("unprovisioned"),
+                    &err,
+                    parent_ctx.as_ref(),
+                    &pool,
+                )
+                .await;
 
                 root_span.set_str("ci.check.outcome", "errored");
                 root_span.set_error(err.to_string());
@@ -885,6 +877,8 @@ impl WorkerContext {
         &self,
         claim: &CheckClaim,
         traceparent: Option<&str>,
+        key: &str,
+        deadline: Option<tokio::time::Instant>,
     ) -> Result<String, Error> {
         let template_id = self.resolve_template_for_claim(claim).await?;
         let pipeline_run_id = claim.check.pipeline_run_id.clone().unwrap_or_default();
@@ -927,9 +921,14 @@ impl WorkerContext {
             context: Some(context),
             labels: Some(labels),
         };
-        let mut idempotency_key = format!("check-{}", claim.check.id);
+        let mut idempotency_key = key.to_owned();
         let pods = self.pods()?;
-        for attempt in 0..3 {
+        // A compatibility retry is another create request. Do not start one
+        // after the replacement has consumed the readiness budget.
+        for attempt in 0..=3 {
+            if deadline.is_some_and(|end| tokio::time::Instant::now() >= end) {
+                return Err(Error::Pods("pod readiness deadline expired".into()));
+            }
             match pods
                 .create_pod_with_trace(&idempotency_key, req.clone(), traceparent)
                 .await
@@ -939,7 +938,7 @@ impl WorkerContext {
                     status: 400,
                     ref message,
                     ..
-                }) => {
+                }) if attempt < 3 => {
                     let had_context = req.context.is_some();
                     let had_others = (
                         req.base_id.is_some(),
@@ -968,38 +967,89 @@ impl WorkerContext {
                                 req.credential_bindings.is_some(),
                             );
                     idempotency_key = if attempt == 0 && only_context_stripped {
-                        format!("check-{}-nocontext", claim.check.id)
+                        format!("{key}-nocontext")
                     } else {
-                        format!("check-{}-compat-{}", claim.check.id, attempt + 1)
+                        format!("{key}-compat-{}", attempt + 1)
                     };
                 }
                 Err(err) => return Err(err),
             }
         }
-        pods.create_pod_with_trace(&idempotency_key, req, traceparent)
-            .await
+        unreachable!("the last create always returns its result")
     }
 
-    async fn finish_pod_provision(
+    // Keep the active ID in the caller for cleanup on every error path. No
+    // repository staging or execution is reachable until this method returns.
+    async fn provision_ready_pod<'a>(
         &self,
-        pod_id: &str,
-        mut prov_span: crate::telemetry::SpanRecorder,
-        pool: &str,
-    ) -> Result<Option<i64>, Error> {
+        claim: &CheckClaim,
+        traceparent: Option<&str>,
+        active: &'a mut Option<String>,
+    ) -> Result<(&'a str, Option<i64>), Error> {
         let pods = self.pods()?;
-        let ready_timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
-        let res = pods.wait_pod_ready(pod_id, ready_timeout).await;
-        if let Err(ref err) = res {
-            prov_span.set_error(err.to_string());
+        let key = format!("check-{}", claim.check.id);
+        let id = active.insert(self.provision_pod(claim, traceparent, &key, None).await?);
+        let timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
+        let deadline = tokio::time::Instant::now() + timeout;
+        let expired = |_| Error::Pods("timed out waiting for pod readiness".into());
+        let ready = tokio::time::timeout_at(deadline, pods.wait_pod_ready(id, timeout))
+            .await
+            .map_err(expired)?;
+        // Only recover an exhausted readiness read. Terminal pod states,
+        // ambiguous creation failures and service startup are not replayable.
+        let epoch = match ready {
+            Err(Error::Http {
+                status: code @ (408 | 502..=504),
+                ..
+            }) if claim.services.as_ref().is_none_or(Vec::is_empty) => {
+                let old = id.clone();
+                tokio::time::timeout_at(deadline, async {
+                    pods.delete_pod(&old).await?;
+                    pods.wait_for_termination(&old).await?;
+                    *active = None;
+                    self.forge
+                        .heartbeat_check(&claim.check.id, &claim.lease_token)
+                        .await
+                })
+                .await
+                .map_err(expired)??;
+                eprintln!(
+                    "warning: check {} replacing pod {old} after readiness HTTP {code}",
+                    claim.check.id
+                );
+                // Never abandon an in-flight create. Keep its ID for deletion
+                // even when the response arrives after the readiness deadline.
+                let id = active.insert(
+                    self.provision_pod(
+                        claim,
+                        traceparent,
+                        &format!("{key}-replacement"),
+                        Some(deadline),
+                    )
+                    .await?,
+                );
+                if *id == old {
+                    return Err(Error::Pods("replacement returned the previous pod".into()));
+                }
+                let remaining = deadline
+                    .checked_duration_since(tokio::time::Instant::now())
+                    .ok_or_else(|| Error::Pods("pod readiness deadline expired".into()))?;
+                tokio::time::timeout_at(deadline, async {
+                    let epoch = pods.wait_pod_ready(id, remaining).await?;
+                    self.forge
+                        .heartbeat_check(&claim.check.id, &claim.lease_token)
+                        .await?;
+                    Ok::<_, Error>(epoch)
+                })
+                .await
+                .map_err(expired)??
+            }
+            result => result?,
+        };
+        if tokio::time::Instant::now() >= deadline {
+            return Err(Error::Pods("pod readiness deadline expired".into()));
         }
-        self.telemetry.record_phase_duration(
-            prov_span.elapsed_secs(),
-            "pod.provision",
-            pool,
-            false,
-        );
-        prov_span.end();
-        res
+        Ok((active.as_deref().expect("ready pod"), epoch))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1010,11 +1060,10 @@ impl WorkerContext {
         start: Instant,
         lease_guard: &mut CheckLeaseGuard,
         parent_ctx: Option<&TraceContext>,
-        prov_span: crate::telemetry::SpanRecorder,
+        runtime_epoch: Option<i64>,
         pool: &str,
     ) -> Result<(), Error> {
         let pods = self.pods()?;
-        let runtime_epoch = self.finish_pod_provision(pod_id, prov_span, pool).await?;
         let timeout_secs = claim.timeout_seconds.unwrap_or(1800).max(60);
 
         let checkout_cmd = self
@@ -1162,11 +1211,10 @@ impl WorkerContext {
         lease_guard: &mut CheckLeaseGuard,
         parent_ctx: Option<&TraceContext>,
         root_span: &mut SpanRecorder,
-        prov_span: SpanRecorder,
+        runtime_epoch: Option<i64>,
         pool: &str,
     ) -> Result<CheckResult, Error> {
         let pods = self.pods()?;
-        let runtime_epoch = self.finish_pod_provision(pod_id, prov_span, pool).await?;
         let timeout_secs = claim.timeout_seconds.unwrap_or(1800).max(60);
 
         let checkout_cmd = self
