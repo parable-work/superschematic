@@ -1104,9 +1104,10 @@ impl WorkerContext {
         };
         if status.state != "exited" || status.exit_code != Some(0) {
             let msg = format!(
-                "plan command failed (state={}, exit_code={:?}): {}",
+                "plan command failed (state={}, exit_code={:?}{}): {}",
                 status.state,
                 status.exit_code,
+                execution_diagnostics(&status, timeout_secs),
                 tail_lines(&logs, 20)
             );
             exec_span.set_error(&msg);
@@ -1232,9 +1233,10 @@ impl WorkerContext {
             .await?;
         if clone_status.state != "exited" || clone_status.exit_code != Some(0) {
             return Err(Error::Execution(format!(
-                "git checkout failed (state={}, exit_code={:?}): {}",
+                "git checkout failed (state={}, exit_code={:?}{}): {}",
                 clone_status.state,
                 clone_status.exit_code,
+                execution_diagnostics(&clone_status, timeout_secs),
                 tail_lines(&clone_logs, 20)
             )));
         }
@@ -1294,8 +1296,10 @@ impl WorkerContext {
         };
         if result != CheckResult::Passed {
             exec_span.set_error(format!(
-                "task exited with state={} exit_code={:?}",
-                exec_status.state, exec_status.exit_code
+                "task exited with state={} exit_code={:?}{}",
+                exec_status.state,
+                exec_status.exit_code,
+                execution_diagnostics(&exec_status, timeout_secs)
             ));
         }
         self.telemetry
@@ -1337,7 +1341,12 @@ impl WorkerContext {
                 .await?;
         }
 
-        let mut summary = format_summary(&exec_status, &logs);
+        let mut summary = format_summary(
+            &exec_status,
+            &logs,
+            timeout_secs,
+            result == CheckResult::Passed,
+        );
         if let Some(ref eval) = report_eval {
             summary.push('\n');
             summary.push_str(&format_test_report_summary(eval));
@@ -1472,9 +1481,10 @@ impl WorkerContext {
                 .await?;
             if status.state != "exited" || status.exit_code != Some(0) {
                 return Err(Error::Execution(format!(
-                    "failed to restore upstream outputs (state={}, exit_code={:?}): {}",
+                    "failed to restore upstream outputs (state={}, exit_code={:?}{}): {}",
                     status.state,
                     status.exit_code,
+                    execution_diagnostics(&status, timeout_secs),
                     tail_lines(&logs, 20)
                 )));
             }
@@ -1598,9 +1608,10 @@ impl WorkerContext {
             .await?;
         if status.state != "exited" || status.exit_code != Some(0) {
             return Err(Error::Execution(format!(
-                "failed to pack test reports (state={}, exit_code={:?}): {}",
+                "failed to pack test reports (state={}, exit_code={:?}{}): {}",
                 status.state,
                 status.exit_code,
+                execution_diagnostics(&status, timeout_secs),
                 tail_lines(&logs, 20)
             )));
         }
@@ -1753,10 +1764,11 @@ impl WorkerContext {
                         .await?;
                     if status.state != "exited" || status.exit_code != Some(0) {
                         return Err(Error::Execution(format!(
-                            "failed to pack paths output {:?} (state={}, exit_code={:?}): {}",
+                            "failed to pack paths output {:?} (state={}, exit_code={:?}{}): {}",
                             decl.name,
                             status.state,
                             status.exit_code,
+                            execution_diagnostics(&status, timeout_secs),
                             tail_lines(&logs, 20)
                         )));
                     }
@@ -2425,11 +2437,11 @@ fn service_spec_to_container(spec: &ServiceSpec) -> ServiceContainerSpec {
 fn pod_resources_for_claim(claim: &CheckClaim) -> Option<PodResourcesInput> {
     let vcpu_millis = claim
         .cores
-        .filter(|&c| c > 1)
+        .filter(|&c| c > 0)
         .map(|c| c.saturating_mul(1000));
     let memory_mib = claim
         .memory_gb
-        .filter(|&m| m > 2)
+        .filter(|&m| m > 0)
         .map(|m| m.saturating_mul(1024));
     if vcpu_millis.is_none() && memory_mib.is_none() {
         return None;
@@ -2708,29 +2720,74 @@ fn parse_archive_size_marker(logs: &str) -> Option<u64> {
     None
 }
 
-fn format_summary(status: &ExecutionView, logs: &str) -> String {
+// Keep terminal metadata ahead of truncated logs, including when the final SSE
+// read fails. Only the sandbox response can establish an OOM, never task text.
+fn execution_diagnostics(status: &ExecutionView, timeout_secs: i64) -> String {
+    let mut notes = String::new();
+    if status.oom_killed == Some(true) {
+        notes.push_str(" oom_killed=true");
+    }
+    if matches!(status.state.as_str(), "lost" | "timed_out") {
+        notes.push_str(&format!(
+            " execution={} outcome=unknown replay_suppressed=true",
+            status.id
+        ));
+    }
+    if status.state == "timed_out" {
+        notes.push_str(&format!(" timeout_seconds={timeout_secs}"));
+    }
+    notes
+}
+
+fn execution_rate(status: &ExecutionView) -> Option<(&str, &str)> {
+    let cost = status.cost.as_ref()?;
+    let rate = cost.rate_per_second.as_ref()?.as_str();
+    let currency = cost.currency.as_deref()?;
+    // Generic.Decimal canonicalizes zero to "0" and never uses exponents.
+    (rate != "0"
+        && !rate.starts_with('-')
+        && currency.len() == 3
+        && currency.bytes().all(|b| b.is_ascii_uppercase()))
+    .then_some((rate, currency))
+}
+
+// These are scheduling hints from the terminal sandbox response. Never
+// substitute the rate of another execution or parse task output for usage.
+fn append_task_measurements(head: &mut String, status: &ExecutionView) {
+    if let Some((rate, currency)) = execution_rate(status) {
+        head.push_str(&format!(" rate_per_second={rate} currency={currency}"));
+    }
+    let Some(attestation) = status.attestation.as_ref() else {
+        return;
+    };
+    let positive = |key: &str| attestation.get(key)?.as_i64().filter(|&n| n > 0);
+    if let Some(peak) = positive("memoryPeakBytes") {
+        head.push_str(&format!(" memory_peak_bytes={peak}"));
+    }
+    if let (Some(cpu), Some(elapsed)) = (positive("cpuUsageUsec"), positive("elapsedUsec")) {
+        head.push_str(&format!(" cpu_usage_usec={cpu} elapsed_usec={elapsed}"));
+    }
+}
+
+fn format_summary(status: &ExecutionView, logs: &str, timeout_secs: i64, passed: bool) -> String {
     let att_note = if execution_has_attestation(status) {
         "attestation=present"
     } else {
         "attestation=none"
     };
-    let head = format!(
-        "state={} exit_code={} {}",
+    let mut head = format!(
+        "state={} exit_code={} {}{}",
         status.state,
         status
             .exit_code
             .map(|c| c.to_string())
             .unwrap_or_else(|| "none".to_string()),
-        att_note
+        att_note,
+        execution_diagnostics(status, timeout_secs)
     );
-    let head = if status.state == "lost" {
-        format!(
-            "{head} execution={} outcome=unknown replay_suppressed=true",
-            status.id
-        )
-    } else {
-        head
-    };
+    if passed && status.oom_killed != Some(true) {
+        append_task_measurements(&mut head, status);
+    }
     let succeeded = status.state == "exited" && status.exit_code == Some(0);
     let tail = format_log_tail(succeeded, logs);
     if tail.is_empty() {

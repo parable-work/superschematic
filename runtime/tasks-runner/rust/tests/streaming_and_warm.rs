@@ -1887,48 +1887,84 @@ async fn start_resources_forge_server(state: Arc<Mutex<PodResourcesTestState>>) 
 }
 
 #[tokio::test]
-async fn provision_pod_forwards_resources_for_heavy_checks_and_falls_back_on_400() {
+async fn provision_pod_forwards_positive_claim_resources_and_falls_back_on_400() {
     let img = "sha256:5555555555555555555555555555555555555555555555555555555555555555";
     let task_file = json!({
         "version": 2,
         "tasks": {
-            "heavy": { "run": ["echo", "heavy"], "hermetic": true, "image": img, "platform": "linux/amd64" },
-            "light": { "run": ["echo", "light"], "hermetic": true, "image": img, "platform": "linux/amd64" },
-            "legacy": { "run": ["echo", "legacy"], "hermetic": true, "image": img, "platform": "linux/amd64" }
+            "build": { "run": ["echo", "build"], "hermetic": true, "image": img, "platform": "linux/amd64" }
         }
     });
     let task_file_bytes = serde_json::to_vec(&task_file).unwrap();
     let sha = "1234567890abcdef1234567890abcdef12345678";
+    let claim = |id: &str, cores: Option<i64>, memory: Option<i64>| {
+        let mut body = json!({
+            "check": { "id": id, "name": "build", "pipelineRunId": "run-r", "sha": sha },
+            "repository": "acme/res",
+            "gitCloneUrl": "https://example.invalid/repo.git",
+            "sha": sha,
+            "imageDigest": img,
+            "platform": "linux/amd64",
+            "uses": [],
+            "timeoutSeconds": 60,
+            "leaseToken": format!("lease-{id}")
+        });
+        if let Some(cores) = cores {
+            body["cores"] = json!(cores);
+        }
+        if let Some(memory) = memory {
+            body["memoryGb"] = json!(memory);
+        }
+        body
+    };
 
+    let cases = [
+        (
+            "heavy",
+            Some(4),
+            Some(8),
+            Some(json!({"vcpuMillis":4000,"memoryMib":8192})),
+        ),
+        (
+            "light",
+            Some(1),
+            Some(1),
+            Some(json!({"vcpuMillis":1000,"memoryMib":1024})),
+        ),
+        (
+            "two-gib",
+            Some(1),
+            Some(2),
+            Some(json!({"vcpuMillis":1000,"memoryMib":2048})),
+        ),
+        ("cpu-only", Some(1), None, Some(json!({"vcpuMillis":1000}))),
+        (
+            "memory-only",
+            None,
+            Some(2),
+            Some(json!({"memoryMib":2048})),
+        ),
+        (
+            "zero-memory",
+            Some(1),
+            Some(0),
+            Some(json!({"vcpuMillis":1000})),
+        ),
+        (
+            "negative-cpu",
+            Some(-1),
+            Some(1),
+            Some(json!({"memoryMib":1024})),
+        ),
+        ("nonpositive", Some(0), Some(-1), None),
+        ("absent", None, None, None),
+    ];
     let shared = Arc::new(Mutex::new(PodResourcesTestState::default()));
     {
         let mut st = shared.lock().unwrap();
-        st.queue.push_back(json!({
-            "check": { "id": "chk-heavy", "name": "heavy", "pipelineRunId": "run-r", "sha": sha },
-            "repository": "acme/res",
-            "gitCloneUrl": "https://example.invalid/repo.git",
-            "sha": sha,
-            "imageDigest": img,
-            "platform": "linux/amd64",
-            "uses": [],
-            "cores": 4,
-            "memoryGb": 8,
-            "timeoutSeconds": 60,
-            "leaseToken": "lease-1"
-        }));
-        st.queue.push_back(json!({
-            "check": { "id": "chk-light", "name": "light", "pipelineRunId": "run-r", "sha": sha },
-            "repository": "acme/res",
-            "gitCloneUrl": "https://example.invalid/repo.git",
-            "sha": sha,
-            "imageDigest": img,
-            "platform": "linux/amd64",
-            "uses": [],
-            "cores": 1,
-            "memoryGb": 1,
-            "timeoutSeconds": 60,
-            "leaseToken": "lease-2"
-        }));
+        for &(id, cores, memory, _) in &cases {
+            st.queue.push_back(claim(id, cores, memory));
+        }
     }
 
     let pods_url = start_resources_pods_server(Arc::clone(&shared), task_file_bytes).await;
@@ -1979,46 +2015,27 @@ async fn provision_pod_forwards_resources_for_heavy_checks_and_falls_back_on_400
         .unwrap()
         .with_poll_interval(Duration::from_millis(5));
     let mut runner = Runner::with_clients(cfg, forge, pods);
-    let processed = runner.run().await.expect("heavy + light checks pass");
-    assert_eq!(processed, 2);
-
-    // Now test 400 unknown fields: resources fallback on an older sandbox backend.
+    let processed = runner.run().await.expect("resource checks pass");
+    assert_eq!(processed, cases.len());
     {
         let mut st = shared.lock().unwrap();
+        assert_eq!(st.create_bodies.len(), cases.len());
+        for ((id, _, _, expected), (key, body)) in cases.iter().zip(st.create_bodies.drain(..)) {
+            assert_eq!(key, format!("check-{id}"));
+            assert_eq!(body.get("resources"), expected.as_ref(), "claim {id}");
+        }
+
+        // Older backends can still decline the entire resources field.
         st.reject_resources_once = true;
-        st.queue.push_back(json!({
-            "check": { "id": "chk-legacy", "name": "legacy", "pipelineRunId": "run-r", "sha": sha },
-            "repository": "acme/res",
-            "gitCloneUrl": "https://example.invalid/repo.git",
-            "sha": sha,
-            "imageDigest": img,
-            "platform": "linux/amd64",
-            "uses": [],
-            "cores": 4,
-            "memoryGb": 8,
-            "timeoutSeconds": 60,
-            "leaseToken": "lease-3"
-        }));
+        st.queue.push_back(claim("legacy", Some(4), Some(8)));
     }
     let processed_legacy = runner.run().await.expect("legacy fallback check passes");
     assert_eq!(processed_legacy, 1);
 
     let bodies = shared.lock().unwrap().create_bodies.clone();
-    assert_eq!(bodies.len(), 4);
-
-    // 1) Heavy check (4 cores / 8 GB) forwards vcpuMillis=4000, memoryMib=8192.
-    assert_eq!(bodies[0].0, "check-chk-heavy");
-    assert_eq!(bodies[0].1["resources"]["vcpuMillis"], 4000);
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0].0, "check-legacy");
     assert_eq!(bodies[0].1["resources"]["memoryMib"], 8192);
-    assert!(bodies[0].1["resources"].get("diskGib").is_none());
-
-    // 2) Default check (1 core / 1 GB) omits resources completely.
-    assert_eq!(bodies[1].0, "check-chk-light");
+    assert_eq!(bodies[1].0, "check-legacy-compat-1");
     assert!(bodies[1].1.get("resources").is_none());
-
-    // 3) Legacy server rejects resources with 400 -> retried without resources and compat key.
-    assert_eq!(bodies[2].0, "check-chk-legacy");
-    assert_eq!(bodies[2].1["resources"]["memoryMib"], 8192);
-    assert_eq!(bodies[3].0, "check-chk-legacy-compat-1");
-    assert!(bodies[3].1.get("resources").is_none());
 }
