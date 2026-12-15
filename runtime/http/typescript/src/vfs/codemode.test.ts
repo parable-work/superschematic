@@ -611,6 +611,15 @@ describe('VFS Code Mode end-to-end with QuickJS-WASM executor', () => {
       const typesRes = await session.exec('cat /ops/sandbox/types.d.ts');
       expect(typesRes.exitCode).toBe(0);
       expect(typesRes.stdout).toContain('action: string');
+      const runtimeDts = await session.exec('cat /ops/runtime.d.ts');
+      expect(runtimeDts.stdout).toContain('declare function sleep(ms: number): Promise<void>;');
+
+      // Bounded sleep() works cleanly inside QuickJS-WASM without ReferenceError: setTimeout is not defined
+      const sleepRes = await session.callTool('run_ts', {
+        code: 'await sleep(10); return { slept: true };',
+      });
+      expect(sleepRes.ok).toBe(true);
+      expect(sleepRes.text).toContain('"slept": true');
 
       const res = await session.callTool('run_ts', {
         timeoutMs: 240_000,

@@ -535,6 +535,8 @@ export function renderRuntimeDeclarations(): string {
     '/** Metadata for every authorized tool available on `api` / `tools`. */',
     'declare const ALL_TOOLS: ReadonlyArray<{ readonly name: string; readonly description?: string }>;',
     '',
+    '/** Bounded async pause (0–15000 ms); prefer `api.browser({ action: "wait_for", ... })` when waiting for UI state. */',
+    'declare function sleep(ms: number): Promise<void>;',
     'declare function text(value: unknown): void;',
     'declare function exit(): never;',
     '',

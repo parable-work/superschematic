@@ -344,8 +344,8 @@ export interface BrowserFrameInfo {
 export interface BrowserDriver {
   currentUrl(): string;
   goto(url: string): Promise<{ readonly url: string; readonly title: string; readonly status?: number }>;
-  click(selector: string, opts?: { readonly frameSelector?: string }): Promise<void>;
-  fill(selector: string, value: string, opts?: { readonly frameSelector?: string }): Promise<void>;
+  click(selector: string, opts?: { readonly frameSelector?: string; readonly timeoutMs?: number }): Promise<void>;
+  fill(selector: string, value: string, opts?: { readonly frameSelector?: string; readonly timeoutMs?: number }): Promise<void>;
   textContent(selector?: string): Promise<string>;
   snapshot?(opts?: {
     readonly maxElements?: number;
@@ -361,8 +361,8 @@ export interface BrowserDriver {
     readonly timeoutMs?: number;
     readonly frameSelector?: string;
   }): Promise<void>;
-  selectOption?(selector: string, value: string, opts?: { readonly frameSelector?: string }): Promise<void>;
-  press?(key: string, selector?: string, opts?: { readonly frameSelector?: string }): Promise<void>;
+  selectOption?(selector: string, value: string, opts?: { readonly frameSelector?: string; readonly timeoutMs?: number }): Promise<void>;
+  press?(key: string, selector?: string, opts?: { readonly frameSelector?: string; readonly timeoutMs?: number }): Promise<void>;
   scroll?(opts: { readonly direction?: 'down' | 'up'; readonly amount?: number; readonly selector?: string }): Promise<void>;
   listFrames?(): Promise<readonly BrowserFrameInfo[]>;
   exportStorageState?(): Promise<unknown>;
@@ -440,6 +440,10 @@ async function createPlaywrightDriver(options?: {
   const locatorOf = (selector: string, frameSelector?: string) =>
     frameSelector ? page.frameLocator(frameSelector).locator(selector) : page.locator(selector);
 
+  const DEFAULT_ACTION_TIMEOUT_MS = 8_000;
+  const clampActionTimeout = (raw: number | undefined): number =>
+    typeof raw === 'number' && Number.isFinite(raw) ? Math.max(500, Math.min(30_000, Math.floor(raw))) : DEFAULT_ACTION_TIMEOUT_MS;
+
   return {
     currentUrl: () => String(page.url() || ''),
     async goto(url: string) {
@@ -454,11 +458,11 @@ async function createPlaywrightDriver(options?: {
       }
       return { url: String(page.url()), title, ...(resp ? { status: Number(resp.status()) } : {}) };
     },
-    async click(selector: string, opts?: { readonly frameSelector?: string }) {
-      await locatorOf(selector, opts?.frameSelector).click();
+    async click(selector: string, opts?: { readonly frameSelector?: string; readonly timeoutMs?: number }) {
+      await locatorOf(selector, opts?.frameSelector).click({ timeout: clampActionTimeout(opts?.timeoutMs) });
     },
-    async fill(selector: string, value: string, opts?: { readonly frameSelector?: string }) {
-      await locatorOf(selector, opts?.frameSelector).fill(value);
+    async fill(selector: string, value: string, opts?: { readonly frameSelector?: string; readonly timeoutMs?: number }) {
+      await locatorOf(selector, opts?.frameSelector).fill(value, { timeout: clampActionTimeout(opts?.timeoutMs) });
     },
     async textContent(selector?: string) {
       const text = selector ? await page.textContent(selector) : await page.innerText('body');
@@ -484,6 +488,14 @@ async function createPlaywrightDriver(options?: {
       const elements = (await page.evaluate(
         (params: { limit: number; scopeSelector: string; filterNeedle: string; excludeNeedle: string }) => {
           const doc = (globalThis as any).document;
+          // Clear stale refs across the entire document so scoped snapshots never collide with earlier full-page refs.
+          for (const prev of Array.from(doc.querySelectorAll('[data-ss-ref]'))) {
+            try {
+              (prev as any).removeAttribute?.('data-ss-ref');
+            } catch {
+              // Ignore read-only elements.
+            }
+          }
           const root = params.scopeSelector ? doc.querySelector(params.scopeSelector) || doc : doc;
           const nodes = Array.from(
             root.querySelectorAll('a, button, input, select, textarea, [role="button"], [role="link"], [role="textbox"], [role="combobox"], [role="checkbox"], [role="radio"]')
@@ -562,12 +574,12 @@ async function createPlaywrightDriver(options?: {
       }
       await page.waitForLoadState('domcontentloaded', { timeout });
     },
-    async selectOption(selector: string, value: string, opts?: { readonly frameSelector?: string }) {
-      await locatorOf(selector, opts?.frameSelector).selectOption(value);
+    async selectOption(selector: string, value: string, opts?: { readonly frameSelector?: string; readonly timeoutMs?: number }) {
+      await locatorOf(selector, opts?.frameSelector).selectOption(value, { timeout: clampActionTimeout(opts?.timeoutMs) });
     },
-    async press(key: string, selector?: string, opts?: { readonly frameSelector?: string }) {
+    async press(key: string, selector?: string, opts?: { readonly frameSelector?: string; readonly timeoutMs?: number }) {
       if (selector) {
-        await locatorOf(selector, opts?.frameSelector).press(key);
+        await locatorOf(selector, opts?.frameSelector).press(key, { timeout: clampActionTimeout(opts?.timeoutMs) });
       } else {
         await page.keyboard.press(key);
       }
@@ -678,7 +690,7 @@ export function createBrowserTool(options: BrowserToolOptions = {}): BrowserTool
       quality: { type: 'integer', minimum: 1, maximum: 100, description: 'Optional JPEG quality (1-100) for screenshot.' },
       text: { type: 'string', description: 'Visible text to wait for in wait_for.' },
       state: { type: 'string', enum: ['visible', 'attached', 'hidden'], description: 'Target element state for wait_for.' },
-      timeoutMs: { type: 'integer', minimum: 100, maximum: 60000, description: 'Timeout in milliseconds for wait_for.' },
+      timeoutMs: { type: 'integer', minimum: 100, maximum: 60000, description: 'Timeout in milliseconds for wait_for (default 15000) or click/submit/fill/select_option/press (default 8000, max 30000).' },
       key: { type: 'string', description: 'Keyboard key name (e.g. Enter, Tab, Escape) for press.' },
       direction: { type: 'string', enum: ['down', 'up'], description: 'Scroll direction for scroll.' },
       amount: { type: 'integer', minimum: 1, maximum: 10000, description: 'Scroll pixel delta for scroll.' },
@@ -700,7 +712,11 @@ export function createBrowserTool(options: BrowserToolOptions = {}): BrowserTool
     }
     const driver = await getDriver();
     const frameSelector = typeof input.frameSelector === 'string' && input.frameSelector.trim() ? input.frameSelector.trim() : undefined;
+    const actionTimeoutMs = typeof input.timeoutMs === 'number' && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0 ? Math.floor(input.timeoutMs) : undefined;
     const frameOpts = frameSelector ? { frameSelector } : undefined;
+    const actionOpts = frameSelector || actionTimeoutMs !== undefined
+      ? { ...(frameSelector ? { frameSelector } : {}), ...(actionTimeoutMs !== undefined ? { timeoutMs: actionTimeoutMs } : {}) }
+      : undefined;
 
     switch (action) {
       case 'navigate': {
@@ -715,13 +731,13 @@ export function createBrowserTool(options: BrowserToolOptions = {}): BrowserTool
       case 'submit': {
         const selector = String(input.selector ?? '').trim();
         if (!selector) throw new Error(`browser ${action} requires selector`);
-        await driver.click(selector, frameOpts);
+        await driver.click(selector, actionOpts);
         return { ok: true, action, url: driver.currentUrl(), ...(frameSelector ? { frameSelector } : {}), untrusted: true };
       }
       case 'fill': {
         const selector = String(input.selector ?? '').trim();
         if (!selector) throw new Error('browser fill requires selector');
-        await driver.fill(selector, String(input.value ?? ''), frameOpts);
+        await driver.fill(selector, String(input.value ?? ''), actionOpts);
         return { ok: true, url: driver.currentUrl(), ...(frameSelector ? { frameSelector } : {}), untrusted: true };
       }
       case 'fill_credential':
@@ -895,7 +911,7 @@ export function createBrowserTool(options: BrowserToolOptions = {}): BrowserTool
         const selector = String(input.selector ?? '').trim();
         const value = String(input.value ?? '');
         if (!selector) throw new Error('browser select_option requires selector');
-        await driver.selectOption(selector, value, frameOpts);
+        await driver.selectOption(selector, value, actionOpts);
         return { ok: true, selector, value, url: driver.currentUrl(), ...(frameSelector ? { frameSelector } : {}), untrusted: true };
       }
       case 'press': {
@@ -903,7 +919,7 @@ export function createBrowserTool(options: BrowserToolOptions = {}): BrowserTool
         const key = String(input.key ?? '').trim();
         if (!key) throw new Error('browser press requires key');
         const selector = typeof input.selector === 'string' && input.selector.trim() ? input.selector.trim() : undefined;
-        await driver.press(key, selector, frameOpts);
+        await driver.press(key, selector, actionOpts);
         return { ok: true, key, ...(selector ? { selector } : {}), url: driver.currentUrl(), ...(frameSelector ? { frameSelector } : {}), untrusted: true };
       }
       case 'scroll': {
