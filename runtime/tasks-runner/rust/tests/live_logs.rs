@@ -425,17 +425,174 @@ fn host_config(forge_url: String, store_dir: &Path, work_dir: &Path) -> RunnerCo
     }
 }
 
+fn passed_execution() -> Value {
+    json!({"state":"exited", "exitCode":0, "attestation":{"jwt":"signed-live-jwt"}})
+}
+
+fn summary_header(report: &Value) -> &str {
+    let mut lines = report["summary"].as_str().unwrap().lines();
+    let header = lines.next().unwrap();
+    assert_eq!(lines.next(), Some("pod-line-1"));
+    header
+}
+
 #[tokio::test]
 async fn pod_executor_streams_incremental_sse_logs_live_before_termination() {
-    run_streaming_check(false).await;
+    let report = run_streaming_check(passed_execution()).await;
+    assert_eq!(report["result"], "passed");
+    assert_eq!(
+        summary_header(&report),
+        "state=exited exit_code=0 attestation=present"
+    );
+}
+
+#[tokio::test]
+async fn terminal_task_price_and_usage_precede_log_text() {
+    let mut task = passed_execution();
+    task["cost"] = json!({
+        "currency":"USD", "ratePerSecond":"0.000000012340",
+        "durationMs":1000, "cost":"0.000000012", "isFinal":true
+    });
+    task["attestation"]["memoryPeakBytes"] = json!(5_368_709_120_i64);
+    task["attestation"]["cpuUsageUsec"] = json!(9_000_123);
+    task["attestation"]["elapsedUsec"] = json!(3_000_000);
+    let report = run_streaming_check(task).await;
+    assert_eq!(report["result"], "passed");
+    assert_eq!(
+        summary_header(&report),
+        concat!(
+            "state=exited exit_code=0 attestation=present",
+            " rate_per_second=0.00000001234 currency=USD",
+            " memory_peak_bytes=5368709120 cpu_usage_usec=9000123 elapsed_usec=3000000"
+        )
+    );
+}
+
+#[tokio::test]
+async fn task_rate_without_usage_is_exact_and_only_reported_on_success() {
+    let mut task = passed_execution();
+    task["cost"] = json!({"currency":"USD", "ratePerSecond":"0.000000000001"});
+    let report = run_streaming_check(task.clone()).await;
+    assert_eq!(
+        summary_header(&report),
+        "state=exited exit_code=0 attestation=present rate_per_second=0.000000000001 currency=USD"
+    );
+
+    task["exitCode"] = json!(137);
+    let report = run_streaming_check(task).await;
+    assert_eq!(report["result"], "failed");
+    assert_eq!(
+        summary_header(&report),
+        "state=exited exit_code=137 attestation=present"
+    );
+}
+
+#[tokio::test]
+async fn absent_or_invalid_task_rates_do_not_fall_back_to_checkout() {
+    for cost in [
+        json!({"currency":"USD"}),
+        json!({"ratePerSecond":"0.5"}),
+        json!({"currency":"USD", "ratePerSecond":"0.000"}),
+        json!({"currency":"USD", "ratePerSecond":"-0.01"}),
+        json!({"currency":"usd", "ratePerSecond":"0.01"}),
+    ] {
+        let mut task = passed_execution();
+        task["cost"] = cost;
+        let report = run_streaming_check(task).await;
+        assert_eq!(
+            summary_header(&report),
+            "state=exited exit_code=0 attestation=present"
+        );
+    }
+}
+
+#[tokio::test]
+async fn peak_and_cpu_measurements_are_independent_and_require_positive_integers() {
+    let mut task = passed_execution();
+    task["cost"] = json!({"currency":"EUR", "ratePerSecond":"0.01"});
+    task["attestation"]["memoryPeakBytes"] = json!(8192);
+    task["attestation"]["cpuUsageUsec"] = json!(500);
+    let report = run_streaming_check(task).await;
+    assert_eq!(
+        summary_header(&report),
+        concat!(
+            "state=exited exit_code=0 attestation=present",
+            " rate_per_second=0.01 currency=EUR memory_peak_bytes=8192"
+        )
+    );
+
+    let mut task = passed_execution();
+    task["attestation"]["memoryPeakBytes"] = json!("8192");
+    task["attestation"]["cpuUsageUsec"] = json!(500);
+    task["attestation"]["elapsedUsec"] = json!(200);
+    let report = run_streaming_check(task).await;
+    assert_eq!(
+        summary_header(&report),
+        "state=exited exit_code=0 attestation=present cpu_usage_usec=500 elapsed_usec=200"
+    );
+
+    let mut task = passed_execution();
+    task["attestation"]["memoryPeakBytes"] = json!(-1);
+    task["attestation"]["cpuUsageUsec"] = json!(0);
+    task["attestation"]["elapsedUsec"] = json!(200);
+    let report = run_streaming_check(task).await;
+    assert_eq!(
+        summary_header(&report),
+        "state=exited exit_code=0 attestation=present"
+    );
+}
+
+#[tokio::test]
+async fn failed_execution_keeps_the_oom_marker_directly_after_attestation() {
+    let mut task = passed_execution();
+    task["exitCode"] = json!(2);
+    task["oomKilled"] = json!(true);
+    task["cost"] = json!({"currency":"USD", "ratePerSecond":"0.01"});
+    task["attestation"]["memoryPeakBytes"] = json!(8192);
+    let report = run_streaming_check(task).await;
+    assert_eq!(report["result"], "failed");
+    assert_eq!(
+        summary_header(&report),
+        "state=exited exit_code=2 attestation=present oom_killed=true"
+    );
 }
 
 #[tokio::test]
 async fn lost_execution_is_reported_with_logs_and_never_started_again() {
-    run_streaming_check(true).await;
+    let report = run_streaming_check(json!({"state":"lost"})).await;
+    let summary = uncertain_summary(&report);
+    assert!(summary.contains("state=lost"));
+    assert!(!summary.contains("oom_killed"));
 }
 
-async fn run_streaming_check(lost: bool) {
+#[tokio::test]
+async fn oom_is_visible_in_the_report_without_replaying_the_execution() {
+    for state in ["lost", "timed_out"] {
+        let report = run_streaming_check(json!({"state":state, "oomKilled":true})).await;
+        let summary = uncertain_summary(&report);
+        assert!(summary.contains(&format!("state={state}")));
+        assert!(summary.contains("oom_killed=true"));
+    }
+}
+
+#[tokio::test]
+async fn timeout_preserves_the_execution_id_and_timeout_budget() {
+    let report = run_streaming_check(json!({"state":"timed_out","oomKilled":false})).await;
+    let summary = uncertain_summary(&report);
+    assert!(summary.contains("state=timed_out"));
+    assert!(summary.contains("timeout_seconds=60"));
+    assert!(!summary.contains("oom_killed"));
+}
+
+fn uncertain_summary(report: &Value) -> &str {
+    assert_eq!(report["result"], "errored");
+    let summary = report["summary"].as_str().unwrap();
+    assert!(summary.contains("execution=exec-2 outcome=unknown replay_suppressed=true"));
+    summary
+}
+
+async fn run_streaming_check(mut terminal: Value) -> Value {
+    terminal["id"] = json!("exec-2");
     let img = "sha256:5555555555555555555555555555555555555555555555555555555555555555";
     let sha = "abcdef0123456789abcdef0123456789abcdef01";
     let task_file_bytes = serde_json::to_vec(&json!({
@@ -516,7 +673,10 @@ async fn run_streaming_check(lost: bool) {
         }
         ("GET", "/api/v1/pods/pod-live-1/executions/exec-1") => HttpResponse::json(
             200,
-            json!({ "data": { "id": "exec-1", "state": "exited", "exitCode": 0 } }),
+            json!({ "data": {
+                "id": "exec-1", "state": "exited", "exitCode": 0,
+                "cost":{"currency":"USD", "ratePerSecond":"99"}
+            } }),
         ),
         ("GET", "/api/v1/pods/pod-live-1/executions/exec-1/events") => {
             HttpResponse::sse("id: 1\ndata: {\"payload\":\"checkout ok\\n\"}\n\n", Some(1))
@@ -527,23 +687,7 @@ async fn run_streaming_check(lost: bool) {
                 if t.is_none() {
                     *t = Some(Instant::now());
                 }
-                if lost {
-                    return HttpResponse::json(
-                        200,
-                        json!({"data": {"id": "exec-2", "state": "lost"}}),
-                    );
-                }
-                HttpResponse::json(
-                    200,
-                    json!({
-                        "data": {
-                            "id": "exec-2",
-                            "state": "exited",
-                            "exitCode": 0,
-                            "attestation": { "jwt": "signed-live-jwt" }
-                        }
-                    }),
-                )
+                HttpResponse::json(200, json!({ "data": terminal }))
             } else {
                 HttpResponse::json(
                     200,
@@ -606,15 +750,6 @@ async fn run_streaming_check(lost: bool) {
             "one checkout and one task execution"
         );
         assert_eq!(st.reports.len(), 1);
-        let report = &st.reports[0].1;
-        if lost {
-            assert_eq!(report["result"], "errored");
-            let summary = report["summary"].as_str().unwrap();
-            assert!(summary.contains("state=lost"));
-            assert!(summary.contains("execution=exec-2 outcome=unknown replay_suppressed=true"));
-        } else {
-            assert_eq!(report["result"], "passed");
-        }
         assert!(
             st.log_chunks.len() >= 2,
             "expected incremental + final log chunks, got {:?}",
@@ -656,6 +791,8 @@ async fn run_streaming_check(lost: bool) {
     assert_eq!(view.content, "pod-line-1\npod-line-2\npod-line-3\n");
     assert!(view.complete);
     assert_eq!(view.total_bytes, 33);
+    let report = forge_state.lock().unwrap().reports[0].1.clone();
+    report
 }
 
 #[tokio::test]

@@ -1,4 +1,4 @@
-import { Crypto, File, Generic, Identity, Network, Temporal } from "superscalar";
+import { Crypto, File, Finance, Generic, Identity, Network, Temporal } from "superscalar";
 import { Nullable, Validate, strictJSON } from "@superschematic/schema";
 import { EphemeralMountSpec, ServiceResourcesSpec } from "@superschematic/tasks-common";
 
@@ -219,6 +219,13 @@ export abstract class StartExecutionInput {
   expectedRuntimeEpoch: Nullable<Validate<Generic.Int64, { min: 0 }>>;
 }
 
+// The runner only needs the execution's billing rate. Older sandbox
+// backends can omit the cost snapshot or either part of the rate.
+export abstract class ExecutionCostView {
+  currency: Nullable<Finance.Currency>;
+  ratePerSecond: Nullable<Validate<Generic.Decimal, { precision: 20; scale: 12 }>>;
+}
+
 export abstract class ExecutionView {
   id: string;
   podId: Nullable<string>;
@@ -227,6 +234,7 @@ export abstract class ExecutionView {
   signal: Nullable<string>;
   oomKilled: Nullable<boolean>;
   attestation: Nullable<Generic.JSON>;
+  cost: Nullable<ExecutionCostView>;
 }
 
 export abstract class ExecutionStreamSummary {

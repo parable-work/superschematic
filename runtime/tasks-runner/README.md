@@ -178,10 +178,13 @@ Each check runs in a pod of the `tasks-sandbox-api` backend at `--pods-url`.
   `check-<id>`, the template, `--pods-trust-class`, `--workspace-dir` as its
   working directory, and `context` and `labels` naming the repository, check
   and task. It adds `baseId` (`--pods-base-id`), `cacheMounts`
-  (`--cache-mount`), the claim's `services`, `resources` when the claim asks
-  for more than 1 core or 2 GB (`vcpuMillis`, `memoryMib`), and
-  `credentialBindings`: each policy reference the claim names becomes a
-  binding with `deliveryMode: "proxy"` and `sourceKind: "identity_ref"`.
+  (`--cache-mount`), the claim's `services`, and `credentialBindings`. Each
+  policy reference the claim names becomes a binding with
+  `deliveryMode: "proxy"` and `sourceKind: "identity_ref"`.
+  The runner sends each positive claim value in `resources`. It converts
+  `cores` to `vcpuMillis` (1,000 per core) and `memoryGb` to `memoryMib`
+  (1,024 per GiB). Missing or nonpositive values leave that resource to
+  the backend. The runner omits `resources` when neither value is positive.
   When the backend answers `400` naming unknown fields, the runner drops the
   fields it names (or every optional field, when it names none) and tries
   again with another idempotency key, up to three more times.
@@ -382,8 +385,34 @@ streamed.
 
 The report's summary is `state=<state> exit_code=<code>` followed by
 `attestation=present|none` under `--executor sandbox` (whether the
-execution carries a `jwt` or `pqc_jwt` attestation) or `executor=host`, then
-the log's tail: 20 lines on a pass, and on a failure 60 lines within
+execution carries a `jwt` or `pqc_jwt` attestation) or `executor=host`.
+
+For a passed sandbox task, the runner can add scheduling hints after the
+attestation field on the first line. It reads them from the terminal
+response for the task command. The checkout, other commands and log text
+never supply these values.
+
+- `rate_per_second` and `currency` give the execution's positive billing
+  rate as a plain decimal and a three-letter uppercase currency code.
+  The runner omits both fields if either value is missing or invalid.
+  The rate alone does not give the total charge for the check.
+- `memory_peak_bytes` gives the workload's peak memory use over the
+  lifetime of its cgroup. It can include work before the task command.
+- `cpu_usage_usec` and `elapsed_usec` give CPU time and wall time in
+  microseconds for the task command. Both must be available.
+
+The runner reads the memory and time values as positive integers from
+the execution's attestation fields. Older backends can omit them.
+
+When a sandbox reports `oomKilled`, the runner puts `oom_killed=true`
+immediately after the attestation field. A lost or timed-out execution
+includes its ID and `outcome=unknown replay_suppressed=true`. A timeout
+also includes `timeout_seconds`, the budget the runner sent for that
+command. These diagnostics survive a failed final log read. The runner
+does not infer a memory kill from exit code 137 or from text the task
+prints.
+
+The log tail includes 20 lines on a pass, and on a failure 60 lines within
 8 KiB, starting `... (truncated; full log: <N> bytes)` when cut.
 
 ## Test reports
