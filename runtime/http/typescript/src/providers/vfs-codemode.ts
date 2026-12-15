@@ -80,6 +80,10 @@ function buildBridgeToolsAndGlobals(bridge: VfsCodeHostBridge): {
       name: 'vfs.exists',
       execute: raw => bridge.vfs.exists(typeof raw === 'string' ? raw : String(raw ?? '')),
     },
+    {
+      name: 'sleep',
+      execute: (raw, ctx) => bridge.sleep(typeof raw === 'number' ? raw : Number(raw ?? 0), ctx.signal),
+    },
   ];
 
   return { tools, globals };

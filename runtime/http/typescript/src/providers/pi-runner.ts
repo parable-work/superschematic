@@ -1004,6 +1004,19 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
   };
 
   let vfsLocalCallSeq = 0;
+  const pendingVfsGatePosts = new Set<Promise<void>>();
+  const queueVfsGatePost = (payload: Record<string, unknown>): void => {
+    const p = post('gate', payload)
+      .then(() => undefined)
+      .catch(() => undefined);
+    pendingVfsGatePosts.add(p);
+    void p.finally(() => pendingVfsGatePosts.delete(p));
+  };
+  const flushVfsGatePosts = async (): Promise<void> => {
+    while (pendingVfsGatePosts.size > 0) {
+      await Promise.all([...pendingVfsGatePosts]);
+    }
+  };
   const sanitizeLocalResultForVfs = (result: unknown): unknown => {
     if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
     const rec = result as Record<string, unknown>;
@@ -1354,14 +1367,14 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
                 toolUntrusted ||
                 (sanitized && typeof sanitized === 'object' && !Array.isArray(sanitized) && (sanitized as Record<string, unknown>).untrusted === true)
             );
-            await post('gate', {
+            queueVfsGatePost({
               tool: name,
               input: rawParams,
               phase: 'post',
               toolCallId,
               outcome: 'done',
               ...(resultUntrusted ? { untrusted: true } : {}),
-            }).catch(() => undefined);
+            });
             const preview = typeof sanitized === 'string' ? sanitized.slice(0, 600) : JSON.stringify(sanitized ?? null).slice(0, 600);
             appendVfsHistory({
               kind: 'tool',
@@ -1379,14 +1392,14 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
             return sanitized;
           } catch (err) {
             const errMsg = err instanceof Error ? err.message : String(err);
-            await post('gate', {
+            queueVfsGatePost({
               tool: name,
               input: rawParams,
               phase: 'post',
               toolCallId,
               outcome: 'failed',
               ...(gated.untrusted || toolUntrusted ? { untrusted: true } : {}),
-            }).catch(() => undefined);
+            });
             appendVfsHistory({
               kind: 'tool',
               tool: name,
@@ -2240,6 +2253,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
                   ? String((params as Record<string, unknown>).command)
                   : '';
               const res = await activeVfs.exec(command);
+              await flushVfsGatePosts();
               const parts: string[] = [];
               if (res.stdout) parts.push(res.stdout);
               if (res.stderr) parts.push(parts.length > 0 ? `[stderr]\n${res.stderr}` : res.stderr);
@@ -2257,6 +2271,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
               };
             }
             const res = await activeVfs.callTool(vfsTool.name, asJsonObject(params));
+            await flushVfsGatePosts();
             appendVfsHistory({
               kind: 'tool',
               tool: vfsTool.name,

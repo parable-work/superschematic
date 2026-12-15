@@ -38,6 +38,8 @@ export interface VfsCodeHostBridge {
     list(dirPath: string): Promise<string[]>;
     exists(path: string): Promise<boolean>;
   };
+  /** Bounded async pause (clamped 0..15000ms), aborted cleanly when the script aborts or times out. */
+  sleep(ms: number, signal?: AbortSignal): Promise<void>;
   /** Authorized tools exposed as `api.<name>` / `tools.<name>` inside the sandbox. */
   readonly tools: readonly {
     readonly name: string;
@@ -720,6 +722,26 @@ export function createVfsCodeRunner(options: VfsCodeRunnerOptions): VfsCodeRunne
           if (norm.startsWith('/tmp/') && isSecretTmpPath(norm)) return false;
           return options.existsVfsPath(norm);
         },
+      },
+      sleep: async (rawMs, callSignal) => {
+        const ms = typeof rawMs === 'number' && Number.isFinite(rawMs) ? Math.max(0, Math.min(15_000, Math.floor(rawMs))) : 0;
+        if (ms <= 0) return;
+        if (execAbort.signal.aborted || callSignal?.aborted) {
+          throw new Error('Execution aborted');
+        }
+        await new Promise<void>((resolve, reject) => {
+          const onAbort = (): void => {
+            clearTimeout(timer);
+            reject(new Error('Execution aborted'));
+          };
+          const timer = setTimeout(() => {
+            execAbort.signal.removeEventListener('abort', onAbort);
+            callSignal?.removeEventListener('abort', onAbort);
+            resolve();
+          }, ms);
+          execAbort.signal.addEventListener('abort', onAbort, { once: true });
+          callSignal?.addEventListener('abort', onAbort, { once: true });
+        });
       },
     };
 
