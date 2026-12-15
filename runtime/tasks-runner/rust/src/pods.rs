@@ -1085,6 +1085,18 @@ impl PodsClient {
         )
     }
 
+    // DELETE accepts asynchronous termination. Confirm it before replacement.
+    pub(crate) async fn wait_for_termination(&self, pod_id: &str) -> Result<(), Error> {
+        loop {
+            match self.get_pod(pod_id).await {
+                Ok(view) if view.state == "terminated" => return Ok(()),
+                Err(Error::Http { status: 404, .. }) => return Ok(()),
+                Err(err) => return Err(err),
+                Ok(_) => tokio::time::sleep(self.poll_interval).await,
+            }
+        }
+    }
+
     /// Terminates a pod (`DELETE /api/v1/pods/{pod_id}`), retrying transient
     /// 5xx and transport failures with exponential backoff.
     pub async fn delete_pod(&self, pod_id: &str) -> Result<(), Error> {

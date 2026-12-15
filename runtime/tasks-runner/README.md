@@ -195,7 +195,17 @@ Each check runs in a pod of the `tasks-sandbox-api` backend at `--pods-url`.
 - **Readiness.** The runner waits until the pod's `state` is `running` and
   its `readiness.commands_ready` is true, for up to
   `--pod-ready-timeout-secs`, and fails on `failed`, `terminated`, `errored`
-  or `lost`.
+  or `lost`. If the last readiness read still returns HTTP `408`, `502`,
+  `503` or `504` after the retries below, the runner can replace the pod
+  once before checkout. It skips replacement for claims with service
+  containers because those commands may already have started.
+  The runner deletes the first pod, waits for `terminated` or HTTP `404`
+  and renews the check lease. It creates a replacement with a separate
+  idempotency key and confirms the lease again after readiness. Both pods
+  share the original readiness deadline, worker slot and check report.
+  An in-flight create can finish after that deadline so the runner can
+  delete the returned pod without starting a command. A rejected lease,
+  unconfirmed cleanup or another readiness failure ends the attempt.
 - **Commands.** Checkout, restore, the task and output packing are separate
   shell executions in the workspace directory. `get_pod`, `get_execution`
   and `delete_pod` retry after 500 ms, 1.5 s and 3 s on `408`, `5xx`
@@ -299,6 +309,26 @@ A plan is stored as `plans/<sha>.json`. Before a task's command, each
 `blob:` value in the claim's `uses` is fetched (each distinct blob once, up
 to 8 at a time) and unpacked into `repo`. Any other value is written to
 `$TASK_USES/<task>/<output>` with a trailing newline.
+
+When sandbox checks in one runner pool need the same archive at the same
+time, the runner downloads and verifies it once per repository and SHA-256.
+Each check still uploads the archive to its own Pod and extracts archives
+in claim order. The last uploader releases the temporary file. A later
+check fetches the archive again. The host executor continues to use private
+workspace files.
+
+A missing archive or failed digest check fails the checks waiting for that
+download. If the downloader is cancelled, a waiter can start a fresh
+download. The runner never retries a command as part of this recovery.
+
+To measure this path after building the schemas, run the following from
+`runtime/tasks-runner/rust`. The loopback benchmark uses twelve checks,
+one 128 KiB archive and two object-store slots with a 40 ms delay per read.
+It reports the number of HTTP reads, bytes downloaded and total runner time.
+
+```sh
+cargo test --locked --test restore_base_credentials benchmark_sandbox_restore_fanout -- --ignored --nocapture
+```
 
 | `--output-store-url` | Store |
 | --- | --- |

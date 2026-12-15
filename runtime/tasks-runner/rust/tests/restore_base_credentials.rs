@@ -1217,3 +1217,75 @@ async fn translate_plan_and_runner_forward_service_command_and_omit_when_empty()
     assert_eq!(bodies.len(), 1);
     assert_eq!(bodies[0].1["services"], expected_services);
 }
+
+// Use the same fixture on the parent commit for a wall-clock comparison.
+// Two 40 ms object-store slots model a busy remote backend. Pods still
+// receive independent copies, and every check must unpack and run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual loopback benchmark for overlapping sandbox restores"]
+async fn benchmark_sandbox_restore_fanout() {
+    const CHECKS: usize = 12;
+    let bytes = vec![42u8; 128 * 1024];
+    let digest = hex_sha256(&bytes);
+    let reads = Arc::new(AtomicUsize::new(0));
+    let slots = Arc::new(tokio::sync::Semaphore::new(2));
+    let app = axum::Router::new().route(
+        &format!("/blobs/{digest}.tar.gz"),
+        axum::routing::get({
+            let reads = reads.clone();
+            let bytes = bytes.clone();
+            move || async move {
+                let _slot = slots.acquire().await.unwrap();
+                reads.fetch_add(1, Ordering::Relaxed);
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                bytes
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let shared = Arc::new(Mutex::new(Wave5MockState::default()));
+    let sha = "00112233445566778899aabbccddeeff00112233";
+    let img = format!("sha256:{}", "f".repeat(64));
+    for i in 0..CHECKS {
+        shared.lock().unwrap().queue.push_back(json!({
+            "check":{"id":format!("check-{i}"),"name":"build","pipelineRunId":"run","sha":sha},
+            "repository":"acme/restore", "gitCloneUrl":"https://example.invalid/repo.git",
+            "sha":sha, "imageDigest":img, "platform":"linux/amd64",
+            "uses":[{"task":"compile","output":"dist","value":format!("blob:{digest}")}],
+            "cores":1, "memoryGb":1, "timeoutSeconds":60, "leaseToken":format!("lease-{i}")
+        }));
+    }
+    let task = json!({"version":2,"tasks":{
+        "build":{"run":["echo","ok"],"hermetic":true,"image":img,"platform":"linux/amd64"}
+    }});
+    let pods = start_w5a_pods_server(shared.clone(), serde_json::to_vec(&task).unwrap()).await;
+    let forge = start_w5a_forge_server(shared.clone()).await;
+    let dir = TempDir::new("fanout");
+    let mut cfg = base_config(forge, pods, dir.path(), GitMode::Clone);
+    cfg.output_store_url = Some(format!("http://{addr}"));
+    cfg.max_concurrency = CHECKS;
+    cfg.cores = CHECKS as u32;
+    cfg.memory_gb = CHECKS as u32;
+    cfg.inline_file_limit_bytes = bytes.len() as u64;
+    let mut runner = Runner::new(cfg).unwrap();
+    let start = std::time::Instant::now();
+    assert_eq!(runner.run().await.unwrap(), CHECKS);
+    let elapsed = start.elapsed();
+    server.abort();
+    let state = shared.lock().unwrap();
+    assert_eq!(state.uploaded_files.len(), CHECKS);
+    assert!(state
+        .uploaded_files
+        .iter()
+        .all(|(p, b)| p == ".restore-0.tar.gz" && b == &bytes));
+    assert_eq!(state.exec_shells.len(), CHECKS * 3);
+    let gets = reads.load(Ordering::Relaxed);
+    println!(
+        "checks={CHECKS} gets={gets} downloaded={} elapsed_ms={}",
+        gets * bytes.len(),
+        elapsed.as_millis()
+    );
+}

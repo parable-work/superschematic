@@ -72,7 +72,7 @@ impl ForgeClient {
 
     /// Renews the lease on a currently executing check.
     pub async fn heartbeat_check(&self, check_id: &str, lease_token: &str) -> Result<(), Error> {
-        let _ = self
+        let result = self
             .sdk
             .checks
             .heartbeat_check(
@@ -84,6 +84,9 @@ impl ForgeClient {
             )
             .await
             .map_err(|err| map_sdk_error("checks.heartbeat_check", err))?;
+        if result.ok != Some(true) {
+            return Err(Error::Forge("check lease renewal was not confirmed".into()));
+        }
         Ok(())
     }
 
