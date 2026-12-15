@@ -414,10 +414,14 @@ const vfs = await createVfsSession({
 
 A TypeScript agent whose `toolSurface` is `vfs` or `hybrid` runs its
 sandbox's model on this workspace: the Pi runner builds the session over
-the run's MCP tools, mounts `/context/` and, when the run may call
-`list_attachments` and `read_attachment`, `/artifacts/`, and adds
-`web-search`, `fetch-text`, `node`, and — with `limits.vfs.codeMode: true` —
-TypeScript Code Mode and durable `/scripts/` as the run allows
+the run's MCP tools, bridges allowed local sandbox tools (such as `browser`,
+`fetch`, and `http_request`) into `/ops/sandbox/` and `api.<tool>(...)`
+through the exact same `/gate` pre/post checks, credential sealing,
+`/tmp/browser/` scratch persistence, and untrusted taint propagation, mounts
+`/context/` and (when allowed) `/artifacts/`, and adds `web-search`,
+`fetch-text`, `node`, and — with `limits.vfs.codeMode` — TypeScript Code Mode
+(supporting timeouts up to `300_000` ms and per-script budgets up to `2_000`
+API calls / `1_000` write calls) and durable `/scripts/`
 ([Agent runs](/superschematic/guides/agent-runs/#the-runs-tool-surface)).
 
 See [MCP tools](/superschematic/reference/mcp-tools/) and

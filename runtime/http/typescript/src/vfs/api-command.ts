@@ -61,6 +61,31 @@ export interface VfsExtraApiTool {
   readonly call: (args: Readonly<Record<string, unknown>>) => Promise<unknown>;
 }
 
+/** Structured RFC 9457-style problem error a `VfsExtraApiTool` may throw (e.g. HTTP 428 approval/confirmation or 403 gate denial). */
+export class VfsExtraToolProblemError extends Error {
+  readonly problem: Readonly<Record<string, unknown>> & {
+    readonly status: number;
+    readonly title: string;
+    readonly detail?: string;
+    readonly code?: string;
+    readonly approval?: string;
+  };
+
+  constructor(
+    problem: Readonly<Record<string, unknown>> & {
+      readonly status: number;
+      readonly title: string;
+      readonly detail?: string;
+      readonly code?: string;
+      readonly approval?: string;
+    }
+  ) {
+    super(problem.detail || problem.title || `HTTP ${problem.status}`);
+    this.name = 'VfsExtraToolProblemError';
+    this.problem = problem;
+  }
+}
+
 export interface ApiCommandOptions {
   /** Backing caller-scoped MCP tool set. */
   readonly toolSet: McpToolSet;
@@ -723,6 +748,31 @@ export function createApiCommand(options: ApiCommandOptions): CustomCommand {
       return { stdout: formatted.stdout, stderr: '', exitCode: 0 };
     } catch (err) {
       const durationMs = Date.now() - startedAt;
+      if (err instanceof VfsExtraToolProblemError) {
+        const p = err.problem;
+        const untrusted = isPayloadMarkedUntrusted(p);
+        options.onCall?.({
+          tool: handle,
+          args: parsed.args,
+          durationMs,
+          ok: false,
+          status: p.status,
+          error: p.detail || p.title,
+          ...(untrusted ? { untrusted: true } : {}),
+        });
+        if (p.status === 428) {
+          return {
+            stdout: `${JSON.stringify(p)}\n`,
+            stderr: `${cmdName} ${handle}: confirmation required (HTTP 428): ${p.detail || p.title}\n`,
+            exitCode: 2,
+          };
+        }
+        return {
+          stdout: '',
+          stderr: `${cmdName} ${handle}: HTTP ${p.status} ${p.title}${p.detail ? ` — ${p.detail}` : ''}\n`,
+          exitCode: 1,
+        };
+      }
       const msg = err instanceof Error ? err.message : String(err);
       options.onCall?.({ tool: handle, args: parsed.args, durationMs, ok: false, status: 500, error: msg });
       return { stdout: '', stderr: `${cmdName} ${handle}: ${msg}\n`, exitCode: 1 };
