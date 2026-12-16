@@ -208,6 +208,8 @@ func firstDifference(have, want []byte) string {
 
 // tasksPlanFlags holds one tasks plan command's flag values.
 type tasksPlanFlags struct {
+	packageInputs []string
+
 	file       string
 	base       string
 	repo       string
@@ -265,6 +267,12 @@ be taken off, so the flag is for a process whose whole job is the plan,
 as a forge's plan step is. It holds a resolver that slips to its rules;
 it is no defence against a binary built to break them.
 
+--package-inputs previews package selection for the given consumer family
+resolver kinds. In each revision, it changes covering references to
+content-keyed schema paths to package references in memory. Use the JSON
+plan for local experiments only. It describes a different task definition
+from the committed one. Key and matrix exports require the normal plan.
+
 --keys prints the ready keys alone and not the plan: a line for each ready
 hermetic task, as <task>=<key>, sorted by task name. Pending tasks (which
 have a preKey instead of a key) and tasks that are not hermetic are
@@ -307,6 +315,7 @@ Examples:
 	addNamingFlag(cmd, &flags.namingPath, "(default: the defaults)")
 	cmd.Flags().BoolVar(&flags.sandbox, "sandbox", false, "hold the process to a resolver's rules while it resolves: no program, no socket, no file (Linux on amd64 or arm64)")
 	cmd.Flags().BoolVar(&flags.profile, "profile", false, "write what the plan cost, by resolver kind, to standard error")
+	cmd.Flags().StringSliceVar(&flags.packageInputs, "package-inputs", nil, "preview schema package inputs for these consumer resolver kinds (for example go-module,rust-crate)")
 	cmd.Flags().BoolVar(&flags.keys, "keys", false, "print each ready keyed task as <task>=<key>, a line each, and not the plan")
 	cmd.Flags().BoolVar(&flags.preKeys, "pre-keys", false, "print each pending task as pre_<task>=<preKey>, a line each, and not the plan")
 	cmd.Flags().BoolVar(&flags.matrix, "matrix", false, "print each task family as <family>=<json-array>, a line each, and not the plan")
@@ -366,6 +375,17 @@ func runTasksPlan(cmd *cobra.Command, a *app, flags *tasksPlanFlags, revision st
 		}
 		if in.BaseFile, err = readTaskFile(repo, in.Base, flags.file); err != nil {
 			return fmt.Errorf("tasks plan: --base: %w", err)
+		}
+	}
+	if cmd.Flags().Changed("package-inputs") {
+		if flags.keys || flags.preKeys || flags.matrix {
+			return errors.New("tasks plan: --package-inputs is a preview and cannot export keys or matrices")
+		}
+		if err := previewPackageInputs(in.File, in.BaseFile, flags.packageInputs); err != nil {
+			return fmt.Errorf("tasks plan: --package-inputs: %w", err)
+		}
+		if _, err := fmt.Fprintln(cmd.ErrOrStderr(), "tasks plan: package preview only. Do not use this plan for CI or pass reuse."); err != nil {
+			return err
 		}
 	}
 	read := time.Since(started)

@@ -765,6 +765,28 @@ receive their full dependency closure.
 
 ### Generated packages
 
+To preview package inputs before changing the schema, compare two plans
+of the same commit. Use the same CLI for both plans.
+
+```sh
+superschematic tasks plan HEAD --file ci/tasks.json > normal.json
+superschematic tasks plan HEAD --file ci/tasks.json --package-inputs=go-module,rust-crate > preview.json
+```
+
+`--package-inputs` names the resolver kinds in the consuming families'
+`over` clauses. It switches their `by: "covering"` references to
+`by: "package"` in memory, including per-unit overrides. Only references
+to content-keyed paths from schema families qualify. Standalone tasks
+keep their original inputs. With `--base`, the preview applies to both
+revisions. Each requested kind must have an eligible reference in the
+head revision.
+
+Use the preview for local comparisons only. The JSON describes an
+experiment that differs from the committed task file. Do not use it to
+authorize a pass. The CLI refuses `--keys`, `--pre-keys` and `--matrix`
+in a preview. Restore the planned outputs into a clean checkout and run
+the consuming commands to check for undeclared file reads.
+
 Use `by: "package"` for consumers that read only generated packages named
 by their manifests and the dependencies of those packages. The producer
 must be a `schema` family with a `paths` output keyed by content. For
