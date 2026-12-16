@@ -121,3 +121,11 @@ func TestRefuseAmbiguousIdentities(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+func TestFirstInvalidTypeIsStable(t *testing.T) {
+	head := api()
+	head.Types["Zulu"] = nil
+	head.Types["Alpha"] = nil
+	_, err := Compare(api(), head)
+	require.EqualError(t, err, `head: invalid or missing type "Alpha"`)
+}

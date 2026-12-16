@@ -65,7 +65,7 @@ func Compare(base, head *ir.Schema) (*Report, error) {
 	if err != nil {
 		return nil, fmt.Errorf("head: %w", err)
 	}
-	for _, id := range keys(before, after) {
+	for _, id := range keys(before, after, compareKey) {
 		old, now := before[id], after[id]
 		switch {
 		case old.op == nil:
@@ -91,14 +91,14 @@ func otherMetadata(s ir.Schema) ir.Schema {
 	return s
 }
 
-func keys[K comparable, V any](a, b map[K]V) []K {
-	all := slices.Collect(maps.Keys(a))
-	for k := range b {
-		if _, present := a[k]; !present {
-			all = append(all, k)
-		}
-	}
-	return all
+func compareKey(x, y key) int {
+	return cmp.Or(cmp.Compare(x.set, y.set), cmp.Compare(x.name, y.name))
+}
+
+func keys[K comparable, V any](a, b map[K]V, compare func(K, K) int) []K {
+	all := slices.AppendSeq(slices.Collect(maps.Keys(a)), maps.Keys(b))
+	slices.SortFunc(all, compare)
+	return slices.Compact(all)
 }
 
 type declaration struct {
@@ -113,7 +113,8 @@ func index(s *ir.Schema, a *analysis) (map[key]declaration, error) {
 			imports[symbol] = imp.Package
 		}
 	}
-	for name, t := range s.Types {
+	for _, name := range slices.Sorted(maps.Keys(s.Types)) {
+		t := s.Types[name]
 		if t == nil || name == "" || t.Name != name {
 			return nil, fmt.Errorf("invalid or missing type %q", name)
 		}
@@ -223,7 +224,7 @@ func (a *analysis) compareOperation(id key, old, now declaration) {
 }
 
 func compareTypes[T any](a *analysis, base, head map[string]*T, details func(string, T, T)) {
-	for _, name := range keys(base, head) {
+	for _, name := range keys(base, head, cmp.Compare[string]) {
 		old, now := base[name], head[name]
 		switch {
 		case old == nil && now == nil:
@@ -246,7 +247,9 @@ func (a *analysis) changed(name, field, kind string) {
 	if len(a.uses[name]) == 0 {
 		a.unknowns[fmt.Sprintf("changed type %q outside operation signatures", name)] = true
 	}
-	for u := range a.uses[name] {
+	for _, u := range slices.SortedFunc(maps.Keys(a.uses[name]), func(x, y use) int {
+		return cmp.Or(compareKey(x.key, y.key), cmp.Compare(x.side, y.side))
+	}) {
 		a.changes[u.key] = append(a.changes[u.key], Change{kind, u.side, name, field})
 	}
 }
@@ -267,7 +270,7 @@ func (a *analysis) compareObject(name string, old, now ir.TypeDef) {
 	if !reflect.DeepEqual(old, now) {
 		a.changed(name, "", "type_changed")
 	}
-	for _, field := range keys(before, after) {
+	for _, field := range keys(before, after, cmp.Compare[string]) {
 		switch {
 		case before[field] == nil:
 			a.changed(name, field, "field_added")
