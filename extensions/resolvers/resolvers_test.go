@@ -337,7 +337,7 @@ func TestRustCrate(t *testing.T) {
 	)
 	wantGenerated(t, res,
 		registry.TaskGeneratedPath{Path: "schemas/dist/rust/shop-types", From: "crates/api/Cargo.toml"},
-		registry.TaskGeneratedPath{Path: "tools/gen", From: "Cargo.toml", ManifestOnly: true},
+		registry.TaskGeneratedPath{Path: "tools/gen", From: "Cargo.toml", Access: registry.TaskCargoManifest},
 	)
 
 	// The workspace itself is every member, without what it excludes,
@@ -1433,9 +1433,9 @@ deep-gen = { path = "../../schemas/dist/rust/deep-gen" }
 		"crates/other/Cargo.toml",
 	)
 	wantGenerated(t, res,
-		registry.TaskGeneratedPath{Path: "schemas/dist/rust/deep-gen", From: "crates/helper/Cargo.toml", ManifestOnly: true},
-		registry.TaskGeneratedPath{Path: "schemas/dist/rust/other-gen", From: "crates/other/Cargo.toml", ManifestOnly: true},
-		registry.TaskGeneratedPath{Path: "schemas/dist/rust/shared-gen", From: "Cargo.toml", ManifestOnly: true},
+		registry.TaskGeneratedPath{Path: "schemas/dist/rust/deep-gen", From: "crates/helper/Cargo.toml", Access: registry.TaskCargoManifest},
+		registry.TaskGeneratedPath{Path: "schemas/dist/rust/other-gen", From: "crates/other/Cargo.toml", Access: registry.TaskCargoManifest},
+		registry.TaskGeneratedPath{Path: "schemas/dist/rust/shared-gen", From: "Cargo.toml", Access: registry.TaskCargoManifest},
 	)
 }
 
@@ -1499,11 +1499,11 @@ side = { path = "../../gen/side" }
 		registry.TaskGeneratedPath{Path: "gen/builder", From: "crates/model/Cargo.toml"},
 		registry.TaskGeneratedPath{Path: "gen/dev", From: "crates/app/Cargo.toml"},
 		registry.TaskGeneratedPath{Path: "gen/inherited", From: "Cargo.toml"},
-		registry.TaskGeneratedPath{Path: "gen/literal", From: "Cargo.toml", ManifestOnly: true},
-		registry.TaskGeneratedPath{Path: "gen/model-tests", From: "crates/model/Cargo.toml", ManifestOnly: true},
+		registry.TaskGeneratedPath{Path: "gen/literal", From: "Cargo.toml", Access: registry.TaskCargoManifest},
+		registry.TaskGeneratedPath{Path: "gen/model-tests", From: "crates/model/Cargo.toml", Access: registry.TaskCargoManifest},
 		registry.TaskGeneratedPath{Path: "gen/native", From: "crates/app/Cargo.toml"},
 		registry.TaskGeneratedPath{Path: "gen/patched", From: "Cargo.toml"},
-		registry.TaskGeneratedPath{Path: "gen/side", From: "vendor/helper/Cargo.toml", ManifestOnly: true},
+		registry.TaskGeneratedPath{Path: "gen/side", From: "vendor/helper/Cargo.toml", Access: registry.TaskCargoManifest},
 		registry.TaskGeneratedPath{Path: "gen/types", From: "crates/model/Cargo.toml"},
 	)
 
@@ -1514,7 +1514,7 @@ side = { path = "../../gen/side" }
 		t.Fatalf("root generated paths %v, member %v", root.Generated, res.Generated)
 	}
 	for _, g := range root.Generated {
-		if g.ManifestOnly {
+		if g.Access != "" {
 			t.Errorf("workspace build needs the full generated crate %s from %s", g.Path, g.From)
 		}
 	}
@@ -1536,7 +1536,7 @@ name = "helper"
 workspace = "../gen/workspace"`,
 	}
 	app := mustResolve(t, files, resolvers.RustCrate, `{"dir":"app"}`)
-	wantGenerated(t, app, registry.TaskGeneratedPath{Path: "gen/workspace", From: "helper/Cargo.toml", ManifestOnly: true})
+	wantGenerated(t, app, registry.TaskGeneratedPath{Path: "gen/workspace", From: "helper/Cargo.toml", Access: registry.TaskCargoManifest})
 	peer := mustResolve(t, files, resolvers.RustCrate, `{"dir":"peer"}`)
 	wantGenerated(t, peer, registry.TaskGeneratedPath{Path: "gen/workspace", From: "helper/Cargo.toml"})
 }
@@ -1679,8 +1679,8 @@ shared = { path = "../../crates/shared" }
 		}
 	}
 	wantGenerated(t, res,
-		registry.TaskGeneratedPath{Path: "schemas/dist/server-types", From: "crates/server/Cargo.toml", ManifestOnly: true},
-		registry.TaskGeneratedPath{Path: "schemas/dist/ws-gen", From: "Cargo.toml", ManifestOnly: true},
+		registry.TaskGeneratedPath{Path: "schemas/dist/server-types", From: "crates/server/Cargo.toml", Access: registry.TaskCargoManifest},
+		registry.TaskGeneratedPath{Path: "schemas/dist/ws-gen", From: "Cargo.toml", Access: registry.TaskCargoManifest},
 	)
 }
 

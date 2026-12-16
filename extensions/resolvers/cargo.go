@@ -191,7 +191,7 @@ func (c *cargoResolution) crate(dir, from string, includeDev bool) error {
 	}
 	// The workspace the crate belongs to: its own, or the nearest above
 	// it, or the one `package.workspace` names.
-	wsDir, ws, err := c.workspaceOf(dir, m, false)
+	wsDir, ws, err := c.workspaceOf(dir, m, "")
 	if err != nil {
 		return err
 	}
@@ -366,7 +366,7 @@ func (c *cargoResolution) patches(dir string, m map[string]any) error {
 // when it has `[workspace]`, the manifest `package.workspace` names, or
 // the nearest manifest above it that has `[workspace]`. It returns nil
 // for a crate that is its own.
-func (c *cargoResolution) workspaceOf(dir string, m map[string]any, manifestOnly bool) (string, map[string]any, error) {
+func (c *cargoResolution) workspaceOf(dir string, m map[string]any, access registry.TaskGeneratedAccess) (string, map[string]any, error) {
 	if table(m, "workspace") != nil {
 		return dir, m, nil
 	}
@@ -376,7 +376,7 @@ func (c *cargoResolution) workspaceOf(dir string, m map[string]any, manifestOnly
 			return "", nil, err
 		}
 		if !has(c.tree, file(wsDir, "Cargo.toml")) {
-			c.recordGenerated(registry.TaskGeneratedPath{Path: show(wsDir), From: file(dir, "Cargo.toml"), ManifestOnly: manifestOnly})
+			c.recordGenerated(registry.TaskGeneratedPath{Path: show(wsDir), From: file(dir, "Cargo.toml"), Access: access})
 			return "", nil, nil
 		}
 		ws, err := c.manifest(wsDir)
@@ -476,7 +476,7 @@ func (c *cargoResolution) workspaceManifests(wsDir string, ws map[string]any) er
 	}
 	for _, pattern := range unmatched {
 		if !strings.ContainsAny(pattern, "*?[") && pattern != wsDir {
-			c.recordGenerated(registry.TaskGeneratedPath{Path: show(pattern), From: wsFrom, ManifestOnly: true})
+			c.recordGenerated(registry.TaskGeneratedPath{Path: show(pattern), From: wsFrom, Access: registry.TaskCargoManifest})
 		}
 	}
 	return nil
@@ -488,7 +488,7 @@ func (c *cargoResolution) workspaceManifests(wsDir string, ws map[string]any) er
 func (c *cargoResolution) manifestOnly(dir, from string) error {
 	name := file(dir, "Cargo.toml")
 	if !has(c.tree, name) {
-		c.recordGenerated(registry.TaskGeneratedPath{Path: show(dir), From: from, ManifestOnly: true})
+		c.recordGenerated(registry.TaskGeneratedPath{Path: show(dir), From: from, Access: registry.TaskCargoManifest})
 		return nil
 	}
 	if !c.visit("manifest:" + name) {
@@ -499,7 +499,7 @@ func (c *cargoResolution) manifestOnly(dir, from string) error {
 	if err != nil {
 		return err
 	}
-	wsDir, ws, err := c.workspaceOf(dir, m, true)
+	wsDir, ws, err := c.workspaceOf(dir, m, registry.TaskCargoManifest)
 	if err != nil {
 		return err
 	}

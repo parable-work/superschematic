@@ -15,7 +15,7 @@
 // manifests and runs no build tool: `cargo metadata` and `go list` fail
 // on a commit whose generated members do not exist yet, and they run code
 // on a tree somebody else wrote. It starts no process and uses no
-// network. A path a manifest names and the commit does not hold, such as
+// network. A path a tracked file names and the commit does not hold, such as
 // a module a build writes, is reported as generated, and the plan then
 // requires the task to use an output that covers it.
 //
@@ -196,17 +196,24 @@ func (r *resolution) addUnder(dir string, nested []string) {
 	}
 }
 
-// generate reports a path a manifest names and the commit does not hold.
+// generate reports a path a tracked file names and the commit does not hold.
 func (r *resolution) generate(p, from string) {
 	r.recordGenerated(registry.TaskGeneratedPath{Path: p, From: from})
 }
 
-// Cargo can encounter a crate first through a sibling manifest or first
-// through a compiled dependency. Keep the strongest request in either order.
+// A full read wins in either order. If two narrower reads disagree,
+// request the full output and choose a stable source for diagnostics.
 func (r *resolution) recordGenerated(g registry.TaskGeneratedPath) {
-	if prev, ok := r.generated[g.Path]; !ok || prev.ManifestOnly && !g.ManifestOnly {
-		r.generated[g.Path] = g
+	if prev, ok := r.generated[g.Path]; ok {
+		if prev.Access == "" || prev.Access == g.Access {
+			return
+		}
+		if g.Access != "" {
+			g.Access = ""
+			g.From = min(prev.From, g.From)
+		}
 	}
+	r.generated[g.Path] = g
 }
 
 // visit reports whether a unit is met for the first time.

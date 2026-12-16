@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/tasks"
 )
 
@@ -39,15 +40,15 @@ func (c *cargoResolution) schemaReads() error {
 		if err != nil {
 			return err
 		}
-		for _, rel := range rustIncludes(data) {
-			p, err := joinDir(path.Dir(from), rel, from)
+		for _, read := range rustIncludes(data) {
+			p, err := joinDir(path.Dir(from), read.rel, from)
 			if err != nil || strings.ContainsAny(p, "\x00\r\n") || tasks.HasWildcard(p) {
 				continue
 			}
 			for _, root := range roots {
 				if strings.HasPrefix(p, root) {
 					if !c.add(p) {
-						c.generate(p, from)
+						c.recordGenerated(registry.TaskGeneratedPath{Path: p, From: from, Access: read.access})
 					}
 					break
 				}
@@ -57,24 +58,34 @@ func (c *cargoResolution) schemaReads() error {
 	return nil
 }
 
+type rustInclude struct {
+	rel    string
+	access registry.TaskGeneratedAccess
+}
+
 // rustIncludes recognizes direct, unescaped literals. It does not expand
 // macros, evaluate cfg predicates or interpret runtime file access.
-func rustIncludes(source []byte) []string {
+func rustIncludes(source []byte) []rustInclude {
 	if !bytes.Contains(source, []byte("dist/")) {
 		return nil
 	}
 	src := string(source)
 	var prev [4]string
-	var out []string
+	var out []rustInclude
 	for len(src) > 0 {
 		tok, lit, rest := rustToken(src)
 		src = rest
 		if lit {
 			attr := prev == [4]string{"#", "[", "path", "="}
-			include := (prev[1] == "include" || prev[1] == "include_str" || prev[1] == "include_bytes") &&
+			data := prev[1] == "include_str" || prev[1] == "include_bytes"
+			include := (prev[1] == "include" || data) &&
 				prev[2] == "!" && (prev[3] == "(" || prev[3] == "[" || prev[3] == "{")
 			if (attr || include) && strings.Contains(tok, "dist/") {
-				out = append(out, tok)
+				read := rustInclude{rel: tok}
+				if data {
+					read.access = registry.TaskLiteralFile
+				}
+				out = append(out, read)
 			}
 			tok = "" // A string containing a keyword is never that keyword.
 		}
