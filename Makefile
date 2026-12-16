@@ -51,7 +51,7 @@ GO_BUILD_FLAGS := -trimpath -buildvcs=false
         behaviors behaviors-check \
         gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check tailscale-schemas tailscale-schemas-check kubernetes-schemas kubernetes-schemas-check generic-schemas generic-schemas-check ts python rust rust-fast-dev rules-rust \
         link-check rules-archive rules-handler-archive dataplane-archive \
-        versiongraph versiongraph-scenarios versiongraph-scenarios-ts versiongraph-scenarios-rust \
+        versiongraph versiongraph-wasm versiongraph-scenarios versiongraph-scenarios-ts versiongraph-scenarios-rust \
         versiongraph-scenarios-python docs cli-smoke example-migrations scrub versions clean
 
 all: build test lint
@@ -427,6 +427,10 @@ link-check:
 # it (runtime/versiongraph/go/lib/<goos>_<goarch>).
 versiongraph:
 	scripts/versiongraph-archive.sh >/dev/null
+
+# The Go binding embeds this build when cgo is disabled.
+versiongraph-wasm:
+	scripts/versiongraph-wasm.sh
 
 # Every version-graph scenario (runtime/versiongraph/testdata/scenarios)
 # through the Go engine. First on SQLite (D32): the SQLite adapter, with its
