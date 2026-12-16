@@ -2204,6 +2204,35 @@ families.
 | `--naming` | built-in names | naming config file |
 | `--json` | false | write the expanded units as one JSON document |
 
+### `tasks impact <base-ir> <head-ir>`
+
+Compare two JSON documents from `build --emit-ir` for the same API.
+See [Trace a change to API operations](/superschematic/guides/tasks/#trace-a-change-to-api-operations).
+
+```sh
+superschematic tasks impact base.json head.json
+```
+
+The command writes one JSON object to stdout with `version: 1`, the
+`service` name, `operations` sorted by `set` and `name`, and a sorted
+`unknowns` array of messages. Each operation has a `changes` array sorted
+by `kind`, `side`, `type` and `field`. A change to a named type includes its
+`type` and the `side` that reaches it (`request` or `response`). A field
+change also names the `field`.
+
+| Change kinds | What changed |
+| --- | --- |
+| `operation_added`, `operation_removed` | Operation membership, including a rename or move between sets |
+| `arguments_changed`, `result_changed` | Arguments or the declared result reference and its required flag |
+| `permissions_changed`, `policy_changed` | Permission list, authentication, ownership, public access, encryption, service callers or middleware |
+| `operation_metadata_changed`, `set_metadata_changed` | Other operation metadata or shared set metadata |
+| `type_added`, `type_removed`, `type_changed` | Local object, scalar, enum or union definition |
+| `field_added`, `field_removed`, `field_required`, `field_optional`, `field_changed` | Object field membership, required flag or other field metadata |
+
+The command fails for unreadable files, unknown IR keys, different service
+names or non-API inputs. It exits successfully when it finds changes or
+reports gaps. It never changes task selection.
+
 ### `tasks inputs <tasks-service-dir>`
 
 Check each schema input's static set against what the last build read

@@ -1416,6 +1416,50 @@ The runner's
 covers building it, its flags and `TASKS_RUNNER_*` variables, the output
 store, live check logs, the health routes and graceful drain.
 
+## Trace a change to API operations
+
+Use the same compiler to emit a service's IR in the base and head
+checkouts. For example, compare two revisions of `shop`.
+
+```sh
+superschematic build ./base/schemas/services/shop --emit-ir > base.json
+superschematic build ./head/schemas/services/shop --emit-ir > head.json
+superschematic tasks impact base.json head.json
+```
+
+If `Writes.put` returns a `Result` whose `message` became optional, the
+report shows where the change reached the operation.
+
+```json
+{
+  "version": 1,
+  "service": "shop",
+  "operations": [
+    {
+      "set": "Writes",
+      "name": "put",
+      "changes": [
+        {"kind": "field_optional", "side": "response", "type": "Result", "field": "message"}
+      ]
+    }
+  ],
+  "unknowns": []
+}
+```
+
+The comparison follows request and response types in both revisions,
+including nested objects, lists, maps and union members. Removing a
+reference keeps the old path in the analysis. A change to shared set
+metadata reaches every operation in that set. Source formatting that
+leaves the IR unchanged has no effect.
+
+Read `unknowns` before interpreting an empty operation list. It names
+external packages whose definitions the API IR lacks, unresolved types,
+changed types outside operation signatures and changes to other service
+metadata. The report cannot see implementation code or determine which
+tests cover a route. Use it to investigate impact. Keep running the
+planned checks.
+
 ## Measure a schema input's reach
 
 ```sh
