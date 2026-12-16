@@ -10,7 +10,7 @@ play which role, so it holds no per-kind code.
 
 ```
 rust/               superschematic-versiongraph: the core and its C ABI (rlib, staticlib, cdylib)
-go/                 the Go binding, a module of its own (package versiongraph): cgo over the static archive
+go/                 the Go binding (package versiongraph) over the static archive or WebAssembly module
 go/canonical/       package canonical: Postgres renderings to canonical rows, plain Go
 go/storage/         package storage: the storage adapter interface the engine runs over, plain Go
 go/engine/          package engine: the Go engine, every graph operation over a storage adapter and the binding
@@ -1336,7 +1336,8 @@ Go binary that links both defines each once.
 ## Build and test
 
 ```
-make versiongraph            # static archive for the Go binding (scripts/versiongraph-archive.sh)
+make versiongraph            # static archive for Go with cgo
+make versiongraph-wasm       # WebAssembly module for Go with CGO_ENABLED=0
 make rust                    # fmt, clippy (native and wasm32) and cargo test, then cargo test again with serde_json's preserve_order
 make ts                      # among the TypeScript packages: the wasm build, the package, every vector through it
 make python                  # among the Python packages: the binding's unit tests, the PyO3 extension, every vector through the package
@@ -1378,7 +1379,34 @@ hash and the canonical rules sort object keys themselves. `make rust` runs
 both crates' tests a second time with the feature on, the Rust engine's
 with its `rusqlite` feature on both times.
 
-The Go binding links `libsuperschematic_versiongraph.a` from
+With cgo, the Go binding links `libsuperschematic_versiongraph.a` from
 `go/lib/<goos>_<goarch>`, which `make versiongraph` stages; the Makefile
 also puts that directory in `CGO_LDFLAGS`, as it does superscalar's. A
 consumer outside this checkout sets `-L<dir>` in `CGO_LDFLAGS` the same way.
+
+### Go without cgo
+
+Build from the repository root. Use the Rust toolchain in `tools.env`.
+The WebAssembly build uses the core's Cargo.lock and the same ABI as the
+native build. The package API, engine and storage adapters are unchanged.
+
+```sh
+rustup target add wasm32-unknown-unknown --toolchain "$(sed -n 's/^RUST_VERSION=//p' tools.env)"
+make versiongraph-wasm
+cd runtime/versiongraph/go
+CGO_ENABLED=0 go test -count=1 ./...
+CGO_ENABLED=1 go test -race -tags versiongraph_wasm -run '^TestWasm' .
+```
+
+Without Cargo, the build fetches the same verified module as the TypeScript
+package. Use `scripts/versiongraph-wasm.sh --prebuilt` to request that module
+explicitly. Both paths stage `go/lib/superschematic_versiongraph.wasm`.
+Go embeds those bytes at build time. Run the target again when the Rust
+core changes. For a separate Go module, point its `replace` directive at the
+built `runtime/versiongraph/go` checkout. The module zip omits build products.
+
+The first operation compiles the embedded core with wazero. Concurrent calls
+share that code and borrow independent instances, up to the smaller of
+`GOMAXPROCS` and four. Each instance can grow to 256 MiB of linear memory.
+An operation that exceeds this limit returns an error. The binding discards
+instances after a trap or when their memory grows beyond 16 MiB.

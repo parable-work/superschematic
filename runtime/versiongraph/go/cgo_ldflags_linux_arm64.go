@@ -1,4 +1,4 @@
-//go:build linux && arm64
+//go:build !versiongraph_wasm && linux && arm64
 
 package versiongraph
 

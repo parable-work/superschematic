@@ -9,23 +9,13 @@
 // (package canonical), and the core reads it as such. The descriptor is
 // version 3. runtime/versiongraph/README.md is the contract.
 //
-// The package links libsuperschematic_versiongraph.a through cgo. Build it
-// with `make versiongraph` (scripts/versiongraph-archive.sh), which stages it
-// under lib/<goos>_<goarch>; outside this checkout, put that directory in
-// CGO_LDFLAGS as -L<dir>.
+// Build the Rust core with make versiongraph for cgo, or with
+// make versiongraph-wasm for CGO_ENABLED=0. Both bindings use the same ABI.
 package versiongraph
-
-/*
-#cgo CFLAGS: -I${SRCDIR}/include
-#include "versiongraph.h"
-*/
-import "C"
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"unsafe"
 )
 
 // Error is an input the core refused. Code is stable; Message names the
@@ -301,43 +291,4 @@ func decodeError(out []byte) error {
 		return fmt.Errorf("versiongraph: unreadable error document: %q", out)
 	}
 	return document.Error
-}
-
-// call runs one operation of the core on a JSON input. It returns the output
-// document and whether it is the operation's result (true) or an error
-// document (false).
-func call(o op, in []byte) ([]byte, bool, error) {
-	var inPtr *C.uint8_t
-	if len(in) > 0 {
-		inPtr = (*C.uint8_t)(unsafe.Pointer(&in[0]))
-	}
-	inLen := C.size_t(len(in))
-	var outPtr *C.uint8_t
-	var outLen C.size_t
-	var code C.int32_t
-	switch o {
-	case opCompose:
-		code = C.vg_compose(inPtr, inLen, &outPtr, &outLen)
-	case opMerge:
-		code = C.vg_merge(inPtr, inLen, &outPtr, &outLen)
-	case opDiff:
-		code = C.vg_diff(inPtr, inLen, &outPtr, &outLen)
-	case opContentHash:
-		code = C.vg_content_hash(inPtr, inLen, &outPtr, &outLen)
-	case opValidate:
-		code = C.vg_validate(inPtr, inLen, &outPtr, &outLen)
-	case opOrderKeys:
-		code = C.vg_order_keys(inPtr, inLen, &outPtr, &outLen)
-	case opArrange:
-		code = C.vg_arrange(inPtr, inLen, &outPtr, &outLen)
-	case opUpgrade:
-		code = C.vg_upgrade(inPtr, inLen, &outPtr, &outLen)
-	default:
-		return nil, false, fmt.Errorf("versiongraph: unknown operation %d", o)
-	}
-	if code == C.VG_BAD_ARGUMENTS {
-		return nil, false, errors.New("versiongraph: the core refused its arguments")
-	}
-	defer C.vg_free(outPtr, outLen)
-	return C.GoBytes(unsafe.Pointer(outPtr), C.int(outLen)), code == C.VG_OK, nil
 }

@@ -998,17 +998,41 @@ func (r *graphRuntime) row(kind string, values map[string]any) (json.RawMessage,
 	return row, nil
 }
 
+// A graph session starts a transaction per operation, or a savepoint if
+// the caller supplied the transaction. A savepoint keeps a failed operation
+// from leaving partial writes or aborting the caller's transaction.
+type graphSession struct {
+	db     *Database
+	parent pgx.Tx
+}
+
+func (s graphSession) withTx(tx TxInterface) (graphSession, error) {
+	owner, ok := tx.(*Tx)
+	if !ok || owner == nil || owner.tx == nil || owner.db != s.db {
+		return graphSession{}, errors.New("version graph: expected a transaction from the same database")
+	}
+	if s.parent != nil {
+		return graphSession{}, errors.New("version graph: already bound to a transaction")
+	}
+	s.parent = owner.tx
+	return s, nil
+}
+
 // runGraph runs fn in one transaction with a user in the context: the
 // graph's engine is bound to the transaction, at walkCeiling, and the user
 // is its actor.
-func runGraph(ctx context.Context, db *Database, runtime *graphRuntime, walkCeiling int, fn func(tx pgx.Tx, e *engine.Engine, actor string) error) error {
+func (s graphSession) runGraph(ctx context.Context, runtime *graphRuntime, walkCeiling int, fn func(tx pgx.Tx, e *engine.Engine, actor string) error) error {
 	if !HasUserID(ctx) {
 		return ErrNoUserInContext
 	}
 	if err := runtime.load(); err != nil {
 		return err
 	}
-	tx, err := db.pool.Begin(ctx)
+	var begin postgres.Beginner = s.db.pool
+	if s.parent != nil {
+		begin = s.parent
+	}
+	tx, err := begin.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
@@ -1034,11 +1058,14 @@ func runGraph(ctx context.Context, db *Database, runtime *graphRuntime, walkCeil
 // sweepGraph runs fn with the graph's engine over the ORM's pool, at
 // walkCeiling, in a transaction of its own per pass. A sweep writes as its
 // configured actor rather than the context user.
-func sweepGraph(db *Database, runtime *graphRuntime, walkCeiling int, fn func(e *engine.Engine) error) error {
+func (s graphSession) sweepGraph(runtime *graphRuntime, walkCeiling int, fn func(e *engine.Engine) error) error {
+	if s.parent != nil {
+		return errors.New("version graph: a sweep requires its own transaction")
+	}
 	if err := runtime.load(); err != nil {
 		return err
 	}
-	e := runtime.engine.WithStorage(runtime.adapter.Storage(postgres.Pgx(db.pool))).WithWalkCeiling(walkCeiling)
+	e := runtime.engine.WithStorage(runtime.adapter.Storage(postgres.Pgx(s.db.pool))).WithWalkCeiling(walkCeiling)
 	return graphError(fn(e))
 }
 
