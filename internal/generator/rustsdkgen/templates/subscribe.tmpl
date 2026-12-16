@@ -1064,6 +1064,28 @@ trait WsIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> WsIo for T {}
 
+/// The socket's TLS: rustls on aws-lc-rs, as reqwest's, verifying the
+/// server's certificate against the platform's roots. Made once for the
+/// process; a platform with no roots fails each `https` socket, not the
+/// client.
+fn websocket_tls() -> Result<std::sync::Arc<rustls::ClientConfig>, String> {
+    use rustls_platform_verifier::BuilderVerifierExt;
+    static CONFIG: std::sync::OnceLock<Result<std::sync::Arc<rustls::ClientConfig>, String>> =
+        std::sync::OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            let config = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .map_err(|err| err.to_string())?
+                .with_platform_verifier()
+                .map_err(|err| err.to_string())?
+                .with_no_client_auth();
+            Ok(std::sync::Arc::new(config))
+        })
+        .clone()
+}
+
 /// Opens the socket: TCP, TLS for an `https` or `wss` URL, and the
 /// upgrade, whose `Sec-WebSocket-Accept` must be the one the key asks for.
 async fn connect_websocket(shared: &MultiplexShared) -> Result<Box<dyn WsIo>, ConnectError> {
@@ -1083,10 +1105,12 @@ async fn connect_websocket(shared: &MultiplexShared) -> Result<Box<dyn WsIo>, Co
         .map_err(|err| ConnectError::Retry(format!("websocket connect: {err}")))?;
     let mut stream: Box<dyn WsIo> = if secure {
         let domain = host.trim_start_matches('[').trim_end_matches(']');
-        let connector = native_tls::TlsConnector::new()
+        let config = websocket_tls()
             .map_err(|err| ConnectError::Retry(format!("websocket TLS: {err}")))?;
-        let tls = tokio_native_tls::TlsConnector::from(connector)
-            .connect(domain, tcp)
+        let name = rustls::pki_types::ServerName::try_from(domain.to_string())
+            .map_err(|err| ConnectError::Retry(format!("websocket TLS: {err}")))?;
+        let tls = tokio_rustls::TlsConnector::from(config)
+            .connect(name, tcp)
             .await
             .map_err(|err| ConnectError::Retry(format!("websocket TLS: {err}")))?;
         Box::new(tls)

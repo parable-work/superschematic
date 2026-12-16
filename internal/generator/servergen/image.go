@@ -49,9 +49,9 @@ type Image struct {
 // the Debian release the build stage links the binary against, trixie,
 // which distroless cc is built from too. The slim image lacks what
 // distroless holds beside glibc and libgcc and a binary that ran there
-// reads: the CA certificates a TLS client trusts, OpenSSL, which a Rust
-// binary links, and the time zones.
-var debianBasePackages = []string{"ca-certificates", "openssl", "tzdata"}
+// reads: the CA certificates a TLS client trusts and the time zones. A
+// Rust binary's TLS is rustls, which links no OpenSSL.
+var debianBasePackages = []string{"ca-certificates", "tzdata"}
 
 // Install returns the packages the final stage of a Go or Rust image
 // installs: the stack's, and what distroless held, sorted, each once.

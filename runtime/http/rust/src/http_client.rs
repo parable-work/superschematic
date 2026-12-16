@@ -1,8 +1,8 @@
 //! The `http-client` feature: [`HttpFetcher`], a reqwest client that fetches
 //! an issuer's JWKS for [`crate::JwtServiceAuthenticator`] and asks the
 //! Google metadata server for [`crate::GoogleIdTokenSource`]. It uses the
-//! TLS of the generated Rust SDKs (native-tls), so a service that also calls
-//! other APIs builds one TLS stack.
+//! runtime's TLS ([`crate::tls`], rustls on aws-lc-rs), the generated Rust
+//! SDKs' too, so a service that also calls other APIs builds one TLS stack.
 
 use crate::{HttpGetter, KeyFetcher};
 use async_trait::async_trait;
@@ -167,17 +167,31 @@ mod tests {
     /// API server serves `/openid/v1/jwks`: to a request with
     /// `Authorization: Bearer k8s`, and 403 to any other.
     fn serve_tls(cert: &[u8], key: &[u8], body: String) -> String {
+        use rustls::pki_types::pem::PemObject;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
         use std::io::{Read, Write};
-        let identity = native_tls::Identity::from_pkcs8(cert, key).unwrap();
-        let acceptor = native_tls::TlsAcceptor::new(identity).unwrap();
+        let chain = CertificateDer::pem_slice_iter(cert)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let key = PrivateKeyDer::from_pem_slice(key).unwrap();
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = std::sync::Arc::new(
+            rustls::ServerConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(chain, key)
+                .unwrap(),
+        );
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 // A client that does not trust the CA ends the handshake.
-                let Ok(mut tls) = acceptor.accept(stream) else {
+                let Ok(connection) = rustls::ServerConnection::new(config.clone()) else {
                     continue;
                 };
+                let mut tls = rustls::StreamOwned::new(connection, stream);
                 let mut request = Vec::new();
                 let mut buf = [0u8; 1024];
                 while !request.windows(4).any(|w| w == b"\r\n\r\n") {
@@ -197,7 +211,8 @@ mod tests {
                     "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 );
-                let _ = tls.shutdown();
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
             }
         });
         format!("https://127.0.0.1:{port}")

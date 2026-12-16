@@ -118,7 +118,7 @@ func TestGoImageAdditions(t *testing.T) {
 	dockerfile, ignore := readDocker(t, repoRoot, cloudStack, "shop-api")
 	wantAll(t, "shop-api's Dockerfile", dockerfile,
 		"\nFROM debian:trixie-slim\nRUN apt-get update \\\n    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\\n"+
-			"      ca-certificates \\\n      chromium \\\n      fonts-liberation \\\n      openssl \\\n      tzdata \\\n    && rm -rf /var/lib/apt/lists/* \\\n",
+			"      ca-certificates \\\n      chromium \\\n      fonts-liberation \\\n      tzdata \\\n    && rm -rf /var/lib/apt/lists/* \\\n",
 		"    && groupadd --gid 65532 nonroot \\\n    && useradd --uid 65532 --gid 65532 --create-home nonroot\nCOPY --from=build /out/server /server\nUSER nonroot\nWORKDIR /home/nonroot\n",
 		"#   chromium fonts-liberation\n")
 	if strings.Contains(dockerfile, "FROM gcr.io/distroless") {
@@ -278,7 +278,7 @@ func TestRustImageAdditions(t *testing.T) {
 	dockerfile, ignore := readDocker(t, repoRoot, rustStack, "rs-stock")
 	wantAll(t, "rs-stock's Dockerfile", dockerfile,
 		"\nFROM debian:trixie-slim\nRUN apt-get update \\\n    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \\\n"+
-			"      ca-certificates \\\n      openssl \\\n      poppler-utils \\\n      tzdata \\\n    && rm -rf /var/lib/apt/lists/* \\\n",
+			"      ca-certificates \\\n      poppler-utils \\\n      tzdata \\\n    && rm -rf /var/lib/apt/lists/* \\\n",
 		"COPY --from=build /out/rs-stock /rs-stock\nUSER nonroot\nWORKDIR /home/nonroot\n",
 		"#   docker build -f docker/stock.Dockerfile --build-arg BASE=<the image this file built> .\n")
 	wantAll(t, "rs-stock's ignore file", ignore, "\n!docker\n", "\n!docker/stock.Dockerfile\n")

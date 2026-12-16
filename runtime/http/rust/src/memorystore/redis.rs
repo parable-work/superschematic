@@ -295,6 +295,8 @@ pub async fn open_or_disabled(
 fn connection_info(
     connection: &stackconfig::MemoryStore,
 ) -> Result<ConnectionInfo, MemoryStoreError> {
+    // The redis crate's rustls takes the process's crypto provider.
+    crate::tls::install_crypto_provider();
     let refused = |why: &str| MemoryStoreError::Config(why.to_string());
     let tls = connection.url.starts_with("rediss://");
     if !tls && !connection.url.starts_with("redis://") {

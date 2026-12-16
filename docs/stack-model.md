@@ -2134,8 +2134,8 @@ and `extend`.
   image's is distroless `cc`, which has no `apt-get`, so with packages it
   starts instead from `debian:trixie-slim`, the release its build stage
   links the binary against and distroless `cc` is built from, installs
-  beside them what distroless held, the CA certificates, OpenSSL and the
-  time zones, and runs the binary as a user it makes with distroless's
+  beside them what distroless held that the binary reads, the CA
+  certificates and the time zones, and runs the binary as a user it makes with distroless's
   name and id, `nonroot`, 65532, in that user's home, `/home/nonroot`,
   which distroless's `nonroot` image starts in too, so a program that
   writes to its working directory may. Not taken: an arbitrary `RUN` line,
@@ -2980,9 +2980,9 @@ are the jobs and workers of a Rust API (D65; sections 8.7 and 8.8).
   built, so the stage touches the context's files before it builds: the
   target cache every Rust image's build shares keeps the registry's crates
   compiled, and the rest is compiled from the context. The image runs the
-  binary on distroless `cc`, which holds the glibc, libgcc and OpenSSL it
-  links, as the non-root user, with `PORT=8080` for a server and no port
-  for a job or a worker. Cargo reads every member and every crate a member
+  binary on distroless `cc`, which holds the glibc and libgcc it links (its
+  TLS is rustls, which links no OpenSSL), as the non-root user, with
+  `PORT=8080` for a server and no port for a job or a worker. Cargo reads every member and every crate a member
   reaches by path to check the lockfile, so `Dockerfile.dockerignore`
   takes in, by pattern, every member's manifest and sources, every Rust API
   crate's manifest, sources and `openapi.json`, the Rust SDKs and types,
@@ -7652,7 +7652,7 @@ Not taken:
 - `SSL_CERT_FILE`, `SSL_CERT_DIR` or `NODE_EXTRA_CA_CERTS` on the callee's
   container. They trust the cluster's CA for every connection the process
   makes, replace the system's roots for some runtimes and not others, and
-  do not reach Rust's native-tls on every platform.
+  do not reach Rust's platform verifier on macOS or Windows.
 - The CA's PEM in the callers field. It is the cluster's, rotates without
   a deploy, and is already in every pod.
 - The TokenReview API, which section 9.2 declined.
