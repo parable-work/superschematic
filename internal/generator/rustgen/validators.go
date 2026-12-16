@@ -765,7 +765,7 @@ func buildScalarValidator(s codegen.ScalarInfo, def *ir.ScalarDef) ScalarValidat
 }
 
 // typeScriptScalarType is the type tsgen gives the scalar (its TSType): the
-// scalar's typescript mapping, else the type inferTSType gives its
+// scalar's typescript mapping, else the type tsgen's tsTypes.InferType gives its
 // primitive, and JSDate for a date-time scalar whatever its mapping.
 func typeScriptScalarType(s codegen.ScalarInfo, def *ir.ScalarDef) string {
 	if s.Traits.IsDateTimeLike {

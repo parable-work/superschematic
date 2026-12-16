@@ -148,7 +148,7 @@ func argumentLimitInfos(arguments []codegen.ArgumentLimits, scalars codegen.Scal
 	for _, argument := range arguments {
 		owner := argument.OperationName + "(" + argument.ArgumentName + ")"
 		info := ArgumentLimitInfo{Operation: argument.OperationName, Argument: argument.ArgumentName}
-		base := ctx.leafBase(fieldTypeMapperRust(argument.TypeName, 0, false, true, scalars))
+		base := ctx.leafBase(rustTypes.FieldType(argument.TypeName, 0, false, true, scalars))
 		for _, limit := range argument.Limits {
 			name := limitConstName(limit.Kind, codegen.ToSnakeCase(argument.Stem()), codegen.ToSnakeCase(argument.ArgumentName))
 			if previous, ok := owners[name]; ok {

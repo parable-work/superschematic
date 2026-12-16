@@ -1467,25 +1467,18 @@ func scalarSymbols(scalars map[string]apigen.ScalarJSONSchemaInfo) map[string]st
 	return symbols
 }
 
-// qualifyType returns the Go type expression for a schema type name. A
-// scalar resolves to the name its types package declares; the last segment
-// of its canonical name ("UserID") is not declared there. An object type,
-// enum or union keeps its own name.
+// qualifyType returns the Go type expression for a schema type name
+// (goutil.QualifiedType), and string for none. A scalar resolves to the name
+// its types package declares; the last segment of its canonical name
+// ("UserID") is not declared there.
 func qualifyType(typeName string, scalarSymbols map[string]string) string {
-	if symbol, ok := scalarSymbols[typeName]; ok {
-		return "types." + symbol
-	}
-	typeName = normalizeTypeName(typeName)
-	switch typeName {
-	case "", codegen.PrimitiveString:
+	if typeName == "" {
 		return "string"
-	case codegen.PrimitiveNumber:
-		return "float64"
-	case codegen.PrimitiveBoolean:
-		return "bool"
-	default:
-		return "types." + typeName
 	}
+	return goutil.QualifiedType("types", typeName, func(name string) bool {
+		_, ok := scalarSymbols[name]
+		return ok
+	})
 }
 
 func normalizeTypeName(typeName string) string {

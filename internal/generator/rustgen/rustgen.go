@@ -495,10 +495,10 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 
 	extraction := codegen.ExtractionConfig{
 		Language:            "rust",
-		PrimitiveMapper:     inferRustType,
-		FieldTypeMapper:     fieldTypeMapperRust,
+		PrimitiveMapper:     rustTypes.InferType,
+		FieldTypeMapper:     rustTypes.FieldType,
 		FieldNameMapper:     toRustFieldName,
-		ScalarPostProcessor: refineRustScalarType,
+		ScalarPostProcessor: rustTypes.RefineScalarType,
 	}
 
 	codegenScalars := codegen.ExtractScalars(schema, extraction)
@@ -1190,40 +1190,17 @@ func rustTypeHasDefault(rustType string) bool {
 	return false
 }
 
-// inferRustType infers a Rust type from the host-language primitive when the
-// scalar has no Rust TypeMappings entry.
-func inferRustType(primitive ir.LanguagePrimitive, scalarName string) string {
-	traits := codegen.GuessScalarTraits(scalarName)
-	switch primitive {
-	case ir.LanguageString:
-		if traits.IsJSONLike || traits.IsLocationLike || traits.IsObjectLike {
-			return "serde_json::Value"
-		}
-		return "String"
-	case ir.LanguageNumber:
-		if traits.IsIntegerLike {
-			return "i64"
-		}
-		return "f64"
-	case ir.LanguageBoolean:
-		return "bool"
-	case ir.LanguageObject:
-		return "serde_json::Value"
-	}
-	return "String"
-}
-
-func refineRustScalarType(scalar *codegen.ScalarInfo, scalarDef *ir.ScalarDef) {
-	if _, hasMapping := scalarDef.TypeMappings["rust"]; hasMapping {
-		return
-	}
-	semanticPrimitive := strings.ToLower(strings.TrimSpace(scalarDef.Primitive))
-	if scalar.Traits.IsIntegerLike ||
-		semanticPrimitive == "int" ||
-		semanticPrimitive == "int64" ||
-		semanticPrimitive == "integer" {
-		scalar.TargetType = "i64"
-	}
+// rustTypes is how Rust spells field types.
+var rustTypes = codegen.TypeSyntax{
+	Language: "rust",
+	String:   "String",
+	Number:   "f64",
+	Boolean:  "bool",
+	Integer:  "i64",
+	JSON:     "serde_json::Value",
+	List:     func(elem string) string { return "Vec<" + elem + ">" },
+	Map:      func(value string) string { return "HashMap<String, " + value + ">" },
+	Optional: rustutil.WrapOptionalType,
 }
 
 // remapScalarLibType keeps scalars with a rich superscalar Rust representation
@@ -1253,51 +1230,6 @@ func remapScalarLibType(targetType string, scalar codegen.ScalarInfo, scalarCrat
 // superscalarRustCrate is the crate superscalar's catalog names its own
 // Rust types under, whatever the generated crates call the scalar crate.
 const superscalarRustCrate = "superscalar"
-
-// fieldTypeMapperRust maps IR type references to Rust types.
-func fieldTypeMapperRust(typeName string, arrayDepth int, isMap bool, isRequired bool, scalarMap codegen.ScalarMap) string {
-	valueType := fieldValueTypeMapperRust(typeName, arrayDepth, isMap, isRequired, scalarMap)
-	if !isMap {
-		return valueType
-	}
-	return "HashMap<String, " + valueType + ">"
-}
-
-func fieldValueTypeMapperRust(typeName string, arrayDepth int, inMap bool, isRequired bool, scalarMap codegen.ScalarMap) string {
-	if arrayDepth > 0 {
-		elemType := fieldValueTypeMapperRust(typeName, 0, false, true, scalarMap)
-		if inMap && !isRequired {
-			elemType = rustutil.WrapOptionalType(elemType)
-		}
-		return codegen.WrapArray(elemType, arrayDepth, func(elem string) string { return "Vec<" + elem + ">" })
-	}
-
-	var resolvedType string
-	if scalar, ok := scalarMap[typeName]; ok {
-		if symbol := strings.TrimSpace(scalar.Tokens.Symbol); symbol != "" {
-			resolvedType = symbol
-		} else {
-			resolvedType = typeName
-		}
-	} else {
-		switch typeName {
-		case codegen.PrimitiveString:
-			resolvedType = "String"
-		case codegen.PrimitiveNumber:
-			resolvedType = "f64"
-		case codegen.PrimitiveBoolean:
-			resolvedType = "bool"
-		default:
-			resolvedType = typeName
-		}
-	}
-
-	if inMap && !isRequired {
-		return rustutil.WrapOptionalType(resolvedType)
-	}
-
-	return resolvedType
-}
 
 // toRustFieldName converts a schema field name to a snake_case Rust field
 // name, prefixing keywords with r#.

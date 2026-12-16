@@ -18,9 +18,9 @@ func TestFieldTypeMapperRustArrayDepth(t *testing.T) {
 		{"Point", 1, true, false, "HashMap<String, Vec<Option<Point>>>"},
 	}
 	for _, tc := range cases {
-		got := fieldTypeMapperRust(tc.typeName, tc.arrayDepth, tc.isMap, tc.isRequired, nil)
+		got := rustTypes.FieldType(tc.typeName, tc.arrayDepth, tc.isMap, tc.isRequired, nil)
 		if got != tc.want {
-			t.Errorf("fieldTypeMapperRust(%q, %d, %v, %v) = %q, want %q", tc.typeName, tc.arrayDepth, tc.isMap, tc.isRequired, got, tc.want)
+			t.Errorf("rustTypes.FieldType(%q, %d, %v, %v) = %q, want %q", tc.typeName, tc.arrayDepth, tc.isMap, tc.isRequired, got, tc.want)
 		}
 	}
 }

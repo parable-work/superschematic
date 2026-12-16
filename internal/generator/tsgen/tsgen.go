@@ -531,8 +531,8 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 
 	extraction := codegen.ExtractionConfig{
 		Language:        "typescript",
-		PrimitiveMapper: inferTSType,
-		FieldTypeMapper: fieldTypeMapperTS,
+		PrimitiveMapper: tsTypes.InferType,
+		FieldTypeMapper: tsTypes.FieldType,
 		FieldNameMapper: func(name string) string { return name },
 		ScalarPostProcessor: func(scalar *codegen.ScalarInfo, _ *ir.ScalarDef) {
 			if scalar.Traits.IsDateTimeLike {
@@ -896,74 +896,22 @@ func convertFields(codegenFields []codegen.FieldInfo, scalarMap map[string]*Scal
 	return fields
 }
 
-// inferTSType infers a TypeScript type from the host-language primitive when
-// the scalar has no TypeScript TypeMappings entry.
-func inferTSType(primitive ir.LanguagePrimitive, scalarName string) string {
-	traits := codegen.GuessScalarTraits(scalarName)
-	switch primitive {
-	case ir.LanguageString:
-		if traits.IsDateTimeLike {
-			return "JSDate"
-		}
-		if traits.IsJSONLike || traits.IsObjectLike {
-			return "Record<string, any>"
-		}
-		if traits.IsLocationLike {
-			return "{ lat: number; lon: number }"
-		}
-		return "string"
-	case ir.LanguageNumber:
-		return "number"
-	case ir.LanguageBoolean:
-		return "boolean"
-	case ir.LanguageObject:
-		return "Record<string, any>"
-	}
-	return "string"
-}
-
-// fieldTypeMapperTS maps IR type references to TypeScript types.
-func fieldTypeMapperTS(typeName string, arrayDepth int, isMap bool, isRequired bool, scalarMap codegen.ScalarMap) string {
-	valueType := fieldValueTypeMapperTS(typeName, arrayDepth, isMap, isRequired, scalarMap)
-	if !isMap {
-		return valueType
-	}
-	return "Record<string, " + valueType + ">"
-}
-
-func fieldValueTypeMapperTS(typeName string, arrayDepth int, inMap bool, isRequired bool, scalarMap codegen.ScalarMap) string {
-	if arrayDepth > 0 {
-		elemType := fieldValueTypeMapperTS(typeName, 0, false, true, scalarMap)
-		if inMap && !isRequired {
-			elemType = "(" + elemType + " | null)"
-		}
-		return codegen.WrapArray(elemType, arrayDepth, func(elem string) string { return elem + "[]" })
-	}
-
-	var resolvedType string
-	if scalar, ok := scalarMap[typeName]; ok {
-		// A scalar field is typed by the scalar's symbol (ContactEmail,
-		// IdentityUUID, GenericJSON), which types/scalars.ts re-exports, not
-		// by its base type, so a plain string does not assign to a brand.
-		resolvedType = scalar.Tokens.Symbol
-	} else {
-		switch typeName {
-		case codegen.PrimitiveString:
-			resolvedType = "string"
-		case codegen.PrimitiveNumber:
-			resolvedType = "number"
-		case codegen.PrimitiveBoolean:
-			resolvedType = "boolean"
-		default:
-			resolvedType = typeName
-		}
-	}
-
-	if inMap && !isRequired {
-		return resolvedType + " | null"
-	}
-
-	return resolvedType
+// tsTypes is how TypeScript spells field types. A scalar field is typed by
+// the scalar's symbol (ContactEmail, IdentityUUID, GenericJSON), which
+// types/scalars.ts re-exports, not by its base type, so a plain string does
+// not assign to a brand.
+var tsTypes = codegen.TypeSyntax{
+	Language:     "typescript",
+	String:       "string",
+	Number:       "number",
+	Boolean:      "boolean",
+	DateTime:     "JSDate",
+	JSON:         "Record<string, any>",
+	Location:     "{ lat: number; lon: number }",
+	List:         func(elem string) string { return elem + "[]" },
+	Map:          func(value string) string { return "Record<string, " + value + ">" },
+	Optional:     func(t string) string { return t + " | null" },
+	OptionalElem: func(elem string) string { return "(" + elem + " | null)" },
 }
 
 // builtinTSTypeNames are TypeScript type names not exported from the types package.

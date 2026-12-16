@@ -18,9 +18,9 @@ func TestFieldTypeMapperPythonArrayDepth(t *testing.T) {
 		{"Point", 1, true, false, "Dict[str, List[Point | None]]"},
 	}
 	for _, tc := range cases {
-		got := fieldTypeMapperPython(tc.typeName, tc.arrayDepth, tc.isMap, tc.isRequired, nil)
+		got := pythonTypes.FieldType(tc.typeName, tc.arrayDepth, tc.isMap, tc.isRequired, nil)
 		if got != tc.want {
-			t.Errorf("fieldTypeMapperPython(%q, %d, %v, %v) = %q, want %q", tc.typeName, tc.arrayDepth, tc.isMap, tc.isRequired, got, tc.want)
+			t.Errorf("pythonTypes.FieldType(%q, %d, %v, %v) = %q, want %q", tc.typeName, tc.arrayDepth, tc.isMap, tc.isRequired, got, tc.want)
 		}
 	}
 }

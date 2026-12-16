@@ -18,9 +18,9 @@ func TestFieldTypeMapperTSArrayDepth(t *testing.T) {
 		{"Point", 1, true, false, "Record<string, (Point | null)[]>"},
 	}
 	for _, tc := range cases {
-		got := fieldTypeMapperTS(tc.typeName, tc.arrayDepth, tc.isMap, tc.isRequired, nil)
+		got := tsTypes.FieldType(tc.typeName, tc.arrayDepth, tc.isMap, tc.isRequired, nil)
 		if got != tc.want {
-			t.Errorf("fieldTypeMapperTS(%q, %d, %v, %v) = %q, want %q", tc.typeName, tc.arrayDepth, tc.isMap, tc.isRequired, got, tc.want)
+			t.Errorf("tsTypes.FieldType(%q, %d, %v, %v) = %q, want %q", tc.typeName, tc.arrayDepth, tc.isMap, tc.isRequired, got, tc.want)
 		}
 	}
 }
