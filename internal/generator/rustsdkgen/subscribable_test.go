@@ -418,7 +418,12 @@ async fn subscribable_stream_returns_429_without_retrying() {
 }
 `
 
-func TestRustSDKMultiplexGeneration(t *testing.T) {
+// writeMultiplexSDK writes the Rust types and SDK crates of
+// subscribableOrderSchema with SSE and the multiplexed socket at
+// /api/subscriptions into a temp directory, and returns the SDK crate's
+// directory.
+func writeMultiplexSDK(t *testing.T) string {
+	t.Helper()
 	schema := subscribableOrderSchema()
 	apiOutput, err := apigen.Generate(schema, apigen.Options{
 		Provider:   sessionauth.Provider{},
@@ -451,6 +456,11 @@ func TestRustSDKMultiplexGeneration(t *testing.T) {
 	if err := WriteSDKWithTools(sdkOutput, apiOutput, sdkDir, typesDir, nestedArraysClock); err != nil {
 		t.Fatalf("WriteSDKWithTools: %v", err)
 	}
+	return sdkDir
+}
+
+func TestRustSDKMultiplexGeneration(t *testing.T) {
+	sdkDir := writeMultiplexSDK(t)
 	subBytes, err := os.ReadFile(filepath.Join(sdkDir, "src", "subscribe.rs"))
 	if err != nil {
 		t.Fatal(err)
@@ -462,7 +472,7 @@ func TestRustSDKMultiplexGeneration(t *testing.T) {
 		"max_consecutive_failures",
 		"/api/subscriptions",
 		// TLS, the accept key, pongs, close and a bounded buffer (#927).
-		"tokio_native_tls::TlsConnector::from(connector)",
+		"tokio_rustls::TlsConnector::from(config)",
 		"accept != websocket_accept(&ws_key)",
 		"WsOut::Pong(payload)",
 		"let _ = out_tx.send(WsOut::Close);",
@@ -471,5 +481,29 @@ func TestRustSDKMultiplexGeneration(t *testing.T) {
 		if !strings.Contains(subSrc, want) {
 			t.Errorf("src/subscribe.rs missing %q", want)
 		}
+	}
+}
+
+// TestMultiplexSDKCrateBuildsAlone checks the library of an SDK with the
+// multiplexed socket with cargo clippy and no dev-dependencies, as a
+// project that depends on it builds it: its own manifest must turn on
+// every tokio feature its connection task uses (select! is a macro), since
+// no other crate may turn them on.
+func TestMultiplexSDKCrateBuildsAlone(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping cargo build in -short mode")
+	}
+	cargoPath, err := exec.LookPath("cargo")
+	if err != nil {
+		t.Skip("cargo not available; skipping the Rust SDK build")
+	}
+	paths := testpaths.Local(t)
+	sdkDir := writeMultiplexSDK(t)
+	appendToFile(t, filepath.Join(sdkDir, "Cargo.toml"), "\n"+testpaths.RustPatch(paths, naming.Default()))
+	cmd := exec.Command(cargoPath, "clippy", "--quiet", "--lib", "--", "-D", "warnings")
+	cmd.Dir = sdkDir
+	cmd.Env = append(os.Environ(), "CARGO_TARGET_DIR="+cargoTargetDir(t))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("cargo clippy on the SDK crate alone: %v\n%s", err, out)
 	}
 }

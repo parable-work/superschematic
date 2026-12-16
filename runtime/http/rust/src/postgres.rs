@@ -22,9 +22,10 @@
 //! | `verify-ca` | always, with a certificate the system's roots sign |
 //! | `verify-full` | always, with a certificate the system's roots sign for the host |
 //!
-//! The TLS is native-tls's, the `http-client` feature's and the generated
-//! SDKs'. tokio-postgres reads neither `verify-ca` nor `verify-full`, so
-//! the runtime connects with `require` and verifies itself; nor does it read
+//! The TLS is rustls on aws-lc-rs, the runtime's one TLS stack
+//! ([`crate::tls`]), checking a certificate against the system's roots.
+//! tokio-postgres reads neither `verify-ca` nor `verify-full`, so the
+//! runtime connects with `require` and verifies itself; nor does it read
 //! `sslrootcert`, which it refuses: a private root goes into the image's
 //! trust store.
 //!
@@ -207,7 +208,7 @@ fn manager_config() -> deadpool_postgres::ManagerConfig {
 
 /// How much of the server's certificate a connection string's TLS checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Verify {
+pub(crate) enum Verify {
     /// Nothing: `prefer` and `require`, as libpq reads them.
     Nothing,
     /// That the system's roots sign it: `verify-ca`.
@@ -221,16 +222,18 @@ fn url_manager(url: &str) -> Result<deadpool_postgres::Manager, PostgresError> {
     let config: tokio_postgres::Config = url
         .parse()
         .map_err(|err| PostgresError::caused("the database's connection string", &err))?;
-    let tls = native_tls::TlsConnector::builder()
-        .danger_accept_invalid_certs(verify == Verify::Nothing)
-        .danger_accept_invalid_hostnames(verify != Verify::Host)
-        .build()
-        .map_err(|err| PostgresError::caused("the database's TLS", &err))?;
+    let tls = database_tls(verify)?;
     Ok(deadpool_postgres::Manager::from_config(
         config,
-        postgres_native_tls::MakeTlsConnector::new(tls),
+        tls,
         manager_config(),
     ))
+}
+
+/// The TLS a connection string's `sslmode` asks for.
+fn database_tls(verify: Verify) -> Result<crate::tls::postgres::Tls, PostgresError> {
+    crate::tls::postgres::tls(verify)
+        .map_err(|why| PostgresError::new(format!("the database's TLS: {why}")))
 }
 
 /// The connection string with a `verify-ca` or `verify-full` `sslmode`
@@ -704,13 +707,9 @@ pub(crate) async fn listen_channel(
             let config: tokio_postgres::Config = rewritten
                 .parse()
                 .map_err(|err| PostgresError::caused("the database's connection string", &err))?;
-            let tls = native_tls::TlsConnector::builder()
-                .danger_accept_invalid_certs(verify == Verify::Nothing)
-                .danger_accept_invalid_hostnames(verify != Verify::Host)
-                .build()
-                .map_err(|err| PostgresError::caused("the database's TLS", &err))?;
+            let tls = database_tls(verify)?;
             let (client, connection) = config
-                .connect(postgres_native_tls::MakeTlsConnector::new(tls))
+                .connect(tls)
                 .await
                 .map_err(|err| PostgresError::caused("connect postgres LISTEN", &err))?;
             drive_listen_connection(client, connection, channel, tx, ready, shutdown).await

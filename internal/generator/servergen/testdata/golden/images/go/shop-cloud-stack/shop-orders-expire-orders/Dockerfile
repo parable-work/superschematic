@@ -24,8 +24,8 @@
 # The stack adds Debian packages to the image (D144), and distroless has no
 # apt-get to install one with, so the image runs the binary on the slim
 # image of the Debian release the build stage links it against, with what
-# distroless cc held beside glibc, the CA certificates, OpenSSL and the
-# time zones, as the same non-root user, in its home, as distroless's
+# distroless cc held beside glibc that the binary reads, the CA
+# certificates and the time zones, as the same non-root user, in its home, as distroless's
 # nonroot image runs it:
 #
 #   poppler-utils
@@ -67,7 +67,6 @@ FROM debian:trixie-slim
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates \
-      openssl \
       poppler-utils \
       tzdata \
     && rm -rf /var/lib/apt/lists/* \

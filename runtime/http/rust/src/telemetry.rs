@@ -135,7 +135,7 @@ const INTERNAL_LOG_TARGETS: [&str; 10] = [
     "h2",
     "rustls",
     "tower",
-    "native_tls",
+    "rustls_platform_verifier",
     "mio",
     "want",
 ];

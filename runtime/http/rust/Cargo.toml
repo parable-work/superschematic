@@ -48,9 +48,15 @@ tokio-util = { version = "0.7.19", optional = true }
 # Why a service credential was refused, for the log.
 tracing = { version = "0.1.41", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["serde", "v4"] }
-# The http-client feature's HTTP client, with the TLS the generated Rust
-# SDKs use, so a service that also calls other APIs builds one stack.
-reqwest = { version = "0.13.2", default-features = false, features = ["native-tls"], optional = true }
+# The http-client feature's HTTP client, over rustls on aws-lc-rs, the TLS
+# the generated Rust SDKs use, so a service that also calls other APIs
+# builds one stack and links no OpenSSL. The platform's verifier checks a
+# certificate against the system's roots.
+reqwest = { version = "0.13.2", default-features = false, features = ["rustls"], optional = true }
+# The one TLS stack (the tls module): aws-lc-rs as the crypto provider,
+# reqwest's, with the post-quantum key exchange preferred, which ring's
+# provider lacks; TLS 1.2 for a server that offers no 1.3.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"], optional = true }
 # The identity feature's password hash (D50): argon2id alone, without the
 # password-hash crate's PHC reader, since the runtime reads a PHC string in
 # the one form every identity runtime writes.
@@ -75,18 +81,21 @@ rusqlite = { version = "0.40.2", features = ["bundled"], optional = true }
 # neither the host's zone files nor its system zone.
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-always"], optional = true }
 # The postgres feature's pool (D57), over the tokio-postgres above, with the
-# TLS of the http-client feature (native-tls) for a connection string.
+# TLS of the http-client feature (rustls) for a connection string: the
+# system's roots, which verify-ca and verify-full check a certificate
+# against, and the MakeTlsConnect over a rustls client config, with the
+# channel binding SCRAM-SHA-256-PLUS asks for.
 deadpool-postgres = { version = "0.14.2", default-features = false, features = ["rt_tokio_1"], optional = true }
-native-tls = { version = "0.2.18", optional = true }
-postgres-native-tls = { version = "0.5.3", optional = true }
+rustls-native-certs = { version = "0.8.5", optional = true }
+tokio-postgres-rustls = { version = "0.14.0", default-features = false, features = ["aws-lc-rs"], optional = true }
 # The gcs feature's upload body, a stream of http-body frames over
 # reqwest. Already in reqwest's tree.
 http-body = { version = "1.0.1", optional = true }
 # The bucket-s3 and bucket-azure features' clients (#1088): Amazon S3 and
 # S3-compatible stores (R2, MinIO), and Azure Blob Storage, through
 # object_store's REST clients and credential chains, over the
-# http-client feature's reqwest and its native TLS, signing with ring, so
-# a build has one TLS stack and one crypto library. Without its default
+# http-client feature's reqwest and its rustls, signing with ring, so
+# a build has one TLS stack. Without its default
 # features: the bucket-local feature's directory is the runtime's own.
 object_store = { version = "0.14.2", default-features = false, optional = true }
 # The logging feature's subscriber (D57): its registry alone, since the
@@ -106,11 +115,11 @@ tracing-opentelemetry = { version = "0.34.0", default-features = false, optional
 # The memorystore-redis feature's client (D75): the redis crate's async
 # client on tokio, without its default features, so it sends no command a
 # managed server refuses beyond what a connection needs. Its TLS is
-# native-tls, the TLS of the http-client feature that memorystore-redis
-# turns on and of the postgres feature, so a build has one TLS stack. A
-# connection's CA replaces the system's roots, as it would with rustls
-# (redis 1.8.1 reads every certificate of a PEM bundle on either).
-redis = { version = "1.8.1", default-features = false, features = ["tokio-comp", "tokio-native-tls-comp"], optional = true }
+# rustls, the TLS of the http-client feature that memorystore-redis turns
+# on and of the postgres feature, so a build has one TLS stack. A
+# connection's CA replaces the system's roots (redis 1.8.1 reads every
+# certificate of a PEM bundle).
+redis = { version = "1.8.1", default-features = false, features = ["tokio-comp", "tokio-rustls-comp"], optional = true }
 
 # Unix process-group containment (setsid + killpg) for the ACP bridge runner (#930).
 [target.'cfg(unix)'.dependencies]
@@ -126,7 +135,7 @@ server = ["dep:axum", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:
 # default metadata client of GoogleIdTokenSource. Without it, a service
 # passes its own KeyFetcher or HttpGetter. With it, the webhook delivery
 # client, whose resolver checks each address over tokio's lookup_host.
-http-client = ["dep:reqwest", "tokio/net", "tokio/time"]
+http-client = ["dep:reqwest", "dep:rustls", "tokio/net", "tokio/time"]
 # The user model's runtime (D50): passwords, sessions, API keys (D114),
 # roles and the session and administration routes, over an identity store. The store runs
 # its SQL through a client the service binds; the two features below add
@@ -145,7 +154,7 @@ identity-sqlite = ["identity", "dep:rusqlite"]
 # With it, the queue client and the worker loop (D65): enqueue in a
 # caller's transaction, the claims of a queue its descriptor describes, and
 # the loop that claims and handles a worker's messages.
-postgres = ["http-client", "dep:deadpool-postgres", "dep:tokio-postgres", "dep:native-tls", "dep:postgres-native-tls", "dep:jiff", "tokio/rt", "tokio/sync", "tokio/time", "tokio-util/rt"]
+postgres = ["http-client", "dep:deadpool-postgres", "dep:tokio-postgres", "dep:rustls-native-certs", "dep:tokio-postgres-rustls", "dep:jiff", "tokio/rt", "tokio/sync", "tokio/time", "tokio-util/rt"]
 # A queue's claims on a SQLite file (D53, amended): enqueue_sqlite in a
 # caller's rusqlite transaction, SqliteQueue's claims of a queue whose
 # descriptor carries its statements on SQLite, and the worker loop over
@@ -205,10 +214,6 @@ tower = { version = "0.5", features = ["util"] }
 # exporter's own message types.
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "metrics", "logs"] }
 prost = { version = "0.14.1", default-features = false, features = ["std"] }
-# The http-client test's TLS server, under a CA the test makes, as a
-# Kubernetes API server serves its keys. Already in the tree through
-# reqwest's native-tls.
-native-tls = "0.2.18"
 
 # Tests that build axum routers or test server-only middleware require the
 # default `server` feature.

@@ -27,8 +27,8 @@
 # the target cache every Rust image's build shares keeps the registry's
 # crates compiled, and the generated crates, the mirrors and the runtimes
 # are compiled from this context. The image runs the binary on distroless
-# cc, which holds the glibc, libgcc and OpenSSL it links and nothing else,
-# as a non-root user.
+# cc, which holds the glibc and libgcc it links (its TLS is rustls, which
+# links no OpenSSL), as a non-root user.
 #
 # The stack extends the image with a Dockerfile of the project's (D144),
 # which the context holds, with the directory beside it. A deploy builds
