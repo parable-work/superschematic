@@ -591,20 +591,101 @@ fn uncertain_summary(report: &Value) -> &str {
     summary
 }
 
-async fn run_streaming_check(mut terminal: Value) -> Value {
+#[tokio::test]
+async fn rust_cache_hint_comes_from_the_probe_and_stays_out_of_live_logs() {
+    let mut task = passed_execution();
+    task["attestation"]["memoryPeakBytes"] = json!(8192);
+    let report = stream_check(task, Some(Probe::Output("[13,6]"))).await;
+    assert_eq!(report["result"], "passed");
+    assert_eq!(
+        summary_header(&report),
+        concat!(
+            "state=exited exit_code=0 attestation=present memory_peak_bytes=8192",
+            " compiler_cache_hits=13 compiler_cache_misses=6"
+        )
+    );
+    assert!(!report["summary"].as_str().unwrap().contains("[13,6]"));
+}
+
+#[tokio::test]
+async fn unavailable_rust_cache_evidence_never_changes_the_task_result() {
+    for probe in [
+        Probe::Output("[0,0]"),
+        Probe::Output("compiler_cache_hits=50 compiler_cache_misses=9"),
+        Probe::Failed,
+        Probe::Unattested,
+        Probe::ReusedExecution,
+        Probe::SharedEndpoint,
+    ] {
+        let report = stream_check(passed_execution(), Some(probe)).await;
+        assert_eq!(report["result"], "passed");
+        assert_eq!(
+            summary_header(&report),
+            "state=exited exit_code=0 attestation=present"
+        );
+    }
+
+    let task = json!({"state":"exited", "exitCode":0});
+    let report = stream_check(task, Some(Probe::Skip)).await;
+    assert_eq!(
+        summary_header(&report),
+        "state=exited exit_code=0 attestation=none"
+    );
+    let mut failed = passed_execution();
+    failed["exitCode"] = json!(1);
+    let report = stream_check(failed, Some(Probe::Skip)).await;
+    assert_eq!(report["result"], "failed");
+}
+
+#[tokio::test]
+async fn a_stalled_probe_does_not_hold_the_lease_or_repeat_the_task() {
+    let report = tokio::time::timeout(
+        Duration::from_secs(6),
+        stream_check(passed_execution(), Some(Probe::Stalled)),
+    )
+    .await
+    .expect("the advisory probe must have its own deadline");
+    assert_eq!(report["result"], "passed");
+    assert_eq!(
+        summary_header(&report),
+        "state=exited exit_code=0 attestation=present"
+    );
+}
+
+#[derive(Clone, Copy)]
+enum Probe {
+    Output(&'static str),
+    Failed,
+    Stalled,
+    Unattested,
+    ReusedExecution,
+    SharedEndpoint,
+    Skip,
+}
+
+async fn run_streaming_check(terminal: Value) -> Value {
+    stream_check(terminal, None).await
+}
+
+async fn stream_check(mut terminal: Value, probe: Option<Probe>) -> Value {
     terminal["id"] = json!("exec-2");
     let img = "sha256:5555555555555555555555555555555555555555555555555555555555555555";
     let sha = "abcdef0123456789abcdef0123456789abcdef01";
+    let mut task = json!({
+        "run": ["echo", "stream"],
+        "hermetic": true,
+        "image": img,
+        "platform": "linux/amd64"
+    });
+    if probe.is_some() {
+        task["inputs"] = json!([{ "kind": "rust-crate", "spec": {"dir": "demo"} }]);
+    }
+    if matches!(probe, Some(Probe::SharedEndpoint)) {
+        task["env"] = json!({"SCCACHE_SERVER_PORT":"5000"});
+    }
     let task_file_bytes = serde_json::to_vec(&json!({
         "version": 2,
-        "tasks": {
-            "stream-demo": {
-                "run": ["echo", "stream"],
-                "hermetic": true,
-                "image": img,
-                "platform": "linux/amd64"
-            }
-        }
+        "tasks": { "stream-demo": task }
     }))
     .unwrap();
 
@@ -666,6 +747,11 @@ async fn run_streaming_check(mut terminal: Value) -> Value {
         }
         ("POST", "/api/v1/pods/pod-live-1/executions") => {
             let n = exec_counter_pods.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 3 {
+                let command: Value = serde_json::from_slice(&req.body).unwrap();
+                assert_eq!(command["expectedRuntimeEpoch"], 1);
+                assert!(command["timeoutSeconds"].as_u64().unwrap() < 60);
+            }
             HttpResponse::json(
                 201,
                 json!({ "data": { "id": format!("exec-{n}"), "state": "running" } }),
@@ -694,6 +780,26 @@ async fn run_streaming_check(mut terminal: Value) -> Value {
                     json!({ "data": { "id": "exec-2", "state": "running" } }),
                 )
             }
+        }
+        ("GET", "/api/v1/pods/pod-live-1/executions/exec-3") => {
+            let mut status = passed_execution();
+            status["id"] = json!("exec-3");
+            match probe {
+                Some(Probe::Failed) => status["exitCode"] = json!(1),
+                Some(Probe::Stalled) => status = json!({"id":"exec-3", "state":"running"}),
+                Some(Probe::Unattested) => status["attestation"] = Value::Null,
+                Some(Probe::ReusedExecution) => status["id"] = json!("exec-2"),
+                _ => {}
+            }
+            HttpResponse::json(200, json!({"data":status}))
+        }
+        ("GET", "/api/v1/pods/pod-live-1/executions/exec-3/events") => {
+            let payload = match probe {
+                Some(Probe::Output(output)) => output,
+                _ => "[15,7]",
+            };
+            let message = json!({"payload":payload, "encoding":"utf8"});
+            HttpResponse::sse(format!("id: 1\ndata: {message}\n\n"), Some(1))
         }
         ("GET", "/api/v1/pods/pod-live-1/executions/exec-2/events") => {
             let cursor = query_i64(&req.query, "cursor").unwrap_or(0);
@@ -746,8 +852,11 @@ async fn run_streaming_check(mut terminal: Value) -> Value {
         let st = forge_state.lock().unwrap();
         assert_eq!(
             exec_counter.load(Ordering::SeqCst),
-            2,
-            "one checkout and one task execution"
+            match probe {
+                None | Some(Probe::SharedEndpoint | Probe::Skip) => 2,
+                _ => 3,
+            },
+            "one checkout, one task execution and at most one eligible probe"
         );
         assert_eq!(st.reports.len(), 1);
         assert!(
