@@ -1576,6 +1576,35 @@ The heaviest test goes first into the lightest shard. Tests without a
 recorded weight use the median known cost among the candidates, or one if
 there are no known costs.
 
+### Check which failures a selection would catch
+
+Choose a past fix with a regression test. Run the same tests twice.
+Keep the tests from the fixed revision in both runs. In the first run
+restore the previous implementation. In the second use the fix. Choose
+the files independently of the candidate list. Use Vitest's JSON
+reporter and save these runs as `before.json` and `after.json`.
+
+To keep a changed test from identifying itself, compare the fixed commit
+with itself and supply the implementation paths as inputs. Use the same
+repository-relative inventory for both commands. Run the checker from
+a Superschematic checkout.
+
+```sh
+superschematic tasks test-impact HEAD HEAD --repo "$repo" --kind vitest \
+  --dir web --input web/src/shop.ts --tests tests.json --shards 4 > impact.json
+python3 scripts/check_vitest_impact.py --root "$repo" --impact impact.json \
+  --tests tests.json --before before.json --after after.json
+```
+
+Pass `--before-root` if you ran the first comparison in another checkout.
+The checker compares failed assertions by name within each file and
+counts suite errors separately. A test file that failed to load does
+not prove a change in behavior. The checker exits with status 1 for a
+missed file and 2 for invalid or inconclusive evidence. It checks the
+shards for missing and duplicate files. A full selection never proves
+that a narrower selection works. Read `filesUnobserved` for the size of
+the untested part of the inventory. A match cannot authorize a skip.
+
 ## Trace a change to API operations
 
 Use the same compiler to emit a service's IR in the base and head
