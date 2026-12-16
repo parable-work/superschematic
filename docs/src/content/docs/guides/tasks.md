@@ -1556,8 +1556,10 @@ caller even when its bytes stay the same. Supply that caller with
   sibling packages. For example, use `["web/a.test.ts","ui/b.spec.tsx"]`.
   Supply the full discovery list for head. The command checks that the
   paths exist but cannot verify completeness. It follows relative imports
-  and local tsconfig paths and keeps tests that reach computed imports or
-  unresolved relative imports.
+  and local tsconfig paths. An import can reach both a runtime module
+  and its type declaration. Computed imports and unresolved relative
+  imports keep their readers. A tsconfig the command cannot read, parse
+  or resolve keeps the full suite.
 - Go follows imports inside one module and includes all build tags. An
   edit to a test file affects its own package. An edit to a regular file
   can reach other packages through imports.

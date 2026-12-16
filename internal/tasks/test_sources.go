@@ -39,14 +39,13 @@ func (g *testGraph) vitest(tree registry.TaskTree, s TestScope) error {
 	}
 	var rules []tsconfigPathRule
 	if cfg, ok := tree.Entry(path.Join(s.Dir, "tsconfig.json")); ok {
-		extends, parsed, large, err := parseTSConfig(tree, cfg)
-		if err != nil {
-			return err
-		}
-		if large || len(extends) > 0 {
-			for unit := range g.units {
-				g.gaps[unit] = "unresolved tsconfig"
-			}
+		data, readErr := tree.Read(cfg.Path)
+		extends, parsed, err := decodeTSConfig(cfg.Path, data)
+		// Treat an unreadable alias map as unknown, even if another
+		// reader already refers to the same input by a relative path.
+		if readErr != nil || err != nil || len(extends) > 0 || (cfg.Mode != ModeFile && cfg.Mode != ModeExecutable) {
+			g.fallback = "unresolved " + cfg.Path
+			return nil
 		}
 		rules = parsed
 	}
@@ -81,7 +80,7 @@ func (g *testGraph) vitest(tree registry.TaskTree, s TestScope) error {
 				}
 			}
 			for _, target := range targets {
-				hits := idx.resolvePathTarget(target)
+				hits := idx.vitestTargets(target)
 				if len(hits) == 0 && g.gaps[file] == "" && (strings.HasPrefix(spec, ".") || s.Dir == "." || strings.HasPrefix(target, s.Dir+"/")) {
 					g.gaps[file] = "unresolved import " + spec
 				}
@@ -96,6 +95,27 @@ func (g *testGraph) vitest(tree registry.TaskTree, s TestScope) error {
 		}
 	}
 	return nil
+}
+
+// Vitest can load a runtime module where the schema scanner resolves a
+// declaration. Keep all plausible source, declaration and index siblings
+// without changing the scanner's first-match cache.
+func (idx *nonServiceIndex) vitestTargets(target string) []registry.TaskTreeEntry {
+	hits := idx.resolvePathTarget(target)
+	stems := []string{target, path.Join(target, "index")}
+	if isJSSourceFile(target) {
+		stem := strings.TrimSuffix(target, path.Ext(target))
+		stems = []string{strings.TrimSuffix(stem, ".d")}
+	}
+	out := slices.Clip(hits)
+	for _, stem := range stems {
+		for _, ext := range []string{".ts", ".tsx", ".mts", ".cts", ".d.ts", ".d.mts", ".d.cts", ".js", ".jsx", ".mjs", ".cjs"} {
+			if entry, ok := idx.byPath[stem+ext]; ok && !slices.Contains(hits, entry) {
+				out = append(out, entry)
+			}
+		}
+	}
+	return out
 }
 
 func dynamicJSLoad(tokens []jsToken) bool {

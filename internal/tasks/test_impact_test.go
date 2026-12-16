@@ -96,3 +96,33 @@ func TestTestImpactFindsGoImportersAndIgnoresNestedModules(t *testing.T) {
 	local := compareTestFiles(t, files, map[string]string{"svc/a/b_test.go": "package a_test"}, TestScope{Kind: "go", Dir: "svc", Shards: 3})
 	require.Equal(t, []string{"svc/a"}, local.Selected)
 }
+
+func TestVitestKeepsRuntimeAndDeclarationSiblings(t *testing.T) {
+	for _, name := range []string{"rule", "rule/index"} {
+		for _, ext := range []string{".js", ".d.ts"} {
+			files := map[string]string{
+				"bare.test.ts":     `import "./rule"`,
+				"explicit.test.ts": `import "./` + name + ext + `"`,
+				"other.test.ts":    "export {}",
+				name + ".js":       "export const x = 1",
+				name + ".d.ts":     "export declare const x: number",
+			}
+			got := compareTestFiles(t, files, map[string]string{name + ext: "export {}"}, TestScope{Kind: "vitest", Dir: ".", Shards: 2})
+			require.Equal(t, "candidates", got.Mode)
+			require.Equal(t, []string{"bare.test.ts", "explicit.test.ts"}, got.Selected)
+		}
+	}
+}
+
+func TestVitestRetainsWholeSuiteWithUnparsedAliasMap(t *testing.T) {
+	files := map[string]string{
+		"web/tsconfig.json":    `{"compilerOptions":{"paths":{"~/*":["./app/*"]},}}`,
+		"web/relative.test.ts": `import "./app/item"`,
+		"web/alias.test.ts":    `import "~/item"`,
+		"web/app/item.ts":      "export {}",
+	}
+	got := compareTestFiles(t, files, map[string]string{"web/app/item.ts": "export const x=1"}, TestScope{Kind: "vitest", Dir: "web", Shards: 1})
+	require.Equal(t, "full", got.Mode)
+	require.Contains(t, got.Reasons, "head: unresolved web/tsconfig.json")
+	require.Equal(t, []string{"web/alias.test.ts", "web/relative.test.ts"}, got.Selected)
+}

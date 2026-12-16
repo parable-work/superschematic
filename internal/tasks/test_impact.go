@@ -42,13 +42,14 @@ type TestTrace struct {
 }
 
 type testGraph struct {
-	units map[string]bool
-	reads map[string][]string
-	gaps  map[string]string
+	units    map[string]bool
+	reads    map[string][]string
+	gaps     map[string]string
+	fallback string
 }
 
 func (s TestScope) graph(tree registry.TaskTree, reg *registry.Registry) (*testGraph, error) {
-	g := &testGraph{map[string]bool{}, map[string][]string{}, map[string]string{}}
+	g := &testGraph{units: map[string]bool{}, reads: map[string][]string{}, gaps: map[string]string{}}
 	var err error
 	switch s.Kind {
 	case "vitest":
@@ -106,6 +107,10 @@ func CompareTests(base, head registry.TaskTree, reg *registry.Registry, s TestSc
 	reached := map[string]bool{}
 	selected := map[string]bool{}
 	collect := func(g *testGraph, side string) {
+		if g.fallback != "" {
+			report.Reasons = append(report.Reasons, side+": "+g.fallback)
+			return
+		}
 		for _, trace := range g.trace(side, changes, now.units, reached) {
 			selected[trace.Path[0]] = true
 			report.Evidence = append(report.Evidence, trace)

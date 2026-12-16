@@ -203,7 +203,14 @@ func parseTSConfig(tree registry.TaskTree, entry registry.TaskTreeEntry) (extend
 	if err != nil {
 		return nil, nil, false, err
 	}
-	stripped := stripComments(entry.Path, data)
+	// Schema scans retain their fallback to relative path references
+	// even when this config cannot be decoded.
+	extends, rules, _ = decodeTSConfig(entry.Path, data)
+	return extends, rules, false, nil
+}
+
+func decodeTSConfig(file string, data []byte) (extends []string, rules []tsconfigPathRule, err error) {
+	stripped := stripComments(file, data)
 	var cfg struct {
 		Extends         json.RawMessage `json:"extends"`
 		CompilerOptions struct {
@@ -212,9 +219,7 @@ func parseTSConfig(tree registry.TaskTree, entry registry.TaskTreeEntry) (extend
 		} `json:"compilerOptions"`
 	}
 	if err := json.Unmarshal(stripped, &cfg); err != nil {
-		// Malformed or trailing-comma tsconfig: leave to the build to diagnose;
-		// relative-path scanning still reads its string literals.
-		return nil, nil, false, nil
+		return nil, nil, err
 	}
 	if len(cfg.Extends) > 0 {
 		var single string
@@ -225,7 +230,7 @@ func parseTSConfig(tree registry.TaskTree, entry registry.TaskTreeEntry) (extend
 			extends = append(extends, list...)
 		}
 	}
-	baseDir := parentDir(entry.Path)
+	baseDir := parentDir(file)
 	if cfg.CompilerOptions.BaseURL != "" {
 		baseDir = path.Join(baseDir, cfg.CompilerOptions.BaseURL)
 	}
@@ -237,7 +242,7 @@ func parseTSConfig(tree registry.TaskTree, entry registry.TaskTreeEntry) (extend
 			targets: cfg.CompilerOptions.Paths[pattern],
 		})
 	}
-	return extends, rules, false, nil
+	return extends, rules, nil
 }
 
 func isTSConfig(filePath string) bool {
