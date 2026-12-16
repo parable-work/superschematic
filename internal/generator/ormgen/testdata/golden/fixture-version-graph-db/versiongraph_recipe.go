@@ -407,13 +407,27 @@ var recipeGraphFields = map[string]graphFields{
 // import permission (outputs.sql.importPermission), so every write that
 // names a time is ErrImportForbidden.
 type RecipeGraph struct {
-	db          *Database
+	graphSession
 	walkCeiling int
 }
 
 // RecipeGraph returns the Recipe version graph of db.
 func (db *Database) RecipeGraph() *RecipeGraph {
-	return &RecipeGraph{db: db, walkCeiling: DefaultWalkCeiling}
+	return &RecipeGraph{graphSession: graphSession{db: db}, walkCeiling: DefaultWalkCeiling}
+}
+
+// WithTx returns a copy bound to a transaction of the same database.
+// Each operation uses a savepoint. Only the outer transaction commits the
+// changes. Use the copy only inside the transaction callback. Sweep and
+// RunSweeper cannot run on a bound graph.
+func (g *RecipeGraph) WithTx(tx TxInterface) (*RecipeGraph, error) {
+	session, err := g.graphSession.withTx(tx)
+	if err != nil {
+		return nil, err
+	}
+	copied := *g
+	copied.graphSession = session
+	return &copied, nil
 }
 
 // WithWalkCeiling returns a copy of g that reads a commit's tree by walking
@@ -425,7 +439,7 @@ func (g *RecipeGraph) WithWalkCeiling(n int) *RecipeGraph {
 }
 
 func (g *RecipeGraph) run(ctx context.Context, fn func(tx pgx.Tx, e *engine.Engine, actor string) error) error {
-	return runGraph(ctx, g.db, recipeGraphRuntime, g.walkCeiling, fn)
+	return g.runGraph(ctx, recipeGraphRuntime, g.walkCeiling, fn)
 }
 
 // RecipeTree is a tree of the Recipe graph: the live rows of each kind,
@@ -1002,7 +1016,7 @@ func (g *RecipeGraph) Discard(ctx context.Context, ref types.IdentityUUID, versi
 // Nothing calls it unless a service does.
 func (g *RecipeGraph) Sweep(ctx context.Context, opts GraphSweepOptions) (*GraphSweepReport, error) {
 	var report *GraphSweepReport
-	err := sweepGraph(g.db, recipeGraphRuntime, g.walkCeiling, func(e *engine.Engine) error {
+	err := g.sweepGraph(recipeGraphRuntime, g.walkCeiling, func(e *engine.Engine) error {
 		var err error
 		report, err = e.Sweep(ctx, opts.engine())
 		return err
@@ -1015,7 +1029,7 @@ func (g *RecipeGraph) Sweep(ctx context.Context, opts GraphSweepOptions) (*Graph
 // that finds the sweep lock held is skipped. onPass, when not nil, receives
 // each pass's report or error; an error does not stop the sweeper.
 func (g *RecipeGraph) RunSweeper(ctx context.Context, interval time.Duration, opts GraphSweepOptions, onPass func(*GraphSweepReport, error)) error {
-	return sweepGraph(g.db, recipeGraphRuntime, g.walkCeiling, func(e *engine.Engine) error {
+	return g.sweepGraph(recipeGraphRuntime, g.walkCeiling, func(e *engine.Engine) error {
 		return e.RunSweeper(ctx, interval, opts.engine(), func(report *GraphSweepReport, err error) {
 			if onPass != nil {
 				onPass(report, graphError(err))

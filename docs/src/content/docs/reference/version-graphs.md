@@ -586,10 +586,10 @@ Its vectors in `runtime/versiongraph/testdata/vectors` are the executable
 form: the Rust tests, the Go binding, the TypeScript package's tests and the
 Python package's tests run every one.
 
-The same exports are built three ways: a static archive, which the Go
-binding `runtime/versiongraph/go` (package `versiongraph`) links through
-cgo; a `cdylib`; and `wasm32-unknown-unknown`, which the TypeScript package
-`@superschematic/versiongraph` ships
+The same exports build as a static archive, a `cdylib` and a
+`wasm32-unknown-unknown` module. The Go binding `runtime/versiongraph/go`
+links the archive through cgo or embeds the WebAssembly module. The TypeScript
+package `@superschematic/versiongraph` ships the WebAssembly module
 ([Use the core from TypeScript](#use-the-core-from-typescript)). Python
 calls the crate's Rust API through a PyO3 extension instead
 ([Use the core from Python](#use-the-core-from-python)).
@@ -1082,11 +1082,21 @@ every graph's facade shares (`GraphEdits`, `GraphSweepOptions`,
 `GraphSweepReport`, the named errors, `DefaultWalkCeiling`,
 `DefaultDiscardGrace`) in `database.go`. `db.RecipeGraph()` returns a typed
 `RecipeGraph`, which runs each operation on the engine and its Postgres
-adapter. Every method but `Sweep` and `RunSweeper` runs in one transaction
-of the ORM's pool and needs a user in the context (`WithUserID`), the actor
-of its writes, else it returns `ErrNoUserInContext`; a sweep writes as `GraphSweepOptions.Actor`. Every write through a ref takes the ref's expected
-`_version` and fails with `ErrVersionConflict` when the ref has moved on.
-A ref or commit that does not exist, or a discarded ref, is `ErrNotFound`.
+adapter. By default each operation opens its own transaction on the ORM's
+pool. Each operation needs a user in the context (`WithUserID`) as its actor
+or returns `ErrNoUserInContext`. The two exceptions, `Sweep` and
+`RunSweeper`, use `GraphSweepOptions.Actor`. Every write through a ref takes
+the ref's expected `_version` and fails with `ErrVersionConflict` when the
+ref has moved on. A ref or commit that does not exist, or a discarded ref,
+is `ErrNotFound`.
+
+To commit a release and application records together, call
+`bound, err := g.WithTx(tx)` inside the callback of `db.Transaction` or
+`db.TransactionWith`. Use the returned graph only inside that callback.
+It must belong to the same database as `tx`. Each operation opens a
+savepoint. A failed operation rolls back to that savepoint. Return the
+error from the callback to roll back all operations and application writes.
+A bound graph refuses sweeps. The original graph keeps its own transactions.
 
 From the ORM's own tests, a recipe's first draft branched, edited,
 committed, merged as a tagged version and released:
@@ -1179,8 +1189,16 @@ Go module (the binding, `engine`, `postgres` and `canonical`), the module
 the naming key
 [`versiongraph_go_module`](/superschematic/reference/naming/#versiongraph_go_module)
 names (default `github.com/parable-work/superschematic/runtime/versiongraph/go`).
-The binding links the core's static archive through cgo, so it needs
-`CGO_ENABLED=1`, a C compiler and the archive:
+With `CGO_ENABLED=0`, build the WebAssembly module first. Run
+`make versiongraph-wasm` in a checkout of Superschematic. This stages
+`runtime/versiongraph/go/lib/superschematic_versiongraph.wasm`. Point the
+consuming module's Go replacement for the binding at that checkout's
+`runtime/versiongraph/go`. The Go compiler embeds the staged module. The
+binding runs it with wazero and needs no native archive. The
+`versiongraph_wasm` build tag also selects this path with cgo enabled.
+
+By default, a build with `CGO_ENABLED=1` links the core's static archive
+through cgo. It needs a C compiler and the archive.
 
 ```
 scripts/versiongraph-archive.sh           # build it; prints -L<dir>
