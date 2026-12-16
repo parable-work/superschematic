@@ -25,6 +25,8 @@ import (
 //     `[workspace.dependencies]`;
 //   - each crate a `[patch]` or `[replace]` of it or of its workspace
 //     points at by a path;
+//   - schema dist files that compiled Rust sources name with literal
+//     #[path], include!, include_str! or include_bytes! paths;
 //   - the workspace root's Cargo.toml and Cargo.lock, plus the Cargo.toml
 //     manifest (and transitive path-dependency manifests) of each sibling
 //     workspace member without pulling sibling source trees, because Cargo
@@ -53,6 +55,9 @@ func resolveRustCrate(req registry.TaskResolveRequest) (registry.TaskResolution,
 	}
 	c := &cargoResolution{resolution: newResolution(req.Tree), manifests: map[string]map[string]any{}}
 	if err := c.crate(dir, "", true); err != nil {
+		return registry.TaskResolution{}, err
+	}
+	if err := c.schemaReads(); err != nil {
 		return registry.TaskResolution{}, err
 	}
 	return c.result(), nil

@@ -24,7 +24,10 @@
 // with the workspace's manifests and lockfiles that decide how it builds.
 // It is wider than what one build of the unit reads and never narrower by
 // design. A file a unit reads from outside itself and names in no
-// manifest, as `include_str!("../../x")` does, is a path input's.
+// manifest needs a path input unless the resolver recognizes the read.
+// The Rust resolver also follows direct, file-relative literals under
+// a schema root's dist directory. Macro expressions and runtime reads
+// still need explicit inputs.
 package resolvers
 
 import (
