@@ -30,11 +30,19 @@ func (c *schemaDepsCache) loadPackages(root string) (*packageGraph, error) {
 		return nil, fmt.Errorf("schema root %q: by \"package\" requires a tracked [deps] copy from build-all", root)
 	}
 	file := path.Join(path.Dir(root), prep.names.Deps.Copy)
-	entry, ok := c.tree.Entry(file)
+	g, err := readPackageGraph(c.tree, root, file)
+	if err == nil {
+		c.packages[root] = g
+	}
+	return g, err
+}
+
+func readPackageGraph(tree registry.TaskTree, root, file string) (*packageGraph, error) {
+	entry, ok := tree.Entry(file)
 	if !ok || entry.Mode != ModeFile && entry.Mode != ModeExecutable {
 		return nil, fmt.Errorf("by \"package\": [deps] copy %q must be a tracked regular file", file)
 	}
-	data, err := c.tree.Read(file)
+	data, err := tree.Read(file)
 	if err != nil {
 		return nil, err
 	}
@@ -74,8 +82,16 @@ func (c *schemaDepsCache) loadPackages(root string) (*packageGraph, error) {
 			}
 		}
 	}
-	c.packages[root] = g
 	return g, nil
+}
+
+func (g *packageGraph) containing(file string) (string, schemadeps.Package, bool) {
+	for ; path.Dir(file) != file; file = path.Dir(file) {
+		if p, ok := g.byDir[file]; ok {
+			return file, p, true
+		}
+	}
+	return "", schemadeps.Package{}, false
 }
 
 type packageMatch struct {
@@ -133,11 +149,7 @@ func (c *schemaDepsCache) packageUses(
 	for _, generated := range slices.Sorted(maps.Keys(matches)) {
 		match := matches[generated]
 		member := members[match.producer]
-		dir := generated
-		for g.byDir[dir].ID == "" && path.Dir(dir) != dir {
-			dir = path.Dir(dir)
-		}
-		pkg, found := g.byDir[dir]
+		dir, pkg, found := g.containing(generated)
 		if !found && match.access == registry.TaskLiteralFile {
 			if tasks.CheckPath(generated) != nil || tasks.HasWildcard(generated) || strings.ContainsAny(generated, "\x00\r\n") {
 				return nil, fmt.Errorf("invalid literal file %q from %s", generated, match.producer)

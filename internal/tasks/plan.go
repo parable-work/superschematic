@@ -45,6 +45,9 @@ type PlanInput struct {
 	// containing the same files. Only the current plan needs coverage checks.
 	packageBundles map[tasks.Use]tasks.Use
 
+	// trace retains source paths only for the advisory consumer report.
+	trace *consumerTrace
+
 	// resolved holds each input resolved once: tasks that name one unit
 	// read one resolution.
 	resolved map[string]*resolvedInput
@@ -107,6 +110,7 @@ type resolvedInput struct {
 	digest    string
 	files     int
 	generated []registry.TaskGeneratedPath
+	reads     []ConsumerRead
 	err       error
 }
 
@@ -331,6 +335,9 @@ func resolveInputs(in PlanInput, name string, task tasks.Task, strict bool) ([]t
 			return nil, fmt.Errorf("task %s: inputs[%d] (%s): %w", name, i, input.Kind, res.err)
 		}
 		if strict {
+			if in.trace != nil {
+				in.trace.record(name, res.reads)
+			}
 			for _, generated := range res.generated {
 				if err := covered(in.File, name, task, generated, in.packageBundles); err != nil {
 					return nil, err
@@ -374,6 +381,9 @@ func resolveOneInput(in PlanInput, name string, index int, input tasks.Input, co
 		resolution, err := resolve(registry.TaskResolveRequest{Tree: in.Tree, Task: name, Spec: input.Spec})
 		if err == nil {
 			res.generated = resolution.Generated
+			if in.trace != nil {
+				res.reads = in.trace.reads(in.Tree, resolution)
+			}
 			var lines, values []string
 			if lines, err = entryLines(in.Tree, resolution.Paths); err == nil {
 				values, err = valueLines(resolution.Values)

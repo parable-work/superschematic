@@ -2233,6 +2233,37 @@ The command fails for unreadable files, unknown IR keys, different service
 names or non-API inputs. It exits successfully when it finds changes or
 reports gaps. It never changes task selection.
 
+### `tasks consumers <base> <head>`
+
+Trace a generated file change or an API change to the tasks that may read
+it. Supply two Git revisions. See [Trace a change to consumers](/superschematic/guides/tasks/#trace-a-change-to-consumers).
+
+| Flag | Meaning |
+| --- | --- |
+| `--file` | Required path of the tracked task file, relative to the repository root |
+| `--root` | Required path of the schema root with a tracked `[deps] copy`. Use `.` for the repository root |
+| `--repo` | Directory of the repository. Defaults to the current directory |
+| `--changed` | Path of an added, removed or modified file under the schema root's `dist`, relative to the repository root. Repeat for each file |
+| `--impact` | Path of a version 1 JSON report from `tasks impact` |
+
+Supply `--changed`, `--impact` or both. The command emits one version 1
+JSON document with the sorted `changed` paths, the optional `impact`
+report and the following evidence for each of `base` and `head`.
+
+| Field | Evidence |
+| --- | --- |
+| `commit` | Resolved Git commit |
+| `packages` | Generated package keys, each with one changed `file`, an affected `service` or the dependency it follows `via` |
+| `declared` | Tasks that directly use an output covering a supplied changed file |
+| `sources` | Tracked Go, JavaScript and TypeScript source files with imports of affected packages |
+| `calls` | Candidate JavaScript and TypeScript files by `Set.operation` for matching method names |
+| `tasks` | Candidate task names with one example per package and kind of read in `reads`, or upstream outputs in `via` |
+| `unknowns` | Detected gaps such as an unowned file, unreadable source or unsupported language |
+
+Read `impact.unknowns` as well. The command fails if either commit,
+graph or task plan cannot load. A successful report never changes the
+task plan or authorizes a skip.
+
 ### `tasks inputs <tasks-service-dir>`
 
 Check each schema input's static set against what the last build read

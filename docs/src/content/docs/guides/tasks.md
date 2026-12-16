@@ -1556,6 +1556,46 @@ metadata. The report cannot see implementation code or determine which
 tests cover a route. Use it to investigate impact. Keep running the
 planned checks.
 
+## Trace a change to consumers
+
+The [`tasks consumers` command](/superschematic/reference/cli/#tasks-consumers-base-head)
+connects generated packages to tracked inputs and task outputs. Use a
+compiler with the same input resolvers as `tasks plan`. Commit the
+`[deps] copy` from `build-all` in both revisions. Compare generated
+files from clean builds of those revisions. Supply the paths that changed,
+including files that disappeared.
+
+```sh
+superschematic tasks impact base.json head.json > impact.json
+superschematic tasks consumers HEAD^ HEAD --file ci/tasks.json --root schemas \
+  --changed schemas/dist/types/go/shop/types.go --impact impact.json
+```
+
+A change to a result type can reach an SDK even when the SDK source
+stays identical. The command follows dependencies from each changed
+package to its importers. It analyzes each revision independently so a
+removed import remains visible in the base. It uses Git blobs for all
+source files and manifests. It trusts the supplied paths and impact
+report to describe those revisions.
+
+A permission change can affect clients even when no generated files
+change. With `--impact`, a changed operation adds its service's generated
+packages and their dependents as candidates. Compare with a run that
+uses `--changed` alone to isolate the evidence from generated files.
+
+Compare `declared` to `tasks`. A task can restore a whole service output
+for one package. A second task can consume its result indirectly through
+`uses`. The command follows those output edges and ignores ordering
+constraints in `after`. A Cargo workspace can read a sibling crate's
+manifest and entry point without compiling the crate.
+
+The report has limits. It reads literal Go and JavaScript or TypeScript
+imports in resolved task inputs. It relies on resolver evidence for
+other languages. Dynamic imports, aliases, runtime reads and service
+calls can escape detection. A method named `.put(...)` identifies a
+possible caller of `Writes.put`. Its name cannot prove the receiver type.
+Keep running all planned checks, including when the report is empty.
+
 ## Measure a schema input's reach
 
 ```sh
