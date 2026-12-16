@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -638,6 +638,13 @@ async fn unavailable_rust_cache_evidence_never_changes_the_task_result() {
 }
 
 #[tokio::test]
+async fn a_probe_can_wait_over_a_second_in_the_pods_queue() {
+    let report = stream_check(passed_execution(), Some(Probe::Queued)).await;
+    assert_eq!(report["result"], "passed");
+    assert!(summary_header(&report).ends_with("compiler_cache_hits=15 compiler_cache_misses=7"));
+}
+
+#[tokio::test]
 async fn a_stalled_probe_does_not_hold_the_lease_or_repeat_the_task() {
     let report = tokio::time::timeout(
         Duration::from_secs(6),
@@ -656,6 +663,7 @@ async fn a_stalled_probe_does_not_hold_the_lease_or_repeat_the_task() {
 enum Probe {
     Output(&'static str),
     Failed,
+    Queued,
     Stalled,
     Unattested,
     ReusedExecution,
@@ -719,6 +727,7 @@ async fn stream_check(mut terminal: Value, probe: Option<Probe>) -> Value {
     let term_at_pods = Arc::clone(&task_terminated_at);
     let exec_counter_pods = Arc::clone(&exec_counter);
     let task_file_b64 = BASE64.encode(&task_file_bytes);
+    let probe_window = OnceLock::new();
 
     let pods_url = start_server(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/v1/capabilities") => {
@@ -750,7 +759,9 @@ async fn stream_check(mut terminal: Value, probe: Option<Probe>) -> Value {
             if n == 3 {
                 let command: Value = serde_json::from_slice(&req.body).unwrap();
                 assert_eq!(command["expectedRuntimeEpoch"], 1);
-                assert!(command["timeoutSeconds"].as_u64().unwrap() < 60);
+                let budget = Duration::from_secs(command["timeoutSeconds"].as_u64().unwrap());
+                assert!(budget < Duration::from_secs(60));
+                probe_window.set((Instant::now(), budget)).unwrap();
             }
             HttpResponse::json(
                 201,
@@ -786,6 +797,16 @@ async fn stream_check(mut terminal: Value, probe: Option<Probe>) -> Value {
             status["id"] = json!("exec-3");
             match probe {
                 Some(Probe::Failed) => status["exitCode"] = json!(1),
+                Some(Probe::Queued) => {
+                    // Pods starts the deadline on acceptance, before dispatch.
+                    let (accepted, budget) = probe_window.get().unwrap();
+                    let wait = Duration::from_millis(1100);
+                    if accepted.elapsed() < wait {
+                        status = json!({"id":"exec-3", "state":"running"});
+                    } else if *budget < wait {
+                        status = json!({"id":"exec-3", "state":"timed_out"});
+                    }
+                }
                 Some(Probe::Stalled) => status = json!({"id":"exec-3", "state":"running"}),
                 Some(Probe::Unattested) => status["attestation"] = Value::Null,
                 Some(Probe::ReusedExecution) => status["id"] = json!("exec-2"),
