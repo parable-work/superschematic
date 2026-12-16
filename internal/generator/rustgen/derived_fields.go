@@ -19,10 +19,10 @@ import (
 func FieldTypes(schema *ir.Schema, typeName, prefix string) (map[string]string, error) {
 	extraction := codegen.ExtractionConfig{
 		Language:            "rust",
-		PrimitiveMapper:     inferRustType,
-		FieldTypeMapper:     fieldTypeMapperRust,
+		PrimitiveMapper:     rustTypes.InferType,
+		FieldTypeMapper:     rustTypes.FieldType,
 		FieldNameMapper:     toRustFieldName,
-		ScalarPostProcessor: refineRustScalarType,
+		ScalarPostProcessor: rustTypes.RefineScalarType,
 	}
 	scalars := codegen.ExtractScalars(schema, extraction)
 	types := codegen.ExtractTypes(schema, scalars, extraction, localObjectRoles...)

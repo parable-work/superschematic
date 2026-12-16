@@ -579,8 +579,8 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 
 	extraction := codegen.ExtractionConfig{
 		Language:        "go",
-		PrimitiveMapper: inferGoType,
-		FieldTypeMapper: fieldTypeMapperGo,
+		PrimitiveMapper: goTypes.InferType,
+		FieldTypeMapper: goTypes.FieldType,
 		FieldNameMapper: codegen.ToPascalCase,
 	}
 
@@ -795,85 +795,21 @@ func SetReleasePins(output *ModuleOutput, pins naming.Pins) {
 	output.Pins = pins.Of(output.Naming.ScalarGoModule, output.Naming.SchemaIRGoModule)
 }
 
-// fieldTypeMapperGo maps IR type references to Go types.
-func fieldTypeMapperGo(typeName string, arrayDepth int, isMap bool, isRequired bool, scalarMap codegen.ScalarMap) string {
-	valueType := fieldValueTypeMapperGo(typeName, arrayDepth, isMap, isRequired, scalarMap)
-	if !isMap {
-		return valueType
-	}
-	return "map[string]" + valueType
-}
-
-func fieldValueTypeMapperGo(typeName string, arrayDepth int, inMap bool, isRequired bool, scalarMap codegen.ScalarMap) string {
-	if arrayDepth > 0 {
-		elemRequired := true
-		if inMap {
-			elemRequired = isRequired
-		}
-		elemType := fieldValueTypeMapperGo(typeName, 0, inMap, elemRequired, scalarMap)
-		return codegen.WrapArray(elemType, arrayDepth, func(elem string) string { return "[]" + elem })
-	}
-
-	if scalar, ok := scalarMap[typeName]; ok {
-		scalarType := strings.TrimSpace(scalar.Tokens.Symbol)
-		if scalarType == "" {
-			scalarType = typeName
-		}
-		if !isRequired {
-			return "*" + scalarType
-		}
-		return scalarType
-	}
-
-	var goType string
-	isPrimitive := true
-	switch typeName {
-	case codegen.PrimitiveString:
-		goType = "string"
-	case codegen.PrimitiveNumber:
-		goType = "float64"
-	case codegen.PrimitiveBoolean:
-		goType = "bool"
-	default:
-		goType = typeName
-		isPrimitive = false
-	}
-
-	if inMap && !isRequired {
-		return "*" + goType
-	}
-
-	if !isRequired && !isPrimitive {
-		return "*" + goType
-	}
-
-	return goType
-}
-
-// inferGoType infers a Go type from the host-language primitive when the
-// scalar has no Go TypeMappings entry.
-func inferGoType(primitive ir.LanguagePrimitive, scalarName string) string {
-	traits := codegen.GuessScalarTraits(scalarName)
-	switch primitive {
-	case ir.LanguageString:
-		if traits.IsUUIDLike {
-			return "UUID"
-		}
-		if traits.IsDateTimeLike {
-			return "time.Time"
-		}
-		if traits.IsJSONLike || traits.IsObjectLike || traits.IsLocationLike {
-			return "interface{}"
-		}
-		return "string"
-	case ir.LanguageNumber:
-		return "float64"
-	case ir.LanguageBoolean:
-		return "bool"
-	case ir.LanguageObject:
-		return "interface{}"
-	}
-	return "string"
+// goTypes is how Go spells field types. An optional scalar or named type is
+// a pointer, in a map or not; an optional primitive is a pointer only as a
+// map value.
+var goTypes = codegen.TypeSyntax{
+	Language:      "go",
+	String:        "string",
+	Number:        "float64",
+	Boolean:       "bool",
+	UUID:          "UUID",
+	DateTime:      "time.Time",
+	JSON:          "interface{}",
+	List:          func(elem string) string { return "[]" + elem },
+	Map:           func(value string) string { return "map[string]" + value },
+	Optional:      func(t string) string { return "*" + t },
+	OptionalNamed: true,
 }
 
 // convertScalars converts codegen.ScalarInfo to typegen.ScalarInfo.

@@ -2103,23 +2103,18 @@ func (m *typeMapper) applyGoMapping(param *Param, typeName string) {
 	}
 
 	// Enums and any other named definition: string-backed cast.
-	param.GoType = "types." + codegen.ToPascalCase(typeName)
+	param.GoType = goutil.QualifiedType("types", typeName, nil)
 }
 
 // qualifiedGoType returns the Go type expression for an output type name.
 func (m *typeMapper) qualifiedGoType(typeName string) string {
-	switch typeName {
-	case codegen.PrimitiveString:
-		return "string"
-	case codegen.PrimitiveNumber:
-		return "float64"
-	case codegen.PrimitiveBoolean:
-		return "bool"
-	}
-	if entry, ok := m.scalars[typeName]; ok {
-		return "types." + entry.symbol
-	}
-	return "types." + codegen.ToPascalCase(typeName)
+	return goutil.QualifiedType("types", typeName, m.isScalar)
+}
+
+// isScalar reports whether the schema declares a scalar named typeName.
+func (m *typeMapper) isScalar(typeName string) bool {
+	_, ok := m.scalars[typeName]
+	return ok
 }
 
 // inputTypeFields extracts the fields of an input type for scaffold docs.

@@ -108,3 +108,23 @@ func TemplateFuncs(extras template.FuncMap) template.FuncMap {
 
 	return funcs
 }
+
+// QualifiedType returns the Go type expression for a schema type name as the
+// generated types package, imported as pkg, declares it: the Go primitive
+// for string, number and boolean; pkg.<ScalarSymbol> for a scalar, which
+// isScalar reports; and pkg.<name> for an object type, enum or union, which
+// typegen declares under its own name.
+func QualifiedType(pkg, typeName string, isScalar func(name string) bool) string {
+	switch typeName {
+	case codegen.PrimitiveString:
+		return "string"
+	case codegen.PrimitiveNumber:
+		return "float64"
+	case codegen.PrimitiveBoolean:
+		return "bool"
+	}
+	if isScalar != nil && isScalar(typeName) {
+		return pkg + "." + codegen.ScalarSymbol(typeName)
+	}
+	return pkg + "." + typeName
+}

@@ -22,6 +22,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"cmp"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
@@ -460,10 +461,10 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 
 	extraction := codegen.ExtractionConfig{
 		Language:            "python",
-		PrimitiveMapper:     inferPythonType,
-		FieldTypeMapper:     fieldTypeMapperPython,
+		PrimitiveMapper:     pythonTypes.InferType,
+		FieldTypeMapper:     pythonTypes.FieldType,
 		FieldNameMapper:     toPythonFieldName,
-		ScalarPostProcessor: refinePythonScalarType,
+		ScalarPostProcessor: pythonTypes.RefineScalarType,
 	}
 
 	output.Scalars = codegen.ExtractScalars(schema, extraction)
@@ -688,88 +689,22 @@ func toPythonFieldName(name string) string {
 	return snakeName
 }
 
-// inferPythonType infers a Python type from the host-language primitive when
-// the scalar has no Python TypeMappings entry.
-func inferPythonType(primitive ir.LanguagePrimitive, scalarName string) string {
-	traits := codegen.GuessScalarTraits(scalarName)
-	switch primitive {
-	case ir.LanguageString:
-		if traits.IsDateTimeLike {
-			return "datetime.datetime"
-		}
-		if traits.IsJSONLike || traits.IsLocationLike || traits.IsObjectLike {
-			return "dict"
-		}
-		return "str"
-	case ir.LanguageNumber:
-		if traits.IsIntegerLike {
-			return "int"
-		}
-		return "float"
-	case ir.LanguageBoolean:
-		return "bool"
-	case ir.LanguageObject:
-		return "dict"
-	}
-	return "str"
-}
-
-func refinePythonScalarType(scalar *codegen.ScalarInfo, scalarDef *ir.ScalarDef) {
-	if _, hasMapping := scalarDef.TypeMappings["python"]; hasMapping {
-		return
-	}
-	semanticPrimitive := strings.ToLower(strings.TrimSpace(scalarDef.Primitive))
-	if scalar.Traits.IsIntegerLike ||
-		semanticPrimitive == "int" ||
-		semanticPrimitive == "int64" ||
-		semanticPrimitive == "integer" {
-		scalar.TargetType = "int"
-	}
-}
-
-// fieldTypeMapperPython maps IR type references to Python type strings.
-func fieldTypeMapperPython(typeName string, arrayDepth int, isMap bool, isRequired bool, scalarMap codegen.ScalarMap) string {
-	valueType := fieldValueTypeMapperPython(typeName, arrayDepth, isMap, isRequired, scalarMap)
-	if !isMap {
-		return valueType
-	}
-	return "Dict[str, " + valueType + "]"
-}
-
-func fieldValueTypeMapperPython(typeName string, arrayDepth int, inMap bool, isRequired bool, scalarMap codegen.ScalarMap) string {
-	if arrayDepth > 0 {
-		elemType := fieldValueTypeMapperPython(typeName, 0, false, true, scalarMap)
-		if inMap && !isRequired {
-			elemType = elemType + " | None"
-		}
-		return codegen.WrapArray(elemType, arrayDepth, func(elem string) string { return "List[" + elem + "]" })
-	}
-
-	var resolvedType string
-	if scalar, ok := scalarMap[typeName]; ok {
-		if symbol := pythonScalarSymbol(*scalar); symbol != "" {
-			resolvedType = symbol
-		} else {
-			resolvedType = scalar.Name
-		}
-	} else {
-		switch typeName {
-		case codegen.PrimitiveString:
-			resolvedType = "str"
-		case codegen.PrimitiveNumber:
-			resolvedType = "float"
-		case codegen.PrimitiveBoolean:
-			resolvedType = "bool"
-		default:
-			resolvedType = typeName
-		}
-	}
-
-	if inMap && !isRequired {
-		return resolvedType + " | None"
-	}
-
-	return resolvedType
+// pythonTypes is how Python spells field types. A scalar field is typed by
+// its identifier-safe symbol.
+var pythonTypes = codegen.TypeSyntax{
+	Language: "python",
+	String:   "str",
+	Number:   "float",
+	Boolean:  "bool",
+	Integer:  "int",
+	DateTime: "datetime.datetime",
+	JSON:     "dict",
+	List:     func(elem string) string { return "List[" + elem + "]" },
+	Map:      func(value string) string { return "Dict[str, " + value + "]" },
+	Optional: func(t string) string { return t + " | None" },
+	Scalar: func(scalar *codegen.ScalarInfo, _ string) string {
+		return cmp.Or(pythonScalarSymbol(*scalar), scalar.Name)
+	},
 }
 
 // pythonScalarSymbol returns the identifier-safe Python symbol for a scalar

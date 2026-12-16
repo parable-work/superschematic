@@ -21,9 +21,9 @@ func TestFieldTypeMapperGoArrayDepth(t *testing.T) {
 		{"string", 1, true, false, "map[string][]*string"},
 	}
 	for _, tc := range cases {
-		got := fieldTypeMapperGo(tc.typeName, tc.arrayDepth, tc.isMap, tc.isRequired, nil)
+		got := goTypes.FieldType(tc.typeName, tc.arrayDepth, tc.isMap, tc.isRequired, nil)
 		if got != tc.want {
-			t.Errorf("fieldTypeMapperGo(%q, %d, %v, %v) = %q, want %q", tc.typeName, tc.arrayDepth, tc.isMap, tc.isRequired, got, tc.want)
+			t.Errorf("goTypes.FieldType(%q, %d, %v, %v) = %q, want %q", tc.typeName, tc.arrayDepth, tc.isMap, tc.isRequired, got, tc.want)
 		}
 	}
 }

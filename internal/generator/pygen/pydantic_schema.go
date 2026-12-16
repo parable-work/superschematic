@@ -129,7 +129,7 @@ func (b *pydanticSchemaBuilder) field(f *codegen.FieldInfo) (map[string]any, boo
 	// A field whose Python type is not the one its schema type maps to (a
 	// union member's Literal discriminator, say) has a schema this function
 	// does not model.
-	if mapped := fieldTypeMapperPython(f.Type, f.ArrayDepth(), f.IsMap, f.Required, b.scalars); f.TargetType != mapped {
+	if mapped := pythonTypes.FieldType(f.Type, f.ArrayDepth(), f.IsMap, f.Required, b.scalars); f.TargetType != mapped {
 		return nil, false, fmt.Errorf("its Python type %s is not the %s its schema type maps to, which is not supported", f.TargetType, mapped)
 	}
 

@@ -16,10 +16,10 @@ import (
 func ScalarRustTypes(schema *ir.Schema, names naming.Naming) map[string]string {
 	extraction := codegen.ExtractionConfig{
 		Language:            "rust",
-		PrimitiveMapper:     inferRustType,
-		FieldTypeMapper:     fieldTypeMapperRust,
+		PrimitiveMapper:     rustTypes.InferType,
+		FieldTypeMapper:     rustTypes.FieldType,
 		FieldNameMapper:     toRustFieldName,
-		ScalarPostProcessor: refineRustScalarType,
+		ScalarPostProcessor: rustTypes.RefineScalarType,
 	}
 	out := map[string]string{}
 	for _, s := range convertScalars(codegen.ExtractScalars(schema, extraction), names.OrDefault().ScalarRustCrateIdent()) {

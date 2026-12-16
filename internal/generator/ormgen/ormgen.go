@@ -3108,22 +3108,10 @@ func isAuditField(name string) bool {
 // mapIRToGoType maps a schema type name to the base Go type typegen emits
 // for it (without array/pointer wrapping, qualified with the types package).
 func mapIRToGoType(irType string, scalars map[string]scalarLookup) string {
-	switch irType {
-	case codegen.PrimitiveString:
-		return "string"
-	case codegen.PrimitiveNumber:
-		return "float64"
-	case codegen.PrimitiveBoolean:
-		return "bool"
-	}
-
-	if scalar, ok := scalars[irType]; ok {
-		return "types." + scalar.symbol
-	}
-
-	// Enums, object types, and unions all live in the types package under
-	// their own name.
-	return "types." + irType
+	return goutil.QualifiedType("types", irType, func(name string) bool {
+		_, ok := scalars[name]
+		return ok
+	})
 }
 
 // historyActorColumn returns the column a versioned table's delete

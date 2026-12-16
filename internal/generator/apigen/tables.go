@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/goutil"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -1349,22 +1350,19 @@ func goElemType(tm *typeMapper, pkg, name string) (valueType, canonical, enumNam
 	case codegen.PrimitiveBoolean:
 		return "bool", "bool", "", true
 	}
-	if def, found := tm.findScalarDef(name); found {
-		sym := codegen.BuildScalarTokens(name).Symbol
-		if sym == "" {
-			sym = name
-		}
-		_ = def
-		return pkg + "." + sym, "scalar:" + sym, "", true
+	if _, found := tm.findScalarDef(name); found {
+		return goutil.QualifiedType(pkg, name, func(string) bool { return true }), "scalar:" + codegen.ScalarSymbol(name), "", true
 	}
 	if tm.isEnum(name) {
-		return pkg + "." + name, pkg + "." + name, name, true
+		qualified := goutil.QualifiedType(pkg, name, nil)
+		return qualified, qualified, name, true
 	}
 	if tm.isUnion(name) {
 		return "", "", "", false
 	}
 	if tm.schema != nil && tm.schema.Types[name] != nil {
-		return pkg + "." + name, pkg + "." + name, "", true
+		qualified := goutil.QualifiedType(pkg, name, nil)
+		return qualified, qualified, "", true
 	}
 	return "", "", "", false
 }
