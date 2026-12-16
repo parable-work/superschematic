@@ -411,9 +411,9 @@ The report's summary is `state=<state> exit_code=<code>` followed by
 execution carries a `jwt` or `pqc_jwt` attestation) or `executor=host`.
 
 For a passed sandbox task, the runner can add scheduling hints after the
-attestation field on the first line. It reads them from the terminal
-response for the task command. The checkout, other commands and log text
-never supply these values.
+attestation field on the first line. The terminal response for the task
+command supplies the following hints. The checkout, other commands and
+task log text never supply these values.
 
 - `rate_per_second` and `currency` give the execution's positive billing
   rate as a plain decimal and a three-letter uppercase currency code.
@@ -426,6 +426,25 @@ never supply these values.
 
 The runner reads the memory and time values as positive integers from
 the execution's attestation fields. Older backends can omit them.
+
+The optional `compiler_cache_hits` and `compiler_cache_misses` fields give
+Rust cache counts from a separate command in the same pod. The runner
+recognizes a `rust-crate` input or a planned `Cargo.toml` unit. It probes
+only a passed, attested Linux task with a known runtime epoch. It skips
+pods with a base snapshot or services, custom sccache server endpoints
+and tasks with a memory kill.
+
+The probe uses `/usr/local/bin/sccache --show-stats --stats-format=json`
+and `/usr/bin/jq` to return only the two Rust counts. It starts after
+output collection. The two-second deadline covers queue time, command
+execution, retries and log collection. The runner omits both fields if the
+probe fails, lacks an attestation, or returns invalid counts or no cache
+activity. A probe failure leaves the check result unchanged. Only the
+task command supplies the check log.
+
+Treat the counts as advisory. The task can influence its own daemon.
+An execution attestation does not certify the counts. Never use them
+to grant access or decide whether to reuse a test result.
 
 When a sandbox reports `oomKilled`, the runner puts `oom_killed=true`
 immediately after the attestation field. A lost or timed-out execution

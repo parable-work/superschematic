@@ -1,3 +1,4 @@
+mod compiler_cache;
 mod path_batch;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -156,6 +157,7 @@ impl Drop for CheckLeaseGuard {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedTaskSpec {
+    rust_inputs: bool,
     pub(crate) run: Vec<String>,
     pub(crate) env: BTreeMap<String, String>,
     pub(crate) outputs: Vec<Output>,
@@ -1329,6 +1331,7 @@ impl WorkerContext {
         }
 
         let mut outputs = Vec::new();
+        let mut rust_cache = None;
         if result == CheckResult::Passed {
             outputs = self
                 .collect_outputs(
@@ -1341,6 +1344,9 @@ impl WorkerContext {
                     pool,
                 )
                 .await?;
+            rust_cache = self
+                .rust_cache(pod_id, runtime_epoch, claim, &spec, &exec_status)
+                .await;
         }
 
         let mut summary = format_summary(
@@ -1348,6 +1354,7 @@ impl WorkerContext {
             &logs,
             timeout_secs,
             result == CheckResult::Passed,
+            rust_cache,
         );
         if let Some(ref eval) = report_eval {
             summary.push('\n');
@@ -2135,6 +2142,8 @@ pub(crate) fn resolve_task_spec(
             if let Some(ref run) = pt.run {
                 if !run.is_empty() {
                     return Ok(ResolvedTaskSpec {
+                        rust_inputs: pt.inputs.iter().any(|input| input.kind == "rust-crate")
+                            || pt.unit_file.rsplit('/').next() == Some("Cargo.toml"),
                         run: run.clone(),
                         env: pt.env.clone().unwrap_or_default(),
                         outputs: pt.outputs.clone().unwrap_or_default(),
@@ -2150,6 +2159,7 @@ pub(crate) fn resolve_task_spec(
         ))
     })?;
     Ok(ResolvedTaskSpec {
+        rust_inputs: task.inputs.iter().any(|input| input.kind == "rust-crate"),
         run: task.run.clone(),
         env: task.env.clone(),
         outputs: task.outputs.clone(),
@@ -2814,7 +2824,13 @@ fn append_task_measurements(head: &mut String, status: &ExecutionView) {
     }
 }
 
-fn format_summary(status: &ExecutionView, logs: &str, timeout_secs: i64, passed: bool) -> String {
+fn format_summary(
+    status: &ExecutionView,
+    logs: &str,
+    timeout_secs: i64,
+    passed: bool,
+    rust_cache: Option<compiler_cache::RustCache>,
+) -> String {
     let att_note = if execution_has_attestation(status) {
         "attestation=present"
     } else {
@@ -2832,6 +2848,12 @@ fn format_summary(status: &ExecutionView, logs: &str, timeout_secs: i64, passed:
     );
     if passed && status.oom_killed != Some(true) {
         append_task_measurements(&mut head, status);
+        if let Some(cache) = rust_cache {
+            head.push_str(&format!(
+                " compiler_cache_hits={} compiler_cache_misses={}",
+                cache.hits, cache.misses
+            ));
+        }
     }
     let succeeded = status.state == "exited" && status.exit_code == Some(0);
     let tail = format_log_tail(succeeded, logs);
