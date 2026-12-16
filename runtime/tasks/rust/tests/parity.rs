@@ -457,6 +457,12 @@ fn plan_three_key_states_and_strict_refusals() {
         );
     }
 
+    // Only a family can provide package outputs.
+    let package = r#"{"version":2,"tasks":{"app":{"run":["test"],"uses":[{"family":"gen","output":"out","by":"package"}],"hermetic":true}}}"#;
+    let decoded_pkg = decode_file(package.as_bytes()).expect("decode package use");
+    assert_eq!(decoded_pkg.tasks["app"].uses[0].by, "package");
+    assert!(decode_file(package.replace("family", "task").as_bytes()).is_err());
+
     // Single-task covering use is accepted in v2.
     let single_covering = r#"{"version":2,"tasks":{"gen":{"run":["gen"],"outputs":[{"name":"out","kind":"paths","paths":["dist/**"]}],"hermetic":true},"app":{"run":["test"],"uses":[{"task":"gen","output":"out","by":"covering"}],"hermetic":true}}}"#;
     let decoded_cov = decode_file(single_covering.as_bytes()).expect("decode single task covering");

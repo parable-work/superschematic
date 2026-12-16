@@ -2444,6 +2444,21 @@ func TestGitHubRefusesUnsupportedTaskFamilies(t *testing.T) {
 			},
 			want: `by "covering"`,
 		},
+		"by package over schema output": {
+			withReuse: false, taskFile: "ci/tasks.json",
+			mutate: func(f *tasks.File) {
+				f.Families["schemas"] = tasks.Family{
+					Over: tasks.FamilyOver{Kind: tasks.InputSchema},
+					Run:  []string{"build"}, Hermetic: true,
+					Outputs: []tasks.Output{{Name: "generated", Kind: tasks.OutputPaths, Paths: []string{"dist/{unit}"}, KeyBy: tasks.OutputKeyByContent}},
+				}
+				f.Tasks["bundle"] = tasks.Task{
+					Run: []string{"true"}, Hermetic: true,
+					Uses: []tasks.Use{{Family: "schemas", Output: "generated", By: tasks.EdgeByPackage}},
+				}
+			},
+			want: `by "package"`,
+		},
 		"uses family value output": {
 			withReuse: false, taskFile: "ci/tasks.json",
 			mutate: func(f *tasks.File) {

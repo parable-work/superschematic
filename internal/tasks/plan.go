@@ -40,6 +40,10 @@ type PlanInput struct {
 	// resolver kind.
 	Timings *Timings
 
+	// packageBundles maps a package projection to the declared output
+	// containing the same files. Only the current plan needs coverage checks.
+	packageBundles map[tasks.Use]tasks.Use
+
 	// resolved holds each input resolved once: tasks that name one unit
 	// read one resolution.
 	resolved map[string]*resolvedInput
@@ -325,7 +329,7 @@ func resolveInputs(in PlanInput, name string, task tasks.Task, strict bool) ([]t
 		}
 		if strict {
 			for _, generated := range res.generated {
-				if err := covered(in.File, name, task, generated); err != nil {
+				if err := covered(in.File, name, task, generated, in.packageBundles); err != nil {
 					return nil, err
 				}
 			}
@@ -480,7 +484,7 @@ func digest(lines []string) string {
 // under it, and at least one must. An output the task does not use would
 // change what the task reads without changing its key, so the plan names
 // each such output.
-func covered(file *tasks.File, name string, task tasks.Task, generated registry.TaskGeneratedPath) error {
+func covered(file *tasks.File, name string, task tasks.Task, generated registry.TaskGeneratedPath, bundles map[tasks.Use]tasks.Use) error {
 	covers := func(taskName, output string) bool {
 		for _, out := range file.Tasks[taskName].Outputs {
 			if out.Name != output || out.Kind != tasks.OutputPaths {
@@ -516,7 +520,9 @@ func covered(file *tasks.File, name string, task tasks.Task, generated registry.
 		}
 		var missing []string
 		for _, w := range writers {
-			if !used[w] {
+			// A derived package is a subset of the same producer's bundle.
+			// A directory consumer using the bundle already has these bytes.
+			if !used[w] && !used[bundles[w]] {
 				missing = append(missing, fmt.Sprintf("{ task: %s, output: %q }", w.Task, w.Output))
 			}
 		}

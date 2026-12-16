@@ -633,7 +633,7 @@ fields as `@task` (`run`, `inputs`, `uses`, `after`, `outputs`,
 | `over` | Required. `{ kind, spec?, include?, exclude?, holds?, name?, allowEmpty? }`: the unit resolver, its discovery spec, filters, naming mode and empty-set policy |
 | `run` | Required. Command argument list. Supports `{unit}`, `{unit.dir}` and `{unit.file}` |
 | `inputs` | Additional inputs read by every unit, beside each unit's own discovered input |
-| `uses` | Outputs of tasks or families each unit reads (whole-family, `by: "unit"` with optional `optional: true`, or `by: "covering"`) |
+| `uses` | Outputs of tasks or families each unit reads (whole-family, `by: "unit"` with optional `optional: true`, `by: "covering"` or `by: "package"`) |
 | `after` | Tasks or families that must pass before each unit starts (whole-family, or `by: "unit"` with optional `optional: true`) |
 | `outputs` | Named results each unit declares (`paths`, `image` or `value`, with optional `keyBy`). `paths` patterns support `{unit}`, `{unit.dir}` and `{unit.file}` |
 | `services` | Service containers each unit runs beside, by image digest |
@@ -729,13 +729,14 @@ valid repository-relative paths or globs.
 
 ### Edges across families
 
-Tasks and families can depend on a task family in three ways:
+Tasks and families can depend on a task family in four ways.
 
 | Form | Valid on | Meaning |
 | --- | --- | --- |
 | `{ family: F, output: "o" }` / `after: [F]` | `@task`, `@taskFamily` | **Whole family**: depends on every expanded member of `F` |
 | `{ family: F, output: "o", by: "unit", optional? }` / `after: [{ family: F, by: "unit", optional? }]` | `@taskFamily` | **Per unit**: member `<self>-<u>` depends only on `<F>-<u>`. Fails at plan time if `F` has no unit `<u>`, unless `optional: true` |
 | `{ family: F, output: "o", by: "covering" }` | `@task`, `@taskFamily` (`uses` only) | **By covering (family)**: resolves the consumer's inputs first and wires `uses` only to the member(s) of `F` whose `paths` output covers a generated path reported by the consumer's manifests. Fails if multiple members cover the same generated path |
+| `{ family: F, output: "o", by: "package" }` | `@task`, `@taskFamily` (`uses` only) | [Generated packages](#generated-packages) from a schema family, with one content digest per package |
 | `{ task: T, output: "o", by: "covering" }` | `@task`, `@taskFamily` (`uses` only) | **By covering (single task)**: resolves the consumer's inputs first and wires `uses` to `T` only when `T`'s `paths` output covers a generated path reported by the consumer's manifests |
 
 `by: "covering"` requires an output of kind `paths` and works with
@@ -748,6 +749,62 @@ targets a `schema` family, it also includes transitive schema service
 dependencies of each matched unit (on the matching platform) so
 generated packages that import other untracked generated schema packages
 receive their full dependency closure.
+
+### Generated packages
+
+Use `by: "package"` for consumers that read only generated packages named
+by their manifests and the dependencies of those packages. The producer
+must be a `schema` family with a `paths` output keyed by content. For
+example, a single build can produce SDKs and types in several languages.
+
+```ts
+@taskFamily({
+  over: { kind: "schema", spec: { root: "schemas" } },
+  run: ["superschematic", "build", "{unit.dir}", "--out", "schemas/dist"],
+  outputs: [{
+    name: "generated", keyBy: "content",
+    paths: ["schemas/dist/sdk/*/{unit}", "schemas/dist/types/*/{unit}"]
+  }]
+})
+export abstract class SchemaBuild {}
+
+@taskFamily({
+  over: { kind: "go-module", include: ["go/*"] },
+  run: ["go", "test", "./{unit.dir}/..."],
+  uses: [{ family: SchemaBuild, output: "generated", by: "package" }]
+})
+export abstract class GoTest {}
+```
+
+Set [`[deps] copy`](/superschematic/reference/naming/#depscopy) in
+`schemas/superschematic.toml` to a tracked file such as
+`schemas/deps.gen.json`. Run `build-all` and commit the graph. Keep a CI
+check that regenerates the graph and fails on a difference. The planner
+reads the committed graph and cannot detect a missing dependency in a
+stale copy. It never reads generated manifests from the checkout.
+
+When a module names `schemas/dist/sdk/go/orders`, the plan follows the
+graph from the Go SDK through its Go types and their dependencies.
+The runner stores each selected package directory under a separate
+content digest. An edit to the Rust types alone leaves the Go test key
+unchanged. A change to a transitive Go type changes the test key even
+when the SDK files did not change.
+
+The original output stays available to other readers. A package output
+uses the original name, language and package ID, for example
+`generated-go-orders-sdk`. For names over 200 bytes or outside the task
+name alphabet, the planner uses a digest of the original output name
+and package key. Each extra output costs an archive and digest.
+The planner retains the full service output for any schema dependency
+that the package graph does not cover. If a matched path belongs to no
+package under `<schema-root>/dist`, the whole edge keeps its
+`by: "covering"` behavior. A missing graph, conflicting output name or
+package dependency without a matching producer fails planning.
+
+Keep whole outputs for readers that also open other files in a service,
+such as deployment manifests. Declare tracked runtime providers as inputs.
+Update the planner and task-file readers before enabling this option.
+The plan contains ordinary concrete outputs and uses.
 
 ### Per-unit overrides
 
@@ -1359,7 +1416,7 @@ without restriction:
 2. **A pending family used by key by a downstream hermetic task or
    family under `sections.github.reuse`**: a matrix job cannot publish
    per-member `_key` job outputs.
-3. **`by: "covering"` over a family's `paths` output**: a matrix job
+3. **`by: "covering"` or `by: "package"` over a family's `paths` output**: a matrix job
    cannot run dynamic per-member `actions/download-artifact` steps.
 4. **Using a family's `value` or `image` output**: matrix legs overwrite
    one shared job-level `outputs` map.
