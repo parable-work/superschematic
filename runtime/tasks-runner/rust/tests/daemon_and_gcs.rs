@@ -1133,7 +1133,7 @@ async fn transfer_upload_does_not_arm_download_read_timeout() {
 }
 
 async fn next_request(listener: &TcpListener) -> (tokio::net::TcpStream, HttpRequest) {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(12), async {
         let (mut conn, _) = listener.accept().await.unwrap();
         let request = read_http_request(&mut conn).await.unwrap();
         (conn, request)
@@ -1340,22 +1340,40 @@ async fn provision_retries_refusal_then_obeys_sdk_retry_after_with_same_body_key
 }
 
 #[tokio::test]
-async fn provision_does_not_replay_ambiguous_failure_or_follow_redirect() {
-    for status in [None, Some(408), Some(409), Some(503), Some(307)] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let pods = PodsClient::new(format!("http://{addr}"), None).unwrap();
-        let task = tokio::spawn(async move { pods.create_pod("check-x", pod_input()).await });
-        let (mut conn, first) = next_request(&listener).await;
-        assert_eq!(first.path, "/api/v1/pods");
-        if let Some(code) = status {
-            let response = format!("HTTP/1.1 {code} Error\r\nLocation: http://{addr}/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-            conn.write_all(response.as_bytes()).await.unwrap();
-        }
-        drop(conn);
-        tokio::select! {
-            result = task => assert!(result.unwrap().is_err()),
-            _ = listener.accept() => panic!("repeated a POST after {status:?}"),
+async fn submissions_never_replay_ambiguous_failure_or_follow_redirect() {
+    for endpoint in [
+        "/api/v1/pods",
+        "/api/v1/pods/pod/executions",
+        "/api/v1/pods/pod/files",
+    ] {
+        for status in [None, Some(408), Some(409), Some(503), Some(307)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let pods = PodsClient::new(format!("http://{addr}"), None).unwrap();
+            let task = tokio::spawn(async move {
+                match endpoint {
+                    "/api/v1/pods" => pods.create_pod("check-x", pod_input()).await.map(drop),
+                    "/api/v1/pods/pod/executions" => pods
+                        .start_execution(
+                            "pod",
+                            serde_json::from_value(json!({"shell":"true"})).unwrap(),
+                        )
+                        .await
+                        .map(drop),
+                    _ => pods.put_file("pod", "x", b"data", None).await,
+                }
+            });
+            let (mut conn, first) = next_request(&listener).await;
+            assert_eq!(first.path, endpoint);
+            if let Some(code) = status {
+                let response = format!("HTTP/1.1 {code} Error\r\nLocation: http://{addr}/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                conn.write_all(response.as_bytes()).await.unwrap();
+            }
+            drop(conn);
+            tokio::select! {
+                result = task => assert!(result.unwrap().is_err()),
+                _ = listener.accept() => panic!("repeated {endpoint} after {status:?}"),
+            }
         }
     }
 }
@@ -1380,27 +1398,79 @@ async fn provision_refusal_exhausts_one_bounded_backoff() {
     let (_socket, pods) = unavailable_pods();
     let start = std::time::Instant::now();
     let result = tokio::time::timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(26),
         pods.create_pod("check-refused", pod_input()),
     )
     .await
     .unwrap();
     assert!(result.is_err());
-    assert!(start.elapsed() >= Duration::from_secs(5));
+    assert!(start.elapsed() >= Duration::from_secs(12));
 }
 
 #[tokio::test]
-async fn provision_retry_excludes_empty_keys_and_execution_starts() {
+async fn provision_retry_excludes_empty_keys() {
     let (_socket, pods) = unavailable_pods();
-    let unkeyed = pods.create_pod("", pod_input());
-    let execution = pods.start_execution(
-        "pod",
-        serde_json::from_value(json!({"shell":"true"})).unwrap(),
-    );
-    let (create, start) = tokio::time::timeout(Duration::from_millis(400), async {
-        tokio::join!(unkeyed, execution)
-    })
-    .await
-    .expect("neither operation may enter provisioning backoff");
-    assert!(create.is_err() && start.is_err());
+    let result = tokio::time::timeout(Duration::from_millis(400), pods.create_pod("", pod_input()))
+        .await
+        .expect("unkeyed creation cannot enter provisioning backoff");
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn writes_starts_reads_and_keyed_completion_survive_a_service_restart() {
+    let (socket, pods) = unavailable_pods();
+    let mut task = tokio::spawn(async move {
+        let sha = "a".repeat(64);
+        tokio::try_join!(
+            pods.put_file("pod", "x", b"data", Some("0644")),
+            pods.start_execution_with_trace(
+                "pod",
+                serde_json::from_value(json!({"shell":"true"})).unwrap(),
+                Some("trace-start"),
+            ),
+            pods.get_execution("pod", "exec"),
+            pods.complete_transfer("pod", "tr", &sha),
+        )
+    });
+    // Keep refusing for longer than the old 5s budget and a typical API restart.
+    assert!(tokio::time::timeout(Duration::from_secs(12), &mut task)
+        .await
+        .is_err());
+    let listener = socket.listen(8).unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..4 {
+        let (mut conn, req) = next_request(&listener).await;
+        assert!(
+            seen.insert(req.path.clone()),
+            "duplicate delivery: {}",
+            req.path
+        );
+        let data = match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/api/v1/pods/pod/executions") => {
+                assert_eq!(req.headers["traceparent"], "trace-start");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&req.body).unwrap()["shell"],
+                    "true"
+                );
+                json!({"id":"exec","state":"running"})
+            }
+            ("PUT", "/api/v1/pods/pod/files") => {
+                let body: Value = serde_json::from_slice(&req.body).unwrap();
+                assert_eq!(body["contentBase64"], BASE64.encode(b"data"));
+                assert_eq!(body["mode"], "0644");
+                json!({"path":"x"})
+            }
+            ("GET", "/api/v1/pods/pod/executions/exec") => json!({"id":"exec","state":"exited"}),
+            ("POST", "/api/v1/pods/pod/transfers/tr/complete") => {
+                assert_eq!(req.headers["idempotency-key"], "complete-tr");
+                json!({"id":"tr","direction":"upload","state":"completed"})
+            }
+            _ => panic!("unexpected request: {} {}", req.method, req.path),
+        };
+        write_http_response(&mut conn, HttpResponse::json(200, json!({"data":data}))).await;
+    }
+    let ((), started, status, transfer) = task.await.unwrap().unwrap();
+    assert_eq!(started, "exec");
+    assert_eq!(status.state, "exited");
+    assert_eq!(transfer.state.as_deref(), Some("completed"));
 }
