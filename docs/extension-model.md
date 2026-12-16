@@ -1401,9 +1401,20 @@ type TaskResolverSpec struct {
     Kind      string
     Extension string
     Spec      json.RawMessage
-    Resolve   func(TaskResolveRequest) (TaskResolution, error)
+    Resolve   TaskResolveFunc
+    ForPlan   func() TaskResolveFunc
+    UnitsSpec json.RawMessage
+    Units     func(TaskUnitsRequest) ([]TaskUnit, error)
 }
 ```
+
+`TaskResolveFunc` is an alias for
+`func(TaskResolveRequest) (TaskResolution, error)`. Every resolver supplies
+`Resolve`. A resolver can also supply `ForPlan` to share parsed inputs across
+requests in one plan. The planner calls this factory once for each kind it
+uses. The function must return the same paths, values and errors as
+`Resolve`. Allocate any mutable state inside the factory. The next plan
+can have different contents at the same paths.
 
 A resolver turns one kind of input into tracked files of a commit. `Kind`
 is the registry key and the `kind` an input names. `Spec` is the JSON
@@ -1416,7 +1427,7 @@ path, its mode and its object id; `Entry`; and `Read`, which returns a
 tracked file's bytes and refuses a submodule and a file over 1 MiB),
 `Task`, the task's name for errors, and `Spec`. It returns a
 `TaskResolution`: `Paths`, the tracked files the input covers;
-`Generated`, each path a manifest names that the commit does not hold;
+`Generated`, each path a manifest or source names that the commit lacks;
 and `Values`, each a `TaskValue` with a name and bytes, for the part of
 an input that is what a tracked file says and not the file's bytes. A
 resolver that gives a file's value leaves the file out of `Paths`. The

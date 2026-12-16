@@ -317,6 +317,19 @@ On a pass the runner captures each output the task declares:
 | value | the file `$TASK_OUTPUTS/<output>`, trailing newlines trimmed | the value | `digest_value` |
 | image | the file `$TASK_OUTPUTS/<output>` | the canonical `sha256:` digest | the same digest |
 
+The sandbox runner can pack consecutive `paths` outputs with one
+shell command. It runs one tar process at a time, in declaration order.
+It starts a new command before a batch would exceed 12 outputs or
+16 KiB of shell text. A larger command for one output runs alone if
+it fits the sandbox limit of 16,384 characters. Otherwise the runner
+reports the output name and fails the check. A value or image ends the
+batch. Each batch shares one execution timeout. A packing error stops
+the check. Each output keeps its own archive, digest and upload.
+The runner treats the sizes in the command log as hints. If the number
+of hints differs from the number of archives, the runner discards all
+the hints for that batch. An output can include a symlink. A path that
+traverses a symlink fails the check.
+
 A paths archive is stored in the output store as `blobs/<sha256>.tar.gz`.
 A plan is stored as `plans/<sha>.json`. Before a task's command, each
 `blob:` value in the claim's `uses` is fetched (each distinct blob once, up
