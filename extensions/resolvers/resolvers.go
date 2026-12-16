@@ -62,8 +62,8 @@ func (Extension) Name() string { return Name }
 // Register implements registry.Extension: one resolver per kind.
 func (Extension) Register(r *registry.Registry) error {
 	for _, spec := range []registry.TaskResolverSpec{
-		{Kind: GoModule, Spec: dirSpec, Resolve: resolveGoModule, UnitsSpec: optDirUnitsSpec, Units: unitsGoModule},
-		{Kind: RustCrate, Spec: dirSpec, Resolve: resolveRustCrate, UnitsSpec: optDirUnitsSpec, Units: unitsRustCrate},
+		{Kind: GoModule, Spec: dirSpec, Resolve: resolveGoModule, ForPlan: newGoResolver, UnitsSpec: optDirUnitsSpec, Units: unitsGoModule},
+		{Kind: RustCrate, Spec: dirSpec, Resolve: resolveRustCrate, ForPlan: newCargoResolver, UnitsSpec: optDirUnitsSpec, Units: unitsRustCrate},
 		{Kind: JSPackage, Spec: jsSpecSchema, Resolve: resolveJSPackage, UnitsSpec: jsUnitsSpec, Units: unitsJSPackage},
 		{Kind: Image, Spec: imageSpec, Resolve: resolveImage, UnitsSpec: imageUnitsSpec, Units: unitsImage},
 	} {

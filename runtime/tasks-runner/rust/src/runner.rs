@@ -1,3 +1,5 @@
+mod path_batch;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::future::Future;
@@ -1747,32 +1749,46 @@ impl WorkerContext {
         let pods = self.pods()?;
         let mut out = Vec::with_capacity(declared.len());
         let mut total_bytes: u64 = 0;
-        for decl in declared {
+        let mut sizes = std::collections::VecDeque::new();
+        for (index, decl) in declared.iter().enumerate() {
             match decl.kind.as_str() {
                 OUTPUT_PATHS | "" => {
                     let remote_rel = format!(".out-{}.tar.gz", decl.name);
-                    let pack_script = build_pack_paths_script(&remote_rel, &decl.paths);
-                    let (status, logs) = self
-                        .exec_and_wait(
-                            pod_id,
-                            &pack_script,
-                            &self.config.workspace_dir,
-                            timeout_secs,
-                            runtime_epoch,
-                            None,
-                        )
-                        .await?;
-                    if status.state != "exited" || status.exit_code != Some(0) {
-                        return Err(Error::Execution(format!(
-                            "failed to pack paths output {:?} (state={}, exit_code={:?}{}): {}",
-                            decl.name,
-                            status.state,
-                            status.exit_code,
-                            execution_diagnostics(&status, timeout_secs),
-                            tail_lines(&logs, 20)
-                        )));
+                    if sizes.is_empty() {
+                        let (pack_script, count) = path_batch::build_batch(&declared[index..])?;
+                        let (status, logs) = self
+                            .exec_and_wait(
+                                pod_id,
+                                &pack_script,
+                                &self.config.workspace_dir,
+                                timeout_secs,
+                                runtime_epoch,
+                                None,
+                            )
+                            .await?;
+                        if status.state != "exited" || status.exit_code != Some(0) {
+                            // Successful archives leave a size marker in order. Retain
+                            // the candidate list if the execution log was truncated.
+                            let completed = logs
+                                .lines()
+                                .filter(|line| line.trim().starts_with(ARCHIVE_SIZE_MARKER))
+                                .count();
+                            let first = if completed < count { completed } else { 0 };
+                            let names: Vec<_> = declared[index + first..index + count]
+                                .iter()
+                                .map(|output| output.name.as_str())
+                                .collect();
+                            return Err(Error::Execution(format!(
+                                "failed to pack paths output (pending {names:?}) (state={}, exit_code={:?}{}): {}",
+                                status.state,
+                                status.exit_code,
+                                execution_diagnostics(&status, timeout_secs),
+                                tail_lines(&logs, 20)
+                            )));
+                        }
+                        sizes = path_batch::archive_sizes(&logs, count);
                     }
-                    let known_size = parse_archive_size_marker(&logs);
+                    let known_size = sizes.pop_front().flatten();
                     let tmp_archive = self.tmp_dir().join(format!(
                         "out-{}-{}.tar.gz",
                         sanitize_component(&claim.check.id),
@@ -2640,39 +2656,68 @@ pub fn build_task_run_script(argv: &[String], env: &BTreeMap<String, String>) ->
 
 /// Builds the shell script executed inside a pod to pack a declared `paths`
 /// output into `remote_rel` (relative to `$WS`). Missing candidate paths or
-/// unmatched globs are skipped; the script fails only when zero entries match.
+/// unmatched globs are skipped. Empty matches and unsafe paths fail.
 pub fn build_pack_paths_script(remote_rel: &str, paths: &[String]) -> String {
+    if remote_rel.contains('/') || superschematic_tasks::check_path(remote_rel).is_err() {
+        return "echo 'invalid output archive name' >&2; exit 1".to_string();
+    }
+    if paths
+        .iter()
+        .any(|p| superschematic_tasks::check_pattern(p).is_err())
+    {
+        return "echo 'invalid output pattern' >&2; exit 1".to_string();
+    }
+    let script = render_pack_script(remote_rel, paths, false);
+    if script.len() <= path_batch::BATCH_BYTES {
+        return script;
+    }
+    // Drop redundant quotes on long lists of simple relative paths before
+    // rejecting a command that no longer fits after the safety checks.
+    render_pack_script(remote_rel, paths, true)
+}
+
+fn render_pack_script(remote_rel: &str, paths: &[String], compact: bool) -> String {
+    let quote = |p: &String| {
+        if compact
+            && p.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-./".contains(&c))
+        {
+            p.clone()
+        } else if has_wildcard(p) {
+            shell_glob(p)
+        } else {
+            shell_quote(p)
+        }
+    };
+    // A final symlink is itself an output. Tar must never walk through a
+    // symlink on the way to a selected file, including a glob match.
+    let check_parents = r#"parent=$p; while [ "${parent%/*}" != "$parent" ]; do parent=${parent%/*}; if [ -L "$parent" ]; then echo "symlink in output path: $p" >&2; exit 1; fi; done"#;
     let any_glob = paths.iter().any(|p| has_wildcard(p));
     let rel_q = shell_quote(remote_rel);
+    // A task can leave hard links or symlinks at the archive destinations.
+    // Unlink existing names so packing one output cannot overwrite another.
+    let setup = format!(
+        r#"set -e; WS="$PWD"; dest="$WS/"{rel_q}; if [ -e "$dest" ] || [ -L "$dest" ]; then rm -f -- "$dest"; fi; cd "$WS/repo""#
+    );
     let size_suffix =
-        format!("sz=$(wc -c < \"$WS/\"{rel_q} | tr -d ' '); echo \"{ARCHIVE_SIZE_MARKER}$sz\"");
+        format!("sz=$(wc -c < \"$dest\" | tr -d ' '); echo \"{ARCHIVE_SIZE_MARKER}$sz\"");
+    let args = paths.iter().map(quote).collect::<Vec<_>>().join(" ");
     if any_glob {
-        let globs = paths
-            .iter()
-            .map(|p| shell_glob(p))
-            .collect::<Vec<_>>()
-            .join(" ");
         format!(
-            "set -e; WS=\"$PWD\"; cd \"$WS/repo\"; bash -e -c {} _ \"$WS/{}\"; {size_suffix}",
+            "{setup}; bash -e -c {} _ \"$dest\"; {size_suffix}",
             shell_quote(&format!(
                 "shopt -s nullglob dotglob; shopt -s globstar 2>/dev/null || true; existing=(); \
-                 for p in {globs}; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then existing+=(\"$p\"); fi; done; \
+                 for p in {args}; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then {check_parents}; existing+=(\"$p\"); fi; done; \
                  if [ \"${{#existing[@]}}\" -eq 0 ]; then echo \"no output paths matched\" >&2; exit 1; fi; \
                  tar -czf \"$1\" -- \"${{existing[@]}}\""
-            )),
-            remote_rel
+            ))
         )
     } else {
-        let args = paths
-            .iter()
-            .map(|p| shell_quote(p))
-            .collect::<Vec<_>>()
-            .join(" ");
         format!(
-            "set -e; WS=\"$PWD\"; cd \"$WS/repo\"; set -- {args}; found=0; \
-             for p in \"$@\"; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then set -- \"$@\" \"$p\"; found=1; fi; shift; done; \
+            "{setup}; set -- {args}; found=0; \
+             for p in \"$@\"; do if [ -e \"$p\" ] || [ -L \"$p\" ]; then {check_parents}; set -- \"$@\" \"$p\"; found=1; fi; shift; done; \
              if [ \"$found\" -eq 0 ]; then echo \"no output paths matched\" >&2; exit 1; fi; \
-             tar -czf \"$WS/\"{rel_q} -- \"$@\"; {size_suffix}"
+             tar -czf \"$dest\" -- \"$@\"; {size_suffix}"
         )
     }
 }
