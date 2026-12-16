@@ -21,7 +21,7 @@ async-trait = "0.1.89"
 superschematic-http-runtime = { path = "../../../../runtime/http/rust" }
 
 [dev-dependencies]
-serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt"] }
+serde_json = "1.0.149"
+tokio = { version = "1.52.2", features = ["macros", "rt"] }
 
 [workspace]

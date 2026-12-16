@@ -164,7 +164,11 @@ jobs:
         # release-pr.yml refuses to bump a tree whose sites disagree; catch
         # drift (a hand-edited package.json) on the pull request instead.
         run: python3 scripts/bump_version.py check
-      - name: The scripts' tests (bump_version.py, npm_local_specs.py, prebuilt_deps.py, rules_rust_shards.py)
+      - name: Rust manifests agree on each crate's version
+        # The Rust crates are separate workspaces with their own lockfiles, so
+        # no [workspace.dependencies] table can hold the shared versions.
+        run: python3 scripts/cargo_versions.py
+      - name: The scripts' tests (bump_version.py, cargo_versions.py, npm_local_specs.py, prebuilt_deps.py, rules_rust_shards.py)
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
   go:

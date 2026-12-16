@@ -54,7 +54,7 @@ func TestSDKRetriesA429AsTheGoSDKDoes(t *testing.T) {
 			"Self::from_client(self.client.with_max_rate_limit_retries(retries))",
 		},
 		"Cargo.toml": {
-			`tokio = { version = "1", default-features = false, features = ["time"] }`,
+			`tokio = { version = "1.52.2", default-features = false, features = ["time"] }`,
 			`httpdate = "1.0"`,
 		},
 	} {

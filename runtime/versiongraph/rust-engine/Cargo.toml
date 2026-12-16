@@ -44,7 +44,7 @@ serde_json = { version = "1.0.149", features = ["arbitrary_precision", "raw_valu
 # Rust, and the behavior engine's archive, which links this crate (D58), must
 # not define the vg_* symbols the version graph's own archive does.
 superschematic-versiongraph = { path = "../rust", default-features = false }
-tokio = { version = "1.52", features = ["macros", "sync", "time"] }
+tokio = { version = "1.52.2", features = ["macros", "sync", "time"] }
 tokio-postgres = { version = "0.7.18", optional = true }
 
 [dev-dependencies]
@@ -54,7 +54,7 @@ tokio-postgres = { version = "0.7.18", optional = true }
 postgres = "0.19.14"
 # raw_value reads a member of a Postgres rendering exactly as Postgres wrote it.
 serde_json = { version = "1.0.149", features = ["arbitrary_precision", "raw_value"] }
-tokio = { version = "1.52", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.52.2", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tokio-postgres = "0.7.18"
 
 # The Postgres tests use the default client.

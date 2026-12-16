@@ -19,10 +19,10 @@ TOKEN = { secret = true, description = "Capability bearer token authenticating P
 
 [dependencies]
 async-trait = "0.1.89"
-serde_json = "1"
+serde_json = "1.0.149"
 superschematic-http-runtime = { path = "../../../../runtime/http/rust" }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1.52.2", features = ["macros", "rt"] }
 
 [workspace]

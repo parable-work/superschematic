@@ -491,7 +491,7 @@ func TestCryptoDependenciesAreGatedOnSchemaFeatures(t *testing.T) {
 			endpoint:       apigen.EndpointInfo{Name: "storeSecret", Namespace: "secrets", Path: "/api/secrets", Method: "POST", OutputType: "string", Encrypted: true},
 			wantEncrypted:  true,
 			wantIdempotent: false,
-			wantDeps:       []string{`base64 = "0.22"`, `aes-gcm = "0.10"`, `rsa = { version = "0.9"`, `sha2 = "0.10.9"`, `rand = "0.8"`},
+			wantDeps:       []string{`base64 = "0.22.1"`, `aes-gcm = "0.10"`, `rsa = { version = "0.9"`, `sha2 = "0.10.9"`, `rand = "0.8"`},
 		},
 	}
 

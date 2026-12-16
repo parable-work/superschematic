@@ -8,12 +8,12 @@ publish = false
 # The SDK brings no async runtime of its own; the caller picks one.
 [dependencies]
 acme-shop-orders-sdk = { path = "../schemas/dist/sdk/rust/shop-orders" }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.52.2", features = ["macros", "rt-multi-thread"] }
 
 # src/types_test.rs decodes shop-common's types.
 [dev-dependencies]
 acme-shop-common-types = { path = "../schemas/dist/types/rust/shop-common" }
-serde_json = "1"
+serde_json = "1.0.149"
 
 # Its own workspace, so no Cargo.toml above this directory claims it.
 [workspace]
