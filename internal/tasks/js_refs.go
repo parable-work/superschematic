@@ -85,7 +85,10 @@ type jsToken struct {
 // Arbitrary string literals (such as enum values, validation strings, or
 // domain constants) and unrelated identifiers are ignored.
 func extractJSRefs(data []byte) (specifiers []string, serviceNames []string) {
-	tokens, tripleSlash := tokenizeJS(data)
+	return extractJSRefTokens(tokenizeJS(data))
+}
+
+func extractJSRefTokens(tokens []jsToken, tripleSlash []string) (specifiers []string, serviceNames []string) {
 	specSeen := map[string]bool{}
 	addSpec := func(s string) {
 		s = strings.TrimSpace(s)

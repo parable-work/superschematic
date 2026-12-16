@@ -2290,6 +2290,26 @@ reads.
 | --- | --- | --- |
 | `--naming` | `<service-dir>/../../superschematic.toml` | naming config file |
 
+### `tasks test-impact <base> <head>`
+
+Compare two Git trees and print an advisory JSON report. The command never
+runs tests or changes a plan. [Preview test candidates](/superschematic/guides/tasks/#preview-test-candidates)
+explains the evidence and limits.
+
+```sh
+superschematic tasks test-impact HEAD^ HEAD --kind vitest --dir web --shards 4
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--repo` | `.` | Git repository |
+| `--kind` | required | `vitest`, `go` or `rust` |
+| `--dir` | `.` | Test root, Go module or Cargo workspace relative to the repository |
+| `--input` | none | Additional source file relative to the repository. Repeat for more files. |
+| `--tests` | none | Local JSON array of repository-relative Vitest files at head |
+| `--shards` | 1 | Maximum number of nonempty shards |
+| `--weights` | none | Repository-relative JSON file at head. It maps paths relative to `--dir` to integer costs. |
+
 ### `tasks reach <schemas-root>`
 
 Measure how narrow a schema input's set is over a repository's history

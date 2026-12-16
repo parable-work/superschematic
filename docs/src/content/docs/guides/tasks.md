@@ -1534,6 +1534,48 @@ The runner's
 covers building it, its flags and `TASKS_RUNNER_*` variables, the output
 store, live check logs, the health routes and graceful drain.
 
+## Preview test candidates
+
+Use [`tasks test-impact`](/superschematic/reference/cli/#tasks-test-impact-base-head)
+to compare an estimate with a full test run. Keep the full run as the
+gate. The command reads committed files and never edits the plan.
+
+```sh
+superschematic tasks test-impact HEAD^ HEAD --kind go --dir services/shop
+superschematic tasks test-impact HEAD^ HEAD --kind rust --dir .
+superschematic tasks test-impact HEAD HEAD --kind vitest --dir web \
+  --input web/src/shop.ts --shards 4 --weights web/costs.json
+```
+
+The last command models an upstream change. A contract can affect a
+caller even when its bytes stay the same. Supply that caller with
+`--input`. Each input adds to the Git diff.
+
+- Vitest starts at tracked JS and TS files with a `.test` or `.spec`
+  suffix before the extension. Pass `--tests` for a custom suite, including
+  sibling packages. For example, use `["web/a.test.ts","ui/b.spec.tsx"]`.
+  Supply the full discovery list for head. The command checks that the
+  paths exist but cannot verify completeness. It follows relative imports
+  and local tsconfig paths and keeps tests that reach computed imports or
+  unresolved relative imports.
+- Go follows imports inside one module and includes all build tags. An
+  edit to a test file affects its own package. An edit to a regular file
+  can reach other packages through imports.
+- Rust uses the `rust-crate` resolver from the official extensions. It
+  keeps a crate and its integration tests together.
+
+Read `evidence` to see a path from each candidate to an input or uncertain
+read. The command follows each revision independently. If an input has no
+path to a surviving test, `mode` is `full` and `reasons` names the input.
+A failure to discover the head suite stops the command. In either case
+keep the full suite. Even a `candidates` result can miss runtime reads,
+custom plugins, test setup and generated code. It cannot justify a skip.
+
+The report lists `selected` paths in order and places each in one shard.
+The heaviest test goes first into the lightest shard. Tests without a
+recorded weight use the median known cost among the candidates, or one if
+there are no known costs.
+
 ## Trace a change to API operations
 
 Use the same compiler to emit a service's IR in the base and head

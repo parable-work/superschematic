@@ -70,6 +70,7 @@ Examples:
 	cmd.AddCommand(newTasksPlanCmd(a))
 	cmd.AddCommand(newTasksUnitsCmd(a))
 	cmd.AddCommand(newTasksInputsCmd(a))
+	cmd.AddCommand(newTasksTestImpactCmd(a))
 	cmd.AddCommand(newTasksReachCmd(a))
 	cmd.AddCommand(newTasksImpactCmd())
 	cmd.AddCommand(newTasksConsumersCmd(a))

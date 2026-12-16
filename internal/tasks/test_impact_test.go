@@ -1,0 +1,98 @@
+package tasks
+
+import (
+	"maps"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/parable-work/superschematic/registry"
+)
+
+func compareTestFiles(t *testing.T, files, edits map[string]string, s TestScope) *TestImpact {
+	t.Helper()
+	tree := func(files map[string]string) registry.TaskTree {
+		content := map[string]MemoryFile{}
+		for name, data := range files {
+			content[name] = MemoryFile{Data: []byte(data)}
+		}
+		return MemoryTree(FormatSHA1, content)
+	}
+	head := maps.Clone(files)
+	maps.Copy(head, edits)
+	got, err := CompareTests(tree(files), tree(head), testRegistry(t), s)
+	require.NoError(t, err)
+	return got
+}
+
+func TestTestImpactFollowsAliasAndReexportBeforeSharding(t *testing.T) {
+	files := map[string]string{
+		"web/tsconfig.json": `{"compilerOptions":{"paths":{"~/*":["./app/*"]}}}`,
+		"web/app/index.ts":  `export { value } from "./value.js"`,
+		"web/app/value.ts":  "export const value = 1",
+		"web/a.test.ts":     `import { value } from "~/index"`,
+		"web/b.spec.ts":     `import("./app/value")`,
+		"sibling/c.test.ts": `import "../web/app/value.ts?raw"`,
+		"web/d.test.ts":     `const name = "~/index"`,
+		"web/weights.json":  `{"a.test.ts":10,"b.spec.ts":20,"../sibling/c.test.ts":4,"d.test.ts":90}`,
+	}
+	s := TestScope{Kind: "vitest", Dir: "web", Shards: 2, Weights: "web/weights.json",
+		Tests: []string{"web/a.test.ts", "web/d.test.ts", "web/b.spec.ts", "sibling/c.test.ts"}}
+	edits := map[string]string{"web/app/value.ts": "export const value = 2"}
+	got := compareTestFiles(t, files, edits, s)
+	require.Equal(t, "candidates", got.Mode)
+	require.Equal(t, [][]string{{"web/b.spec.ts"}, {"web/a.test.ts", "sibling/c.test.ts"}}, got.Shards)
+	require.Contains(t, got.Evidence, TestTrace{Revision: "head", Path: []string{"web/a.test.ts", "web/app/index.ts", "web/app/value.ts"}, Reason: "input"})
+	require.Equal(t, got, compareTestFiles(t, files, edits, s))
+}
+
+func TestTestImpactRetainsUnknownReadersAndRejectsUntracedChanges(t *testing.T) {
+	files := map[string]string{
+		"app/a.test.ts": `import "./api"`,
+		"app/b.test.ts": `import "./b"`,
+		"app/b.ts":      `import("./plugins/"+name)`,
+		"app/c.test.ts": `import "./missing"`,
+		"app/d.test.ts": "export {}",
+		"app/api.ts":    "export {}",
+	}
+	s := TestScope{Kind: "vitest", Dir: "app", Inputs: []string{"app/api.ts"}, Shards: 20}
+	got := compareTestFiles(t, files, nil, s)
+	require.Equal(t, []string{"app/a.test.ts", "app/b.test.ts", "app/c.test.ts"}, got.Selected)
+	require.Contains(t, got.Evidence, TestTrace{Revision: "head", Path: []string{"app/b.test.ts", "app/b.ts"}, Reason: "computed import"})
+	got = compareTestFiles(t, files, map[string]string{"app/vitest.config.ts": "export {}"}, s)
+	require.Equal(t, "full", got.Mode)
+	require.Contains(t, got.Selected, "app/d.test.ts")
+	require.Contains(t, got.Reasons, "no test path for app/vitest.config.ts")
+}
+
+func TestTestImpactHandlesRemovedImportAndCycle(t *testing.T) {
+	files := map[string]string{
+		"a.test.ts": `import "./b"`,
+		"b.ts":      `import "./c"; import "./old"`,
+		"c.ts":      `import "./b"`,
+		"old.ts":    "export {}",
+		"d.test.ts": "export {}",
+	}
+	s := TestScope{Kind: "vitest", Dir: ".", Shards: 1, Inputs: []string{"old.ts"}}
+	got := compareTestFiles(t, files, map[string]string{"b.ts": `import "./c"`}, s)
+	require.Equal(t, "candidates", got.Mode)
+	require.Equal(t, []string{"a.test.ts"}, got.Selected)
+}
+
+func TestTestImpactFindsGoImportersAndIgnoresNestedModules(t *testing.T) {
+	files := map[string]string{
+		"svc/go.mod":           "module example.com/svc\n",
+		"svc/a/b_test.go":      "package a",
+		"svc/a/a.go":           "package a",
+		"svc/b/b.go":           "package b\nimport _ \"example.com/svc/a\"",
+		"svc/c/c_test.go":      "package c_test\nimport _ \"example.com/svc/b\"",
+		"svc/d/d_test.go":      "package d",
+		"svc/nested/go.mod":    "module example.com/nested\n",
+		"svc/nested/n_test.go": "package nested\nimport _ \"example.com/svc/b\"",
+	}
+	got := compareTestFiles(t, files, map[string]string{"svc/a/a.go": "package a\nconst N=2"}, TestScope{Kind: "go", Dir: "svc", Shards: 3})
+	require.Equal(t, []string{"svc/a", "svc/c"}, got.Selected)
+	require.Contains(t, got.Evidence, TestTrace{Revision: "head", Reason: "input", Path: []string{"svc/c", "svc/c/c_test.go", "svc/b/", "svc/b/b.go", "svc/a/", "svc/a/a.go"}})
+	local := compareTestFiles(t, files, map[string]string{"svc/a/b_test.go": "package a_test"}, TestScope{Kind: "go", Dir: "svc", Shards: 3})
+	require.Equal(t, []string{"svc/a"}, local.Selected)
+}
