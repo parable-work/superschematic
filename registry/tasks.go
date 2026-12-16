@@ -90,6 +90,10 @@ type TaskGeneratedPath struct {
 	Path string
 	// From is the tracked manifest that names it.
 	From string
+	// ManifestOnly means this input needs the generated crate's manifest
+	// to load a Cargo workspace, without compiling the crate. The zero
+	// value requests the full path. A full request from any input wins.
+	ManifestOnly bool
 }
 
 // TaskUnitsRequest is what an input resolver's Units function receives when

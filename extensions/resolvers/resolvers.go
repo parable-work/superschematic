@@ -149,12 +149,15 @@ func hasSegment(p string, names ...string) bool {
 type resolution struct {
 	tree      registry.TaskTree
 	paths     map[string]bool
-	generated map[string]string
+	generated map[string]registry.TaskGeneratedPath
 	seen      map[string]bool
 }
 
 func newResolution(tree registry.TaskTree) *resolution {
-	return &resolution{tree: tree, paths: map[string]bool{}, generated: map[string]string{}, seen: map[string]bool{}}
+	return &resolution{
+		tree: tree, paths: map[string]bool{}, seen: map[string]bool{},
+		generated: map[string]registry.TaskGeneratedPath{},
+	}
 }
 
 // add takes a tracked file, when the commit holds it, and reports
@@ -192,8 +195,14 @@ func (r *resolution) addUnder(dir string, nested []string) {
 
 // generate reports a path a manifest names and the commit does not hold.
 func (r *resolution) generate(p, from string) {
-	if _, ok := r.generated[p]; !ok {
-		r.generated[p] = from
+	r.recordGenerated(registry.TaskGeneratedPath{Path: p, From: from})
+}
+
+// Cargo can encounter a crate first through a sibling manifest or first
+// through a compiled dependency. Keep the strongest request in either order.
+func (r *resolution) recordGenerated(g registry.TaskGeneratedPath) {
+	if prev, ok := r.generated[g.Path]; !ok || prev.ManifestOnly && !g.ManifestOnly {
+		r.generated[g.Path] = g
 	}
 }
 
@@ -212,8 +221,8 @@ func (r *resolution) result() registry.TaskResolution {
 		out.Paths = append(out.Paths, p)
 	}
 	sort.Strings(out.Paths)
-	for p, from := range r.generated {
-		out.Generated = append(out.Generated, registry.TaskGeneratedPath{Path: p, From: from})
+	for _, g := range r.generated {
+		out.Generated = append(out.Generated, g)
 	}
 	sort.Slice(out.Generated, func(i, j int) bool { return out.Generated[i].Path < out.Generated[j].Path })
 	return out
