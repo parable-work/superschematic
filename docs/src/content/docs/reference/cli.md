@@ -2165,6 +2165,7 @@ hermetic has the key `null`.
 | `--sandbox` | false | hold the process to a resolver's rules while it resolves: no program, no socket, and no file opened, created, renamed or removed. A seccomp filter, on Linux on amd64 and arm64; the flag fails anywhere else ([The sandbox](/superschematic/guides/tasks/#the-sandbox)) |
 | `--profile` | false | write what the plan cost to standard error: the time to read the commit, for each resolver kind the inputs the tasks name, how many differ, the files they hold and the time, and family unit discovery timings when task families are present |
 | `--keys` | false | print the ready keys alone and not the plan: a line for each ready hermetic task, as `<task>=<key>`, sorted by task name; pending and non-hermetic tasks are omitted. It is what the `github` renderer's plan job appends to its outputs ([Reuse a pass](/superschematic/guides/tasks/#reuse-a-pass)) |
+| `--package-inputs` | none | Preview generated package inputs for a comma-separated list of consumer family resolver kinds. For example, use `go-module,rust-crate`. This applies to both revisions with `--base`. You cannot combine this preview with `--keys`, `--pre-keys` or `--matrix`. Keep the normal plan for CI and pass reuse. |
 | `--pre-keys` | false | print the pending pre-keys alone and not the plan: a line for each pending hermetic task, as `pre_<task>=<preKey>`, sorted by task name; ready and non-hermetic tasks are omitted. Combine with `--keys` (and `--matrix`) in one call to emit all ready `<task>=<key>` lines, then all pending `pre_<task>=<preKey>` lines, then all `<family>=<json-array>` lines ([Reuse a pass](/superschematic/guides/tasks/#reuse-a-pass)) |
 | `--matrix` | false | print each task family as `<family>=<compact-json-array>`, a line each sorted by family name (empty families print `<family>=[]`), and not the plan. Each element holds `name`, `unit`, `dir`, optional `file`, optional `key` or `preKey`, and optional `sections`, sorted by `unit`. Combine with `--keys` and `--pre-keys` in one invocation to emit all CI plan job outputs together ([Task families](/superschematic/guides/tasks/#expansion-keys-and-inspection)) |
 | `--max-matrix` | `0` (no limit) | fail when any task family expands to more than this many units (`0` disables the limit; the `github` renderer passes `256`) |
@@ -2233,6 +2234,37 @@ The command fails for unreadable files, unknown IR keys, different service
 names or non-API inputs. It exits successfully when it finds changes or
 reports gaps. It never changes task selection.
 
+### `tasks consumers <base> <head>`
+
+Trace a generated file change or an API change to the tasks that may read
+it. Supply two Git revisions. See [Trace a change to consumers](/superschematic/guides/tasks/#trace-a-change-to-consumers).
+
+| Flag | Meaning |
+| --- | --- |
+| `--file` | Required path of the tracked task file, relative to the repository root |
+| `--root` | Required path of the schema root with a tracked `[deps] copy`. Use `.` for the repository root |
+| `--repo` | Directory of the repository. Defaults to the current directory |
+| `--changed` | Path of an added, removed or modified file under the schema root's `dist`, relative to the repository root. Repeat for each file |
+| `--impact` | Path of a version 1 JSON report from `tasks impact` |
+
+Supply `--changed`, `--impact` or both. The command emits one version 1
+JSON document with the sorted `changed` paths, the optional `impact`
+report and the following evidence for each of `base` and `head`.
+
+| Field | Evidence |
+| --- | --- |
+| `commit` | Resolved Git commit |
+| `packages` | Generated package keys, each with one changed `file`, an affected `service` or the dependency it follows `via` |
+| `declared` | Tasks that directly use an output covering a supplied changed file |
+| `sources` | Tracked Go, JavaScript and TypeScript source files with imports of affected packages |
+| `calls` | Candidate JavaScript and TypeScript files by `Set.operation` for matching method names |
+| `tasks` | Candidate task names with one example per package and kind of read in `reads`, or upstream outputs in `via` |
+| `unknowns` | Detected gaps such as an unowned file, unreadable source or unsupported language |
+
+Read `impact.unknowns` as well. The command fails if either commit,
+graph or task plan cannot load. A successful report never changes the
+task plan or authorizes a skip.
+
 ### `tasks inputs <tasks-service-dir>`
 
 Check each schema input's static set against what the last build read
@@ -2258,6 +2290,26 @@ reads.
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--naming` | `<service-dir>/../../superschematic.toml` | naming config file |
+
+### `tasks test-impact <base> <head>`
+
+Compare two Git trees and print an advisory JSON report. The command never
+runs tests or changes a plan. [Preview test candidates](/superschematic/guides/tasks/#preview-test-candidates)
+explains the evidence and limits.
+
+```sh
+superschematic tasks test-impact HEAD^ HEAD --kind vitest --dir web --shards 4
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--repo` | `.` | Git repository |
+| `--kind` | required | `vitest`, `go` or `rust` |
+| `--dir` | `.` | Test root, Go module or Cargo workspace relative to the repository |
+| `--input` | none | Additional source file relative to the repository. Repeat for more files. |
+| `--tests` | none | Local JSON array of repository-relative Vitest files at head |
+| `--shards` | 1 | Maximum number of nonempty shards |
+| `--weights` | none | Repository-relative JSON file at head. It maps paths relative to `--dir` to integer costs. |
 
 ### `tasks reach <schemas-root>`
 

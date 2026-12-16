@@ -765,6 +765,28 @@ receive their full dependency closure.
 
 ### Generated packages
 
+To preview package inputs before changing the schema, compare two plans
+of the same commit. Use the same CLI for both plans.
+
+```sh
+superschematic tasks plan HEAD --file ci/tasks.json > normal.json
+superschematic tasks plan HEAD --file ci/tasks.json --package-inputs=go-module,rust-crate > preview.json
+```
+
+`--package-inputs` names the resolver kinds in the consuming families'
+`over` clauses. It switches their `by: "covering"` references to
+`by: "package"` in memory, including per-unit overrides. Only references
+to content-keyed paths from schema families qualify. Standalone tasks
+keep their original inputs. With `--base`, the preview applies to both
+revisions. Each requested kind must have an eligible reference in the
+head revision.
+
+Use the preview for local comparisons only. The JSON describes an
+experiment that differs from the committed task file. Do not use it to
+authorize a pass. The CLI refuses `--keys`, `--pre-keys` and `--matrix`
+in a preview. Restore the planned outputs into a clean checkout and run
+the consuming commands to check for undeclared file reads.
+
 Use `by: "package"` for consumers that read only generated packages named
 by their manifests and the dependencies of those packages. The producer
 must be a `schema` family with a `paths` output keyed by content. For
@@ -1512,6 +1534,79 @@ The runner's
 covers building it, its flags and `TASKS_RUNNER_*` variables, the output
 store, live check logs, the health routes and graceful drain.
 
+## Preview test candidates
+
+Use [`tasks test-impact`](/superschematic/reference/cli/#tasks-test-impact-base-head)
+to compare an estimate with a full test run. Keep the full run as the
+gate. The command reads committed files and never edits the plan.
+
+```sh
+superschematic tasks test-impact HEAD^ HEAD --kind go --dir services/shop
+superschematic tasks test-impact HEAD^ HEAD --kind rust --dir .
+superschematic tasks test-impact HEAD HEAD --kind vitest --dir web \
+  --input web/src/shop.ts --shards 4 --weights web/costs.json
+```
+
+The last command models an upstream change. A contract can affect a
+caller even when its bytes stay the same. Supply that caller with
+`--input`. Each input adds to the Git diff.
+
+- Vitest starts at tracked JS and TS files with a `.test` or `.spec`
+  suffix before the extension. Pass `--tests` for a custom suite, including
+  sibling packages. For example, use `["web/a.test.ts","ui/b.spec.tsx"]`.
+  Supply the full discovery list for head. The command checks that the
+  paths exist but cannot verify completeness. It follows relative imports
+  and local tsconfig paths. An import can reach both a runtime module
+  and its type declaration. Computed imports and unresolved relative
+  imports keep their readers. A tsconfig the command cannot read, parse
+  or resolve keeps the full suite.
+- Go follows imports inside one module and includes all build tags. An
+  edit to a test file affects its own package. An edit to a regular file
+  can reach other packages through imports.
+- Rust uses the `rust-crate` resolver from the official extensions. It
+  keeps a crate and its integration tests together.
+
+Read `evidence` to see a path from each candidate to an input or uncertain
+read. The command follows each revision independently. If an input has no
+path to a surviving test, `mode` is `full` and `reasons` names the input.
+A failure to discover the head suite stops the command. In either case
+keep the full suite. Even a `candidates` result can miss runtime reads,
+custom plugins, test setup and generated code. It cannot justify a skip.
+
+The report lists `selected` paths in order and places each in one shard.
+The heaviest test goes first into the lightest shard. Tests without a
+recorded weight use the median known cost among the candidates, or one if
+there are no known costs.
+
+### Check which failures a selection would catch
+
+Choose a past fix with a regression test. Run the same tests twice.
+Keep the tests from the fixed revision in both runs. In the first run
+restore the previous implementation. In the second use the fix. Choose
+the files independently of the candidate list. Use Vitest's JSON
+reporter and save these runs as `before.json` and `after.json`.
+
+To keep a changed test from identifying itself, compare the fixed commit
+with itself and supply the implementation paths as inputs. Use the same
+repository-relative inventory for both commands. Run the checker from
+a Superschematic checkout.
+
+```sh
+superschematic tasks test-impact HEAD HEAD --repo "$repo" --kind vitest \
+  --dir web --input web/src/shop.ts --tests tests.json --shards 4 > impact.json
+python3 scripts/check_vitest_impact.py --root "$repo" --impact impact.json \
+  --tests tests.json --before before.json --after after.json
+```
+
+Pass `--before-root` if you ran the first comparison in another checkout.
+The checker compares failed assertions by name within each file and
+counts suite errors separately. A test file that failed to load does
+not prove a change in behavior. The checker exits with status 1 for a
+missed file and 2 for invalid or inconclusive evidence. It checks the
+shards for missing and duplicate files. A full selection never proves
+that a narrower selection works. Read `filesUnobserved` for the size of
+the untested part of the inventory. A match cannot authorize a skip.
+
 ## Trace a change to API operations
 
 Use the same compiler to emit a service's IR in the base and head
@@ -1555,6 +1650,46 @@ changed types outside operation signatures and changes to other service
 metadata. The report cannot see implementation code or determine which
 tests cover a route. Use it to investigate impact. Keep running the
 planned checks.
+
+## Trace a change to consumers
+
+The [`tasks consumers` command](/superschematic/reference/cli/#tasks-consumers-base-head)
+connects generated packages to tracked inputs and task outputs. Use a
+compiler with the same input resolvers as `tasks plan`. Commit the
+`[deps] copy` from `build-all` in both revisions. Compare generated
+files from clean builds of those revisions. Supply the paths that changed,
+including files that disappeared.
+
+```sh
+superschematic tasks impact base.json head.json > impact.json
+superschematic tasks consumers HEAD^ HEAD --file ci/tasks.json --root schemas \
+  --changed schemas/dist/types/go/shop/types.go --impact impact.json
+```
+
+A change to a result type can reach an SDK even when the SDK source
+stays identical. The command follows dependencies from each changed
+package to its importers. It analyzes each revision independently so a
+removed import remains visible in the base. It uses Git blobs for all
+source files and manifests. It trusts the supplied paths and impact
+report to describe those revisions.
+
+A permission change can affect clients even when no generated files
+change. With `--impact`, a changed operation adds its service's generated
+packages and their dependents as candidates. Compare with a run that
+uses `--changed` alone to isolate the evidence from generated files.
+
+Compare `declared` to `tasks`. A task can restore a whole service output
+for one package. A second task can consume its result indirectly through
+`uses`. The command follows those output edges and ignores ordering
+constraints in `after`. A Cargo workspace can read a sibling crate's
+manifest and entry point without compiling the crate.
+
+The report has limits. It reads literal Go and JavaScript or TypeScript
+imports in resolved task inputs. It relies on resolver evidence for
+other languages. Dynamic imports, aliases, runtime reads and service
+calls can escape detection. A method named `.put(...)` identifies a
+possible caller of `Writes.put`. Its name cannot prove the receiver type.
+Keep running all planned checks, including when the report is empty.
 
 ## Measure a schema input's reach
 
