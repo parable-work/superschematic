@@ -54,20 +54,22 @@ impl WorkerContext {
             return None;
         }
 
-        // Bound the complete operation, including any HTTP retries and logs.
-        // The lease remains active until the caller reports the task.
+        // Pods counts queue time against the command timeout. Allow it the
+        // full probe budget and cap retries, polling and logs at the caller.
+        const TIMEOUT_SECS: u32 = 2;
         let probe = self.exec_and_wait(
             pod_id,
             PROBE,
             &self.config.workspace_dir,
-            1,
+            TIMEOUT_SECS.into(),
             Some(epoch),
             None,
         );
-        let (status, output) = tokio::time::timeout(Duration::from_secs(2), probe)
-            .await
-            .ok()?
-            .ok()?;
+        let (status, output) =
+            tokio::time::timeout(Duration::from_secs(TIMEOUT_SECS.into()), probe)
+                .await
+                .ok()?
+                .ok()?;
         if status.id == task.id
             || status.pod_id.as_deref().is_some_and(|id| id != pod_id)
             || status.state != "exited"

@@ -436,11 +436,11 @@ and tasks with a memory kill.
 
 The probe uses `/usr/local/bin/sccache --show-stats --stats-format=json`
 and `/usr/bin/jq` to return only the two Rust counts. It starts after
-output collection, with a one-second command timeout and a two-second
-overall deadline. The runner omits both fields if the probe fails, lacks
-an attestation, or returns invalid counts or no cache activity. A probe
-failure leaves the check result unchanged. Only the task command supplies
-the check log.
+output collection. The two-second deadline covers queue time, command
+execution, retries and log collection. The runner omits both fields if the
+probe fails, lacks an attestation, or returns invalid counts or no cache
+activity. A probe failure leaves the check result unchanged. Only the
+task command supplies the check log.
 
 Treat the counts as advisory. The task can influence its own daemon.
 An execution attestation does not certify the counts. Never use them
