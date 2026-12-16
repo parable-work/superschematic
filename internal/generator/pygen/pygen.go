@@ -12,6 +12,7 @@
 package pygen
 
 import (
+	"cmp"
 	"embed"
 	"fmt"
 	"maps"
@@ -22,7 +23,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"cmp"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
