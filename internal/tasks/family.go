@@ -723,6 +723,10 @@ func ExpandFile(in *PlanInput, file *tasks.File, strict bool) (*expandedFile, er
 		outFile.Tasks[name] = task
 	}
 
+	bundles := schemaDeps.addPackageOutputs(outFile)
+	if strict {
+		in.packageBundles = bundles
+	}
 	return &expandedFile{
 		file:          outFile,
 		members:       members,
@@ -1073,7 +1077,7 @@ func mergeMemberSections(famName, unitName string, base, override map[string]jso
 
 func hasCoveringUse(uses []tasks.Use) bool {
 	for _, u := range uses {
-		if u.By == tasks.EdgeByCovering {
+		if u.By == tasks.EdgeByCovering || u.By == tasks.EdgeByPackage {
 			return true
 		}
 	}
@@ -1234,7 +1238,7 @@ func expandTaskUses(
 				if targetOut.Kind != tasks.OutputPaths {
 					return nil, fmt.Errorf("task %s uses output %s of task %s with by %q, which requires an output of kind paths (output %s is %s)", taskName, use.Output, use.Task, tasks.EdgeByCovering, use.Output, targetOut.Kind)
 				}
-				covering, err := expandCoveringUses(outFile, taskName, "task "+use.Task, use.Output, targets, generated)
+				covering, err := expandCoveringUses(outFile, taskName, "task "+use.Task, use.Output, targets, generated, nil)
 				if err != nil {
 					if !strict {
 						continue
@@ -1299,11 +1303,18 @@ func expandTaskUses(
 					out = append(out, tasks.Use{Task: byPlat[p], Output: use.Output})
 				}
 			}
-		case tasks.EdgeByCovering:
+		case tasks.EdgeByCovering, tasks.EdgeByPackage:
+			var matches map[string]string
+			if use.By == tasks.EdgeByPackage {
+				if targetFam.Over.Kind != ir.TaskSchemaInput || targetOut.Kind != tasks.OutputPaths || targetOut.OutputKeyBy() != tasks.OutputKeyByContent {
+					return nil, fmt.Errorf("task %s: by %q requires a schema family with a content-keyed paths output, got %s.%s", taskName, use.By, use.Family, use.Output)
+				}
+				matches = map[string]string{}
+			}
 			if targetOut.Kind != tasks.OutputPaths {
 				return nil, fmt.Errorf("task %s uses output %s of family %s with by %q, which requires an output of kind paths (output %s is %s)", taskName, use.Output, use.Family, tasks.EdgeByCovering, use.Output, targetOut.Kind)
 			}
-			covering, err := expandCoveringUses(outFile, taskName, "family "+use.Family, use.Output, candidateMembers, generated)
+			covering, err := expandCoveringUses(outFile, taskName, "family "+use.Family, use.Output, candidateMembers, generated, matches)
 			if err != nil {
 				if !strict {
 					continue
@@ -1313,8 +1324,11 @@ func expandTaskUses(
 			if len(covering) > 0 && targetFam.Over.Kind == ir.TaskSchemaInput && schemaDeps != nil {
 				closed, err := expandCoveringSchemaDeps(
 					schemaDeps, taskName, use.Family, use.Output,
-					covering, candidateMembers, members, familyUnitByPlat[use.Family],
+					dedupeAndSortUses(covering), candidateMembers, members, familyUnitByPlat[use.Family],
 				)
+				if err == nil && use.By == tasks.EdgeByPackage {
+					closed, err = schemaDeps.packageUses(outFile, use, matches, closed, members, familyUnitByPlat[use.Family])
+				}
 				if err != nil {
 					if !strict {
 						continue
@@ -1338,6 +1352,7 @@ func expandCoveringUses(
 	outputName string,
 	targetMembers []string,
 	generated []registry.TaskGeneratedPath,
+	matches map[string]string,
 ) ([]tasks.Use, error) {
 	var out []tasks.Use
 	for _, gen := range generated {
@@ -1354,6 +1369,9 @@ func expandCoveringUses(
 		switch len(matched) {
 		case 0:
 		case 1:
+			if matches != nil {
+				matches[gen.Path] = matched[0]
+			}
 			out = append(out, tasks.Use{Task: matched[0], Output: outputName})
 		default:
 			sort.Strings(matched)
@@ -1369,22 +1387,26 @@ type schemaUnitInfo struct {
 }
 
 type schemaDepsCache struct {
-	tree          registry.TaskTree
-	rootsLoaded   bool
-	rootsByDir    map[string]SchemaRoot
-	preparedByDir map[string]*preparedSchemaRoot
-	reachedByKey  map[string][]string
-	unitInfo      map[string]map[string]schemaUnitInfo // family -> unit -> info
-	serviceToUnit map[string]map[string]string         // family -> service -> unit
+	packages       map[string]*packageGraph
+	packageOutputs map[string]map[string]packageOutput
+	tree           registry.TaskTree
+	rootsLoaded    bool
+	rootsByDir     map[string]SchemaRoot
+	preparedByDir  map[string]*preparedSchemaRoot
+	reachedByKey   map[string][]string
+	unitInfo       map[string]map[string]schemaUnitInfo // family -> unit -> info
+	serviceToUnit  map[string]map[string]string         // family -> service -> unit
 }
 
 func newSchemaDepsCache(tree registry.TaskTree, file *tasks.File, familyUnits map[string][]ExpandedUnit) *schemaDepsCache {
 	c := &schemaDepsCache{
-		tree:          tree,
-		preparedByDir: map[string]*preparedSchemaRoot{},
-		reachedByKey:  map[string][]string{},
-		unitInfo:      map[string]map[string]schemaUnitInfo{},
-		serviceToUnit: map[string]map[string]string{},
+		packages:       map[string]*packageGraph{},
+		packageOutputs: map[string]map[string]packageOutput{},
+		tree:           tree,
+		preparedByDir:  map[string]*preparedSchemaRoot{},
+		reachedByKey:   map[string][]string{},
+		unitInfo:       map[string]map[string]schemaUnitInfo{},
+		serviceToUnit:  map[string]map[string]string{},
 	}
 	for _, famName := range file.FamilyNames() {
 		if file.Families[famName].Over.Kind != ir.TaskSchemaInput {

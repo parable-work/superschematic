@@ -68,6 +68,7 @@ const (
 const (
 	EdgeByUnit     = "unit"
 	EdgeByCovering = "covering"
+	EdgeByPackage  = "package"
 )
 
 // Family unit naming modes (#936).

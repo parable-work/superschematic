@@ -33,6 +33,7 @@ pub const AWAIT_BY_KEY: &str = "key";
 /// Task family edge matching strategies.
 pub const EDGE_BY_UNIT: &str = "unit";
 pub const EDGE_BY_COVERING: &str = "covering";
+pub const EDGE_BY_PACKAGE: &str = "package";
 
 /// Task family unit naming modes.
 pub const FAMILY_NAME_DIR: &str = "dir";
@@ -1398,7 +1399,11 @@ fn validate_use(u: &Use, allow_family_and_platform: bool, ctx: &str) -> Result<(
                     u.family
                 )));
             }
-            if !u.by.is_empty() && u.by != EDGE_BY_UNIT && u.by != EDGE_BY_COVERING {
+            if !u.by.is_empty()
+                && u.by != EDGE_BY_UNIT
+                && u.by != EDGE_BY_COVERING
+                && u.by != EDGE_BY_PACKAGE
+            {
                 return Err(Error::invalid(format!(
                     "{ctx}: family use has invalid by {:?}",
                     u.by

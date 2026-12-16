@@ -207,12 +207,12 @@ export type TaskClass = abstract new (...args: never[]) => unknown;
 /** One output of another task or task family that a task reads. */
 export type Use =
   | { readonly task: TaskClass; readonly output: string; readonly by?: "covering"; readonly platform?: `${string}/${string}` }
-  | { readonly family: TaskClass; readonly output: string; readonly by?: "covering"; readonly platform?: `${string}/${string}` };
+  | { readonly family: TaskClass; readonly output: string; readonly by?: "covering" | "package"; readonly platform?: `${string}/${string}` };
 
 /** One output of another task or task family that each unit of a family reads. */
 export type FamilyUse =
   | { readonly task: TaskClass; readonly output: string; readonly by?: "covering"; readonly optional?: never; readonly platform?: `${string}/${string}` }
-  | { readonly family: TaskClass; readonly output: string; readonly by?: "covering"; readonly optional?: never; readonly platform?: `${string}/${string}` }
+  | { readonly family: TaskClass; readonly output: string; readonly by?: "covering" | "package"; readonly optional?: never; readonly platform?: `${string}/${string}` }
   | { readonly family: TaskClass; readonly output: string; readonly by: "unit"; readonly optional?: boolean; readonly platform?: `${string}/${string}` };
 
 /** A task or task family that must pass before each unit of a family starts. */

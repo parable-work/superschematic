@@ -446,6 +446,7 @@ func TestTaskFamilyDecoratorArgsAndApply(t *testing.T) {
 			map[string]any{"task": map[string]any{"class": "Prepare"}, "output": "deps"},
 			map[string]any{"family": map[string]any{"class": "BuildFamily"}, "output": "bin", "by": "unit", "optional": true},
 			map[string]any{"family": map[string]any{"class": "SchemaFamily"}, "output": "generated", "by": "covering"},
+			map[string]any{"family": map[string]any{"class": "OtherSchemaFamily"}, "output": "generated", "by": "package"},
 		},
 		"after": []any{
 			map[string]any{"class": "Lint"},
@@ -470,7 +471,7 @@ func TestTaskFamilyDecoratorArgsAndApply(t *testing.T) {
 	if got := td.TaskFamily.Over.Holds; len(got) != 1 || got[0] != "**/*_test.go" {
 		t.Errorf("over.holds = %v, want [**/*_test.go]", got)
 	}
-	if len(td.TaskFamily.Uses) != 3 || td.TaskFamily.Uses[0].Task != "Prepare" || td.TaskFamily.Uses[1].Family != "BuildFamily" || !td.TaskFamily.Uses[1].Optional || td.TaskFamily.Uses[2].By != "covering" {
+	if len(td.TaskFamily.Uses) != 4 || td.TaskFamily.Uses[3].By != "package" || td.TaskFamily.Uses[0].Task != "Prepare" || td.TaskFamily.Uses[1].Family != "BuildFamily" || !td.TaskFamily.Uses[1].Optional || td.TaskFamily.Uses[2].By != "covering" {
 		t.Errorf("uses = %+v", td.TaskFamily.Uses)
 	}
 	if len(td.TaskFamily.After) != 2 || td.TaskFamily.After[0].Task != "Lint" || td.TaskFamily.After[1].Family != "BuildFamily" || td.TaskFamily.After[1].By != "unit" || !td.TaskFamily.After[1].Optional {
@@ -504,6 +505,7 @@ func TestTaskFamilyDecoratorArgsAndApply(t *testing.T) {
 		"run": []any{"deploy"},
 		"uses": []any{
 			map[string]any{"family": map[string]any{"class": "SchemaFamily"}, "output": "generated", "by": "covering"},
+			map[string]any{"family": map[string]any{"class": "OtherSchemaFamily"}, "output": "generated", "by": "package"},
 			map[string]any{"task": map[string]any{"class": "SchemaBuild"}, "output": "generated", "by": "covering"},
 		},
 	}
@@ -514,7 +516,7 @@ func TestTaskFamilyDecoratorArgsAndApply(t *testing.T) {
 	if err := taskSpec.Apply(Node{Type: tdTask}, []any{taskValidFamUse}, Site{}); err != nil {
 		t.Fatalf("Apply(@task using covering): %v", err)
 	}
-	if len(tdTask.Task.Uses) != 2 || tdTask.Task.Uses[0].Family != "SchemaFamily" || tdTask.Task.Uses[0].By != "covering" || tdTask.Task.Uses[1].Task != "SchemaBuild" || tdTask.Task.Uses[1].By != "covering" {
+	if len(tdTask.Task.Uses) != 3 || tdTask.Task.Uses[1].By != "package" || tdTask.Task.Uses[0].Family != "SchemaFamily" || tdTask.Task.Uses[0].By != "covering" || tdTask.Task.Uses[2].Task != "SchemaBuild" || tdTask.Task.Uses[2].By != "covering" {
 		t.Errorf("@task uses = %+v", tdTask.Task.Uses)
 	}
 	for name, bad := range map[string]map[string]any{
@@ -700,6 +702,7 @@ func TestVerifyTaskFamilies(t *testing.T) {
 		}, "is hermetic and uses output result of task family unchecked-family, which is not"},
 		{"family self use", func(s *ir.Schema) { fam(s, "BuildFamily").Uses = []ir.TaskUse{{Family: "BuildFamily", Output: "bin"}} }, "uses its own output bin"},
 		{"family optional use without by unit", func(s *ir.Schema) { fam(s, "TestFamily").Uses[1].By = "covering" }, `optional requires by: "unit"`},
+		{"package use on non-schema family", func(s *ir.Schema) { task(s, "Release").Uses[0].By = "package" }, "requires a schema family with a content-keyed paths output"},
 		{"family covering use on value output", func(s *ir.Schema) {
 			fam(s, "TestFamily").Uses = []ir.TaskUse{{Family: "BuildFamily", Output: "digest", By: "covering"}}
 		}, `by: "covering", which requires an output of kind paths`},

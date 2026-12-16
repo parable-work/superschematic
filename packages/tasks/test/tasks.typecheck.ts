@@ -179,6 +179,7 @@ export abstract class SchemaFamily {}
     { task: SchemaBuild, output: "generated" },
     { family: SchemaFamily, output: "generated" },
     { family: SchemaFamily, output: "generated", by: "covering" },
+    { family: SchemaFamily, output: "generated", by: "package" },
     { family: SchemaFamily, output: "generated", by: "unit", optional: true }
   ],
   after: [Lint, SchemaFamily, { family: SchemaFamily }, { family: SchemaFamily, by: "unit", optional: true }],
@@ -236,7 +237,8 @@ export abstract class BazelFamily {}
   uses: [
     { task: SchemaBuild, output: "generated", by: "covering" },
     { family: SchemaFamily, output: "generated" },
-    { family: SchemaFamily, output: "generated", by: "covering" }
+    { family: SchemaFamily, output: "generated", by: "covering" },
+    { family: SchemaFamily, output: "generated", by: "package" }
   ],
   after: [GoTestFamily]
 })
@@ -283,6 +285,10 @@ export abstract class TaskUsesOptional {}
 // @ts-expect-error family use optional requires by: "unit"
 @taskFamily({ over: { kind: "go-module" }, run: ["true"], uses: [{ family: SchemaFamily, output: "generated", optional: true }] })
 export abstract class FamilyUseOptionalWithoutUnit {}
+
+// @ts-expect-error package selection requires a schema family
+@task({ run: ["true"], uses: [{ task: SchemaBuild, output: "generated", by: "package" }] })
+export abstract class PackageFromPlainTask {}
 
 // @ts-expect-error family use optional is invalid with by: "covering"
 @taskFamily({ over: { kind: "go-module" }, run: ["true"], uses: [{ family: SchemaFamily, output: "generated", by: "covering", optional: true }] })

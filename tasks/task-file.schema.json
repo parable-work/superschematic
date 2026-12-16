@@ -380,7 +380,7 @@
         "task": { "$ref": "#/$defs/name" },
         "family": { "$ref": "#/$defs/name" },
         "output": { "$ref": "#/$defs/name" },
-        "by": { "enum": ["unit", "covering"] },
+        "by": { "enum": ["unit", "covering", "package"] },
         "optional": { "type": "boolean" },
         "platform": { "$ref": "#/$defs/platform" }
       },

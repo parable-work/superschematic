@@ -77,7 +77,7 @@ const taskFamilyUsesSchema = `{"type": "array", "items": {"oneOf": [
 		"properties": {
 			"family": ` + taskClassSchema + `,
 			"output": {"type": "string", "minLength": 1},
-			"by": {"enum": ["unit", "covering"]},
+			"by": {"enum": ["unit", "covering", "package"]},
 			"optional": {"type": "boolean"},
 			"platform": {"type": "string", "minLength": 1}
 		}
@@ -190,7 +190,7 @@ var (
 				},
 				{
 					"type": "object", "required": ["family", "output"], "additionalProperties": false,
-					"properties": {"family": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}, "by": {"enum": ["covering"]}, "platform": {"type": "string", "minLength": 1}}
+					"properties": {"family": ` + taskClassSchema + `, "output": {"type": "string", "minLength": 1}, "by": {"enum": ["covering", "package"]}, "platform": {"type": "string", "minLength": 1}}
 				}
 			]}},
 			"after": {"type": "array", "items": ` + taskClassSchema + `},
@@ -1449,16 +1449,16 @@ func verifyUsesEdges(self string, hermetic, isFamily bool, selfPlatforms []strin
 		// use.Family != ""
 		if isFamily {
 			switch use.By {
-			case "", "unit", "covering":
+			case "", "unit", "covering", "package":
 			default:
-				errorf("uses family %s output %s with by %q; by is \"unit\" or \"covering\"", use.Family, use.Output, use.By)
+				errorf("uses family %s output %s with by %q; by is \"unit\", \"covering\" or \"package\"", use.Family, use.Output, use.By)
 			}
 			if use.Optional && use.By != "unit" {
 				errorf("uses family %s output %s with optional: true; optional requires by: \"unit\"", use.Family, use.Output)
 			}
 		} else {
-			if use.By != "" && use.By != "covering" {
-				errorf("uses family %s output %s with by %q; a task may only use a family with no by or by: \"covering\"", use.Family, use.Output, use.By)
+			if use.By != "" && use.By != "covering" && use.By != "package" {
+				errorf("uses family %s output %s with by %q; a task may only use a family with no by or by: \"covering\" or \"package\"", use.Family, use.Output, use.By)
 			}
 			if use.Optional {
 				errorf("uses family %s output %s with optional: true; optional is only valid on a family's by: \"unit\" use", use.Family, use.Output)
@@ -1487,6 +1487,8 @@ func verifyUsesEdges(self string, hermetic, isFamily bool, selfPlatforms []strin
 			errorf("uses output %s of task family %s, which declares no such output (declared: %s)", use.Output, use.Family, outputNames(fam.Outputs))
 		} else if use.By == "covering" && out.OutputKind() != ir.TaskOutputPaths {
 			errorf("uses output %s of task family %s with by: \"covering\", which requires an output of kind paths (output %s is %s)", use.Output, use.Family, out.Name, out.OutputKind())
+		} else if use.By == "package" && (fam.Over.Kind != ir.TaskSchemaInput || out.OutputKind() != ir.TaskOutputPaths || out.OutputKeyBy() != ir.TaskOutputKeyByContent) {
+			errorf("uses output %s of task family %s with by: \"package\", which requires a schema family with a content-keyed paths output", use.Output, use.Family)
 		}
 		if hermetic && !fam.Hermetic {
 			errorf("is hermetic and uses output %s of task family %s, which is not; the key of %s would not decide what it read. Say hermetic: false here too, or make %s hermetic", use.Output, use.Family, self, use.Family)

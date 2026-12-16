@@ -609,13 +609,13 @@ func validateGitHubFamilyGraph(taskNodes, familyNodes map[string]ghValidationNod
 			if !ok {
 				continue
 			}
-			// 3. Any task or family uses { family, output, by: "covering" } over a paths output.
-			if use.By == tasks.EdgeByCovering && out.Kind == tasks.OutputPaths {
+			// 3. Dynamic output selection cannot be expressed as a matrix download.
+			if (use.By == tasks.EdgeByCovering || use.By == tasks.EdgeByPackage) && out.Kind == tasks.OutputPaths {
 				problems = append(problems, ghValidationProblem{
 					file: consumer.file,
 					msg: fmt.Sprintf(
 						"%s %s: uses output %s of task family %s with by %q under sections.%s; GitHub Actions matrix jobs cannot run dynamic per-member actions/download-artifact steps (use whole-family uses without by, or a non-GitHub forge)",
-						kindLabel, consumerName, use.Output, use.Family, tasks.EdgeByCovering, GitHubRenderer,
+						kindLabel, consumerName, use.Output, use.Family, use.By, GitHubRenderer,
 					),
 				})
 			}

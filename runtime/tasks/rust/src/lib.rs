@@ -26,7 +26,7 @@ pub use model::{
     decode_file, decode_plan, platform_slug, split_platform, Await, Family, FamilyAfter,
     FamilyOver, FamilyUnitOverride, File, Input, Output, Plan, PlanInput, PlanTask,
     PlatformProfile, Service, Task, TaskKeyState, TestReport, Use, Work, AWAIT_BY_CONTENT,
-    AWAIT_BY_KEY, EDGE_BY_COVERING, EDGE_BY_UNIT, ENV_PATTERN, FAMILY_NAME_DIR,
+    AWAIT_BY_KEY, EDGE_BY_COVERING, EDGE_BY_PACKAGE, EDGE_BY_UNIT, ENV_PATTERN, FAMILY_NAME_DIR,
     FAMILY_NAME_MANIFEST, FILE_VERSION, IMAGE_PATTERN, INPUT_PATH, NAME_PATTERN, OUTPUT_IMAGE,
     OUTPUT_KEY_BY_CONTENT, OUTPUT_KEY_BY_KEY, OUTPUT_PATHS, OUTPUT_VALUE, PLAN_VERSION,
     PLATFORM_PATTERN, TEST_REPORT_JUNIT,

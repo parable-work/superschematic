@@ -71,6 +71,7 @@ Examples:
 	cmd.AddCommand(newTasksUnitsCmd(a))
 	cmd.AddCommand(newTasksInputsCmd(a))
 	cmd.AddCommand(newTasksReachCmd(a))
+	cmd.AddCommand(newTasksImpactCmd())
 	return cmd
 }
 
