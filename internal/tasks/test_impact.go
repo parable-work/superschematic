@@ -17,6 +17,7 @@ import (
 // contracts, even when their own bytes did not change.
 type TestScope struct {
 	Kind, Dir, Weights string
+	File, Task, Format string
 	Inputs, Tests      []string
 	Shards             int
 }
@@ -24,14 +25,16 @@ type TestScope struct {
 // TestImpact describes candidates within one suite. A report never
 // authorizes a skip. Full means to keep the entire suite.
 type TestImpact struct {
-	Kind     string      `json:"kind"`
-	Dir      string      `json:"dir"`
-	Mode     string      `json:"mode"`
-	Reasons  []string    `json:"reasons"`
-	Total    int         `json:"total"`
-	Selected []string    `json:"selected"`
-	Evidence []TestTrace `json:"evidence"`
-	Shards   [][]string  `json:"shards"`
+	Kind        string      `json:"kind"`
+	Dir         string      `json:"dir"`
+	Mode        string      `json:"mode"`
+	Reasons     []string    `json:"reasons"`
+	Task        string      `json:"task,omitempty"`
+	OutsideTask []string    `json:"outsideTask,omitempty"`
+	Total       int         `json:"total"`
+	Selected    []string    `json:"selected"`
+	Evidence    []TestTrace `json:"evidence"`
+	Shards      [][]string  `json:"shards"`
 }
 
 // TestTrace follows a test to a change or a read with an unknown target.
@@ -76,6 +79,11 @@ func CompareTests(base, head registry.TaskTree, reg *registry.Registry, s TestSc
 	for _, file := range s.Tests {
 		if _, ok := head.Entry(file); !ok || !fs.ValidPath(file) || !isJSSourceFile(file) {
 			return nil, fmt.Errorf("expected a tracked JS or TS test at head, got %q", file)
+		}
+	}
+	if s.Task != "" || s.File != "" {
+		if s.Task == "" || !fs.ValidPath(s.File) || s.File == "." || s.Tests == nil {
+			return nil, fmt.Errorf("task scope needs --task, --file and --tests for Vitest")
 		}
 	}
 	changes := map[string]bool{}
@@ -128,8 +136,21 @@ func CompareTests(base, head registry.TaskTree, reg *registry.Registry, s TestSc
 	if len(changes) == 0 {
 		report.Reasons = append(report.Reasons, "no input changes")
 	}
+	report.Task = s.Task
+	var inside map[string]bool
+	if s.Task != "" && len(reached) > 0 && len(report.Reasons) == 0 {
+		inside, err = s.taskScope(base, head, reg, changes)
+		if err != nil {
+			report.Reasons = append(report.Reasons, err.Error())
+		}
+	}
 	for _, file := range slices.Sorted(maps.Keys(changes)) {
-		if !reached[file] {
+		if reached[file] {
+			continue
+		}
+		if inside != nil && !inside[file] && s.Dir != "." && !strings.HasPrefix(file, s.Dir+"/") {
+			report.OutsideTask = append(report.OutsideTask, file)
+		} else {
 			report.Reasons = append(report.Reasons, "no test path for "+file)
 		}
 	}

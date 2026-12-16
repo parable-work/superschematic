@@ -1,12 +1,14 @@
 package tasks
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"go/parser"
 	"go/token"
 	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,13 +65,18 @@ func (g *testGraph) vitest(tree registry.TaskTree, s TestScope) error {
 		if err != nil {
 			return err
 		}
-		tokens, refs := tokenizeJS(stripJSComments(data))
-		if dynamicJSLoad(tokens) {
+		src := stripJSComments(data)
+		tokens, refs := tokenizeJS(src)
+		assets, unknown := vitestLoads(tree, file, src, tokens)
+		g.reads[file] = append(g.reads[file], assets...)
+		if unknown {
 			g.gaps[file] = "computed import"
 		}
 		specs, _ := extractJSRefTokens(tokens, refs)
+		types := vitestTypeImports(file, tokens, refs)
 		for _, spec := range specs {
 			// Vite can import the contents of a tracked file as text.
+			typeOnly := types[spec]
 			spec = strings.TrimSuffix(spec, "?raw")
 			var targets []string
 			if strings.HasPrefix(spec, ".") {
@@ -81,7 +88,7 @@ func (g *testGraph) vitest(tree registry.TaskTree, s TestScope) error {
 			}
 			for _, target := range targets {
 				hits := idx.vitestTargets(target)
-				if len(hits) == 0 && g.gaps[file] == "" && (strings.HasPrefix(spec, ".") || s.Dir == "." || strings.HasPrefix(target, s.Dir+"/")) {
+				if len(hits) == 0 && !typeOnly && g.gaps[file] == "" && (strings.HasPrefix(spec, ".") || s.Dir == "." || strings.HasPrefix(target, s.Dir+"/")) {
 					g.gaps[file] = "unresolved import " + spec
 				}
 				for _, hit := range hits {
@@ -118,7 +125,61 @@ func (idx *nonServiceIndex) vitestTargets(target string) []registry.TaskTreeEntr
 	return out
 }
 
-func dynamicJSLoad(tokens []jsToken) bool {
+// TypeScript erases import type { ... } and export type { ... }. Keep
+// edges to tracked declarations, but a missing declaration alone is not
+// a missing runtime read. Check the remaining tokens for a second, live
+// import of the same specifier.
+func vitestTypeImports(file string, tokens []jsToken, refs []string) map[string]bool {
+	switch path.Ext(file) {
+	case ".ts", ".tsx", ".mts", ".cts":
+	default:
+		return nil
+	}
+	var runtime []jsToken
+	var types map[string]bool
+	start := 0
+	for i := 0; i+2 < len(tokens); i++ {
+		t := tokens[i]
+		if t.kind != jsTokIdent || (t.val != "import" && t.val != "export") ||
+			tokens[i+1].kind != jsTokIdent || tokens[i+1].val != "type" || tokens[i+2].val != "{" {
+			continue
+		}
+		spec, end := scanExportFrom(tokens, i+1)
+		if spec == "" {
+			continue
+		}
+		if types == nil {
+			types = map[string]bool{}
+		}
+		types[spec] = true
+		runtime = append(runtime, tokens[start:i]...)
+		start = end + 1
+		i = end
+	}
+	if types != nil {
+		live, _ := extractJSRefTokens(append(runtime, tokens[start:]...), refs)
+		for _, spec := range live {
+			delete(types, spec)
+		}
+	}
+	return types
+}
+
+// A single relative asset glob with literal options can only read the
+// matched files as text or URLs. Leave multiple globs, custom bases,
+// generated directories and arbitrary expressions uncertain.
+var vitestAssetGlob = regexp.MustCompile(`import\.meta\.glob(?:<string>)?\(\s*["']\./((?:[\w-]+/)*\*\.[\w-]+)["']\s*,\s*\{\s*` +
+	`(?:eager\s*:\s*(?:true|false)\s*,\s*)?query\s*:\s*["']\?(?:raw|url(?:&no-inline)?)["']\s*` +
+	`(?:,\s*import\s*:\s*["']default["']\s*)?,?\s*\}\s*\)`)
+
+func vitestLoads(tree registry.TaskTree, file string, src []byte, tokens []jsToken) ([]string, bool) {
+	// The shared lexer drops the # in private method names. Distinguish
+	// #import from the loader for this check only. Module specifiers
+	// still come from the original tokens.
+	if bytes.Contains(src, []byte("#import")) {
+		tokens, _ = tokenizeJS(bytes.ReplaceAll(src, []byte("#import"), []byte("_import")))
+	}
+	var assets []string
 	for i, t := range tokens {
 		if t.kind != jsTokIdent || (t.val != "import" && t.val != "require") || i+2 >= len(tokens) {
 			continue
@@ -126,14 +187,23 @@ func dynamicJSLoad(tokens []jsToken) bool {
 		if i > 0 && tokens[i-1].val == "." {
 			continue
 		}
-		if tokens[i+1].val == "(" && (tokens[i+2].kind != jsTokString || i+3 >= len(tokens) || tokens[i+3].val != ")") {
-			return true
+		if tokens[i+1].val == "(" {
+			if tokens[i+2].kind != jsTokString || i+3 >= len(tokens) || tokens[i+3].val != ")" {
+				return nil, true
+			}
 		}
 		if t.val == "import" && tokens[i+1].val == "." && tokens[i+2].val == "meta" && i+4 < len(tokens) && strings.HasPrefix(tokens[i+4].val, "glob") {
-			return true
+			m := vitestAssetGlob.FindSubmatch(src)
+			if m == nil || bytes.Count(src, []byte("glob")) != 1 {
+				return nil, true
+			}
+			assets = match(tree, path.Join(parentDir(file), string(m[1])))
+			if len(assets) == 0 {
+				return nil, true
+			}
 		}
 	}
-	return false
+	return assets, false
 }
 
 // Include all build tags and both regular and external test packages.

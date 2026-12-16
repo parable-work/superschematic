@@ -1612,8 +1612,12 @@ caller even when its bytes stay the same. Supply that caller with
   Supply the full discovery list for head. The command checks that the
   paths exist but cannot verify completeness. It follows relative imports
   and local tsconfig paths. An import can reach both a runtime module
-  and its type declaration. Computed imports and unresolved relative
-  imports keep their readers. A tsconfig the command cannot read, parse
+  and its type declaration. A missing declaration used only through
+  TypeScript `import type { ... }` or `export type { ... }` adds no runtime
+  read. The command follows a single local Vite asset glob such as
+  `import.meta.glob('./icons/*.svg', { query: '?raw' })` when tracked
+  files match. Other computed reads, missing runtime imports and empty
+  globs keep their readers. A tsconfig the command cannot read, parse
   or resolve keeps the full suite.
 - Go follows imports inside one module and includes all build tags. An
   edit to a test file affects its own package. An edit to a regular file
@@ -1621,9 +1625,29 @@ caller even when its bytes stay the same. Supply that caller with
 - Rust uses the `rust-crate` resolver from the official extensions. It
   keeps a crate and its integration tests together.
 
+A change can edit both web code and files outside the web test task.
+To see which paths the task reads, pass the committed task file, the
+task name and the full Vitest inventory.
+
+```sh
+superschematic tasks test-impact HEAD^ HEAD --kind vitest --dir web \
+  --tests tests.json --file ci/tasks.json --task web-test
+```
+
+The command plans each revision. The hermetic task must have a
+`js-package` input at `--dir` that covers every inventory file present
+in that revision. The command includes tracked inputs from every
+producer the task uses, even through another producer. It reports
+untraced edits outside these inputs and the test root in `outsideTask`.
+The task file and explicit `--input` paths always stay in scope.
+The whole suite stays selected if a plan fails or no changed path
+reaches a surviving test. It also stays selected if a task or producer
+changes definition, or a resolver reports a changed value without
+identifying the file it read.
+
 Read `evidence` to see a path from each candidate to an input or uncertain
-read. The command follows each revision independently. If an input has no
-path to a surviving test, `mode` is `full` and `reasons` names the input.
+read. The command follows each revision independently. If an input in scope
+has no path to a surviving test, `mode` is `full` and `reasons` names it.
 A failure to discover the head suite stops the command. In either case
 keep the full suite. Even a `candidates` result can miss runtime reads,
 custom plugins, test setup and generated code. It cannot justify a skip.

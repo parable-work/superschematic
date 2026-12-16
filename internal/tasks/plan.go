@@ -48,6 +48,10 @@ type PlanInput struct {
 	// trace retains source paths only for the advisory consumer report.
 	trace *consumerTrace
 
+	// observeInput sees every task that shares a resolution. Only the
+	// test preview needs to retain its tracked paths after hashing.
+	observeInput func(string, tasks.Input, *resolvedInput)
+
 	// resolved holds each input resolved once: tasks that name one unit
 	// read one resolution.
 	resolved map[string]*resolvedInput
@@ -111,6 +115,8 @@ type resolvedInput struct {
 	files     int
 	generated []registry.TaskGeneratedPath
 	reads     []ConsumerRead
+	paths     []string
+	valueHash string
 	err       error
 }
 
@@ -335,6 +341,9 @@ func resolveInputs(in PlanInput, name string, task tasks.Task, strict bool) ([]t
 			return nil, fmt.Errorf("task %s: inputs[%d] (%s): %w", name, i, input.Kind, res.err)
 		}
 		if strict {
+			if in.observeInput != nil {
+				in.observeInput(name, input, res)
+			}
 			if in.trace != nil {
 				in.trace.record(name, res.reads)
 			}
@@ -389,6 +398,11 @@ func resolveOneInput(in PlanInput, name string, index int, input tasks.Input, co
 				values, err = valueLines(resolution.Values)
 			}
 			if err == nil {
+				if in.observeInput != nil {
+					res.paths = resolution.Paths
+					slices.Sort(values)
+					res.valueHash = digest(values)
+				}
 				res.digest, res.files = digest(merge(lines, values)), len(lines)
 			}
 		}

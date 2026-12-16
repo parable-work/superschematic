@@ -126,3 +126,44 @@ func TestVitestRetainsWholeSuiteWithUnparsedAliasMap(t *testing.T) {
 	require.Contains(t, got.Reasons, "head: unresolved web/tsconfig.json")
 	require.Equal(t, []string{"web/alias.test.ts", "web/relative.test.ts"}, got.Selected)
 }
+
+func TestVitestKeepsRuntimeReadsWhenTypesAreErased(t *testing.T) {
+	files := map[string]string{
+		"direct.test.ts":  `import "./changed"`,
+		"changed.ts":      "export const x = 1",
+		"type.test.ts":    `import type { Route } from "./+types/route"; export type { Page } from "./+types/page"`,
+		"live.test.ts":    `import type { Route } from "./route"; import "./route"`,
+		"default.test.ts": `import type from "./route"`,
+		"schema.test.ts":  `import schema from "./generated/schema.json"`,
+		"tracked.test.ts": `import type { Thing } from "./types"`,
+		"types.d.ts":      "export type Thing = string",
+	}
+	scope := TestScope{Kind: "vitest", Dir: ".", Shards: 1, Inputs: []string{"changed.ts"}}
+	got := compareTestFiles(t, files, nil, scope)
+	require.Equal(t, []string{"default.test.ts", "direct.test.ts", "live.test.ts", "schema.test.ts"}, got.Selected)
+	got = compareTestFiles(t, files, map[string]string{"types.d.ts": "export type Thing = number"}, scope)
+	require.Equal(t, "candidates", got.Mode)
+	require.Contains(t, got.Selected, "tracked.test.ts")
+}
+
+func TestVitestFollowsTrackedAssetGlobsAndKeepsComputedImports(t *testing.T) {
+	files := map[string]string{
+		"asset.test.ts": `import.meta.glob<string>('./icons/*.svg', {
+			eager: true, query: '?url&no-inline', import: 'default',
+		})`,
+		"empty.test.ts":    `import.meta.glob('./missing/*.svg', { query: '?raw' })`,
+		"base.test.ts":     `import.meta.glob('./icons/*.svg', { query: '?raw', base: '../custom' })`,
+		"dynamic.test.ts":  `import.meta.glob('./icons/*.svg', { query: '?raw' }); import(name)`,
+		"many.test.ts":     `import.meta.glob('./icons/*.svg', { query: '?raw' }); import.meta.glob(files)`,
+		"typed.test.ts":    `class Store { #import(doc: Doc): void {} }`,
+		"runtime.test.ts":  `class Store { #import(doc: Doc): void {} }; import(flag ? 1 : fallback)`,
+		"icons/one.svg":    "<svg/>",
+		"ordinary.test.ts": "export {}",
+	}
+	s := TestScope{Kind: "vitest", Dir: ".", Shards: 1, Inputs: []string{"ordinary.test.ts"}}
+	got := compareTestFiles(t, files, nil, s)
+	require.Equal(t, []string{"base.test.ts", "dynamic.test.ts", "empty.test.ts", "many.test.ts", "ordinary.test.ts", "runtime.test.ts"}, got.Selected)
+	got = compareTestFiles(t, files, map[string]string{"icons/two.svg": "<svg/>"}, s)
+	require.Equal(t, "candidates", got.Mode)
+	require.Contains(t, got.Evidence, TestTrace{Revision: "head", Path: []string{"asset.test.ts", "icons/two.svg"}, Reason: "input"})
+}
