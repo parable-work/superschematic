@@ -2313,6 +2313,13 @@ superschematic tasks test-impact HEAD^ HEAD --kind vitest --dir web --shards 4
 | `--shards` | 1 | Maximum number of nonempty shards |
 | `--weights` | none | Repository-relative JSON file at head. It maps paths relative to `--dir` to integer costs. |
 
+With Vitest task scope, the optional `generatedReads` array lists reads
+that a direct content output supplies. Each entry names the `revision`,
+`kind` (`json` or `asset-glob`), repository `path`, producer `task` and
+`output`. The optional `changedInputs` list includes changed paths from
+upstream producers. The preview infers these relationships from the plan.
+It does not run the producers or verify the output bytes.
+
 ### `tasks reach <schemas-root>`
 
 Measure how narrow a schema input's set is over a repository's history
