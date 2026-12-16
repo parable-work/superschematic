@@ -8,9 +8,9 @@
 use super::tasks::{rfc3339_ms, system_now_ms};
 use super::webhook_policy::WebhookPolicy;
 use async_trait::async_trait;
+use aws_lc_rs::hmac;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use ring::hmac;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -306,7 +306,7 @@ pub fn event_row_id(event_id: &str) -> String {
             return id.to_string();
         }
     }
-    let mut hashed = ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);
+    let mut hashed = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY);
     hashed.update(EVENT_ID_NAMESPACE.as_bytes());
     hashed.update(event_id.as_bytes());
     let digest = hashed.finish();

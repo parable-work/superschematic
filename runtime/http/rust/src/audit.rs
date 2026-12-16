@@ -8,10 +8,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use aws_lc_rs::digest::{Context, SHA256};
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
-use ring::digest::{Context, SHA256};
-use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -392,7 +392,7 @@ pub fn compute_checkpoint_digest(body: &ChainCheckpointBody) -> Result<String, A
 pub fn ed25519_key_id(public_key_bytes: &[u8; 32]) -> String {
     let x = URL_SAFE_NO_PAD.encode(public_key_bytes);
     let jwk = format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#);
-    let digest = ring::digest::digest(&SHA256, jwk.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&SHA256, jwk.as_bytes());
     URL_SAFE_NO_PAD.encode(digest.as_ref())
 }
 

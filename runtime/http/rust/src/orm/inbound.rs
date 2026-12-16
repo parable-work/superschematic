@@ -950,7 +950,7 @@ impl Inbound {
         file: &InboundAttachment,
         bucket: &dyn Bucket,
     ) -> Result<(), BoxError> {
-        let digest = ring::digest::digest(&ring::digest::SHA256, &file.bytes);
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &file.bytes);
         let begun = {
             let mut client = self.store().client().await?;
             let tx = client.transaction().await?;

@@ -4,11 +4,11 @@
 
 use std::fmt;
 
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use http::header::{AUTHORIZATION, COOKIE};
 use http::HeaderMap;
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
 /// The random bytes of a session token.
@@ -136,7 +136,7 @@ pub fn oauth_refresh_token_from_bytes(bytes: &[u8; TOKEN_BYTES]) -> String {
 /// its key: the lowercase hexadecimal SHA-256 of the whole text, an API
 /// key's prefix included, a `Crypto.SHA256`.
 pub fn hash_token(token: &str) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, token.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, token.as_bytes());
     digest
         .as_ref()
         .iter()

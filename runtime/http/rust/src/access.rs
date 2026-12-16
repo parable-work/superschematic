@@ -224,9 +224,9 @@ mod shared {
     use std::collections::BTreeMap;
     use std::time::SystemTime;
 
+    use aws_lc_rs::rand::SecureRandom as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
-    use ring::rand::SecureRandom as _;
     use serde_json::{Map, Value};
 
     use super::AccessLogEntry;
@@ -242,7 +242,7 @@ mod shared {
     /// The SHA-256 of a token's text, as the grant's `tokenHash` holds it:
     /// lowercase hex.
     pub fn grant_token_hash(token: &str) -> String {
-        let digest = ring::digest::digest(&ring::digest::SHA256, token.as_bytes());
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, token.as_bytes());
         digest
             .as_ref()
             .iter()
@@ -254,7 +254,7 @@ mod shared {
     /// random bytes.
     pub(crate) fn new_token() -> Result<String, Error> {
         let mut random = [0u8; 32];
-        ring::rand::SystemRandom::new()
+        aws_lc_rs::rand::SystemRandom::new()
             .fill(&mut random)
             .map_err(|_| Error::Database("issue_grant: no random bytes".to_owned()))?;
         Ok(format!(

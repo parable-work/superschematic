@@ -178,7 +178,7 @@ publish = false
 [dev-dependencies]
 async-trait = "0.1.89"
 http = "1"
-ring = "0.17.14"
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 serde_json = "1.0.149"
 types = { package = %q, path = %q, features = ["sqlite"] }
 runtime = { package = "superschematic-http-runtime", path = %q, features = ["sqlite"] }

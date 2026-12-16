@@ -629,8 +629,8 @@ pub fn verify_chain(
 #[cfg(not(target_arch = "wasm32"))]
 mod signing {
     use super::*;
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
     use base64::engine::general_purpose::STANDARD;
-    use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 
     const ED25519_SPKI_PREFIX: [u8; 12] = [
         0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,

@@ -39,6 +39,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use aws_lc_rs::digest;
 #[cfg(feature = "server")]
 use axum::body::Body;
 #[cfg(feature = "server")]
@@ -50,7 +51,6 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use http::header::{CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER};
 use http::{HeaderMap, HeaderValue, StatusCode};
-use ring::digest;
 use serde_json::json;
 
 #[cfg(feature = "postgres")]

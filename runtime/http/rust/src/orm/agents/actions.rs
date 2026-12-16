@@ -6,7 +6,7 @@
 //! or OTP) in one step, without raw LLM HTML/JS or exposing secrets to prompts,
 //! transcripts, logs, or `bash` sandboxes.
 //!
-//! Sealed inputs are encrypted at rest with AES-256-GCM (`ring::aead::AES_256_GCM`),
+//! Sealed inputs are encrypted at rest with AES-256-GCM (`aws_lc_rs::aead::AES_256_GCM`),
 //! referenced only as opaque `ephemeral://<actionId>/<blockId>` handles,
 //! consumed ONCE via the isolated credential broker / sealed [`Injection`], and
 //! hard-wiped immediately on consumption, cancellation, expiry, or run end.
@@ -17,10 +17,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
+use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine;
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -709,7 +709,7 @@ impl Drop for SealedEnvelope {
     }
 }
 
-/// In-memory AES-256-GCM one-shot secret store backed by `ring::aead::AES_256_GCM`.
+/// In-memory AES-256-GCM one-shot secret store backed by `aws_lc_rs::aead::AES_256_GCM`.
 pub struct MemoryEphemeralSecretStore {
     key: LessSafeKey,
     rng: SystemRandom,

@@ -324,7 +324,7 @@ impl JwtBodyHashVerifier {
                 })
             }
         };
-        let digest = hex(ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref());
+        let digest = hex(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &bytes).as_ref());
         if !equal_text(claimed.as_bytes(), digest.as_bytes()) {
             return Err(invalid(format!(
                 "the body's SHA-256 is not the token's {}",

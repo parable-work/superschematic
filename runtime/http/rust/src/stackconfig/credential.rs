@@ -95,8 +95,8 @@ mod tests {
     use crate::jws::encode;
     use crate::{HttpGetter, JwtServiceAuthenticator, ServiceAuthConfig, ServiceCaller};
     use async_trait::async_trait;
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
     use http::HeaderMap;
-    use ring::signature::{Ed25519KeyPair, KeyPair};
     use serde_json::json;
     use std::future::Future;
     use std::pin::Pin;

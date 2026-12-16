@@ -18,7 +18,7 @@ MAX_IMAGE_PIXELS = { optional = true, description = "Maximum pixel count (width 
 [dependencies]
 async-trait = "0.1.89"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
-ring = "0.17"
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 superschematic-http-runtime = { path = "../../../../runtime/http/rust" }
 
 # Its own workspace, so no Cargo.toml above this directory claims it.

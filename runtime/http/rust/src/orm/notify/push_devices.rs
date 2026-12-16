@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ring::rand::SecureRandom as _;
+use aws_lc_rs::rand::SecureRandom as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -70,13 +70,13 @@ pub struct PullInboxSinceResult {
 }
 
 fn sha256_hex(input: &str) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, input.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, input.as_bytes());
     digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn random_wake_capability() -> String {
     let mut bytes = [0u8; 32];
-    let _ = ring::rand::SystemRandom::new().fill(&mut bytes);
+    let _ = aws_lc_rs::rand::SystemRandom::new().fill(&mut bytes);
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

@@ -6,6 +6,11 @@
 //! the run: none is committed.
 
 use async_trait::async_trait;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{
+    EcdsaKeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING,
+    RSA_PKCS1_SHA256,
+};
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
 use axum::middleware::Next;
@@ -13,11 +18,6 @@ use axum::routing::post;
 use axum::Router;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
-use ring::rand::SystemRandom;
-use ring::signature::{
-    EcdsaKeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING,
-    RSA_PKCS1_SHA256,
-};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -104,7 +104,7 @@ fn corpus() -> ParityFile {
     serde_json::from_str(&data).expect("decode the webhook vectors")
 }
 
-/// Test-only 2048-bit PKCS#1 DER RSA keys (ring does not generate RSA keys).
+/// Test-only 2048-bit PKCS#1 DER RSA keys.
 const RSA_TRUSTED_DER: &str = concat!(
     "MIIEpAIBAAKCAQEA5hy+NFQqP9l45CvUDk3cPPT3YurtP66DhFzSaJQgt8L7TgAa",
     "yVRQteqPrCh6UyQHSntCfGwUIDoyB1LHwoyTK67h1AnlyKuP3sE/W5vLtbnbcvQM",
@@ -178,8 +178,8 @@ impl TestKey {
     fn new() -> Self {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-            .unwrap();
+        let pair =
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref()).unwrap();
         Self::P256 { pair, rng }
     }
 
@@ -207,7 +207,8 @@ impl TestKey {
                 })
             }
             Self::Rsa { pair, .. } => {
-                let public = ring::rsa::PublicKeyComponents::<Vec<u8>>::from(pair.public());
+                let public =
+                    aws_lc_rs::rsa::PublicKeyComponents::<Vec<u8>>::from(pair.public_key());
                 json!({
                     "kty": "RSA", "kid": kid, "use": "sig", "alg": "RS256",
                     "n": URL_SAFE_NO_PAD.encode(&public.n),
@@ -227,7 +228,7 @@ impl TestKey {
         match self {
             Self::P256 { pair, rng } => pair.sign(rng, input.as_bytes()).unwrap().as_ref().to_vec(),
             Self::Rsa { pair, rng } => {
-                let mut signature = vec![0; pair.public().modulus_len()];
+                let mut signature = vec![0; pair.public_key().modulus_len()];
                 pair.sign(&RSA_PKCS1_SHA256, rng, input.as_bytes(), &mut signature)
                     .unwrap();
                 signature
@@ -392,7 +393,7 @@ const NOW: u64 = 1_767_225_600;
 const PLAID_BODY: &str = "{\n  \"webhook_type\": \"TRANSACTIONS\",\n  \"webhook_code\": \"SYNC_UPDATES_AVAILABLE\",\n  \"item_id\": \"item-sandbox-1\"\n}";
 
 fn hex_sha256(body: &str) -> String {
-    ring::digest::digest(&ring::digest::SHA256, body.as_bytes())
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, body.as_bytes())
         .as_ref()
         .iter()
         .map(|byte| format!("{byte:02x}"))

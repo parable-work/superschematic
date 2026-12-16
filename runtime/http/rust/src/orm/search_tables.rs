@@ -395,7 +395,7 @@ fn clean(text: Option<&str>) -> Option<String> {
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 fn hex_sha256(text: &str) -> String {
-    ring::digest::digest(&ring::digest::SHA256, text.as_bytes())
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, text.as_bytes())
         .as_ref()
         .iter()
         .map(|byte| format!("{byte:02x}"))

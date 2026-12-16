@@ -94,8 +94,8 @@ fn state(status: &str) -> DeliveryState {
 /// The relay's signature of a callback's body: its HMAC-SHA256 under the
 /// token, in hex.
 pub fn signature(token: &str, body: &str) -> String {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, token.as_bytes());
-    ring::hmac::sign(&key, body.as_bytes())
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, token.as_bytes());
+    aws_lc_rs::hmac::sign(&key, body.as_bytes())
         .as_ref()
         .iter()
         .map(|b| format!("{b:02x}"))

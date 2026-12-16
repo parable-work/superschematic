@@ -558,9 +558,9 @@ pub(super) fn wire_state(state: crate::providers::DeliveryState) -> &'static str
 }
 
 fn random_code() -> String {
-    use ring::rand::SecureRandom as _;
+    use aws_lc_rs::rand::SecureRandom as _;
     let mut bytes = [0u8; 4];
-    let _ = ring::rand::SystemRandom::new().fill(&mut bytes);
+    let _ = aws_lc_rs::rand::SystemRandom::new().fill(&mut bytes);
     format!("{:06}", u32::from_be_bytes(bytes) % 1_000_000)
 }
 

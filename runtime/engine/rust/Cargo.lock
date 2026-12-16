@@ -2588,8 +2588,8 @@ dependencies = [
 name = "superschematic-audit"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
  "base64",
- "ring",
  "serde",
  "serde_json",
  "sha2",
@@ -2628,6 +2628,7 @@ name = "superschematic-http-runtime"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64",
  "bytes",
@@ -2637,7 +2638,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
- "ring",
  "serde",
  "serde_json",
  "superschematic-schema-runtime",
@@ -2715,12 +2715,12 @@ name = "superschematic-rules-dev"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "bytes",
  "futures-util",
  "http",
  "postgres",
- "ring",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2763,12 +2763,12 @@ name = "superschematic-rules-runtime"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "bytes",
  "futures-util",
  "http",
  "postgres",
- "ring",
  "rusqlite",
  "serde",
  "serde_json",
