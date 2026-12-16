@@ -15,17 +15,18 @@ extension seam and `docs/stack-model.md` is the design of the stack model
 
 ## Local development
 
-Node 22.12 or newer (CI uses the `NODE_VERSION` pin in `tools.env`).
+Bun, and Node 22.12 or newer for Astro's CLI (CI uses the `BUN_VERSION` and
+`NODE_VERSION` pins in `tools.env`).
 
 ```
 cd docs
-npm install
-npm run dev       # http://localhost:4321/superschematic/
-npm run build     # writes docs/dist/
-npm run preview   # serves docs/dist/
+bun install
+bun run dev       # http://localhost:4321/superschematic/
+bun run build     # writes docs/dist/
+bun run preview   # serves docs/dist/
 ```
 
-`npm run build` fails on a broken internal link (the
+`bun run build` fails on a broken internal link (the
 `starlight-links-validator` plugin) and on a sidebar entry that points at a
 page that does not exist. Fix the page rather than the validator.
 

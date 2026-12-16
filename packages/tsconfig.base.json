@@ -12,15 +12,14 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "baseUrl": ".",
     "paths": {
-      "@superschematic/api": ["api/src/index.ts"],
-      "@superschematic/db": ["db/src/index.ts"],
-      "@superschematic/memory-store": ["memory-store/src/index.ts"],
-      "@superschematic/schema": ["schema/src/index.ts"],
-      "@superschematic/schema-config": ["schema-config/src/index.ts"],
-      "@superschematic/stack": ["stack/src/index.ts"],
-      "@superschematic/tasks": ["tasks/src/index.ts"]
+      "@superschematic/api": ["./api/src/index.ts"],
+      "@superschematic/db": ["./db/src/index.ts"],
+      "@superschematic/memory-store": ["./memory-store/src/index.ts"],
+      "@superschematic/schema": ["./schema/src/index.ts"],
+      "@superschematic/schema-config": ["./schema-config/src/index.ts"],
+      "@superschematic/stack": ["./stack/src/index.ts"],
+      "@superschematic/tasks": ["./tasks/src/index.ts"]
     }
   },
   "exclude": [

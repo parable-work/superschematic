@@ -1981,7 +1981,7 @@ jobs:
         run: make versiongraph-scenarios-python
 
   docs:
-    # Cheap PR gate: npm ci + astro build. superscalar only builds docs in
+    # Cheap PR gate: bun install + astro build. superscalar only builds docs in
     # release.yml; this job is D9. It does not deploy.
     name: docs (Starlight build)
     if: github.event.pull_request.draft != true
@@ -1994,17 +1994,22 @@ jobs:
         run: grep -E '^[A-Za-z_][A-Za-z0-9_]*=' tools.env >> "$GITHUB_ENV"
 
       - name: Setup Node.js
+        # Astro's CLI runs on Node.js; bun installs the packages and runs
+        # the scripts.
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: docs/package-lock.json
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
 
       - name: Build the site
         working-directory: docs
         run: |
-          npm ci
-          npm run build
+          bun install --frozen-lockfile
+          bun run build
 
   ci-pass:
     # The only required status check on main (repository ruleset "main").
