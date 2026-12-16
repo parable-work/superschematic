@@ -1891,6 +1891,17 @@ jobs:
           cd runtime/versiongraph/go
           go build ./... && go vet ./... && go test -count=1 ./...
 
+      - name: Go binding and engine over WebAssembly
+        env:
+          GOTOOLCHAIN: go${{ env.GO_VERSION }}
+          SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
+        run: |
+          scripts/versiongraph-wasm.sh
+          cd runtime/versiongraph/go
+          CGO_ENABLED=0 go test -count=1 . ./engine
+          # The race detector needs cgo. Select the same binding explicitly.
+          CGO_ENABLED=1 go test -count=1 -race -tags versiongraph_wasm -run '^TestWasm' .
+
       - name: Scenarios (every scenario through the Go engine on SQLite, with the SQLite adapter's tests, then on the Postgres adapter)
         # The SQLite pass needs no database; the Postgres pass fails, rather
         # than skips, without one.

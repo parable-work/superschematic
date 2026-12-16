@@ -1,4 +1,4 @@
-//go:build linux && amd64
+//go:build !versiongraph_wasm && linux && amd64
 
 package versiongraph
 

@@ -1,4 +1,4 @@
-//go:build darwin && arm64
+//go:build !versiongraph_wasm && darwin && arm64
 
 package versiongraph
 
