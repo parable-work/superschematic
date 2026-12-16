@@ -1304,12 +1304,12 @@ func expandTaskUses(
 				}
 			}
 		case tasks.EdgeByCovering, tasks.EdgeByPackage:
-			var matches map[string]string
+			var matches map[string]packageMatch
 			if use.By == tasks.EdgeByPackage {
 				if targetFam.Over.Kind != ir.TaskSchemaInput || targetOut.Kind != tasks.OutputPaths || targetOut.OutputKeyBy() != tasks.OutputKeyByContent {
 					return nil, fmt.Errorf("task %s: by %q requires a schema family with a content-keyed paths output, got %s.%s", taskName, use.By, use.Family, use.Output)
 				}
-				matches = map[string]string{}
+				matches = map[string]packageMatch{}
 			}
 			if targetOut.Kind != tasks.OutputPaths {
 				return nil, fmt.Errorf("task %s uses output %s of family %s with by %q, which requires an output of kind paths (output %s is %s)", taskName, use.Output, use.Family, tasks.EdgeByCovering, use.Output, targetOut.Kind)
@@ -1352,7 +1352,7 @@ func expandCoveringUses(
 	outputName string,
 	targetMembers []string,
 	generated []registry.TaskGeneratedPath,
-	matches map[string]string,
+	matches map[string]packageMatch,
 ) ([]tasks.Use, error) {
 	var out []tasks.Use
 	for _, gen := range generated {
@@ -1370,7 +1370,11 @@ func expandCoveringUses(
 		case 0:
 		case 1:
 			if matches != nil {
-				matches[gen.Path] = matched[0]
+				access := gen.Access
+				if prev, ok := matches[gen.Path]; ok && prev.access != access {
+					access = "" // Different reads of one path require full coverage.
+				}
+				matches[gen.Path] = packageMatch{producer: matched[0], access: access}
 			}
 			out = append(out, tasks.Use{Task: matched[0], Output: outputName})
 		default:

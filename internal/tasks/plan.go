@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -489,6 +490,12 @@ func covered(file *tasks.File, name string, task tasks.Task, generated registry.
 		for _, out := range file.Tasks[taskName].Outputs {
 			if out.Name != output || out.Kind != tasks.OutputPaths {
 				continue
+			}
+			if generated.Access == registry.TaskCargoManifest {
+				_, derived := bundles[tasks.Use{Task: taskName, Output: output}]
+				if derived && slices.Equal(out.Paths, cargoManifestPaths(generated.Path)) {
+					return true
+				}
 			}
 			for _, pattern := range out.Paths {
 				if Covers(pattern, generated.Path) {
