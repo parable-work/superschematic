@@ -39,6 +39,20 @@ import (
 // The module cache and the network are not the commit's: go.sum, which
 // is the module's, holds them to what was fetched.
 func resolveGoModule(req registry.TaskResolveRequest) (registry.TaskResolution, error) {
+	return newGoResolver()(req)
+}
+
+type goFiles struct {
+	patterns map[string][]string
+	modules  map[string]*modfile.File
+}
+
+func newGoResolver() registry.TaskResolveFunc {
+	files := &goFiles{patterns: map[string][]string{}, modules: map[string]*modfile.File{}}
+	return files.resolve
+}
+
+func (files *goFiles) resolve(req registry.TaskResolveRequest) (registry.TaskResolution, error) {
 	var spec unitSpec
 	if err := json.Unmarshal(req.Spec, &spec); err != nil {
 		return registry.TaskResolution{}, err
@@ -50,7 +64,7 @@ func resolveGoModule(req registry.TaskResolveRequest) (registry.TaskResolution, 
 	if !has(req.Tree, file(dir, "go.mod")) {
 		return registry.TaskResolution{}, fmt.Errorf("the commit holds no Go module at %s: no tracked %s", show(dir), file(dir, "go.mod"))
 	}
-	g := &goResolution{resolution: newResolution(req.Tree), requires: map[string]bool{}}
+	g := &goResolution{resolution: newResolution(req.Tree), goFiles: files, requires: map[string]bool{}}
 	if err := g.module(dir, ""); err != nil {
 		return registry.TaskResolution{}, err
 	}
@@ -92,12 +106,16 @@ func unitsGoModule(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) {
 
 type goResolution struct {
 	*resolution
+	*goFiles
 	// requires are the module paths the modules taken so far require.
 	requires map[string]bool
 }
 
 // parseGoMod reads a go.mod of the commit.
 func (g *goResolution) parseGoMod(name string) (*modfile.File, error) {
+	if parsed, ok := g.modules[name]; ok {
+		return parsed, nil
+	}
 	data, err := g.tree.Read(name)
 	if err != nil {
 		return nil, err
@@ -108,6 +126,7 @@ func (g *goResolution) parseGoMod(name string) (*modfile.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
+	g.modules[name] = parsed
 	return parsed, nil
 }
 
@@ -231,14 +250,18 @@ func (g *goResolution) embeds(dir string, nestedDirs []string) error {
 		if skipGoSourceDir(parentOf(rel)) {
 			continue
 		}
-		data, err := g.tree.Read(entry.Path)
-		if err != nil {
-			if strings.Contains(err.Error(), "a resolver reads") {
-				continue
+		patterns, cached := g.patterns[entry.Path]
+		if !cached {
+			data, err := g.tree.Read(entry.Path)
+			if err != nil {
+				if strings.Contains(err.Error(), "a resolver reads") {
+					continue
+				}
+				return err
 			}
-			return err
+			patterns = scanGoEmbeds(entry.Path, data)
+			g.patterns[entry.Path] = patterns
 		}
-		patterns := scanGoEmbeds(entry.Path, data)
 		if len(patterns) == 0 {
 			continue
 		}

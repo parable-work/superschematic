@@ -610,11 +610,18 @@ generated. So it reads tracked files only, through `req.Tree`; it runs
 no build tool and starts no process; it uses no network; and it executes
 nothing the tree holds. `Read` refuses a file over 1 MiB.
 
-A manifest often names a path a build writes, such as a workspace member
-under the output root. Report it in `Generated` with the manifest that
-names it, and do not read it. The plan then requires the task to use an
-output that covers the path, and fails with the edge to add when it does
-not.
+Different inputs can read the same manifest. To parse it once per plan,
+supply an optional `ForPlan` factory alongside `Resolve`. The factory
+returns a `registry.TaskResolveFunc` with the same results and errors as
+`Resolve`. Create the cache inside the factory. Each plan receives a
+fresh function, even when two commits use the same paths.
+
+A manifest or source can name a path that a build writes. Report the
+path in `Generated` with the file that names it. The planner requires a
+matching output. Leave `Access` at its zero value for a full dependency.
+Use `registry.TaskLiteralFile` only for data read as bytes and
+`registry.TaskCargoManifest` only for a workspace crate that Cargo loads
+without compiling it. Conflicting requests for one path keep full access.
 
 Type the spec in your authoring package, so a schema's editor checks it:
 

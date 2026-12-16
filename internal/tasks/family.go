@@ -1238,7 +1238,7 @@ func expandTaskUses(
 				if targetOut.Kind != tasks.OutputPaths {
 					return nil, fmt.Errorf("task %s uses output %s of task %s with by %q, which requires an output of kind paths (output %s is %s)", taskName, use.Output, use.Task, tasks.EdgeByCovering, use.Output, targetOut.Kind)
 				}
-				covering, err := expandCoveringUses(outFile, taskName, "task "+use.Task, use.Output, targets, generated, nil)
+				covering, err := expandCoveringUses(outFile, taskName, "task "+use.Task, use.Output, targets, generated, nil, nil)
 				if err != nil {
 					if !strict {
 						continue
@@ -1304,17 +1304,18 @@ func expandTaskUses(
 				}
 			}
 		case tasks.EdgeByCovering, tasks.EdgeByPackage:
-			var matches map[string]string
+			var matches map[string]packageMatch
 			if use.By == tasks.EdgeByPackage {
 				if targetFam.Over.Kind != ir.TaskSchemaInput || targetOut.Kind != tasks.OutputPaths || targetOut.OutputKeyBy() != tasks.OutputKeyByContent {
 					return nil, fmt.Errorf("task %s: by %q requires a schema family with a content-keyed paths output, got %s.%s", taskName, use.By, use.Family, use.Output)
 				}
-				matches = map[string]string{}
+				matches = map[string]packageMatch{}
 			}
 			if targetOut.Kind != tasks.OutputPaths {
 				return nil, fmt.Errorf("task %s uses output %s of family %s with by %q, which requires an output of kind paths (output %s is %s)", taskName, use.Output, use.Family, tasks.EdgeByCovering, use.Output, targetOut.Kind)
 			}
-			covering, err := expandCoveringUses(outFile, taskName, "family "+use.Family, use.Output, candidateMembers, generated, matches)
+			owners := schemaDeps.familyOwners(use.Family, use.Output, wantPlat)
+			covering, err := expandCoveringUses(outFile, taskName, "family "+use.Family, use.Output, candidateMembers, generated, matches, owners)
 			if err != nil {
 				if !strict {
 					continue
@@ -1352,31 +1353,40 @@ func expandCoveringUses(
 	outputName string,
 	targetMembers []string,
 	generated []registry.TaskGeneratedPath,
-	matches map[string]string,
+	matches map[string]packageMatch,
+	owners map[string]string,
 ) ([]tasks.Use, error) {
 	var out []tasks.Use
 	for _, gen := range generated {
-		var matched []string
-		for _, member := range targetMembers {
-			t, ok := outFile.Tasks[member]
-			if !ok {
+		owner := owners[gen.Path]
+		if owner == "" {
+			var matched []string
+			for _, member := range targetMembers {
+				if t, ok := outFile.Tasks[member]; ok && taskOutputCovers(t, outputName, gen.Path) {
+					matched = append(matched, member)
+				}
+			}
+			switch len(matched) {
+			case 0:
 				continue
-			}
-			if taskOutputCovers(t, outputName, gen.Path) {
-				matched = append(matched, member)
+			case 1:
+				owner = matched[0]
+				if owners != nil {
+					owners[gen.Path] = owner
+				}
+			default:
+				sort.Strings(matched)
+				return nil, fmt.Errorf("task %s: %s names %s, which is covered by output %s of multiple members of %s (%s)", consumer, gen.From, gen.Path, outputName, targetLabel, strings.Join(matched, ", "))
 			}
 		}
-		switch len(matched) {
-		case 0:
-		case 1:
-			if matches != nil {
-				matches[gen.Path] = matched[0]
+		if matches != nil {
+			access := gen.Access
+			if prev, ok := matches[gen.Path]; ok && prev.access != access {
+				access = "" // Different reads of one path require full coverage.
 			}
-			out = append(out, tasks.Use{Task: matched[0], Output: outputName})
-		default:
-			sort.Strings(matched)
-			return nil, fmt.Errorf("task %s: %s names %s, which is covered by output %s of multiple members of %s (%s)", consumer, gen.From, gen.Path, outputName, targetLabel, strings.Join(matched, ", "))
+			matches[gen.Path] = packageMatch{producer: owner, access: access}
 		}
+		out = append(out, tasks.Use{Task: owner, Output: outputName})
 	}
 	return out, nil
 }
@@ -1386,7 +1396,25 @@ type schemaUnitInfo struct {
 	service string
 }
 
+// Family members and their declared outputs are fixed before expanding uses.
+// Share only unique producers for this exact candidate set. The empty platform
+// selects all members. Access strength always belongs to the current consumer.
+type familyOutput struct{ family, output, platform string }
+
+func (c *schemaDepsCache) familyOwners(family, output, platform string) map[string]string {
+	if c == nil {
+		return nil
+	}
+	key := familyOutput{family, output, platform}
+	if c.owners[key] == nil {
+		c.owners[key] = map[string]string{}
+	}
+	return c.owners[key]
+}
+
 type schemaDepsCache struct {
+	owners         map[familyOutput]map[string]string
+	checked        map[packageOwner]bool
 	packages       map[string]*packageGraph
 	packageOutputs map[string]map[string]packageOutput
 	tree           registry.TaskTree
@@ -1400,6 +1428,8 @@ type schemaDepsCache struct {
 
 func newSchemaDepsCache(tree registry.TaskTree, file *tasks.File, familyUnits map[string][]ExpandedUnit) *schemaDepsCache {
 	c := &schemaDepsCache{
+		owners:         map[familyOutput]map[string]string{},
+		checked:        map[packageOwner]bool{},
 		packages:       map[string]*packageGraph{},
 		packageOutputs: map[string]map[string]packageOutput{},
 		tree:           tree,

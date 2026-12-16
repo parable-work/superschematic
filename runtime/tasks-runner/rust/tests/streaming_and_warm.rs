@@ -321,7 +321,10 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
             "build": {
                 "hermetic": true,
                 "inputs": [{ "kind": "files", "spec": { "paths": ["README.md"] } }],
-                "outputs": [{ "name": "bundle", "kind": "paths", "paths": ["dist/out.bin"] }],
+                "outputs": [
+                    { "name": "bundle", "kind": "paths", "paths": ["dist"] },
+                    { "name": "part", "kind": "paths", "paths": ["dist/out.bin"] }
+                ],
                 "run": ["sh", "-c", "echo build"]
             },
             "test": {
@@ -356,6 +359,8 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
     struct StreamPodsState {
         pod_seq: usize,
         exec_seq: usize,
+        pack_executions: usize,
+        download_sizes: Vec<Option<u64>>,
         transfer_seq: usize,
         inline_put_paths: Vec<String>,
         transfer_uploads: Vec<(String, usize, String)>,
@@ -411,6 +416,7 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
                     .insert(tid.clone(), (dir.clone(), wp.clone()));
                 if dir == "download" {
                     st.transfer_downloads.push((tid.clone(), wp.clone()));
+                    st.download_sizes.push(body["sizeBytes"].as_u64());
                 }
                 let expected = if dir == "download" {
                     Value::String(archive_sha_clone.clone())
@@ -474,6 +480,10 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
                 json!({ "data": { "contentBase64": BASE64.encode(&tf_bytes_clone) } }),
             ),
             ("POST", p) if p.ends_with("/executions") => {
+                let body: Value = serde_json::from_slice(&req.body).unwrap();
+                if body["shell"].as_str().is_some_and(|command| command.contains(".out-")) {
+                    st.pack_executions += 1;
+                }
                 st.exec_seq += 1;
                 let id = format!("exec-s-{}", st.exec_seq);
                 HttpResponse::json(201, json!({ "data": { "id": id, "state": "running" } }))
@@ -484,7 +494,7 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
                     "data: {{\"payload\":\"__TASKS_RUNNER_ARCHIVE_BYTES__={}\\n\",\"encoding\":\"utf8\"}}\n\n",
                     archive_clone.len()
                 );
-                HttpResponse::bytes(200, "text/event-stream", sse.into_bytes())
+                HttpResponse::bytes(200, "text/event-stream", sse.repeat(2).into_bytes())
             }
             ("GET", p) if p.contains("/executions/") => HttpResponse::json(
                 200,
@@ -643,11 +653,13 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
             .any(|(p, sz, sha)| p == ".restore-0.tar.gz"
                 && *sz == large_archive.len()
                 && sha == &large_archive_sha));
-        // 1 streaming download of build output archive!
-        assert_eq!(pst.transfer_downloads.len(), 1);
+        // One pod command packs both outputs. Each keeps its transfer and digest.
+        assert_eq!(pst.pack_executions, 1);
+        assert_eq!(pst.transfer_downloads.len(), 2);
+        assert_eq!(pst.download_sizes, [Some(large_archive.len() as u64); 2]);
         assert_eq!(pst.transfer_downloads[0].1, ".out-bundle.tar.gz");
-        // All 4 transfers completed with SHA-256 verification.
-        assert_eq!(pst.completed_transfers.len(), 4);
+        assert_eq!(pst.transfer_downloads[1].1, ".out-part.tar.gz");
+        assert_eq!(pst.completed_transfers.len(), 5);
         assert_eq!(pst.deleted_pods.len(), 2);
     }
 
@@ -661,6 +673,12 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
         );
         assert_eq!(
             fst.reports[0].1["outputs"][0]["contentDigest"],
+            expected_canonical_digest
+        );
+        assert_eq!(fst.reports[0].1["outputs"][0]["name"], "bundle");
+        assert_eq!(fst.reports[0].1["outputs"][1]["name"], "part");
+        assert_eq!(
+            fst.reports[0].1["outputs"][1]["contentDigest"],
             expected_canonical_digest
         );
         assert_eq!(fst.reports[1].1["result"], "passed");

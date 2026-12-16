@@ -337,7 +337,7 @@ func TestRustCrate(t *testing.T) {
 	)
 	wantGenerated(t, res,
 		registry.TaskGeneratedPath{Path: "schemas/dist/rust/shop-types", From: "crates/api/Cargo.toml"},
-		registry.TaskGeneratedPath{Path: "tools/gen", From: "Cargo.toml"},
+		registry.TaskGeneratedPath{Path: "tools/gen", From: "Cargo.toml", Access: registry.TaskCargoManifest},
 	)
 
 	// The workspace itself is every member, without what it excludes,
@@ -1433,10 +1433,112 @@ deep-gen = { path = "../../schemas/dist/rust/deep-gen" }
 		"crates/other/Cargo.toml",
 	)
 	wantGenerated(t, res,
-		registry.TaskGeneratedPath{Path: "schemas/dist/rust/deep-gen", From: "crates/helper/Cargo.toml"},
-		registry.TaskGeneratedPath{Path: "schemas/dist/rust/other-gen", From: "crates/other/Cargo.toml"},
-		registry.TaskGeneratedPath{Path: "schemas/dist/rust/shared-gen", From: "Cargo.toml"},
+		registry.TaskGeneratedPath{Path: "schemas/dist/rust/deep-gen", From: "crates/helper/Cargo.toml", Access: registry.TaskCargoManifest},
+		registry.TaskGeneratedPath{Path: "schemas/dist/rust/other-gen", From: "crates/other/Cargo.toml", Access: registry.TaskCargoManifest},
+		registry.TaskGeneratedPath{Path: "schemas/dist/rust/shared-gen", From: "Cargo.toml", Access: registry.TaskCargoManifest},
 	)
+}
+
+// The root patch reaches a generated crate before the sibling walk.
+// The other compiled dependencies reach their generated crates later.
+func TestCargoGeneratedCrateAccess(t *testing.T) {
+	files := map[string]string{
+		"Cargo.toml": `[workspace]
+members = ["crates/*", "gen/literal"]
+
+[workspace.dependencies]
+model = { path = "crates/model" }
+inherited = { path = "gen/inherited" }
+
+[patch.crates-io]
+patched = { path = "gen/patched" }
+`,
+		"crates/alpha/Cargo.toml": `[package]
+name = "alpha"
+
+[dependencies]
+patched = { path = "../../gen/patched" }
+dev = { path = "../../gen/dev" }
+helper = { path = "../../vendor/helper" }
+model = { workspace = true }
+`,
+		"crates/app/Cargo.toml": `[package]
+name = "app"
+
+[dependencies]
+model = { workspace = true }
+inherited = { workspace = true }
+
+[dev-dependencies]
+dev = { path = "../../gen/dev" }
+
+[target.'cfg(unix)'.dependencies]
+native = { path = "../../gen/native" }
+`,
+		"crates/model/Cargo.toml": `[package]
+name = "model"
+
+[dependencies]
+types = { path = "../../gen/types" }
+
+[build-dependencies]
+builder = { path = "../../gen/builder" }
+
+[dev-dependencies]
+model_tests = { path = "../../gen/model-tests" }
+`,
+		"vendor/helper/Cargo.toml": `[package]
+name = "helper"
+
+[target.'cfg(windows)'.build-dependencies]
+side = { path = "../../gen/side" }
+`,
+	}
+	res := mustResolve(t, files, resolvers.RustCrate, `{"dir":"crates/app"}`)
+	wantGenerated(t, res,
+		registry.TaskGeneratedPath{Path: "gen/builder", From: "crates/model/Cargo.toml"},
+		registry.TaskGeneratedPath{Path: "gen/dev", From: "crates/app/Cargo.toml"},
+		registry.TaskGeneratedPath{Path: "gen/inherited", From: "Cargo.toml"},
+		registry.TaskGeneratedPath{Path: "gen/literal", From: "Cargo.toml", Access: registry.TaskCargoManifest},
+		registry.TaskGeneratedPath{Path: "gen/model-tests", From: "crates/model/Cargo.toml", Access: registry.TaskCargoManifest},
+		registry.TaskGeneratedPath{Path: "gen/native", From: "crates/app/Cargo.toml"},
+		registry.TaskGeneratedPath{Path: "gen/patched", From: "Cargo.toml"},
+		registry.TaskGeneratedPath{Path: "gen/side", From: "vendor/helper/Cargo.toml", Access: registry.TaskCargoManifest},
+		registry.TaskGeneratedPath{Path: "gen/types", From: "crates/model/Cargo.toml"},
+	)
+
+	// A root build compiles every member, including each member's own dev
+	// dependencies, even when a dependency visited that member first.
+	root := mustResolve(t, files, resolvers.RustCrate, `{"dir":"."}`)
+	if !reflect.DeepEqual(generatedPaths(root), generatedPaths(res)) {
+		t.Fatalf("root generated paths %v, member %v", root.Generated, res.Generated)
+	}
+	for _, g := range root.Generated {
+		if g.Access != "" {
+			t.Errorf("workspace build needs the full generated crate %s from %s", g.Path, g.From)
+		}
+	}
+}
+
+func TestCargoSiblingExplicitWorkspace(t *testing.T) {
+	files := map[string]string{
+		"Cargo.toml": `[workspace]
+members = ["app", "peer"]`,
+		"app/Cargo.toml": `[package]
+name = "app"`,
+		"peer/Cargo.toml": `[package]
+name = "peer"
+
+[dependencies]
+helper = { path = "../helper" }`,
+		"helper/Cargo.toml": `[package]
+name = "helper"
+workspace = "../gen/workspace"`,
+	}
+	app := mustResolve(t, files, resolvers.RustCrate, `{"dir":"app"}`)
+	wantGenerated(t, app, registry.TaskGeneratedPath{Path: "gen/workspace", From: "helper/Cargo.toml", Access: registry.TaskCargoManifest})
+	peer := mustResolve(t, files, resolvers.RustCrate, `{"dir":"peer"}`)
+	wantGenerated(t, peer, registry.TaskGeneratedPath{Path: "gen/workspace", From: "helper/Cargo.toml"})
 }
 
 func TestJSPackageFollowsTSConfigPaths(t *testing.T) {
@@ -1577,8 +1679,8 @@ shared = { path = "../../crates/shared" }
 		}
 	}
 	wantGenerated(t, res,
-		registry.TaskGeneratedPath{Path: "schemas/dist/server-types", From: "crates/server/Cargo.toml"},
-		registry.TaskGeneratedPath{Path: "schemas/dist/ws-gen", From: "Cargo.toml"},
+		registry.TaskGeneratedPath{Path: "schemas/dist/server-types", From: "crates/server/Cargo.toml", Access: registry.TaskCargoManifest},
+		registry.TaskGeneratedPath{Path: "schemas/dist/ws-gen", From: "Cargo.toml", Access: registry.TaskCargoManifest},
 	)
 }
 

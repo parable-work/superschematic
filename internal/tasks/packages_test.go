@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/schemadeps"
 	"github.com/parable-work/superschematic/tasks"
 )
@@ -30,9 +31,12 @@ func TestSchemaPackageKeys(t *testing.T) {
 	write("types/go/shop-api/go.mod", "module "+prefix+"types/go/shop-api\nrequire "+prefix+"types/go/shop-db v0.0.0\n")
 	write("types/go/shop-db/go.mod", "module "+prefix+"types/go/shop-db\n")
 	write("types/rust/shop-api/Cargo.toml", "[package]\nname = \""+naming.Active().RustCratePrefix+"shop-api-types\"\n")
+	write("types/rust/shop-api/src/lib.rs", "pub mod models;")
+	write("sdk/rust/shop-api/Cargo.toml", "[package]\nname = \""+naming.Active().RustCratePrefix+"shop-api-sdk\"\n")
+	write("sdk/rust/shop-api/src/lib.rs", "pub mod client;")
 	graph, err := schemadeps.CollectFromDist(dist, map[string]string{
 		"sdk/go/shop-api": "shop-api", "types/go/shop-api": "shop-api",
-		"types/go/shop-db": "shop-db", "types/rust/shop-api": "shop-api",
+		"types/go/shop-db": "shop-db", "types/rust/shop-api": "shop-api", "sdk/rust/shop-api": "shop-api",
 	})
 	require.NoError(t, err)
 
@@ -75,7 +79,26 @@ func TestSchemaPackageKeys(t *testing.T) {
 		require.NoError(t, err)
 		f, err = tasks.Decode(encoded)
 		require.NoError(t, err)
-		return Plan(PlanInput{Registry: testRegistry(t), File: f, Tree: MemoryTree(FormatSHA1, files), Format: FormatSHA1, Commit: commitA})
+		reg := testRegistry(t)
+		require.NoError(t, reg.RegisterTaskResolver(registry.TaskResolverSpec{
+			Kind: "sibling", Spec: json.RawMessage(`{"type":"object"}`),
+			Resolve: func(req registry.TaskResolveRequest) (registry.TaskResolution, error) {
+				return registry.TaskResolution{Generated: []registry.TaskGeneratedPath{
+					{Path: "schemas/dist/sdk/rust/shop-api", From: "Cargo.toml", Access: registry.TaskCargoManifest},
+					{Path: "schemas/dist/types/rust/shop-api", From: "Cargo.toml", Access: registry.TaskCargoManifest},
+				}}, nil
+			},
+		}))
+		require.NoError(t, reg.RegisterTaskResolver(registry.TaskResolverSpec{
+			Kind: "embedded", Spec: json.RawMessage(`{"type":"object"}`),
+			Resolve: func(req registry.TaskResolveRequest) (registry.TaskResolution, error) {
+				return registry.TaskResolution{Generated: []registry.TaskGeneratedPath{
+					{Path: "schemas/dist/sql/shop-db/b.json", From: "src/lib.rs", Access: registry.TaskLiteralFile},
+					{Path: "schemas/dist/sql/shop-db/a.json", From: "src/lib.rs", Access: registry.TaskLiteralFile},
+				}}, nil
+			},
+		}))
+		return Plan(PlanInput{Registry: reg, File: f, Tree: MemoryTree(FormatSHA1, files), Format: FormatSHA1, Commit: commitA})
 	}
 
 	p, err := plan(t, nil)
@@ -130,12 +153,117 @@ func TestSchemaPackageKeys(t *testing.T) {
 	write("types/go/shop-db/types.go", "package types")
 	require.NotEqual(t, goKey, complete(edited, "client"), "an unchanged SDK must include its transitive type inputs")
 
+	t.Run("compilation wins over workspace discovery", func(t *testing.T) {
+		p, err := plan(t, func(f *tasks.File, files map[string]MemoryFile) {
+			files["Cargo.toml"] = MemoryFile{Data: []byte("schemas/dist/sdk/rust/shop-api")}
+			sibling := tasks.Input{Kind: "sibling", Spec: json.RawMessage(`{}`)}
+			rust := f.Tasks["rust"]
+			for name, inputs := range map[string][]tasks.Input{
+				"metadata": {sibling},
+				"first":    {sibling, rust.Inputs[0]},
+				"last":     {rust.Inputs[0], sibling},
+			} {
+				rustTask := rust
+				rustTask.Inputs = inputs
+				f.Tasks[name] = rustTask
+			}
+			rust.Inputs = []tasks.Input{sibling}
+			rust.Uses = []tasks.Use{{Family: "build", Output: "generated", By: tasks.EdgeByCovering}}
+			f.Tasks["broad"] = rust
+		})
+		require.NoError(t, err)
+		require.Equal(t, p.Tasks["rust"].Uses, p.Tasks["first"].Uses)
+		require.Equal(t, p.Tasks["rust"].Uses, p.Tasks["last"].Uses)
+		require.Equal(t, p.Tasks["bundle"].Uses, p.Tasks["broad"].Uses)
+		require.Equal(t, []tasks.Use{
+			{Task: "build-shop-api", Output: "generated-rust-shop-api-sdk-manifest"},
+			{Task: "build-shop-api", Output: "generated-rust-shop-api-types-manifest"},
+			{Task: "build-shop-db", Output: "generated"},
+		}, p.Tasks["metadata"].Uses)
+		original, compiled, broad := complete(p, "metadata"), complete(p, "first"), complete(p, "broad")
+		write("types/rust/shop-api/src/models.rs", "pub struct Model;")
+		require.Equal(t, original, complete(p, "metadata"))
+		require.NotEqual(t, compiled, complete(p, "first"), "compiling the SDK must include sources of its transitive types")
+		require.NotEqual(t, broad, complete(p, "broad"))
+		write("types/rust/shop-api/src/lib.rs", "pub mod models; pub mod actions;")
+		changed := complete(p, "metadata")
+		require.NotEqual(t, original, changed)
+		write("sdk/rust/shop-api/Cargo.toml", "[package]\nname = \"other\"\n")
+		require.NotEqual(t, changed, complete(p, "metadata"))
+	})
 	t.Run("unknown generated files retain covering", func(t *testing.T) {
 		p, err := plan(t, func(_ *tasks.File, files map[string]MemoryFile) {
 			files["go.work"] = MemoryFile{Data: []byte("schemas/dist/sdk/go/shop-api\nschemas/dist/sql/shop-api/schema.sql")}
 		})
 		require.NoError(t, err)
 		require.Equal(t, p.Tasks["bundle"].Uses, p.Tasks["client"].Uses)
+	})
+	t.Run("unpackaged SQL only widens the database bundle", func(t *testing.T) {
+		p, err := plan(t, func(_ *tasks.File, files map[string]MemoryFile) {
+			files["go.work"] = MemoryFile{Data: []byte("schemas/dist/sdk/go/shop-api\nschemas/dist/sql/shop-db/schema.sql")}
+		})
+		require.NoError(t, err)
+		require.Equal(t, []tasks.Use{
+			{Task: "build-shop-api", Output: "generated-go-shop-api-sdk"},
+			{Task: "build-shop-api", Output: "generated-go-shop-api-types"},
+			{Task: "build-shop-db", Output: "generated"},
+		}, p.Tasks["client"].Uses)
+		before := complete(p, "client")
+		write("types/rust/shop-api/src/irrelevant.rs", "pub struct Example;")
+		require.Equal(t, before, complete(p, "client"))
+		write("sql/shop-db/schema.sql", "select 1;")
+		require.NotEqual(t, before, complete(p, "client"))
+	})
+	t.Run("literal data shares one output per producer and preserves compiled packages", func(t *testing.T) {
+		write("sql/shop-db/a.json", "1")
+		write("sql/shop-db/b.json", "2")
+		p, err := plan(t, func(f *tasks.File, files map[string]MemoryFile) {
+			input := tasks.Input{Kind: "embedded", Spec: json.RawMessage(`{}`)}
+			client := f.Tasks["client"]
+			mixed := client
+			mixed.Inputs = []tasks.Input{input, client.Inputs[0]}
+			f.Tasks["mixed"] = mixed
+			data := client
+			data.Inputs = []tasks.Input{input}
+			f.Tasks["data"] = data
+			rust := f.Tasks["rust"]
+			rust.Inputs = append(rust.Inputs, input)
+			f.Tasks["rust-with-data"] = rust
+			files["both"] = MemoryFile{Data: []byte("schemas/dist/sql/shop-db/a.json")}
+			data.Inputs = []tasks.Input{input, {Kind: "manifest", Spec: json.RawMessage(`{"file":"both"}`)}}
+			f.Tasks["code"] = data
+		})
+		require.NoError(t, err)
+		require.Len(t, p.Tasks["data"].Uses, 1)
+		require.Equal(t, p.Tasks["rust"].Uses, p.Tasks["rust-with-data"].Uses, "literal data must not replace an unmatched schema dependency")
+		only := p.Tasks["data"].Uses[0]
+		require.Contains(t, p.Tasks["mixed"].Uses, only)
+		require.Contains(t, p.Tasks["mixed"].Uses, tasks.Use{Task: "build-shop-db", Output: "generated-go-shop-db-types"})
+		require.Equal(t, []tasks.Use{{Task: "build-shop-db", Output: "generated"}}, p.Tasks["code"].Uses)
+		original, compiled := complete(p, "data"), complete(p, "mixed")
+		write("types/go/shop-db/model.go", "package types")
+		require.Equal(t, original, complete(p, "data"))
+		require.NotEqual(t, compiled, complete(p, "mixed"))
+		write("sql/shop-db/unrelated.json", "3")
+		require.Equal(t, original, complete(p, "data"))
+		write("sql/shop-db/b.json", "4")
+		require.NotEqual(t, original, complete(p, "data"))
+		before := complete(p, "data")
+		write("sql/shop-db/a.json", "5")
+		require.NotEqual(t, before, complete(p, "data"))
+	})
+	t.Run("an override requesting a whole output supersedes its projections", func(t *testing.T) {
+		p, err := plan(t, func(f *tasks.File, files map[string]MemoryFile) {
+			files["apps/client/marker"] = MemoryFile{Data: []byte("app")}
+			f.Families["check"] = tasks.Family{
+				Over: tasks.FamilyOver{Kind: tasks.InputPath, Spec: json.RawMessage(`{"paths":["apps/*"],"marker":"marker"}`)},
+				Run:  []string{"test", "{unit}"}, Hermetic: true,
+				Inputs: f.Tasks["client"].Inputs, Uses: f.Tasks["client"].Uses,
+				UnitOverrides: map[string]tasks.FamilyUnitOverride{"client": {Uses: f.Tasks["bundle"].Uses}},
+			}
+		})
+		require.NoError(t, err)
+		require.Equal(t, p.Tasks["bundle"].Uses, p.Tasks["check-client"].Uses)
 	})
 	t.Run("same platform only", func(t *testing.T) {
 		p, err := plan(t, func(f *tasks.File, _ map[string]MemoryFile) {

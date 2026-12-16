@@ -25,6 +25,8 @@ import (
 //     `[workspace.dependencies]`;
 //   - each crate a `[patch]` or `[replace]` of it or of its workspace
 //     points at by a path;
+//   - schema dist files that compiled Rust sources name with literal
+//     #[path], include!, include_str! or include_bytes! paths;
 //   - the workspace root's Cargo.toml and Cargo.lock, plus the Cargo.toml
 //     manifest (and transitive path-dependency manifests) of each sibling
 //     workspace member without pulling sibling source trees, because Cargo
@@ -35,11 +37,28 @@ import (
 // A directory that is itself a workspace, a root package's or a virtual
 // manifest's, resolves to each of its members too.
 //
-// A path dependency or a literal workspace member the commit does not hold
-// is reported as generated. The parse is of Cargo.toml alone: `cargo
-// metadata` fails when a path dependency is missing, which a crate a build
-// writes is until that build ran.
+// The resolver reports missing path dependencies and literal workspace
+// members as generated. It marks a directory manifest-only when only the
+// sibling manifest walk reaches it. Read Cargo.toml directly because
+// `cargo metadata` fails before a build has written the generated crates.
 func resolveRustCrate(req registry.TaskResolveRequest) (registry.TaskResolution, error) {
+	return newCargoResolver()(req)
+}
+
+// Only facts from one file or from the fixed tree are shared. Workspaces,
+// dependency traversal, dev edges and read strength are per input.
+type cargoFiles struct {
+	manifests map[string]map[string]any
+	roots     []string
+	includes  map[string][]rustInclude
+}
+
+func newCargoResolver() registry.TaskResolveFunc {
+	files := &cargoFiles{manifests: map[string]map[string]any{}, includes: map[string][]rustInclude{}}
+	return files.resolve
+}
+
+func (files *cargoFiles) resolve(req registry.TaskResolveRequest) (registry.TaskResolution, error) {
 	var spec unitSpec
 	if err := json.Unmarshal(req.Spec, &spec); err != nil {
 		return registry.TaskResolution{}, err
@@ -51,8 +70,11 @@ func resolveRustCrate(req registry.TaskResolveRequest) (registry.TaskResolution,
 	if !has(req.Tree, file(dir, "Cargo.toml")) {
 		return registry.TaskResolution{}, fmt.Errorf("the commit holds no Rust crate at %s: no tracked %s", show(dir), file(dir, "Cargo.toml"))
 	}
-	c := &cargoResolution{resolution: newResolution(req.Tree), manifests: map[string]map[string]any{}}
+	c := &cargoResolution{resolution: newResolution(req.Tree), cargoFiles: files}
 	if err := c.crate(dir, "", true); err != nil {
+		return registry.TaskResolution{}, err
+	}
+	if err := c.schemaReads(); err != nil {
 		return registry.TaskResolution{}, err
 	}
 	return c.result(), nil
@@ -68,7 +90,7 @@ func unitsRustCrate(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) 
 	if err != nil {
 		return nil, err
 	}
-	c := &cargoResolution{resolution: newResolution(req.Tree), manifests: map[string]map[string]any{}}
+	c := &cargoResolution{resolution: newResolution(req.Tree), cargoFiles: &cargoFiles{manifests: map[string]map[string]any{}}}
 
 	var crateDirs []string
 	isWorkspace := false
@@ -131,7 +153,7 @@ func unitsRustCrate(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) 
 
 type cargoResolution struct {
 	*resolution
-	manifests map[string]map[string]any
+	*cargoFiles
 }
 
 // manifest reads the Cargo.toml of dir.
@@ -186,7 +208,7 @@ func (c *cargoResolution) crate(dir, from string, includeDev bool) error {
 	}
 	// The workspace the crate belongs to: its own, or the nearest above
 	// it, or the one `package.workspace` names.
-	wsDir, ws, err := c.workspaceOf(dir, m)
+	wsDir, ws, err := c.workspaceOf(dir, m, "")
 	if err != nil {
 		return err
 	}
@@ -361,7 +383,7 @@ func (c *cargoResolution) patches(dir string, m map[string]any) error {
 // when it has `[workspace]`, the manifest `package.workspace` names, or
 // the nearest manifest above it that has `[workspace]`. It returns nil
 // for a crate that is its own.
-func (c *cargoResolution) workspaceOf(dir string, m map[string]any) (string, map[string]any, error) {
+func (c *cargoResolution) workspaceOf(dir string, m map[string]any, access registry.TaskGeneratedAccess) (string, map[string]any, error) {
 	if table(m, "workspace") != nil {
 		return dir, m, nil
 	}
@@ -371,7 +393,7 @@ func (c *cargoResolution) workspaceOf(dir string, m map[string]any) (string, map
 			return "", nil, err
 		}
 		if !has(c.tree, file(wsDir, "Cargo.toml")) {
-			c.generate(show(wsDir), file(dir, "Cargo.toml"))
+			c.recordGenerated(registry.TaskGeneratedPath{Path: show(wsDir), From: file(dir, "Cargo.toml"), Access: access})
 			return "", nil, nil
 		}
 		ws, err := c.manifest(wsDir)
@@ -471,7 +493,7 @@ func (c *cargoResolution) workspaceManifests(wsDir string, ws map[string]any) er
 	}
 	for _, pattern := range unmatched {
 		if !strings.ContainsAny(pattern, "*?[") && pattern != wsDir {
-			c.generate(show(pattern), wsFrom)
+			c.recordGenerated(registry.TaskGeneratedPath{Path: show(pattern), From: wsFrom, Access: registry.TaskCargoManifest})
 		}
 	}
 	return nil
@@ -483,7 +505,7 @@ func (c *cargoResolution) workspaceManifests(wsDir string, ws map[string]any) er
 func (c *cargoResolution) manifestOnly(dir, from string) error {
 	name := file(dir, "Cargo.toml")
 	if !has(c.tree, name) {
-		c.generate(show(dir), from)
+		c.recordGenerated(registry.TaskGeneratedPath{Path: show(dir), From: from, Access: registry.TaskCargoManifest})
 		return nil
 	}
 	if !c.visit("manifest:" + name) {
@@ -494,7 +516,7 @@ func (c *cargoResolution) manifestOnly(dir, from string) error {
 	if err != nil {
 		return err
 	}
-	wsDir, ws, err := c.workspaceOf(dir, m)
+	wsDir, ws, err := c.workspaceOf(dir, m, registry.TaskCargoManifest)
 	if err != nil {
 		return err
 	}

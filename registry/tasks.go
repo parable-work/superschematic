@@ -42,7 +42,7 @@ type TaskTree interface {
 	Entry(path string) (TaskTreeEntry, bool)
 	// Read returns the bytes of the tracked file at path. It refuses a
 	// path the commit does not hold, a submodule, and a file larger than
-	// the tree's limit for one manifest.
+	// the tree's limit for one file.
 	Read(path string) ([]byte, error)
 }
 
@@ -61,9 +61,9 @@ type TaskResolution struct {
 	// Paths are the tracked files the input covers, each an entry of the
 	// tree, in any order and with repeats allowed.
 	Paths []string
-	// Generated are the paths a manifest points at that no tracked file
-	// holds. The plan requires each to be covered by an output the task
-	// uses, and fails with the path and its manifest when one is not.
+	// Generated lists the paths a tracked manifest or source file names
+	// that the commit lacks. The plan requires an output the task uses
+	// to cover each path. An error identifies the path and its source.
 	Generated []TaskGeneratedPath
 	// Values are the parts of the input that are no file's bytes: what a
 	// tracked file says, as the resolver reads it. Each enters the
@@ -83,13 +83,29 @@ type TaskValue struct {
 	Data []byte
 }
 
-// TaskGeneratedPath is a path a manifest of the commit names and the
-// commit does not hold, such as a workspace member a build writes.
+// TaskGeneratedAccess describes what a consumer reads at a generated
+// path. The zero value requires the full output. A full request or
+// conflicting access modes for one path always require the full output.
+type TaskGeneratedAccess string
+
+const (
+	// TaskCargoManifest loads a workspace sibling's manifest and target
+	// entry point without compiling the crate.
+	TaskCargoManifest TaskGeneratedAccess = "cargo-manifest"
+	// TaskLiteralFile reads only the named file's bytes. Rust's
+	// include_str! and include_bytes! read this way. An include! or
+	// #[path] reads code that may itself reference other files.
+	TaskLiteralFile TaskGeneratedAccess = "literal-file"
+)
+
+// TaskGeneratedPath describes an input the commit expects a build to write.
 type TaskGeneratedPath struct {
-	// Path is the path, a file or a directory, from the repository root.
+	// Path is the file or directory from the repository root.
 	Path string
-	// From is the tracked manifest that names it.
+	// From is the tracked manifest or source file that names it.
 	From string
+	// Access is how this input uses the generated path.
+	Access TaskGeneratedAccess
 }
 
 // TaskUnitsRequest is what an input resolver's Units function receives when
@@ -124,6 +140,9 @@ type TaskUnit struct {
 	Spec json.RawMessage
 }
 
+// TaskResolveFunc resolves one task input against the supplied tree.
+type TaskResolveFunc = func(TaskResolveRequest) (TaskResolution, error)
+
 // TaskResolverSpec registers an input resolver: the code that turns one
 // kind of input into tracked files (D203).
 //
@@ -131,8 +150,8 @@ type TaskUnit struct {
 // may have written, and the keys it feeds decide what a forge reuses. So it
 // reads tracked files only, through req.Tree; it runs no build tool and
 // starts no process; it uses no network; and it executes nothing the tree
-// holds. A manifest that names a path the tree lacks is reported in
-// Generated, never read from a working tree.
+// holds. A path that a manifest or source file names but the tree
+// lacks is reported in Generated, never read from a working tree.
 type TaskResolverSpec struct {
 	// Kind is the registry key and the `kind` an input names (`path`).
 	Kind string
@@ -146,7 +165,14 @@ type TaskResolverSpec struct {
 
 	// Resolve returns the tracked files the input covers. It is pure: one
 	// tree and one spec give one answer.
-	Resolve func(TaskResolveRequest) (TaskResolution, error)
+	Resolve TaskResolveFunc
+
+	// ForPlan optionally binds Resolve to one planning pass. Calls use
+	// the same immutable commit tree, so a resolver can share parsed
+	// manifests between distinct inputs. The returned function must
+	// produce the same results and errors as Resolve. Its state must
+	// never outlive the plan or be shared with another plan.
+	ForPlan func() TaskResolveFunc
 
 	// UnitsSpec is the JSON Schema of a task family's over.spec. nil means
 	// the resolver's Units takes no spec. Setting UnitsSpec without Units

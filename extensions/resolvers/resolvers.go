@@ -15,7 +15,7 @@
 // manifests and runs no build tool: `cargo metadata` and `go list` fail
 // on a commit whose generated members do not exist yet, and they run code
 // on a tree somebody else wrote. It starts no process and uses no
-// network. A path a manifest names and the commit does not hold, such as
+// network. A path a tracked file names and the commit does not hold, such as
 // a module a build writes, is reported as generated, and the plan then
 // requires the task to use an output that covers it.
 //
@@ -24,7 +24,10 @@
 // with the workspace's manifests and lockfiles that decide how it builds.
 // It is wider than what one build of the unit reads and never narrower by
 // design. A file a unit reads from outside itself and names in no
-// manifest, as `include_str!("../../x")` does, is a path input's.
+// manifest needs a path input unless the resolver recognizes the read.
+// The Rust resolver also follows direct, file-relative literals under
+// a schema root's dist directory. Macro expressions and runtime reads
+// still need explicit inputs.
 package resolvers
 
 import (
@@ -59,8 +62,8 @@ func (Extension) Name() string { return Name }
 // Register implements registry.Extension: one resolver per kind.
 func (Extension) Register(r *registry.Registry) error {
 	for _, spec := range []registry.TaskResolverSpec{
-		{Kind: GoModule, Spec: dirSpec, Resolve: resolveGoModule, UnitsSpec: optDirUnitsSpec, Units: unitsGoModule},
-		{Kind: RustCrate, Spec: dirSpec, Resolve: resolveRustCrate, UnitsSpec: optDirUnitsSpec, Units: unitsRustCrate},
+		{Kind: GoModule, Spec: dirSpec, Resolve: resolveGoModule, ForPlan: newGoResolver, UnitsSpec: optDirUnitsSpec, Units: unitsGoModule},
+		{Kind: RustCrate, Spec: dirSpec, Resolve: resolveRustCrate, ForPlan: newCargoResolver, UnitsSpec: optDirUnitsSpec, Units: unitsRustCrate},
 		{Kind: JSPackage, Spec: jsSpecSchema, Resolve: resolveJSPackage, UnitsSpec: jsUnitsSpec, Units: unitsJSPackage},
 		{Kind: Image, Spec: imageSpec, Resolve: resolveImage, UnitsSpec: imageUnitsSpec, Units: unitsImage},
 	} {
@@ -149,12 +152,15 @@ func hasSegment(p string, names ...string) bool {
 type resolution struct {
 	tree      registry.TaskTree
 	paths     map[string]bool
-	generated map[string]string
+	generated map[string]registry.TaskGeneratedPath
 	seen      map[string]bool
 }
 
 func newResolution(tree registry.TaskTree) *resolution {
-	return &resolution{tree: tree, paths: map[string]bool{}, generated: map[string]string{}, seen: map[string]bool{}}
+	return &resolution{
+		tree: tree, paths: map[string]bool{}, seen: map[string]bool{},
+		generated: map[string]registry.TaskGeneratedPath{},
+	}
 }
 
 // add takes a tracked file, when the commit holds it, and reports
@@ -190,11 +196,24 @@ func (r *resolution) addUnder(dir string, nested []string) {
 	}
 }
 
-// generate reports a path a manifest names and the commit does not hold.
+// generate reports a path a tracked file names and the commit does not hold.
 func (r *resolution) generate(p, from string) {
-	if _, ok := r.generated[p]; !ok {
-		r.generated[p] = from
+	r.recordGenerated(registry.TaskGeneratedPath{Path: p, From: from})
+}
+
+// A full read wins in either order. If two narrower reads disagree,
+// request the full output and choose a stable source for diagnostics.
+func (r *resolution) recordGenerated(g registry.TaskGeneratedPath) {
+	if prev, ok := r.generated[g.Path]; ok {
+		if prev.Access == "" || prev.Access == g.Access {
+			return
+		}
+		if g.Access != "" {
+			g.Access = ""
+			g.From = min(prev.From, g.From)
+		}
 	}
+	r.generated[g.Path] = g
 }
 
 // visit reports whether a unit is met for the first time.
@@ -212,8 +231,8 @@ func (r *resolution) result() registry.TaskResolution {
 		out.Paths = append(out.Paths, p)
 	}
 	sort.Strings(out.Paths)
-	for p, from := range r.generated {
-		out.Generated = append(out.Generated, registry.TaskGeneratedPath{Path: p, From: from})
+	for _, g := range r.generated {
+		out.Generated = append(out.Generated, g)
 	}
 	sort.Slice(out.Generated, func(i, j int) bool { return out.Generated[i].Path < out.Generated[j].Path })
 	return out

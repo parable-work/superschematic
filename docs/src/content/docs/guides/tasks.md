@@ -484,6 +484,17 @@ workspace alone. A path dependency that lies in another workspace brings
 that workspace's `Cargo.toml`, for what the dependency inherits from it,
 and none of that workspace's members.
 
+Rust can also read generated files directly. The resolver checks tracked
+Rust sources of the selected crate and its dependencies for file-relative
+literals in `#[path = "..."]`, `include!`, `include_str!` and
+`include_bytes!`. It recognizes paths into `dist/` under a root with a
+tracked `superschematic.toml`. For example, a crate can embed a generated
+SQL projection with `include_str!` even when the database has no Rust
+package. The task needs an output that covers the file. A tracked file
+instead enters the task's inputs. The resolver checks all configurations
+and uses the tree's per-file read limit. Declare other reads separately,
+including computed paths, escaped paths and files a build script opens.
+
 A manifest often names something a build writes: a `replace` to a
 generated Go module, a path dependency on a generated crate, a `COPY` of
 a binary. The resolver reports it, and the plan requires the task to
@@ -564,8 +575,10 @@ Six cases need a word:
 - **A source with a variable.** `COPY ${DIR} /app` cannot be read from
   the Dockerfile, so the whole context is taken, less what the ignore
   file leaves out.
-- **What a unit reads from outside itself and names in no manifest**,
-  as `include_str!("../../x")` does, is a `path` input's.
+- **Other tracked files a unit reads outside its directory** need a
+  `path` input when the resolver cannot discover them. For example,
+  declare `../../x` if a Rust source embeds it and it lives outside a
+  schema's `dist` directory.
 
 A resolver's set is wider than what one build reads and never narrower
 by design. A `COPY --from` another stage, an `ADD` of a URL and a base
@@ -790,15 +803,41 @@ content digest. An edit to the Rust types alone leaves the Go test key
 unchanged. A change to a transitive Go type changes the test key even
 when the SDK files did not change.
 
+Cargo loads manifests for other members of the workspace before it
+compiles a selected crate. For a generated Rust types, SDK or API library
+reached only through those sibling manifests, the planner selects
+`Cargo.toml` and `src/lib.rs` together. Cargo uses the entry point to
+discover a library target. These two files have their own content digest
+and an output name such as `generated-rust-orders-types-manifest`.
+A change to another module in that library leaves the selected crate's
+key unchanged.
+
+If any input needs the library for compilation, the planner selects its
+full directory and all its generated package dependencies. This rule
+also applies to transitive dependencies. Extension packages keep their
+full directories. Use a workspace input for commands that compile every
+member. Keep whole outputs for commands that inspect sibling sources
+or metadata such as an automatically discovered README.
+
 The original output stays available to other readers. A package output
 uses the original name, language and package ID, for example
 `generated-go-orders-sdk`. For names over 200 bytes or outside the task
 name alphabet, the planner uses a digest of the original output name
-and package key. Each extra output costs an archive and digest.
-The planner retains the full service output for any schema dependency
-that the package graph does not cover. If a matched path belongs to no
-package under `<schema-root>/dist`, the whole edge keeps its
-`by: "covering"` behavior. A missing graph, conflicting output name or
+and package key, including the manifest suffix when present.
+Each extra output costs an archive and digest.
+
+A Rust `include_str!` or `include_bytes!` can read data outside any
+package, such as SQL projections. The planner groups those files by
+producer. Tasks that read the same set share a content digest. The
+output name starts with `files-` and includes a digest of the original
+output name and sorted paths. A task that also needs a compiled package
+from the same producer keeps that package.
+
+For other paths outside the package graph, such as a generated module
+loaded with `#[path]`, the service and its schema dependencies keep their
+whole outputs. Unrelated services can still supply individual packages.
+The planner also keeps whole outputs for schema dependencies that have
+no selection in the graph. A missing graph, conflicting output name or
 package dependency without a matching producer fails planning.
 
 Keep whole outputs for readers that also open other files in a service,
