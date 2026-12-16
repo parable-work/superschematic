@@ -51,6 +51,7 @@ type tsconfigPathRule struct {
 }
 
 type nonServiceIndex struct {
+	targets     map[string][]registry.TaskTreeEntry
 	rootDir     string
 	servicesDir string
 	entries     []registry.TaskTreeEntry
@@ -67,6 +68,7 @@ type nonServiceIndex struct {
 // service under services/.
 func buildRootFileIndex(rootDir, servicesDir string, entries []registry.TaskTreeEntry) *nonServiceIndex {
 	idx := &nonServiceIndex{
+		targets:     map[string][]registry.TaskTreeEntry{},
 		rootDir:     rootDir,
 		servicesDir: servicesDir,
 		entries:     entries,
@@ -119,6 +121,19 @@ func buildNonServiceIndex(tree registry.TaskTree, rootDir string, entries []regi
 // resolvePathTarget maps a repository-relative candidate path (from a relative
 // import or tsconfig path target) to the tracked files it names.
 func (idx *nonServiceIndex) resolvePathTarget(candidate string) []registry.TaskTreeEntry {
+	// Different service traversals resolve the same relative imports. Cache
+	// both hits and misses in this index, bounded by the size of its tree.
+	if hits, ok := idx.targets[candidate]; ok {
+		return hits
+	}
+	hits := idx.lookupPathTarget(candidate)
+	if len(idx.targets) < len(idx.entries) {
+		idx.targets[candidate] = hits
+	}
+	return hits
+}
+
+func (idx *nonServiceIndex) lookupPathTarget(candidate string) []registry.TaskTreeEntry {
 	candidate = strings.TrimSuffix(path.Clean(candidate), "/")
 	if candidate == "." || candidate == ".." || strings.HasPrefix(candidate, "../") {
 		return nil

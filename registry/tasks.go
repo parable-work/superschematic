@@ -140,6 +140,9 @@ type TaskUnit struct {
 	Spec json.RawMessage
 }
 
+// TaskResolveFunc resolves one task input against the supplied tree.
+type TaskResolveFunc = func(TaskResolveRequest) (TaskResolution, error)
+
 // TaskResolverSpec registers an input resolver: the code that turns one
 // kind of input into tracked files (D203).
 //
@@ -162,7 +165,14 @@ type TaskResolverSpec struct {
 
 	// Resolve returns the tracked files the input covers. It is pure: one
 	// tree and one spec give one answer.
-	Resolve func(TaskResolveRequest) (TaskResolution, error)
+	Resolve TaskResolveFunc
+
+	// ForPlan optionally binds Resolve to one planning pass. Calls use
+	// the same immutable commit tree, so a resolver can share parsed
+	// manifests between distinct inputs. The returned function must
+	// produce the same results and errors as Resolve. Its state must
+	// never outlive the plan or be shared with another plan.
+	ForPlan func() TaskResolveFunc
 
 	// UnitsSpec is the JSON Schema of a task family's over.spec. nil means
 	// the resolver's Units takes no spec. Setting UnitsSpec without Units

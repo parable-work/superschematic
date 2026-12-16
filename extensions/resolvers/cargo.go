@@ -42,6 +42,23 @@ import (
 // sibling manifest walk reaches it. Read Cargo.toml directly because
 // `cargo metadata` fails before a build has written the generated crates.
 func resolveRustCrate(req registry.TaskResolveRequest) (registry.TaskResolution, error) {
+	return newCargoResolver()(req)
+}
+
+// Only facts from one file or from the fixed tree are shared. Workspaces,
+// dependency traversal, dev edges and read strength are per input.
+type cargoFiles struct {
+	manifests map[string]map[string]any
+	roots     []string
+	includes  map[string][]rustInclude
+}
+
+func newCargoResolver() registry.TaskResolveFunc {
+	files := &cargoFiles{manifests: map[string]map[string]any{}, includes: map[string][]rustInclude{}}
+	return files.resolve
+}
+
+func (files *cargoFiles) resolve(req registry.TaskResolveRequest) (registry.TaskResolution, error) {
 	var spec unitSpec
 	if err := json.Unmarshal(req.Spec, &spec); err != nil {
 		return registry.TaskResolution{}, err
@@ -53,7 +70,7 @@ func resolveRustCrate(req registry.TaskResolveRequest) (registry.TaskResolution,
 	if !has(req.Tree, file(dir, "Cargo.toml")) {
 		return registry.TaskResolution{}, fmt.Errorf("the commit holds no Rust crate at %s: no tracked %s", show(dir), file(dir, "Cargo.toml"))
 	}
-	c := &cargoResolution{resolution: newResolution(req.Tree), manifests: map[string]map[string]any{}}
+	c := &cargoResolution{resolution: newResolution(req.Tree), cargoFiles: files}
 	if err := c.crate(dir, "", true); err != nil {
 		return registry.TaskResolution{}, err
 	}
@@ -73,7 +90,7 @@ func unitsRustCrate(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) 
 	if err != nil {
 		return nil, err
 	}
-	c := &cargoResolution{resolution: newResolution(req.Tree), manifests: map[string]map[string]any{}}
+	c := &cargoResolution{resolution: newResolution(req.Tree), cargoFiles: &cargoFiles{manifests: map[string]map[string]any{}}}
 
 	var crateDirs []string
 	isWorkspace := false
@@ -136,7 +153,7 @@ func unitsRustCrate(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) 
 
 type cargoResolution struct {
 	*resolution
-	manifests map[string]map[string]any
+	*cargoFiles
 }
 
 // manifest reads the Cargo.toml of dir.

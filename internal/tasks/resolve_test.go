@@ -610,6 +610,24 @@ func TestSchemaResolverSeparatesSchemaDepsFromSidecarAuthoringImports(t *testing
 		require.NotContains(t, set.Paths, "schemas/services/svc-unrelated/src/other.schema.ts")
 	})
 
+	t.Run("sidecar fallback cannot widen a cached schema closure", func(t *testing.T) {
+		files := baseFiles()
+		files["schemas/services/svc-a/deploy.values.ts"] = MemoryFile{Data: bytes.Repeat([]byte("x"), ManifestLimit+1)}
+		tree := &planTree{TaskTree: MemoryTree(FormatSHA1, files), schemas: map[string]*preparedSchemaRoot{}, imports: map[string]jsReferences{}}
+		root := SchemaRoots(tree)[0]
+		prep, err := prepareSchemaRoot(tree, root)
+		require.NoError(t, err)
+		deps, err := prep.reachSchemaDeps(tree, "svc-a")
+		require.NoError(t, err)
+		require.False(t, deps["svc-unrelated"])
+		set, err := SchemaInputSet(tree, root, "svc-a", nil)
+		require.NoError(t, err)
+		require.Contains(t, set.Paths, "schemas/services/svc-unrelated/src/other.schema.ts")
+		deps, err = prep.reachSchemaDeps(tree, "svc-a")
+		require.NoError(t, err)
+		require.False(t, deps["svc-unrelated"])
+	})
+
 	t.Run("oversized sidecar document fails safe in SchemaInputSet without polluting schema-dep closure", func(t *testing.T) {
 		files := baseFiles()
 		files["schemas/services/svc-a/deploy.values.ts"] = MemoryFile{Data: bytes.Repeat([]byte("x"), ManifestLimit+1)}

@@ -58,8 +58,9 @@ type PlanInput struct {
 // still resolves the imports with its own service and tsconfig rules.
 type planTree struct {
 	registry.TaskTree
-	schemas map[string]*preparedSchemaRoot
-	imports map[string]jsReferences
+	resolvers map[string]registry.TaskResolveFunc
+	schemas   map[string]*preparedSchemaRoot
+	imports   map[string]jsReferences
 }
 
 // Timings is what a plan's inputs and family unit discovery cost to resolve,
@@ -146,9 +147,10 @@ func Plan(in PlanInput) (*tasks.Plan, error) {
 		return nil, fmt.Errorf("object format %q is neither sha1 nor sha256", in.Format)
 	}
 	in.Tree = &planTree{
-		TaskTree: in.Tree,
-		schemas:  map[string]*preparedSchemaRoot{},
-		imports:  map[string]jsReferences{},
+		TaskTree:  in.Tree,
+		resolvers: map[string]registry.TaskResolveFunc{},
+		schemas:   map[string]*preparedSchemaRoot{},
+		imports:   map[string]jsReferences{},
 	}
 	in.resolved = map[string]*resolvedInput{}
 	in.unitsCache = map[string]*unitsResult{}
@@ -358,7 +360,18 @@ func resolveOneInput(in PlanInput, name string, index int, input tasks.Input, co
 	if !seen {
 		start := time.Now()
 		res = &resolvedInput{}
-		resolution, err := resolver.Resolve(registry.TaskResolveRequest{Tree: in.Tree, Task: name, Spec: input.Spec})
+		resolve := resolver.Resolve
+		if tree, ok := in.Tree.(*planTree); ok && resolver.ForPlan != nil {
+			resolve = tree.resolvers[input.Kind]
+			if resolve == nil {
+				resolve = resolver.ForPlan()
+				if resolve == nil {
+					return nil, fmt.Errorf("task %s: resolver %q returned no function for the plan", name, input.Kind)
+				}
+				tree.resolvers[input.Kind] = resolve
+			}
+		}
+		resolution, err := resolve(registry.TaskResolveRequest{Tree: in.Tree, Task: name, Spec: input.Spec})
 		if err == nil {
 			res.generated = resolution.Generated
 			var lines, values []string

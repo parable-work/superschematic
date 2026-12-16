@@ -203,7 +203,7 @@ func (c *schemaDepsCache) packageUses(
 			unit := c.serviceToUnit[use.Family][pkg.Service]
 			member := unitByPlat[unit][k.platform]
 			dir := path.Join(root, "dist", pkg.Path)
-			if err := checkPackageOwner(file, use, pkg, dir, member, k.platform, unitByPlat); err != nil {
+			if err := c.checkPackageOwner(file, use, pkg, dir, member, k.platform, unitByPlat); err != nil {
 				return nil, err
 			}
 			if bundles[member] {
@@ -268,10 +268,17 @@ func packagePaths(bundle string, pkg schemadeps.Package, dir string, manifestOnl
 	return name, paths
 }
 
+// A concrete task uniquely identifies its family, unit and platform.
+type packageOwner struct{ member, output, dir string }
+
 // The covering pass verified direct paths. Apply the same ownership
 // rule to transitive directories discovered only through the graph.
-func checkPackageOwner(file *tasks.File, use tasks.Use, pkg schemadeps.Package, dir, member, platform string,
+func (c *schemaDepsCache) checkPackageOwner(file *tasks.File, use tasks.Use, pkg schemadeps.Package, dir, member, platform string,
 	unitByPlat map[string]map[string]string) error {
+	key := packageOwner{member, use.Output, dir}
+	if c.checked[key] {
+		return nil
+	}
 	if member == "" || !taskOutputCovers(file.Tasks[member], use.Output, dir) {
 		return fmt.Errorf("package %s needs %s from %s but family %s output %s does not cover it", pkg.Key(), dir, pkg.Service, use.Family, use.Output)
 	}
@@ -280,6 +287,7 @@ func checkPackageOwner(file *tasks.File, use tasks.Use, pkg schemadeps.Package, 
 			return fmt.Errorf("package %s: multiple members of family %s cover %s", pkg.Key(), use.Family, dir)
 		}
 	}
+	c.checked[key] = true
 	return nil
 }
 

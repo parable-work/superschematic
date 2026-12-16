@@ -16,13 +16,15 @@ import (
 // package. Only source paths in the compiled closure participate. Sibling
 // manifests alone never bring in the sibling's includes.
 func (c *cargoResolution) schemaReads() error {
-	var roots []string
-	for _, entry := range c.tree.Entries() {
-		if path.Base(entry.Path) == "superschematic.toml" && (entry.Mode == "100644" || entry.Mode == "100755") {
-			roots = append(roots, path.Join(path.Dir(entry.Path), "dist")+"/")
+	if c.roots == nil {
+		c.roots = []string{}
+		for _, entry := range c.tree.Entries() {
+			if path.Base(entry.Path) == "superschematic.toml" && (entry.Mode == "100644" || entry.Mode == "100755") {
+				c.roots = append(c.roots, path.Join(path.Dir(entry.Path), "dist")+"/")
+			}
 		}
 	}
-	if len(roots) == 0 {
+	if len(c.roots) == 0 {
 		return nil
 	}
 	// Multiple sources can read the same file. Choose the first source
@@ -36,16 +38,21 @@ func (c *cargoResolution) schemaReads() error {
 		if !ok || entry.Mode != "100644" && entry.Mode != "100755" {
 			continue
 		}
-		data, err := c.tree.Read(from)
-		if err != nil {
-			return err
+		reads, cached := c.includes[from]
+		if !cached {
+			data, err := c.tree.Read(from)
+			if err != nil {
+				return err
+			}
+			reads = rustIncludes(data)
+			c.includes[from] = reads
 		}
-		for _, read := range rustIncludes(data) {
+		for _, read := range reads {
 			p, err := joinDir(path.Dir(from), read.rel, from)
 			if err != nil || strings.ContainsAny(p, "\x00\r\n") || tasks.HasWildcard(p) {
 				continue
 			}
-			for _, root := range roots {
+			for _, root := range c.roots {
 				if strings.HasPrefix(p, root) {
 					if !c.add(p) {
 						c.recordGenerated(registry.TaskGeneratedPath{Path: p, From: from, Access: read.access})

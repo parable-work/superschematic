@@ -571,7 +571,17 @@ func skipped(rootDir, p string) bool {
 	return false
 }
 
+// A service's schema traversal is shared by the covering graph and its
+// schema input. Keep sidecar expansion out of this cached state.
+type schemaTraversal struct {
+	services map[string]bool
+	other    map[string]registry.TaskTreeEntry
+	rules    []tsconfigPathRule
+	visited  map[string]bool
+}
+
 type preparedSchemaRoot struct {
+	traversals      map[string]schemaTraversal
 	root            SchemaRoot
 	idents          map[string][]string
 	pkgNames        map[string][]string
@@ -730,6 +740,7 @@ func prepareSchemaRoot(tree registry.TaskTree, root SchemaRoot) (*preparedSchema
 		names:           names,
 	}
 	if plan != nil {
+		prep.traversals = map[string]schemaTraversal{}
 		plan.schemas[root.Dir] = prep
 	}
 	return prep, nil
@@ -787,6 +798,9 @@ func (p *preparedSchemaRoot) reachSchemaDepsWithState(
 	tree registry.TaskTree,
 	name string,
 ) (map[string]bool, map[string]registry.TaskTreeEntry, []tsconfigPathRule, map[string]bool, error) {
+	if state, ok := p.traversals[name]; ok {
+		return state.services, state.other, state.rules, state.visited, nil
+	}
 	// Unified fixpoint over schema-definition files of reached services and
 	// referenced non-service files under root.Dir. Any intra-service helper
 	// outside src/ that is explicitly imported by a service's schema files is
@@ -921,6 +935,9 @@ func (p *preparedSchemaRoot) reachSchemaDepsWithState(
 			}
 		}
 	}
+	if p.traversals != nil {
+		p.traversals[name] = schemaTraversal{reached, reachedOther, pathRules, schemaFilesVisited}
+	}
 	return reached, reachedOther, pathRules, schemaFilesVisited, nil
 }
 
@@ -1001,6 +1018,13 @@ func (p *preparedSchemaRoot) reach(tree registry.TaskTree, name string) (map[str
 		return nil, nil, err
 	}
 
+	// A sidecar may widen its own input, never the service closure used
+	// to derive generated package dependencies.
+	if p.traversals != nil {
+		reached = maps.Clone(reached)
+		reachedExtra = maps.Clone(reachedExtra)
+		pathRules = slices.Clip(pathRules)
+	}
 	// Crawl executable sidecar documents (files outside schema-definition
 	// files, such as deploy.values.ts) at module-file granularity so build
 	// inputs stay sound for every authoring import without dragging unrelated
