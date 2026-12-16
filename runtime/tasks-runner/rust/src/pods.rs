@@ -30,7 +30,77 @@ const STREAM_TRANSFER_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_TRANSFER_TCP_KEEPALIVE: Duration = Duration::from_secs(60);
 const STREAM_TRANSFER_READ_TIMEOUT: Duration = Duration::from_secs(120);
 const STREAM_TRANSFER_TIMEOUT: Duration = Duration::from_secs(1800);
-const DEFAULT_TRANSIENT_RETRY_DELAYS_MS: [u64; 3] = [500, 1_500, 3_000];
+// Allow a brief service restart without synchronizing all the runners on recovery.
+// Keep the shorter retry budget for large, potentially long-running streams.
+const CONTROL_RETRY_MS: [u64; 5] = [500, 1_500, 3_000, 5_000, 6_000];
+const STREAM_RETRY_MS: [u64; 3] = [500, 1_500, 3_000];
+
+fn jitter(delay: Duration) -> Duration {
+    use std::hash::{BuildHasher, RandomState};
+    // Spread each retry over an additional 0–20% of the delay.
+    let extra = RandomState::new().hash_one(()) % 201;
+    delay.saturating_add((delay / 1000) * extra as u32)
+}
+
+// Log only retries and stalls, even when OTLP is disabled. Never log URLs,
+// request bodies, credentials or task identifiers as part of these dimensions.
+struct RpcTiming {
+    operation: &'static str,
+    started: Instant,
+    retries: usize,
+    backoff: Duration,
+    cooldown: Duration,
+}
+
+impl RpcTiming {
+    fn new(operation: &'static str) -> Self {
+        Self {
+            operation,
+            started: Instant::now(),
+            retries: 0,
+            backoff: Duration::ZERO,
+            cooldown: Duration::ZERO,
+        }
+    }
+
+    async fn wait(&mut self, delay: Duration) {
+        let start = Instant::now();
+        tokio::time::sleep(delay).await;
+        self.backoff += start.elapsed();
+        self.retries += 1;
+    }
+
+    fn finish<T, E>(&self, result: Result<T, E>) -> Result<T, E> {
+        self.record(result.is_ok());
+        result
+    }
+
+    fn finish_send(
+        &self,
+        result: reqwest::Result<reqwest::Response>,
+    ) -> reqwest::Result<reqwest::Response> {
+        self.record(result.as_ref().is_ok_and(|res| res.status().is_success()));
+        result
+    }
+
+    fn record(&self, ok: bool) {
+        let elapsed = self.started.elapsed();
+        if self.retries > 0
+            || elapsed >= Duration::from_secs(5)
+            || self.cooldown >= Duration::from_millis(100)
+        {
+            eprintln!(
+                "pods_rpc op={} ok={} retries={} backoff_ms={} cooldown_ms={} elapsed_ms={}",
+                self.operation,
+                ok,
+                self.retries,
+                self.backoff.as_millis(),
+                self.cooldown.as_millis(),
+                elapsed.as_millis()
+            );
+        }
+    }
+}
 
 /// HTTP client for the schema-defined `tasks-sandbox-api` (`/api/v1/pods`) backend.
 #[derive(Clone)]
@@ -39,6 +109,7 @@ pub struct PodsClient {
     token: Option<String>,
     sdk: TasksSandboxApiSdk,
     pod_create: TasksSandboxApiSdk,
+    execution_start: TasksSandboxApiSdk,
     file_read: Arc<FileEndpoint>,
     file_write: Arc<FileEndpoint>,
     transfer_create: Arc<FileEndpoint>,
@@ -51,19 +122,21 @@ pub struct PodsClient {
     http_download: reqwest::Client,
     poll_interval: Duration,
     retry_delays: Vec<Duration>,
+    stream_retry_delays: Vec<Duration>,
 }
 
 // One endpoint per rate-limit bucket. Healthy requests run concurrently.
 // After a 429, one caller probes the endpoint while its peers wait. Keep
 // the pause on the shared client even if the caller is cancelled.
 struct FileEndpoint {
+    operation: &'static str,
     sdk: TasksSandboxApiSdk,
     resume: Arc<Mutex<Option<tokio::time::Instant>>>,
     probe: tokio::sync::Mutex<()>,
 }
 
 impl FileEndpoint {
-    fn new(sdk: &TasksSandboxApiSdk) -> Arc<Self> {
+    fn new(sdk: &TasksSandboxApiSdk, operation: &'static str) -> Arc<Self> {
         let resume = Arc::new(Mutex::new(None));
         let deadline = Arc::clone(&resume);
         // Own retries here. Otherwise each attempt can send four requests
@@ -83,6 +156,7 @@ impl FileEndpoint {
                 }
             }));
         Arc::new(Self {
+            operation,
             sdk,
             resume,
             probe: tokio::sync::Mutex::new(()),
@@ -108,9 +182,11 @@ impl FileEndpoint {
     {
         const MAX_RETRIES: usize = 6;
         let mut transient = transient_delays.iter();
-        let mut attempt = 0;
+        let mut timing = RpcTiming::new(self.operation);
         loop {
+            let queued = Instant::now();
             let probe = self.after_cooldown().await;
+            timing.cooldown += queued.elapsed();
             let result = op().await;
             if probe.is_some() && result.is_ok() {
                 let mut resume = self.resume.lock().unwrap();
@@ -121,17 +197,17 @@ impl FileEndpoint {
             }
             drop(probe);
             let err = match result {
-                Err(err) if attempt < MAX_RETRIES => err,
-                result => return result,
+                Err(err) if timing.retries < MAX_RETRIES => err,
+                result => return timing.finish(result),
             };
-            attempt += 1;
             if err.status_code() == Some(429) {
+                timing.retries += 1;
                 continue;
             }
             let Some(delay) = transient.next().filter(|_| is_transient_sdk_error(&err)) else {
-                return Err(err);
+                return timing.finish(Err(err));
             };
-            tokio::time::sleep(*delay).await;
+            timing.wait(jitter(*delay)).await;
         }
     }
 }
@@ -153,9 +229,9 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     (!wait.is_zero()).then_some(wait.min(MAX_RATE_LIMIT_WAIT))
 }
 
-// A failed connection is safe to retry only before sending the POST. A
-// server can commit a Pod before its idempotency result is durable. Never
-// replay after a dropped reply, a body timeout or a server error.
+// Only retry failed connections before sending the request. A server may
+// have created a pod, written a file or started a command even when the
+// client sees a dropped reply, a body timeout or a server error.
 fn transient_connect_failure(err: &reqwest::Error) -> bool {
     use std::error::Error as _;
     use std::io::ErrorKind;
@@ -184,45 +260,73 @@ fn transient_connect_failure(err: &reqwest::Error) -> bool {
     false
 }
 
-// Retry inside one SDK send so the SDK still owns the one 429 budget
-// and Retry-After. Cloning the built request preserves its exact body,
-// Idempotency-Key and traceparent. Dropping this future stops all retries.
-async fn send_pod_create(
-    client: reqwest::Client,
-    mut request: reqwest::Request,
-) -> reqwest::Result<reqwest::Response> {
-    let key = request
-        .headers()
-        .get("Idempotency-Key")
-        .and_then(|k| k.to_str().ok());
-    if key.is_none_or(|key| key.trim().is_empty()) {
-        return client.execute(request).await;
+#[derive(Clone, Copy)]
+enum Submission {
+    CreatePod,
+    StartExecution,
+    WriteFile,
+}
+
+impl Submission {
+    fn sdk(self, config: &ClientConfig) -> Result<TasksSandboxApiSdk, Error> {
+        // With redirects a failed connection could follow a successful send.
+        TasksSandboxApiSdk::new_without_redirects(ClientConfig {
+            transport: Some(Arc::new(move |client, request| {
+                Box::pin(self.send(client, request))
+            })),
+            ..config.clone()
+        })
+        .map_err(|err| map_sdk_error("pods.init", err))
     }
-    let timeout = request
-        .timeout()
-        .copied()
-        .unwrap_or(Duration::from_millis(DEFAULT_PODS_TIMEOUT_MS));
-    let started = tokio::time::Instant::now();
-    for delay in DEFAULT_TRANSIENT_RETRY_DELAYS_MS.map(Duration::from_millis) {
-        let Some(mut retry) = request.try_clone() else {
-            return client.execute(request).await;
-        };
-        let err = match client.execute(request).await {
-            Err(err) if transient_connect_failure(&err) => err,
-            result => return result,
-        };
-        if timeout.saturating_sub(started.elapsed()) <= delay {
-            return Err(err);
+
+    // Retry inside one SDK send. The SDK or FileEndpoint still owns 429 and
+    // Retry-After. Cloning the built request preserves body, key and trace.
+    async fn send(
+        self,
+        client: reqwest::Client,
+        mut request: reqwest::Request,
+    ) -> reqwest::Result<reqwest::Response> {
+        let mut timing = RpcTiming::new(match self {
+            Self::CreatePod => {
+                let key = request
+                    .headers()
+                    .get("Idempotency-Key")
+                    .and_then(|k| k.to_str().ok());
+                if key.is_none_or(|key| key.trim().is_empty()) {
+                    return client.execute(request).await;
+                }
+                "create_pod_send"
+            }
+            Self::StartExecution => "start_execution_send",
+            Self::WriteFile => "write_file_send",
+        });
+        let timeout = request
+            .timeout()
+            .copied()
+            .unwrap_or(Duration::from_millis(DEFAULT_PODS_TIMEOUT_MS));
+        let started = tokio::time::Instant::now();
+        for delay in CONTROL_RETRY_MS.map(Duration::from_millis) {
+            let Some(mut retry) = request.try_clone() else {
+                break;
+            };
+            let err = match client.execute(request).await {
+                Err(err) if transient_connect_failure(&err) => err,
+                result => return timing.finish_send(result),
+            };
+            let delay = jitter(delay);
+            if timeout.saturating_sub(started.elapsed()) <= delay {
+                return timing.finish_send(Err(err));
+            }
+            timing.wait(delay).await;
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return timing.finish_send(Err(err));
+            }
+            *retry.timeout_mut() = Some(remaining);
+            request = retry;
         }
-        tokio::time::sleep(delay).await;
-        let remaining = timeout.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            return Err(err);
-        }
-        *retry.timeout_mut() = Some(remaining);
-        request = retry;
+        timing.finish_send(client.execute(request).await)
     }
-    client.execute(request).await
 }
 
 fn build_upload_http_client() -> Result<reqwest::Client, Error> {
@@ -254,15 +358,9 @@ impl PodsClient {
             token.clone(),
             Some(DEFAULT_PODS_TIMEOUT_MS),
         );
-        // With redirects, a connect error could follow a successful POST.
-        // Only pod creation uses this transport. Executions keep the base SDK.
-        let pod_create = TasksSandboxApiSdk::new_without_redirects(ClientConfig {
-            transport: Some(Arc::new(|client, request| {
-                Box::pin(send_pod_create(client, request))
-            })),
-            ..config.clone()
-        })
-        .map_err(|err| map_sdk_error("pods.init", err))?;
+        let pod_create = Submission::CreatePod.sdk(&config)?;
+        let execution_start = Submission::StartExecution.sdk(&config)?;
+        let file_write = Submission::WriteFile.sdk(&config)?;
         let sdk = TasksSandboxApiSdk::new(config).map_err(|err| map_sdk_error("pods.init", err))?;
         let http_upload = build_upload_http_client()?;
         let http_download = build_download_http_client(STREAM_TRANSFER_READ_TIMEOUT)?;
@@ -270,18 +368,17 @@ impl PodsClient {
             base_url,
             token,
             pod_create,
-            file_read: FileEndpoint::new(&sdk),
-            file_write: FileEndpoint::new(&sdk),
-            transfer_create: FileEndpoint::new(&sdk),
-            transfer_complete: FileEndpoint::new(&sdk),
+            execution_start,
+            file_read: FileEndpoint::new(&sdk, "read_file"),
+            file_write: FileEndpoint::new(&file_write, "write_file"),
+            transfer_create: FileEndpoint::new(&sdk, "create_transfer"),
+            transfer_complete: FileEndpoint::new(&sdk, "complete_transfer"),
             sdk,
             http_upload,
             http_download,
             poll_interval: Duration::from_millis(150),
-            retry_delays: DEFAULT_TRANSIENT_RETRY_DELAYS_MS
-                .iter()
-                .map(|&ms| Duration::from_millis(ms))
-                .collect(),
+            retry_delays: CONTROL_RETRY_MS.map(Duration::from_millis).into(),
+            stream_retry_delays: STREAM_RETRY_MS.map(Duration::from_millis).into(),
         })
     }
 
@@ -292,6 +389,7 @@ impl PodsClient {
 
     /// Overrides transient retry backoff delays for polling/cleanup/transfer calls (useful in tests).
     pub fn with_retry_delays(mut self, delays: Vec<Duration>) -> Self {
+        self.stream_retry_delays = delays.clone();
         self.retry_delays = delays;
         self
     }
@@ -303,22 +401,23 @@ impl PodsClient {
         Ok(self)
     }
 
-    async fn retry_transient<T, F, Fut>(&self, mut op: F) -> Result<T, SDKError>
+    async fn retry_transient<T, F, Fut>(
+        &self,
+        operation: &'static str,
+        mut op: F,
+    ) -> Result<T, SDKError>
     where
         F: FnMut() -> Fut,
         Fut: Future<Output = Result<T, SDKError>>,
     {
-        let mut attempt = 0usize;
-        loop {
+        let mut timing = RpcTiming::new(operation);
+        for delay in &self.retry_delays {
             match op().await {
-                Ok(val) => return Ok(val),
-                Err(err) if is_transient_sdk_error(&err) && attempt < self.retry_delays.len() => {
-                    tokio::time::sleep(self.retry_delays[attempt]).await;
-                    attempt += 1;
-                }
-                Err(err) => return Err(err),
+                Err(err) if is_transient_sdk_error(&err) => timing.wait(jitter(*delay)).await,
+                result => return timing.finish(result),
             }
         }
+        timing.finish(op().await)
     }
 
     pub fn poll_interval(&self) -> Duration {
@@ -433,7 +532,7 @@ impl PodsClient {
     /// transient 5xx and transport failures with exponential backoff.
     pub async fn get_pod(&self, pod_id: &str) -> Result<PodView, Error> {
         let pod_id = pod_id.to_string();
-        self.retry_transient(|| {
+        self.retry_transient("get_pod", || {
             let pod_id = pod_id.clone();
             async move { self.sdk.pods.get_pod(pod_id, None).await }
         })
@@ -493,7 +592,7 @@ impl PodsClient {
             .filter(|t| !t.trim().is_empty())
             .map(|tp| RequestOptions::with_header("traceparent", tp, None, None));
         let view = self
-            .sdk
+            .execution_start
             .executions
             .start_execution(pod_id.to_string(), req, opts.as_ref())
             .await
@@ -506,7 +605,7 @@ impl PodsClient {
     pub async fn get_execution(&self, pod_id: &str, exec_id: &str) -> Result<ExecutionView, Error> {
         let pod_id = pod_id.to_string();
         let exec_id = exec_id.to_string();
-        self.retry_transient(|| {
+        self.retry_transient("get_execution", || {
             let pod_id = pod_id.clone();
             let exec_id = exec_id.clone();
             async move {
@@ -536,7 +635,7 @@ impl PodsClient {
         // Only retry this read. Until the entire response arrives the
         // cursor still points at the previous complete poll.
         let (body, header_cursor) = self
-            .retry_transient(|| async {
+            .retry_transient("execution_events", || async {
                 let stream = self
                     .sdk
                     .executions
@@ -799,13 +898,13 @@ impl PodsClient {
                 .await
             {
                 Ok(()) => return Ok(()),
-                Err((err, Some(wait))) if attempt < self.retry_delays.len() => {
+                Err((err, Some(wait))) if attempt < self.stream_retry_delays.len() => {
                     eprintln!(
                         "warning: transient transfer upload failure (attempt {}/{}): {err}; retrying",
                         attempt + 1,
-                        self.retry_delays.len() + 1
+                        self.stream_retry_delays.len() + 1
                     );
-                    tokio::time::sleep(self.retry_delays[attempt].max(wait)).await;
+                    tokio::time::sleep(self.stream_retry_delays[attempt].max(wait)).await;
                     attempt += 1;
                 }
                 Err((err, _)) => return Err(err),
@@ -951,13 +1050,13 @@ impl PodsClient {
                 .await
             {
                 Ok(pair) => return Ok(pair),
-                Err((err, Some(wait))) if attempt < self.retry_delays.len() => {
+                Err((err, Some(wait))) if attempt < self.stream_retry_delays.len() => {
                     eprintln!(
                         "warning: transient transfer download failure (attempt {}/{}): {err}; retrying",
                         attempt + 1,
-                        self.retry_delays.len() + 1
+                        self.stream_retry_delays.len() + 1
                     );
-                    tokio::time::sleep(self.retry_delays[attempt].max(wait)).await;
+                    tokio::time::sleep(self.stream_retry_delays[attempt].max(wait)).await;
                     attempt += 1;
                 }
                 Err((err, _)) => return Err(err),
@@ -1102,7 +1201,7 @@ impl PodsClient {
     pub async fn delete_pod(&self, pod_id: &str) -> Result<(), Error> {
         let pod_id = pod_id.to_string();
         match self
-            .retry_transient(|| {
+            .retry_transient("delete_pod", || {
                 let pod_id = pod_id.clone();
                 async move { self.sdk.pods.delete_pod(pod_id, None).await }
             })
@@ -1306,7 +1405,7 @@ mod provision_tests {
             .timeout(Duration::from_secs(1))
             .build()
             .unwrap();
-        let mut task = tokio::spawn(send_pod_create(client, request));
+        let mut task = tokio::spawn(Submission::CreatePod.send(client, request));
         assert!(tokio::time::timeout(Duration::from_millis(150), &mut task)
             .await
             .is_err());

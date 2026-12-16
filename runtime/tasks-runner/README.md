@@ -188,13 +188,15 @@ Each check runs in a pod of the `tasks-sandbox-api` backend at `--pods-url`.
   When the backend answers `400` naming unknown fields, the runner drops the
   fields it names (or every optional field, when it names none) and tries
   again with another idempotency key, up to three more times.
-  For a keyed create request, transient connection failures before the
-  request is sent can retry after 500 ms, 1.5 s and 3 s within the original
-  120-second HTTP timeout. Each retry keeps the same key, body and trace.
-  Use the final Pods URL. Creation refuses redirects because a connection
-  failure on a redirect could follow an accepted request. The SDK still
-  handles `429` and `Retry-After` with its own three retries. A lost reply,
-  a response timeout or a `5xx` ends the attempt. The Pod may already exist.
+- **Connection failures.** A keyed pod create, command start or inline
+  file write retries a transient connection failure only before the client
+  sends the request. The five waits are 500 ms, 1.5 s, 3 s, 5 s and 6 s
+  plus up to 20% jitter each. They share the original 120-second request
+  timeout. Retries preserve the body and any key and trace headers.
+  Use the final Pods URL. These operations reject redirects because the
+  first server could have accepted the request. A lost reply, response
+  timeout or `5xx` ends the attempt. The SDK still handles `429` and
+  `Retry-After` for pod creation and command starts with three retries.
 - **Readiness.** The runner waits until the pod's `state` is `running` and
   its `readiness.commands_ready` is true, for up to
   `--pod-ready-timeout-secs`, and fails on `failed`, `terminated`, `errored`
@@ -210,9 +212,9 @@ Each check runs in a pod of the `tasks-sandbox-api` backend at `--pods-url`.
   delete the returned pod without starting a command. A rejected lease,
   unconfirmed cleanup or another readiness failure ends the attempt.
 - **Commands.** Checkout, restore, the task and output packing are separate
-  shell executions in the workspace directory. `get_pod`, `get_execution`
-  and `delete_pod` retry after 500 ms, 1.5 s and 3 s on `408`, `5xx`
-  and transport errors. When an event stream breaks, the runner retries
+  shell executions in the workspace directory. `get_pod`, `get_execution`,
+  log reads and `delete_pod` use the same five waits on `408`, `5xx` and
+  transport errors. When an event stream breaks, the runner retries
   the log read from the last complete cursor. If the backend marks an
   execution `lost`, the runner reports the check as `errored` and includes
   the execution ID in the task summary. The command may have run. The
@@ -228,11 +230,19 @@ Each check runs in a pod of the `tasks-sandbox-api` backend at `--pods-url`.
   The other callers wait for that request to finish. The runner accepts
   `Retry-After` in seconds or as an HTTP date, with the SDK's five-minute
   cap. A `429` without a usable delay pauses the operation for one second.
-  Each call gets at most six retries in total. Reads and transfers with
-  an idempotency key can use up to three of those retries for transport
-  errors, `408` or `5xx`. An inline write retries only after a `429`,
-  which the backend returns before writing the file. Streaming transfers
-  keep their three retries and respect `Retry-After` on transient responses.
+  Each call gets at most six retries at this layer. Inline reads and keyed
+  transfer creation and completion can use five of them for transport
+  errors, `408` or `5xx`. Once sent, an inline write can retry only after
+  a `429`, which the backend returns before writing the file. Streaming
+  content keeps its three retries and respects `Retry-After` on transient
+  responses.
+- **Retry diagnostics.** The runner logs `pods_rpc` on retries, waits for
+  shared cooldowns of at least 100 ms and calls of at least 5 s. Each
+  line includes the operation, success flag, retry count, backoff time,
+  cooldown queue time and total elapsed time in milliseconds. Operations
+  ending in `_send` measure the connection retries inside one HTTP send.
+  The enclosing file operation includes this time. Do not add the two
+  durations. SDK-managed rate-limit retries stay within the SDK.
 - **Warm bases.** With `--pods-base-id` the checkout keeps an existing
   `repo` directory and checks the commit out in it, so unchanged files keep
   their mtimes.
