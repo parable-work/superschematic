@@ -12,6 +12,7 @@ Read this when writing a `Tasks` service (`@tasks`, `@task`, `@taskFamily` from 
 
 ## Task families
 
+- In TypeScript, choose either `run` or the resolver's `action`. Go modules support `test`, `vet`, `lint` and `build-commands` (declares a content-keyed `bin` output). Rust crates support `test` and `nextest`. JS packages support `test`, `build`, `typecheck` and `vitest`. See `guides/tasks/#resolver-actions` for tool and input requirements. The task file still holds the expanded command.
 - `over: { kind, spec?, include?, exclude?, holds?, name?: "dir" | "manifest", allowEmpty? }`, `kind` one of `path`, `schema`, `go-module`, `rust-crate`, `js-package`, `image` (the last four from the official `resolvers` extension). `run`, `env` and output paths take `{unit}`, `{unit.dir}`, `{unit.file}`.
 - `include`/`exclude` match a unit exactly: `"a/b"` drops that unit alone, `"a/b/**"` its nested units too, `"."` the root unit (#1139).
 - `unitOverrides: { "<unit>": { run?, inputs?, uses?, after?, env?, sections? } }` changes one unit: `run` replaces, `inputs`/`uses`/`after` append, `env`/`sections` merge. Don't set one unit's sections in both `unitSections` and `unitOverrides`.

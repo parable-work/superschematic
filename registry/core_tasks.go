@@ -208,10 +208,12 @@ var (
 	}`)
 	taskFamilyArgs = json.RawMessage(`{
 		"type": "object",
-		"required": ["over", "run"],
+		"required": ["over"],
+		"oneOf": [{"required": ["run"]}, {"required": ["action"]}],
 		"additionalProperties": false,
 		"properties": {
 			"name": {"type": "string", "minLength": 1},
+			"action": {"type": "string", "minLength": 1},
 			"over": {
 				"type": "object",
 				"required": ["kind"],
@@ -255,7 +257,7 @@ var (
 // one. A task or family named as a value is a class reference in every form,
 // so Apply reads the same value from each. Whether an edge names a task or
 // family of the schema is verifyTasks's, so it holds for the data forms too.
-func tasksDecorators() []DecoratorSpec {
+func tasksDecorators(r *Registry) []DecoratorSpec {
 	kinds := []string{string(ir.SchemaKindTasks)}
 	spec := func(name string, args json.RawMessage, apply func(*ir.TypeDef, any) error) DecoratorSpec {
 		return DecoratorSpec{
@@ -291,7 +293,7 @@ func tasksDecorators() []DecoratorSpec {
 			return nil
 		}),
 		spec("task", taskArgs, applyTask),
-		spec("taskFamily", taskFamilyArgs, applyTaskFamily),
+		spec("taskFamily", taskFamilyArgs, r.applyTaskFamily),
 	}
 }
 
@@ -456,7 +458,7 @@ func decodeFamilyAfter(raw []any, label string) ([]ir.TaskFamilyAfter, error) {
 // bare class reference in after is recorded in Task (which TasksOf resolves
 // to Task or Family once every class is read), and an object { family, by?,
 // optional? } is recorded in Family.
-func applyTaskFamily(td *ir.TypeDef, arg any) error {
+func (r *Registry) applyTaskFamily(td *ir.TypeDef, arg any) error {
 	var args struct {
 		Name string `json:"name"`
 		Over struct {
@@ -468,6 +470,7 @@ func applyTaskFamily(td *ir.TypeDef, arg any) error {
 			Name       string         `json:"name"`
 			AllowEmpty bool           `json:"allowEmpty"`
 		} `json:"over"`
+		Action        string                               `json:"action"`
 		Run           []string                             `json:"run"`
 		Inputs        []any                                `json:"inputs"`
 		Uses          []taskUseArg                         `json:"uses"`
@@ -487,6 +490,23 @@ func applyTaskFamily(td *ir.TypeDef, arg any) error {
 	}
 	if err := DecodeArgs([]any{arg}, &args); err != nil {
 		return err
+	}
+	// Lower before verification so actions and explicit commands have
+	// identical validation, task keys and runner requirements.
+	if args.Action != "" {
+		resolver, _ := r.TaskResolver(args.Over.Kind)
+		action, ok := resolver.Actions[args.Action]
+		if !ok {
+			return ArgErrorf(0, "@taskFamily resolver %q does not support action %q", args.Over.Kind, args.Action)
+		}
+		args.Run = slices.Clone(action.Run)
+		for _, path := range action.InputPaths {
+			args.Inputs = append(args.Inputs, path)
+		}
+		for _, out := range action.Outputs {
+			out.Paths = slices.Clone(out.Paths)
+			args.Outputs = append(args.Outputs, out)
+		}
 	}
 	var holds []string
 	switch v := args.Over.Holds.(type) {

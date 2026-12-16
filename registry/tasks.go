@@ -143,6 +143,16 @@ type TaskUnit struct {
 // TaskResolveFunc resolves one task input against the supplied tree.
 type TaskResolveFunc = func(TaskResolveRequest) (TaskResolution, error)
 
+// TaskAction describes work that the resolver can run on each of its units.
+// The compiler lowers it into an ordinary family. InputPaths and Outputs
+// supplement the family's declarations. Run and output paths may use unit
+// placeholders. Treat the registered templates as immutable.
+type TaskAction struct {
+	Run        []string
+	InputPaths []string
+	Outputs    []ir.TaskOutput
+}
+
 // TaskResolverSpec registers an input resolver: the code that turns one
 // kind of input into tracked files (D203).
 //
@@ -183,6 +193,10 @@ type TaskResolverSpec struct {
 	// follows the same purity rules as Resolve. nil means the resolver does
 	// not support task family expansion.
 	Units func(TaskUnitsRequest) ([]TaskUnit, error)
+
+	// Actions maps the names accepted by @taskFamily to their templates.
+	// Only resolvers that discover units can provide actions.
+	Actions map[string]TaskAction
 
 	compiledSpec      *validator.Schema
 	compiledUnitsSpec *validator.Schema
@@ -277,6 +291,15 @@ func (r *Registry) RegisterTaskResolver(spec TaskResolverSpec) error {
 	}
 	if spec.UnitsSpec != nil && spec.Units == nil {
 		return fmt.Errorf("registry: task resolver %q declares UnitsSpec without a Units function", spec.Kind)
+	}
+	if len(spec.Actions) != 0 && spec.Units == nil {
+		return fmt.Errorf("registry: task resolver %q declares actions without a Units function", spec.Kind)
+	}
+	for _, name := range keysOf(spec.Actions) {
+		action := spec.Actions[name]
+		if !taskNamePattern.MatchString(name) || len(action.Run) == 0 || action.Run[0] == "" {
+			return fmt.Errorf("registry: task resolver %q action %q needs a lowercase hyphenated name and a command", spec.Kind, name)
+		}
 	}
 	if spec.UnitsSpec != nil {
 		compiled, err := compileSchema(spec.UnitsSpec, "superschematic://tasks/resolvers/"+spec.Kind+"-units.json")

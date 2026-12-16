@@ -614,7 +614,7 @@ export abstract class SchemaBuild {}
 
 @taskFamily({
   over: { kind: "go-module", spec: { dir: "go" }, holds: "**/*_test.go" },
-  run: ["go", "vet", "./..."],
+  action: "vet",
   uses: [{ family: SchemaBuild, output: "generated", by: "covering" }],
   sections: { forge: { tier: "pr" } }
 })
@@ -622,7 +622,7 @@ export abstract class GoLint {}
 
 @taskFamily({
   over: { kind: "go-module", spec: { dir: "go" } },
-  run: ["go", "test", "./..."],
+  action: "test",
   env: { MODULE_DIR: "{unit.dir}" },
   uses: [{ family: SchemaBuild, output: "generated", by: "covering" }],
   after: [{ family: GoLint, by: "unit", optional: true }],
@@ -639,12 +639,13 @@ A family's name is its class's in kebab case (`go-test` above) unless
 and a family cannot take the same name. A family takes the same work
 fields as `@task` (`run`, `inputs`, `uses`, `after`, `outputs`,
 `services`, `env`, `image`, `toolchain`, `platform`, `platforms`,
-`hermetic`), plus `over`, `unitSections` and `unitOverrides`:
+`hermetic`), plus `over`, `unitSections` and `unitOverrides`. In TypeScript, a family can also name an `action` in place of `run`.
 
 | Field | What it is |
 | --- | --- |
 | `over` | Required. `{ kind, spec?, include?, exclude?, holds?, name?, allowEmpty? }`: the unit resolver, its discovery spec, filters, naming mode and empty-set policy |
-| `run` | Required. Command argument list. Supports `{unit}`, `{unit.dir}` and `{unit.file}` |
+| `run` | Explicit command argument list. Supports `{unit}`, `{unit.dir}` and `{unit.file}` |
+| `action` | [Resolver action](#resolver-actions) for this `over.kind`. Supply exactly one of `run` and `action` |
 | `inputs` | Additional inputs read by every unit, beside each unit's own discovered input |
 | `uses` | Outputs of tasks or families each unit reads (whole-family, `by: "unit"` with optional `optional: true`, `by: "covering"` or `by: "package"`) |
 | `after` | Tasks or families that must pass before each unit starts (whole-family, or `by: "unit"` with optional `optional: true`) |
@@ -655,6 +656,60 @@ fields as `@task` (`run`, `inputs`, `uses`, `after`, `outputs`,
 | `sections` | Base section values for every unit of the family |
 | `unitSections` | Per-unit section overrides keyed by normalized unit name, shallow-merged onto `sections` |
 | `unitOverrides` | Per-unit overrides keyed by normalized unit name: `{ run?, inputs?, uses?, after?, env?, sections? }` |
+
+### Resolver actions
+
+An action tells the unit resolver which work to do. The compiler writes the
+command, extra inputs and outputs into the same task file as an explicit
+family. The planner still discovers the units and their dependencies from
+the commit. Existing runners can execute the result.
+
+For example, this family finds modules under `services` that contain Go
+commands. The build writes executables to the module's `bin/` directory.
+The packaging task waits for the content digest of each `bin` output.
+
+```ts
+@taskFamily({
+  over: { kind: "go-module", spec: { dir: "services" }, holds: "cmd/**/*.go" },
+  action: "build-commands",
+  uses: [{ family: SchemaBuild, output: "generated", by: "covering" }]
+})
+export abstract class Build {}
+
+@task({
+  run: ["tools/package"],
+  uses: [{ family: Build, output: "bin" }]
+})
+export abstract class Package {}
+```
+
+The official `resolvers` extension supplies these actions.
+
+| Unit kind | Action | What each unit runs |
+| --- | --- | --- |
+| `go-module` | `test`, `vet` | `go test ./...` or `go vet ./...` in the module |
+| `go-module` | `lint` | `golangci-lint run --allow-parallel-runners ./...` in the module. Includes tracked `.golangci.*` files |
+| `go-module` | `build-commands` | `go build -trimpath -buildvcs=false -o bin/ ./cmd/...` in the module. Declares the content-keyed `bin` output |
+| `rust-crate` | `test`, `nextest` | `cargo test` or `cargo nextest run` with `--locked --manifest-path {unit.file} --all-targets`. Nextest accepts an empty suite and includes tracked `.config/nextest.toml` files |
+| `js-package` | `test`, `build` | The package's `test` or `build` script through `bun run` |
+| `js-package` | `typecheck`, `vitest` | `tsc --noEmit` or `vitest run` through `bun x --no-install`. Vitest includes tracked `vite.config.*`, `vitest.config.*` and `vitest.workspace.*` files |
+
+The config patterns cover the repository, including shared configs outside
+the unit directory. Declare any other inputs, generated outputs and setup
+dependencies that the project needs. Provide the tools in the pinned image
+or toolchain. Go lint, TypeScript and Vitest need `env -C`. Make sure the
+local JS binaries are installed. Cargo follows the manifest's default
+selection, including `default-members` for a workspace root package.
+
+The compiler rejects unknown actions and duplicate outputs. A
+`unitOverrides` command replaces the action's command for that unit and
+keeps its inputs and outputs. Use an explicit command for custom flags,
+profiles or fixtures. The IR, JSON and YAML forms store the expanded
+command. Formatting from the IR therefore writes `run`.
+
+An extension can supply `Actions` on its `registry.TaskResolverSpec` and
+augment `UnitActions` alongside `UnitKinds` in `@superschematic/tasks`.
+The compiler must link that extension before it can compile those actions.
 
 ### Unit discovery
 
