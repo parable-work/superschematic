@@ -234,7 +234,7 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 
 	// A Tasks service's declarations: @tasks and @task (core_tasks.go,
 	// D203).
-	specs = append(specs, tasksDecorators()...)
+	specs = append(specs, tasksDecorators(r)...)
 
 	// An API service's apps, the project's own HTTP programs over its Deps
 	// (core_apps.go, D78).

@@ -2308,6 +2308,8 @@ superschematic tasks test-impact HEAD^ HEAD --kind vitest --dir web --shards 4
 | `--dir` | `.` | Test root, Go module or Cargo workspace relative to the repository |
 | `--input` | none | Additional source file relative to the repository. Repeat for more files. |
 | `--tests` | none | Local JSON array of repository-relative Vitest files at head |
+| `--file` | none | Path to the committed task file. Requires `--task` and `--tests`. |
+| `--task` | none | Hermetic task whose `js-package` input covers the Vitest inventory. Requires `--file` and `--tests`. |
 | `--shards` | 1 | Maximum number of nonempty shards |
 | `--weights` | none | Repository-relative JSON file at head. It maps paths relative to `--dir` to integer costs. |
 

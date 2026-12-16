@@ -58,6 +58,7 @@ report never runs tests or changes the plan. Never use it to skip checks.`,
 					return fmt.Errorf("--tests needs a JSON array of test paths")
 				}
 			}
+			scope.Format = repo.Format()
 			report, err := inttasks.CompareTests(before, after, reg, scope)
 			if err != nil {
 				return fmt.Errorf("tasks test-impact: %w", err)
@@ -70,6 +71,8 @@ report never runs tests or changes the plan. Never use it to skip checks.`,
 	cmd.Flags().StringVar(&scope.Dir, "dir", ".", "test root, Go module or Cargo workspace relative to the repository")
 	cmd.Flags().StringArrayVar(&scope.Inputs, "input", nil, "additional source path relative to the repository (repeatable)")
 	cmd.Flags().StringVar(&inventory, "tests", "", "local JSON array of repository-relative Vitest files at head")
+	cmd.Flags().StringVar(&scope.File, "file", "", "committed task file for --task")
+	cmd.Flags().StringVar(&scope.Task, "task", "", "scope a Vitest inventory to a hermetic JS task and its producers")
 	cmd.Flags().IntVar(&scope.Shards, "shards", 1, "maximum number of nonempty shards")
 	cmd.Flags().StringVar(&scope.Weights, "weights", "", "committed JSON file mapping paths relative to --dir to integer costs")
 	return cmd

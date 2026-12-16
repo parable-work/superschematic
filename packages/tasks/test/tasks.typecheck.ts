@@ -14,6 +14,9 @@ declare module "../src/index" {
   interface UnitKinds {
     "bazel-package": { readonly root?: string };
   }
+  interface UnitActions {
+    "bazel-package": "query";
+  }
   interface TaskSections {
     forge?: { readonly tier: "pr" | "nightly"; readonly timeoutSeconds?: number };
   }
@@ -243,6 +246,34 @@ export abstract class BazelFamily {}
   after: [GoTestFamily]
 })
 export abstract class DeployWithFamily {}
+
+@taskFamily({ over: { kind: "go-module" }, action: "build-commands" })
+export abstract class BuildGo {}
+
+@taskFamily({ over: { kind: "rust-crate" }, action: "nextest" })
+export abstract class TestRust {}
+
+@taskFamily({ over: { kind: "js-package" }, action: "vitest" })
+export abstract class TestJS {}
+
+@taskFamily({ over: { kind: "bazel-package" }, action: "query" })
+export abstract class BazelQuery {}
+
+// @ts-expect-error The action must belong to the selected resolver.
+@taskFamily({ over: { kind: "go-module" }, action: "vitest" })
+export abstract class WrongAction {}
+
+// @ts-expect-error An extension action belongs to its own resolver.
+@taskFamily({ over: { kind: "rust-crate" }, action: "query" })
+export abstract class WrongExtensionAction {}
+
+// @ts-expect-error Choose either a command or an action.
+@taskFamily({ over: { kind: "js-package" }, action: "test", run: ["test"] })
+export abstract class AmbiguousCommand {}
+
+// @ts-expect-error A family must declare its work.
+@taskFamily({ over: { kind: "js-package" } })
+export abstract class MissingCommand {}
 
 // --- @taskFamily negative cases ---
 

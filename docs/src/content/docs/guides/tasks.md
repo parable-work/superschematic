@@ -614,7 +614,7 @@ export abstract class SchemaBuild {}
 
 @taskFamily({
   over: { kind: "go-module", spec: { dir: "go" }, holds: "**/*_test.go" },
-  run: ["go", "vet", "./..."],
+  action: "vet",
   uses: [{ family: SchemaBuild, output: "generated", by: "covering" }],
   sections: { forge: { tier: "pr" } }
 })
@@ -622,7 +622,7 @@ export abstract class GoLint {}
 
 @taskFamily({
   over: { kind: "go-module", spec: { dir: "go" } },
-  run: ["go", "test", "./..."],
+  action: "test",
   env: { MODULE_DIR: "{unit.dir}" },
   uses: [{ family: SchemaBuild, output: "generated", by: "covering" }],
   after: [{ family: GoLint, by: "unit", optional: true }],
@@ -639,12 +639,13 @@ A family's name is its class's in kebab case (`go-test` above) unless
 and a family cannot take the same name. A family takes the same work
 fields as `@task` (`run`, `inputs`, `uses`, `after`, `outputs`,
 `services`, `env`, `image`, `toolchain`, `platform`, `platforms`,
-`hermetic`), plus `over`, `unitSections` and `unitOverrides`:
+`hermetic`), plus `over`, `unitSections` and `unitOverrides`. In TypeScript, a family can also name an `action` in place of `run`.
 
 | Field | What it is |
 | --- | --- |
 | `over` | Required. `{ kind, spec?, include?, exclude?, holds?, name?, allowEmpty? }`: the unit resolver, its discovery spec, filters, naming mode and empty-set policy |
-| `run` | Required. Command argument list. Supports `{unit}`, `{unit.dir}` and `{unit.file}` |
+| `run` | Explicit command argument list. Supports `{unit}`, `{unit.dir}` and `{unit.file}` |
+| `action` | [Resolver action](#resolver-actions) for this `over.kind`. Supply exactly one of `run` and `action` |
 | `inputs` | Additional inputs read by every unit, beside each unit's own discovered input |
 | `uses` | Outputs of tasks or families each unit reads (whole-family, `by: "unit"` with optional `optional: true`, `by: "covering"` or `by: "package"`) |
 | `after` | Tasks or families that must pass before each unit starts (whole-family, or `by: "unit"` with optional `optional: true`) |
@@ -655,6 +656,60 @@ fields as `@task` (`run`, `inputs`, `uses`, `after`, `outputs`,
 | `sections` | Base section values for every unit of the family |
 | `unitSections` | Per-unit section overrides keyed by normalized unit name, shallow-merged onto `sections` |
 | `unitOverrides` | Per-unit overrides keyed by normalized unit name: `{ run?, inputs?, uses?, after?, env?, sections? }` |
+
+### Resolver actions
+
+An action tells the unit resolver which work to do. The compiler writes the
+command, extra inputs and outputs into the same task file as an explicit
+family. The planner still discovers the units and their dependencies from
+the commit. Existing runners can execute the result.
+
+For example, this family finds modules under `services` that contain Go
+commands. The build writes executables to the module's `bin/` directory.
+The packaging task waits for the content digest of each `bin` output.
+
+```ts
+@taskFamily({
+  over: { kind: "go-module", spec: { dir: "services" }, holds: "cmd/**/*.go" },
+  action: "build-commands",
+  uses: [{ family: SchemaBuild, output: "generated", by: "covering" }]
+})
+export abstract class Build {}
+
+@task({
+  run: ["tools/package"],
+  uses: [{ family: Build, output: "bin" }]
+})
+export abstract class Package {}
+```
+
+The official `resolvers` extension supplies these actions.
+
+| Unit kind | Action | What each unit runs |
+| --- | --- | --- |
+| `go-module` | `test`, `vet` | `go test ./...` or `go vet ./...` in the module |
+| `go-module` | `lint` | `golangci-lint run --allow-parallel-runners ./...` in the module. Includes tracked `.golangci.*` files |
+| `go-module` | `build-commands` | `go build -trimpath -buildvcs=false -o bin/ ./cmd/...` in the module. Declares the content-keyed `bin` output |
+| `rust-crate` | `test`, `nextest` | `cargo test` or `cargo nextest run` with `--locked --manifest-path {unit.file} --all-targets`. Nextest accepts an empty suite and includes tracked `.config/nextest.toml` files |
+| `js-package` | `test`, `build` | The package's `test` or `build` script through `bun run` |
+| `js-package` | `typecheck`, `vitest` | `tsc --noEmit` or `vitest run` through `bun x --no-install`. Vitest includes tracked `vite.config.*`, `vitest.config.*` and `vitest.workspace.*` files |
+
+The config patterns cover the repository, including shared configs outside
+the unit directory. Declare any other inputs, generated outputs and setup
+dependencies that the project needs. Provide the tools in the pinned image
+or toolchain. Go lint, TypeScript and Vitest need `env -C`. Make sure the
+local JS binaries are installed. Cargo follows the manifest's default
+selection, including `default-members` for a workspace root package.
+
+The compiler rejects unknown actions and duplicate outputs. A
+`unitOverrides` command replaces the action's command for that unit and
+keeps its inputs and outputs. Use an explicit command for custom flags,
+profiles or fixtures. The IR, JSON and YAML forms store the expanded
+command. Formatting from the IR therefore writes `run`.
+
+An extension can supply `Actions` on its `registry.TaskResolverSpec` and
+augment `UnitActions` alongside `UnitKinds` in `@superschematic/tasks`.
+The compiler must link that extension before it can compile those actions.
 
 ### Unit discovery
 
@@ -1557,8 +1612,12 @@ caller even when its bytes stay the same. Supply that caller with
   Supply the full discovery list for head. The command checks that the
   paths exist but cannot verify completeness. It follows relative imports
   and local tsconfig paths. An import can reach both a runtime module
-  and its type declaration. Computed imports and unresolved relative
-  imports keep their readers. A tsconfig the command cannot read, parse
+  and its type declaration. A missing declaration used only through
+  TypeScript `import type { ... }` or `export type { ... }` adds no runtime
+  read. The command follows a single local Vite asset glob such as
+  `import.meta.glob('./icons/*.svg', { query: '?raw' })` when tracked
+  files match. Other computed reads, missing runtime imports and empty
+  globs keep their readers. A tsconfig the command cannot read, parse
   or resolve keeps the full suite.
 - Go follows imports inside one module and includes all build tags. An
   edit to a test file affects its own package. An edit to a regular file
@@ -1566,9 +1625,29 @@ caller even when its bytes stay the same. Supply that caller with
 - Rust uses the `rust-crate` resolver from the official extensions. It
   keeps a crate and its integration tests together.
 
+A change can edit both web code and files outside the web test task.
+To see which paths the task reads, pass the committed task file, the
+task name and the full Vitest inventory.
+
+```sh
+superschematic tasks test-impact HEAD^ HEAD --kind vitest --dir web \
+  --tests tests.json --file ci/tasks.json --task web-test
+```
+
+The command plans each revision. The hermetic task must have a
+`js-package` input at `--dir` that covers every inventory file present
+in that revision. The command includes tracked inputs from every
+producer the task uses, even through another producer. It reports
+untraced edits outside these inputs and the test root in `outsideTask`.
+The task file and explicit `--input` paths always stay in scope.
+The whole suite stays selected if a plan fails or no changed path
+reaches a surviving test. It also stays selected if a task or producer
+changes definition, or a resolver reports a changed value without
+identifying the file it read.
+
 Read `evidence` to see a path from each candidate to an input or uncertain
-read. The command follows each revision independently. If an input has no
-path to a surviving test, `mode` is `full` and `reasons` names the input.
+read. The command follows each revision independently. If an input in scope
+has no path to a surviving test, `mode` is `full` and `reasons` names it.
 A failure to discover the head suite stops the command. In either case
 keep the full suite. Even a `candidates` result can miss runtime reads,
 custom plugins, test setup and generated code. It cannot justify a skip.

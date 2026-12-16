@@ -358,14 +358,36 @@ export type TaskFamilyUnitOverride = {
   readonly sections?: Sections<TaskSections>;
 };
 
-/** A task family: one template expanded over discovered units. */
-export type TaskFamilyOptions = {
-  /** The family's name when it is not the class's in kebab case. */
-  readonly name?: string;
-  /** The units the family expands over. */
+/**
+ * Actions that the unit resolver can lower into commands. An extension
+ * that adds a unit kind can declare its actions here alongside UnitKinds.
+ */
+export interface UnitActions {
+  "go-module": "test" | "vet" | "lint" | "build-commands";
+  "rust-crate": "test" | "nextest";
+  "js-package": "test" | "build" | "typecheck" | "vitest";
+}
+
+type ActionKind = keyof UnitActions & keyof UnitKinds;
+type FamilyAction = {
+  readonly [K in ActionKind]: {
+    readonly over: Extract<FamilyOver, { kind: K }>;
+    readonly action: UnitActions[K];
+    readonly run?: never;
+  };
+}[ActionKind];
+
+type FamilyCommand = {
   readonly over: FamilyOver;
   /** The command, an argument list. May use `{unit}`, `{unit.dir}`, and `{unit.file}`. */
   readonly run: readonly [string, ...string[]];
+  readonly action?: never;
+};
+
+/** A task family expands one explicit command or resolver action over discovered units. */
+export type TaskFamilyOptions = (FamilyCommand | FamilyAction) & {
+  /** The family's name when it is not the class's in kebab case. */
+  readonly name?: string;
   /** Additional inputs read by every unit of the family. A string is a path or a glob. */
   readonly inputs?: readonly Input[];
   /** The outputs of other tasks or task families each unit reads. */

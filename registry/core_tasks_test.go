@@ -941,3 +941,52 @@ func TestVerifyTasksMultiPlatformAndProfiles(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskFamilyActions(t *testing.T) {
+	reg := New(naming.Naming{})
+	spec, ok := reg.Decorator("taskFamily", TargetType)
+	if !ok {
+		t.Fatal("missing @taskFamily")
+	}
+	resolver := TaskResolverSpec{
+		Kind: "custom", Resolve: func(TaskResolveRequest) (TaskResolution, error) { return TaskResolution{}, nil },
+		Actions: map[string]TaskAction{"test": {Run: []string{"check", "{unit.file}"}, InputPaths: []string{"tool.cfg"}}},
+	}
+	if err := reg.RegisterTaskResolver(resolver); err == nil {
+		t.Fatal("registered actions without unit discovery")
+	}
+	resolver.Units = func(TaskUnitsRequest) ([]TaskUnit, error) { return nil, nil }
+	resolver.Actions["invalid"] = TaskAction{}
+	if err := reg.RegisterTaskResolver(resolver); err == nil {
+		t.Fatal("registered an action without a command")
+	}
+	delete(resolver.Actions, "invalid")
+	if err := reg.RegisterTaskResolver(resolver); err != nil {
+		t.Fatal(err)
+	}
+	over := map[string]any{"kind": "custom"}
+	for _, arg := range []map[string]any{
+		{"over": over},
+		{"over": over, "action": ""},
+		{"over": over, "action": "test", "run": []any{"check"}},
+	} {
+		if err := spec.ValidateArgs([]any{arg}); err == nil {
+			t.Errorf("accepted ambiguous or missing command: %v", arg)
+		}
+	}
+	td := &ir.TypeDef{Name: "Check"}
+	if err := spec.Apply(Node{Type: td}, []any{map[string]any{"over": over, "action": "vet"}}, Site{}); err == nil || !strings.Contains(err.Error(), `"custom" does not support action "vet"`) {
+		t.Fatalf("unsupported action: %v", err)
+	}
+	args := []any{map[string]any{"over": over, "action": "test", "inputs": []any{"user.cfg"}, "unitOverrides": map[string]any{"one": map[string]any{"run": []any{"special"}}}}}
+	if err := spec.ValidateArgs(args); err != nil {
+		t.Fatal(err)
+	}
+	if err := spec.Apply(Node{Type: td}, args, Site{}); err != nil {
+		t.Fatal(err)
+	}
+	fam := td.TaskFamily
+	if strings.Join(fam.Run, " ") != "check {unit.file}" || len(fam.Inputs) != 2 || strings.Join(fam.UnitOverrides["one"].Run, " ") != "special" {
+		t.Fatalf("action failed to compose with family inputs and overrides: %+v", fam)
+	}
+}
