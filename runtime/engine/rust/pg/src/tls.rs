@@ -1,6 +1,6 @@
 //! The TLS a connection opens with, honouring its `sslmode`: rustls on
-//! ring, checking as much of the server's certificate as [`Verify`] says,
-//! against the system's roots.
+//! aws-lc-rs, checking as much of the server's certificate as [`Verify`]
+//! says, against the system's roots.
 
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -45,7 +45,7 @@ pub fn tls_for(url: &str) -> Result<(String, Tls), TlsError> {
 /// says. Whether a connection uses it at all is its `sslmode`'s to say:
 /// `disable` never does, `prefer` when the server offers TLS.
 pub fn tls(verify: Verify) -> Result<Tls, TlsError> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let verifier: Arc<dyn ServerCertVerifier> = match verify {
         Verify::Nothing => Arc::new(Unchecked(Arc::clone(&provider))),
         Verify::Chain => Arc::new(ChainOnly(web_pki(&provider)?)),

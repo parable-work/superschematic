@@ -30,8 +30,8 @@
 # the target cache every Rust image's build shares keeps the registry's
 # crates compiled, and the generated crates, the mirrors and the runtimes
 # are compiled from this context. The image runs the binary on distroless
-# cc, which holds the glibc, libgcc and OpenSSL it links and nothing else,
-# as a non-root user.
+# cc, which holds the glibc and libgcc it links (its TLS is rustls, which
+# links no OpenSSL), as a non-root user.
 {{- if .Features }}
 #
 # The HTTP runtime's bucket providers beside GCS are features of the
@@ -47,8 +47,8 @@
 # The stack adds Debian packages to the image (D144), and distroless has no
 # apt-get to install one with, so the image runs the binary on the slim
 # image of the Debian release the build stage links it against, with what
-# distroless cc held beside glibc, the CA certificates, OpenSSL and the
-# time zones, as the same non-root user, in its home, as distroless's
+# distroless cc held beside glibc that the binary reads, the CA
+# certificates and the time zones, as the same non-root user, in its home, as distroless's
 # nonroot image runs it:
 #
 #   {{ join .Packages " " }}

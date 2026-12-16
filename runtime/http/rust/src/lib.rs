@@ -156,6 +156,10 @@ pub mod subscribe_ws;
 // feature.
 #[cfg(feature = "otel")]
 pub mod telemetry;
+// The one TLS stack (rustls on aws-lc-rs) of every HTTP client the
+// runtime builds, its Redis memory store and its Postgres pool.
+#[cfg(feature = "http-client")]
+pub mod tls;
 // Multi-tenancy primitives, opaque TenantContext, and tenant resolution
 // middleware (#923).
 pub mod conformance;

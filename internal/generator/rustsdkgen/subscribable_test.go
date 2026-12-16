@@ -462,7 +462,7 @@ func TestRustSDKMultiplexGeneration(t *testing.T) {
 		"max_consecutive_failures",
 		"/api/subscriptions",
 		// TLS, the accept key, pongs, close and a bounded buffer (#927).
-		"tokio_native_tls::TlsConnector::from(connector)",
+		"tokio_rustls::TlsConnector::from(config)",
 		"accept != websocket_accept(&ws_key)",
 		"WsOut::Pong(payload)",
 		"let _ = out_tx.send(WsOut::Close);",

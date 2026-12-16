@@ -12,7 +12,9 @@ license = "UNLICENSED"
 doctest = false
 
 [dependencies]
-reqwest = { version = "0.13.2", default-features = false, features = ["json", "multipart", "query", "native-tls"] }
+# rustls on aws-lc-rs, verifying against the platform's roots: no OpenSSL
+# to link, and the HTTP runtime's TLS.
+reqwest = { version = "0.13.2", default-features = false, features = ["json", "multipart", "query", "rustls"] }
 serde = "1.0.228"
 serde_json = "1.0.149"
 serde_path_to_error = "0.1"
@@ -21,10 +23,12 @@ serde_path_to_error = "0.1"
 tokio = { version = "1", default-features = false, features = [{{if .MultiplexWebSocketPath}}"io-util", "net", "rt", "sync", {{end}}"time"] }
 httpdate = "1.0"
 {{- if .MultiplexWebSocketPath}}
-# The multiplexed subscription socket's TLS for an https base URL, the TLS
-# reqwest's native-tls feature already builds.
-native-tls = "0.2"
-tokio-native-tls = "0.3"
+# The multiplexed subscription socket's TLS for an https base URL: the
+# rustls, aws-lc-rs provider and platform verifier reqwest's rustls
+# feature already builds.
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 {{- end}}
 regex = "1.12"
 thiserror = "2.0"

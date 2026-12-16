@@ -154,7 +154,7 @@ This crate provides:
 - What a server in a stack reads, opens and logs through, below
 
 Signatures are checked with `ring`. The optional `http-client` feature adds
-`HttpFetcher` (reqwest, native-tls), the default JWKS fetcher of
+`HttpFetcher` (reqwest over rustls on aws-lc-rs), the default JWKS fetcher of
 `JwtServiceAuthenticator` and HTTP client of `GoogleIdTokenSource`. Without
 it, a service passes its own `KeyFetcher` or `HttpGetter`. It also adds
 `mcp::webhook_http_client`, the MCP Events delivery client, whose resolver
