@@ -911,6 +911,104 @@ import (
 	types "example.com/schemas/types/go/fixture-version-graph-db"
 )
 
+func TestVersionGraphCallerTransaction(t *testing.T) {
+	dsn := os.Getenv("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL to test graph transactions")
+	}
+	db, pool := openShellDatabase(t, dsn)
+	ctx := WithUserID(context.Background(), mustShellUUID(t, "5f0c3a52-8a5e-4c1b-9d1e-2f6f1b7c8d90"))
+	if _, err := pool.Exec(ctx, "CREATE TABLE receipt (id uuid PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	g := db.RecipeGraph()
+	recipe, err := db.Recipe.CreateOne(ctx, &types.Recipe{Title: "Loaf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	main, err := g.CreatePrimary(ctx, *recipe.Id, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err := g.Branch(ctx, *main.Id, "draft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := g.Save(ctx, *draft.Id, draft.Version, RecipeEdits{Step: GraphEdits[types.Step]{
+		Upsert: []*types.Step{{Position: 1, Instruction: "Mix", Timings: types.GenericJSON("{}")}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Commit(ctx, *draft.Id, saved.Ref.Version, RecipeCommitOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	abort := errors.New("abort publication")
+	var bound *RecipeGraph
+	publish := func(tx TxInterface) error {
+		if _, err := (&Database{}).RecipeGraph().WithTx(tx); err == nil {
+			return errors.New("accepted another database's transaction")
+		}
+		graph, err := g.WithTx(tx)
+		if err != nil {
+			return err
+		}
+		bound = graph
+		if _, err := graph.Sweep(ctx, GraphSweepOptions{}); err == nil {
+			return errors.New("sweep escaped the transaction")
+		}
+		merge, err := graph.Merge(ctx, *draft.Id, *main.Id, main.Version, nil, RecipeCommitOptions{Tag: true})
+		if err != nil {
+			return err
+		}
+		if merge.Commit == nil {
+			return errors.New("expected a clean merge")
+		}
+		id := *merge.Commit.Id
+		if _, err := graph.Release(ctx, *recipe.Id, id, 0); err != nil {
+			return err
+		}
+		// A rejected operation rolls back its own savepoint. The transaction
+		// still sees the release and can write the receipt.
+		if _, err := graph.Release(ctx, *recipe.Id, id, 0); !errors.Is(err, ErrVersionConflict) {
+			return errors.New("expected a stale release to fail")
+		}
+		if _, err := graph.Released(ctx, *recipe.Id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "INSERT INTO receipt VALUES ($1)", id.ToUUID())
+		return err
+	}
+	err = db.Transaction(ctx, func(tx TxInterface) error {
+		if err := publish(tx); err != nil {
+			return err
+		}
+		return abort
+	})
+	if !errors.Is(err, abort) {
+		t.Fatalf("rollback returned %v", err)
+	}
+	if _, err := bound.Released(ctx, *recipe.Id); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("a closed transaction fell back to the pool: %v", err)
+	}
+	if _, err := g.Released(ctx, *recipe.Id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("rolled back release returned %v", err)
+	}
+	// Retry with the original version. The first merge must have rolled back.
+	if err := db.Transaction(ctx, publish); err != nil {
+		t.Fatal(err)
+	}
+	published, err := g.Released(ctx, *recipe.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var matches bool
+	if err := pool.QueryRow(ctx, "SELECT count(*) = 1 AND bool_and(id = $1) FROM receipt", published.Release.Commit.Id.ToUUID()).Scan(&matches); err != nil || !matches {
+		t.Fatalf("expected one receipt for the published commit, got %v, %v", matches, err)
+	}
+}
+
 func TestVersionGraphFacadeReleasesRebasesAndSweeps(t *testing.T) {
 	dsn := os.Getenv("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL")
 	if dsn == "" {
