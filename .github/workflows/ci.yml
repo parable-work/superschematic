@@ -345,11 +345,17 @@ jobs:
         # and SUPERSCHEMATIC_SQLGEN_TEST_DATABASE_URL skip without a database.
         # A container started here rather than a service container, whose
         # image cannot read the version from tools.env.
+        #
+        # Every image this workflow starts is pulled through mirror.gcr.io,
+        # Google's public cache of Docker Hub, not from Docker Hub itself.
+        # Docker Hub refused GitHub's hosted runners from 2026-12-16 20:18 UTC
+        # ("authentication required - incorrect username or password"), which
+        # failed every job that starts a database.
         run: |
           docker run --detach --name superschematic-pg \
             --env POSTGRES_PASSWORD=superschematic \
             --publish 5432:5432 \
-            "postgres:${POSTGRES_VERSION}-alpine" \
+            "mirror.gcr.io/library/postgres:${POSTGRES_VERSION}-alpine" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           # Over TCP: the image's first-start server listens only on its
           # socket and restarts once initialised.
@@ -385,7 +391,7 @@ jobs:
           docker run --detach --name superschematic-pgvector \
             --env POSTGRES_PASSWORD=superschematic \
             --publish 5433:5432 \
-            "pgvector/pgvector:${PGVECTOR_VERSION}-pg${POSTGRES_VERSION}" \
+            "mirror.gcr.io/pgvector/pgvector:${PGVECTOR_VERSION}-pg${POSTGRES_VERSION}" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           ready=""
           for _ in $(seq 1 60); do
@@ -974,7 +980,7 @@ jobs:
           docker run --detach --name superschematic-pg \
             --env POSTGRES_PASSWORD=superschematic \
             --publish 5432:5432 \
-            "postgres:${POSTGRES_VERSION}-alpine" \
+            "mirror.gcr.io/library/postgres:${POSTGRES_VERSION}-alpine" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           for _ in $(seq 1 60); do
             if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
@@ -1102,7 +1108,7 @@ jobs:
           docker run --detach --name superschematic-pg \
             --env POSTGRES_PASSWORD=superschematic \
             --publish 5432:5432 \
-            "postgres:${POSTGRES_VERSION}-alpine" \
+            "mirror.gcr.io/library/postgres:${POSTGRES_VERSION}-alpine" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           for _ in $(seq 1 60); do
             if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
@@ -1117,7 +1123,7 @@ jobs:
         run: |
           docker run --detach --name superschematic-valkey \
             --publish 6379:6379 \
-            "valkey/valkey:${VALKEY_VERSION}-alpine"
+            "mirror.gcr.io/valkey/valkey:${VALKEY_VERSION}-alpine"
           for _ in $(seq 1 30); do
             if docker exec superschematic-valkey valkey-cli ping >/dev/null 2>&1; then exit 0; fi
             sleep 1
@@ -1346,7 +1352,7 @@ jobs:
         run: |
           docker run --detach --name superschematic-valkey \
             --publish 6379:6379 \
-            "valkey/valkey:${VALKEY_VERSION}-alpine"
+            "mirror.gcr.io/valkey/valkey:${VALKEY_VERSION}-alpine"
           for _ in $(seq 1 30); do
             if docker exec superschematic-valkey valkey-cli ping >/dev/null 2>&1; then exit 0; fi
             sleep 1
@@ -1548,7 +1554,7 @@ jobs:
           docker run --detach --name superschematic-pg \
             --env POSTGRES_PASSWORD=superschematic \
             --publish 5432:5432 \
-            "postgres:${POSTGRES_VERSION}-alpine" \
+            "mirror.gcr.io/library/postgres:${POSTGRES_VERSION}-alpine" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           for _ in $(seq 1 60); do
             if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
@@ -1742,7 +1748,7 @@ jobs:
           docker run --detach --name superschematic-pg \
             --env POSTGRES_PASSWORD=superschematic \
             --publish 5432:5432 \
-            "postgres:${POSTGRES_VERSION}-alpine" \
+            "mirror.gcr.io/library/postgres:${POSTGRES_VERSION}-alpine" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           for _ in $(seq 1 60); do
             if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
@@ -1872,7 +1878,7 @@ jobs:
           docker run --detach --name superschematic-pg \
             --env POSTGRES_PASSWORD=superschematic \
             --publish 5432:5432 \
-            "postgres:${POSTGRES_VERSION}-alpine" \
+            "mirror.gcr.io/library/postgres:${POSTGRES_VERSION}-alpine" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           for _ in $(seq 1 60); do
             if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
