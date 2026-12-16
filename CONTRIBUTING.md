@@ -311,7 +311,7 @@ agent or a bot with write access counts.
 | `make python`         | `runtime/schema/python` pytest; `runtime/versiongraph/python` fmt, clippy `-D warnings`, the PyO3 extension built by uv with maturin, and every core vector and the engine's tests that need no database through the package under the default Python and 3.9 |
 | `make rust`           | `runtime/http/rust` (its features one by one, the bucket providers among them), `runtime/schema/rust`, `runtime/tasks/rust`, `runtime/tasks-runner/rust` (after `make cli` and a `build-all` of `runtime/tasks-runner/schemas/services`), `runtime/dataplane/rust` (and its Python and Go bindings), `runtime/migrate/rust`, `runtime/versiongraph/rust` and `runtime/versiongraph/rust-engine`: fmt, clippy `-D warnings` (the version-graph core for native and wasm32), test; the schema, tasks and version-graph crates' tests again with the serde_json features superscalar turns on |
 | `make versiongraph`   | Builds the version-graph core's static archive the Go binding links (`scripts/versiongraph-archive.sh`) |
-| `make docs`           | Starlight site in `docs/` (`npm ci && npm run build`)                |
+| `make docs`           | Starlight site in `docs/` (`bun install && bun run build`)           |
 | `make scrub`          | No leftover mentions, identifiers or planning ids from the source tree this repository was extracted from, dot-paths such as `.github/` included |
 | `make all`            | build, test and lint: everything above except `docs`                 |
 

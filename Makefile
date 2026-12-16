@@ -502,7 +502,7 @@ versiongraph-scenarios-python:
 
 # Starlight site. CI runs this as the docs job (D9); release.yml deploys it.
 docs:
-	cd docs && npm ci && npm run build
+	cd docs && bun install --frozen-lockfile && bun run build
 
 # The core with no extension linked (CORE_BIN) builds a DB, an API and a
 # General service from the fixture corpus, and loads fixture-behaviors-json,
