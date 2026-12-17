@@ -247,7 +247,7 @@ async-trait = "0.1.89"
 axum = "0.8.9"
 bytes = "1.12.1"
 http = "1"
-ring = "0.17.14"
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 serde_json = "1.0.149"
 tokio = { version = "1.52.2", features = ["macros", "rt-multi-thread", "time"] }
 tracing = { version = "0.1.41", default-features = false, features = ["std"] }

@@ -15,8 +15,8 @@
 use crate::jws::{self, decode, encode};
 use crate::jwt::{unix_seconds, Clock};
 use async_trait::async_trait;
-use ring::rand::{SecureRandom, SystemRandom};
-use ring::signature::{Ed25519KeyPair, KeyPair};
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use serde::Serialize;
 use serde_json::Value;
 use std::future::Future;
@@ -536,8 +536,8 @@ mod tests {
     use super::*;
     use crate::jws::testing::Signer;
     use crate::{JwtServiceAuthenticator, ServiceAuthConfig, ServiceCaller, SERVICE_AUTHORIZATION};
+    use aws_lc_rs::signature::KeyPair;
     use http::HeaderMap;
-    use ring::signature::KeyPair;
     use serde_json::json;
     use std::sync::Mutex as StdMutex;
     use std::time::{Duration, UNIX_EPOCH};

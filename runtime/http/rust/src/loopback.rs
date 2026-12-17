@@ -28,8 +28,8 @@ use crate::{
     JwsAlgorithm, ServiceAuthConfig, ServiceCallerConfig, ServiceIssuer, SignedKeySource,
     TokenSource,
 };
-use ring::rand::{SecureRandom, SystemRandom};
-use ring::signature::{Ed25519KeyPair, KeyPair};
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::time::SystemTime;

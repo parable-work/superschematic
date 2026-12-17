@@ -925,11 +925,11 @@ mod tests {
         // HS256 keyed with the RSA public key's bytes.
         let hs256 = input(json!({ "alg": "HS256", "kid": "rsa-1" }));
         let jwk = fixture.rsa.jwk("rsa-1");
-        let secret = ring::hmac::Key::new(
-            ring::hmac::HMAC_SHA256,
+        let secret = aws_lc_rs::hmac::Key::new(
+            aws_lc_rs::hmac::HMAC_SHA256,
             jwk["n"].as_str().unwrap().as_bytes(),
         );
-        let mac = ring::hmac::sign(&secret, hs256.as_bytes());
+        let mac = aws_lc_rs::hmac::sign(&secret, hs256.as_bytes());
         let forged = format!("{hs256}.{}", encode(mac.as_ref()));
         assert_eq!(verify(&authenticator, &forged).await, unauthorized());
 

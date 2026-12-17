@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use aws_lc_rs::digest;
 use axum::body::Bytes as AxumBytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -27,7 +28,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine as _;
-use ring::digest;
 use serde_json::{json, Value};
 use superschematic_http_runtime::bucket::{
     Body, Bucket, BucketError, Bytes, ListOptions, PutOptions, SignedUrlOptions, Stream,

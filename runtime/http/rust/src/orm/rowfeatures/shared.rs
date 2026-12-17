@@ -2845,7 +2845,7 @@ pub(super) async fn read_upload(
             )))
         }
     };
-    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut digest = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
     let mut size = 0u64;
     let mut head = Vec::with_capacity(capture_bytes.min(SNIFF_HEADER_BYTES));
     while let Some(chunk) = reader

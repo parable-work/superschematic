@@ -669,7 +669,7 @@ impl Bucket for MemoryBucket {
 
 /// The SHA-256 of `bytes`, 64 lowercase hex digits.
 fn sha256_hex(bytes: &[u8]) -> String {
-    ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A stub file processor of `types` (D159): a file's text is its bytes,

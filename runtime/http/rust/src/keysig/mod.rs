@@ -1,7 +1,7 @@
 //! Request-bound keypair HTTP signing (KeySig v1), immutable first-owner agent
 //! key attestation, and stateless federated identity voucher verification (#929).
 //!
-//! Uses `ring` for Ed25519, SHA-256, and JWS verification (`crate::jws`) plus
+//! Uses `aws-lc-rs` for Ed25519, SHA-256, and JWS verification (`crate::jws`) plus
 //! a self-contained BIP-340 Schnorr implementation in `schnorr.rs`.
 
 mod schnorr;
@@ -14,12 +14,12 @@ use crate::jws::{self, Jws, JwsAlgorithm, PublicKey as JwsPublicKey};
 use crate::memorystore::{MemoryStore, MemoryStoreError, Ref as MemoryRef};
 use crate::ApiError;
 use async_trait::async_trait;
+use aws_lc_rs::digest;
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::signature::{self, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use http::header::AUTHORIZATION;
 use http::request::Parts;
 use http::{HeaderMap, Method, StatusCode, Uri};
-use ring::digest;
-use ring::rand::{SecureRandom, SystemRandom};
-use ring::signature::{self, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

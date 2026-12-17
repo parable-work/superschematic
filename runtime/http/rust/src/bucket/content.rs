@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
-use ring::digest;
+use aws_lc_rs::digest;
 
 use super::{Body, Bucket, BucketError, PutOptions, Reader, SignedUrlOptions, Stream};
 

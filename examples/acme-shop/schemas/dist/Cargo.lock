@@ -3369,6 +3369,7 @@ version = "0.0.0"
 dependencies = [
  "argon2",
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -3387,7 +3388,6 @@ dependencies = [
  "opentelemetry_sdk",
  "regex",
  "reqwest",
- "ring",
  "rustls",
  "rustls-native-certs",
  "serde",

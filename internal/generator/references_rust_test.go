@@ -139,7 +139,7 @@ publish = false
 
 [dev-dependencies]
 async-trait = "0.1.89"
-ring = "0.17.14"
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 serde_json = "1.0.149"
 tokio = { version = "1.52.2", features = ["macros", "rt-multi-thread", "time"] }
 types = { package = %q, path = %q, features = ["postgres"] }

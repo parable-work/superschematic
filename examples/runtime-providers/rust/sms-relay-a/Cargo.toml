@@ -24,7 +24,7 @@ CALLER_KEY = { secret = true, optional = true, description = "The key the relay 
 
 [dependencies]
 async-trait = "0.1.89"
-ring = "0.17.14"
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 serde_json = "1.0.149"
 superschematic-http-runtime = { path = "../../../../runtime/http/rust" }
 

@@ -5,7 +5,7 @@
 //!
 //! Reuses `crate::jws` (`Jws`, `JwsAlgorithm::Es256`, `PublicKey`), `crate::jwt`
 //! (`KeyFetcher`, with `HttpFetcher` + cluster CA support under `http-client`),
-//! and `ring` (`AES_256_GCM`, `SHA256`, `SystemRandom`) with zero new Cargo
+//! and `aws-lc-rs` (`AES_256_GCM`, `SHA256`, `SystemRandom`) with zero new Cargo
 //! dependencies.
 
 use crate::auth::{
@@ -15,14 +15,14 @@ use crate::jws::{self, Jws, JwsAlgorithm, PublicKey};
 use crate::jwt::KeyFetcher;
 use crate::ApiError;
 use async_trait::async_trait;
+use aws_lc_rs::aead::{self, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+use aws_lc_rs::digest;
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine;
 use http::header::COOKIE;
 use http::request::Parts;
 use http::{HeaderMap, StatusCode};
-use ring::aead::{self, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
-use ring::digest;
-use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -1446,7 +1446,7 @@ pub fn oidc_router(bff: Arc<OidcBff>) -> axum::Router {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+    use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
@@ -1465,9 +1465,8 @@ mod tests {
             let rng = SystemRandom::new();
             let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
                 .expect("generate P-256 key");
-            let pair =
-                EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-                    .expect("load P-256 key");
+            let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref())
+                .expect("load P-256 key");
             let pub_bytes = pair.public_key().as_ref();
             assert_eq!(pub_bytes.len(), 65);
             assert_eq!(pub_bytes[0], 0x04);

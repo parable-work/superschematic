@@ -1,10 +1,10 @@
 //! Pure-Rust BIP-340 Schnorr signatures over secp256k1 (#929).
 //!
-//! Uses `ring::digest::SHA256` for tagged hashes, 4x4 `u128` limb field
+//! Uses `aws_lc_rs::digest::SHA256` for tagged hashes, 4x4 `u128` limb field
 //! arithmetic with fast secp256k1 reduction (`2^256 == 2^32 + 977 mod p`),
 //! and Jacobian coordinates so scalar multiplication needs only one inversion.
 
-use ring::digest;
+use aws_lc_rs::digest;
 
 /// Little-endian 4-limb 256-bit unsigned integer (`limbs[0]` is least significant).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

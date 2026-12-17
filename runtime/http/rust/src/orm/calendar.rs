@@ -340,8 +340,8 @@ pub fn feed_scope_of(target_type: &str) -> CalendarFeedScope {
 pub fn calendar_reference(entry: &CalendarEntry) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let occurrence = entry.occurrence.as_ref().map_or("", |o| o.key.as_str());
-    let digest = ring::digest::digest(
-        &ring::digest::SHA256,
+    let digest = aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
         format!("{}\u{0}{}\u{0}{occurrence}", entry.source, entry.key).as_bytes(),
     );
     digest.as_ref()[..8]

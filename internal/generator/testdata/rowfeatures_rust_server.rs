@@ -70,7 +70,7 @@ fn same_key(a: &str, b: &str) -> bool {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    ring::digest::digest(&ring::digest::SHA256, bytes)
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes)
         .as_ref()
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -80,8 +80,8 @@ fn hex(bytes: &[u8]) -> String {
 const BUCKET_KEY: &[u8] = b"reference-files-signing-key";
 
 fn sign(method: &str, name: &str, expires: u64, content_type: &str) -> String {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, BUCKET_KEY);
-    let tag = ring::hmac::sign(&key, format!("{method}\n{name}\n{expires}\n{content_type}").as_bytes());
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, BUCKET_KEY);
+    let tag = aws_lc_rs::hmac::sign(&key, format!("{method}\n{name}\n{expires}\n{content_type}").as_bytes());
     tag.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 

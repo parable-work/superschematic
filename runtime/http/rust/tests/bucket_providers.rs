@@ -574,8 +574,8 @@ async fn make_azure_container(endpoint: &str, key: &str, name: &str) {
     let secret = base64::engine::general_purpose::STANDARD
         .decode(key)
         .unwrap();
-    let signature = ring::hmac::sign(
-        &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &secret),
+    let signature = aws_lc_rs::hmac::sign(
+        &aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &secret),
         to_sign.as_bytes(),
     );
     let authorization = format!(

@@ -643,7 +643,7 @@ pub fn rate_limit_name(
     window_start: i64,
     client_key: &str,
 ) -> Result<String, MemoryStoreError> {
-    let digest = ring::digest::digest(&ring::digest::SHA256, client_key.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, client_key.as_bytes());
     let mut client = String::with_capacity(64);
     for byte in digest.as_ref() {
         use std::fmt::Write as _;

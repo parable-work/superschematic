@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use async_trait::async_trait;
-use ring::digest;
+use aws_lc_rs::digest;
 use serde_json::{json, Value};
 use superschematic_http_runtime::bucket::{
     Body, Bucket, BucketError, Bytes, ListOptions, Object, Page, PutOptions, PutResult, Reader,

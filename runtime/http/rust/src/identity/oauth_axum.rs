@@ -13,6 +13,7 @@
 
 use std::sync::Arc;
 
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 #[cfg(feature = "server")]
 use axum::body::Body;
 #[cfg(feature = "server")]
@@ -32,7 +33,6 @@ use http::header::{
 };
 use http::request::Parts;
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
-use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
 
 use crate::mcp::ChallengeFn;

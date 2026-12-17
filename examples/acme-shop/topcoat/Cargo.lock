@@ -3282,6 +3282,7 @@ version = "0.0.0"
 dependencies = [
  "argon2",
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -3295,7 +3296,6 @@ dependencies = [
  "libc",
  "regex",
  "reqwest",
- "ring",
  "rusqlite",
  "rustls",
  "rustls-native-certs",

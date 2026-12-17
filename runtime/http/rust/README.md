@@ -153,7 +153,8 @@ This crate provides:
   ([Live data lake](https://parable-work.github.io/superschematic/guides/lake/))
 - What a server in a stack reads, opens and logs through, below
 
-Signatures are checked with `ring`. The optional `http-client` feature adds
+Signatures, digests, HMACs and AES-GCM run on `aws-lc-rs`, the crypto library
+rustls uses. The optional `http-client` feature adds
 `HttpFetcher` (reqwest over rustls on aws-lc-rs), the default JWKS fetcher of
 `JwtServiceAuthenticator` and HTTP client of `GoogleIdTokenSource`. Without
 it, a service passes its own `KeyFetcher` or `HttpGetter`. It also adds

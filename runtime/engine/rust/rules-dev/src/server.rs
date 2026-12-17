@@ -116,9 +116,9 @@ impl Options {
 /// bytes, drawn now: a development server's own, good for the life of its
 /// process.
 pub fn random_confirmations() -> Confirmations {
-    use ring::rand::SecureRandom;
+    use aws_lc_rs::rand::SecureRandom;
     let mut key = [0u8; MIN_CONFIRMATION_KEY_BYTES];
-    ring::rand::SystemRandom::new()
+    aws_lc_rs::rand::SystemRandom::new()
         .fill(&mut key)
         .expect("the system's random source answers");
     Confirmations::new(&key).expect("a key of the shortest length a confirmation takes")

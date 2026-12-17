@@ -1,12 +1,12 @@
 //! The parts of JOSE a service credential needs: a compact JWS (RFC 7515)
 //! split and decoded, and public JWKs (RFC 7517, 7518 and 8037) checked with
-//! ring. Nothing here decides whether a token is good; `jwt.rs` does.
+//! aws-lc-rs. Nothing here decides whether a token is good; `jwt.rs` does.
 
+use aws_lc_rs::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
 use base64::alphabet;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 use base64::engine::DecodePaddingMode;
 use base64::Engine;
-use ring::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -93,7 +93,7 @@ pub(crate) fn object(segment: &str) -> Option<Map<String, Value>> {
     }
 }
 
-/// A public key from a JWK, held in the form ring verifies with.
+/// A public key from a JWK, held in the form aws-lc-rs verifies with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PublicKey {
     /// `kty` `RSA`: the modulus and exponent, big-endian, no leading zeros.
@@ -240,7 +240,7 @@ pub(crate) fn ed25519_thumbprint(public: &[u8]) -> String {
         r#"{{"crv":"Ed25519","kty":"OKP","x":"{}"}}"#,
         encode(public)
     );
-    encode(ring::digest::digest(&ring::digest::SHA256, members.as_bytes()).as_ref())
+    encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, members.as_bytes()).as_ref())
 }
 
 /// Reads an Ed25519 public key's PEM, the SubjectPublicKeyInfo `-----BEGIN
@@ -283,8 +283,8 @@ pub(crate) fn ed25519_seed_from_pem(text: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
-    use ring::rand::SystemRandom;
-    use ring::signature::{EcdsaKeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair};
+    use aws_lc_rs::rand::SystemRandom;
+    use aws_lc_rs::signature::{EcdsaKeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair};
     use serde_json::json;
 
     /// A 2048-bit RSA key, a DER RSAPrivateKey (PKCS #1), for tests only.
@@ -332,7 +332,7 @@ pub(crate) mod testing {
             let rng = SystemRandom::new();
             let alg = &signature::ECDSA_P256_SHA256_FIXED_SIGNING;
             let pkcs8 = EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();
-            Self::P256(EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref(), &rng).unwrap())
+            Self::P256(EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref()).unwrap())
         }
 
         pub fn ed25519(seed: u8) -> Self {
@@ -343,7 +343,8 @@ pub(crate) mod testing {
         pub fn jwk(&self, kid: &str) -> Value {
             match self {
                 Self::Rsa(pair) => {
-                    let public = ring::rsa::PublicKeyComponents::<Vec<u8>>::from(pair.public());
+                    let public =
+                        aws_lc_rs::rsa::PublicKeyComponents::<Vec<u8>>::from(pair.public_key());
                     json!({ "kty": "RSA", "kid": kid, "n": encode(&public.n), "e": encode(&public.e) })
                 }
                 Self::P256(pair) => {
@@ -363,7 +364,7 @@ pub(crate) mod testing {
             let rng = SystemRandom::new();
             match self {
                 Self::Rsa(pair) => {
-                    let mut signature = vec![0; pair.public().modulus_len()];
+                    let mut signature = vec![0; pair.public_key().modulus_len()];
                     pair.sign(&signature::RSA_PKCS1_SHA256, &rng, message, &mut signature)
                         .unwrap();
                     signature

@@ -15,6 +15,11 @@ repository = "https://github.com/parable-work/superschematic"
 
 [dependencies]
 async-trait = "0.1.89"
+# Service credentials (D37): RS256, ES256 and Ed25519 signature checks, the
+# Ed25519 signing of the key-pair token source, and its random jti; the
+# runtime's digests, HMACs, AES-GCM and random bytes. The crypto library
+# rustls runs on too, so a build compiles one.
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 axum = { version = "0.8.9", features = ["json", "multipart"], optional = true }
 base64 = "0.22.1"
 # A bucket's chunks (D54), whole requests and responses of Api::handle (D116),
@@ -30,9 +35,6 @@ http-body-util = { version = "0.1.3", optional = true }
 # already.
 hyper = { version = "1.11.1", optional = true }
 hyper-util = { version = "0.1.20", features = ["tokio"], optional = true }
-# Service credentials (D37): RS256, ES256 and Ed25519 signature checks, the
-# Ed25519 signing of the key-pair token source, and its random jti.
-ring = "0.17.14"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 # The version is the release's, which scripts/bump_version.py sets with the
@@ -94,7 +96,7 @@ http-body = { version = "1.0.1", optional = true }
 # The bucket-s3 and bucket-azure features' clients (#1088): Amazon S3 and
 # S3-compatible stores (R2, MinIO), and Azure Blob Storage, through
 # object_store's REST clients and credential chains, over the
-# http-client feature's reqwest and its rustls, signing with ring, so
+# http-client feature's reqwest and its rustls, signing with aws-lc-rs as rustls does, so
 # a build has one TLS stack. Without its default
 # features: the bucket-local feature's directory is the runtime's own.
 object_store = { version = "0.14.2", default-features = false, optional = true }
@@ -175,12 +177,12 @@ gcs = ["http-client", "dep:http-body", "dep:http-body-util", "tokio/sync", "toki
 # provider is s3, as the default AWS credential chain's identity (the
 # environment's keys, a web identity token, ECS's or the instance's
 # metadata), or with none on an emulator that checks none.
-bucket-s3 = ["http-client", "dep:object_store", "object_store/aws-base", "object_store/reqwest", "object_store/ring", "tokio/sync"]
+bucket-s3 = ["http-client", "dep:object_store", "object_store/aws-base", "object_store/reqwest", "object_store/aws-lc-rs", "tokio/sync"]
 # A bucket on Azure Blob Storage (#1088): AzureBucket, which bucket::open
 # opens for a connection whose provider is azure, as the default Azure
 # credential chain's identity (a workload or managed identity, a client
 # secret, an account key or a SAS from the environment).
-bucket-azure = ["http-client", "dep:object_store", "object_store/azure-base", "object_store/reqwest", "object_store/ring", "tokio/sync"]
+bucket-azure = ["http-client", "dep:object_store", "object_store/azure-base", "object_store/reqwest", "object_store/aws-lc-rs", "tokio/sync"]
 # A bucket on a local directory (#1088): LocalBucket, which bucket::open
 # opens for a connection whose provider is local, for a single host. It
 # signs no URL: no HTTP endpoint serves the directory.
@@ -208,6 +210,8 @@ logging = ["dep:tracing-subscriber"]
 otel = ["logging", "http-client", "dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:opentelemetry-http", "dep:opentelemetry-appender-tracing", "dep:tracing-opentelemetry", "tokio/rt", "tokio/sync"]
 
 [dev-dependencies]
+# The test signers publish an RSA key's modulus and exponent as a JWK.
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "ring-io"] }
 tokio = { version = "1.52.2", features = ["macros", "rt-multi-thread", "time", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 # The telemetry test's OTLP receiver decodes the export requests with the

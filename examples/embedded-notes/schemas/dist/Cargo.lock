@@ -2748,6 +2748,7 @@ name = "superschematic-http-runtime"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -2764,7 +2765,6 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "reqwest",
- "ring",
  "rusqlite",
  "rustls",
  "serde",
