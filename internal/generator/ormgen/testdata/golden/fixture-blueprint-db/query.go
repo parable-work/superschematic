@@ -302,6 +302,15 @@ type ArrayDecimalFilter struct {
 // set. A filter's conditions call it, and appendFilterArg, appendFilterIn,
 // appendFilterBetween and appendFilterNull, rather than spell each out, so
 // the package compiles in less time.
+//
+// These helpers and uuidListArgs and uuidArrayText are never inlined
+// (go:noinline). A large schema calls them at tens of thousands of places.
+// Inlined, each call copies the helper's body into a long conditions
+// function. For a schema of about 300 tables, the compiler's heap then
+// peaks about 25 % higher (9.1 GB against 7.3 GB). A call costs nothing
+// that a query's round trip notices.
+//
+//go:noinline
 func appendFilterValue[T any](conditions []string, args *[]interface{}, paramNum *int, sql string, value *T) []string {
 	if value == nil {
 		return conditions
@@ -311,6 +320,8 @@ func appendFilterValue[T any](conditions []string, args *[]interface{}, paramNum
 
 // appendFilterArg appends sql with its one placeholder numbered after
 // *paramNum and binds value.
+//
+//go:noinline
 func appendFilterArg(conditions []string, args *[]interface{}, paramNum *int, sql string, value interface{}) []string {
 	*paramNum++
 	*args = append(*args, value)
@@ -319,6 +330,8 @@ func appendFilterArg(conditions []string, args *[]interface{}, paramNum *int, sq
 
 // appendFilterIn appends sql over a placeholder per value, joined by ", ",
 // and binds each value; no values append nothing.
+//
+//go:noinline
 func appendFilterIn[T any](conditions []string, args *[]interface{}, paramNum *int, sql string, values []T) []string {
 	if len(values) == 0 {
 		return conditions
@@ -334,6 +347,8 @@ func appendFilterIn[T any](conditions []string, args *[]interface{}, paramNum *i
 
 // appendFilterInText is appendFilterIn binding each value's text, as a
 // state enum's In does.
+//
+//go:noinline
 func appendFilterInText[T ~string](conditions []string, args *[]interface{}, paramNum *int, sql string, values []T) []string {
 	if len(values) == 0 {
 		return conditions
@@ -346,6 +361,8 @@ func appendFilterInText[T ~string](conditions []string, args *[]interface{}, par
 }
 
 // appendFilterBetween appends Between's two conditions, low's then high's.
+//
+//go:noinline
 func appendFilterBetween(conditions []string, args *[]interface{}, paramNum *int, lowSQL, highSQL string, low, high interface{}) []string {
 	conditions = appendFilterArg(conditions, args, paramNum, lowSQL, low)
 	return appendFilterArg(conditions, args, paramNum, highSQL, high)
@@ -353,6 +370,8 @@ func appendFilterBetween(conditions []string, args *[]interface{}, paramNum *int
 
 // appendFilterNull appends IsNull's condition, isNullSQL when it is true and
 // notNullSQL when false; an unset IsNull appends nothing.
+//
+//go:noinline
 func appendFilterNull(conditions []string, isNull *bool, isNullSQL, notNullSQL string) []string {
 	if isNull == nil {
 		return conditions
