@@ -345,11 +345,18 @@ jobs:
         # and SUPERSCHEMATIC_SQLGEN_TEST_DATABASE_URL skip without a database.
         # A container started here rather than a service container, whose
         # image cannot read the version from tools.env.
+        #
+        # Every image this workflow starts comes through
+        # scripts/ci-pull-image.sh, which tries mirror.gcr.io, Google's public
+        # cache of Docker Hub, then Docker Hub, with retries: on 2026-12-16
+        # Docker Hub refused GitHub's hosted runners and the mirror answered
+        # some pulls 429.
         run: |
+          image="$(scripts/ci-pull-image.sh "postgres:${POSTGRES_VERSION}-alpine")"
           docker run --detach --name superschematic-pg \
             --env POSTGRES_PASSWORD=superschematic \
             --publish 5432:5432 \
-            "postgres:${POSTGRES_VERSION}-alpine" \
+            "$image" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           # Over TCP: the image's first-start server listens only on its
           # socket and restarts once initialised.
@@ -382,10 +389,11 @@ jobs:
         # date-times to its tzdata, which the pgvector image's Debian
         # tzdata reads differently for 1890 Amsterdam.
         run: |
+          image="$(scripts/ci-pull-image.sh "pgvector/pgvector:${PGVECTOR_VERSION}-pg${POSTGRES_VERSION}")"
           docker run --detach --name superschematic-pgvector \
             --env POSTGRES_PASSWORD=superschematic \
             --publish 5433:5432 \
-            "pgvector/pgvector:${PGVECTOR_VERSION}-pg${POSTGRES_VERSION}" \
+            "$image" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           ready=""
           for _ in $(seq 1 60); do
@@ -971,10 +979,11 @@ jobs:
         # password: the runner's Postgres refuses a passwordless one off its
         # loopback.
         run: |
+          image="$(scripts/ci-pull-image.sh "postgres:${POSTGRES_VERSION}-alpine")"
           docker run --detach --name superschematic-pg \
             --env POSTGRES_PASSWORD=superschematic \
             --publish 5432:5432 \
-            "postgres:${POSTGRES_VERSION}-alpine" \
+            "$image" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           for _ in $(seq 1 60); do
             if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
@@ -1099,10 +1108,11 @@ jobs:
         # each in a schema of its own. A role with a password: the runner's
         # Postgres refuses a passwordless one off its loopback.
         run: |
+          image="$(scripts/ci-pull-image.sh "postgres:${POSTGRES_VERSION}-alpine")"
           docker run --detach --name superschematic-pg \
             --env POSTGRES_PASSWORD=superschematic \
             --publish 5432:5432 \
-            "postgres:${POSTGRES_VERSION}-alpine" \
+            "$image" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           for _ in $(seq 1 60); do
             if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
@@ -1115,9 +1125,10 @@ jobs:
         # The memory store tests that read SUPERSCHEMATIC_TEST_MEMORY_STORE
         # (D75) run against it, in database 1, and skip without it.
         run: |
+          image="$(scripts/ci-pull-image.sh "valkey/valkey:${VALKEY_VERSION}-alpine")"
           docker run --detach --name superschematic-valkey \
             --publish 6379:6379 \
-            "valkey/valkey:${VALKEY_VERSION}-alpine"
+            "$image"
           for _ in $(seq 1 30); do
             if docker exec superschematic-valkey valkey-cli ping >/dev/null 2>&1; then exit 0; fi
             sleep 1
@@ -1344,9 +1355,10 @@ jobs:
         # The memory store tests that read SUPERSCHEMATIC_TEST_MEMORY_STORE
         # (D75) run against it, in database 1, and skip without it.
         run: |
+          image="$(scripts/ci-pull-image.sh "valkey/valkey:${VALKEY_VERSION}-alpine")"
           docker run --detach --name superschematic-valkey \
             --publish 6379:6379 \
-            "valkey/valkey:${VALKEY_VERSION}-alpine"
+            "$image"
           for _ in $(seq 1 30); do
             if docker exec superschematic-valkey valkey-cli ping >/dev/null 2>&1; then exit 0; fi
             sleep 1
@@ -1545,10 +1557,11 @@ jobs:
         # own; without the variable they skip the Postgres pass. pg's
         # connection test reads SUPERSCHEMATIC_ENGINE_TEST_DATABASE_URL.
         run: |
+          image="$(scripts/ci-pull-image.sh "postgres:${POSTGRES_VERSION}-alpine")"
           docker run --detach --name superschematic-pg \
             --env POSTGRES_PASSWORD=superschematic \
             --publish 5432:5432 \
-            "postgres:${POSTGRES_VERSION}-alpine" \
+            "$image" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           for _ in $(seq 1 60); do
             if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
@@ -1739,10 +1752,11 @@ jobs:
         # SUPERSCHEMATIC_RULES_TEST_DATABASE_URL, each in a schema of its
         # own; without the variable they skip the Postgres pass.
         run: |
+          image="$(scripts/ci-pull-image.sh "postgres:${POSTGRES_VERSION}-alpine")"
           docker run --detach --name superschematic-pg \
             --env POSTGRES_PASSWORD=superschematic \
             --publish 5432:5432 \
-            "postgres:${POSTGRES_VERSION}-alpine" \
+            "$image" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           for _ in $(seq 1 60); do
             if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
@@ -1869,10 +1883,11 @@ jobs:
         # it, and the scenarios and the Postgres adapter's tests run on it;
         # each skips without SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL.
         run: |
+          image="$(scripts/ci-pull-image.sh "postgres:${POSTGRES_VERSION}-alpine")"
           docker run --detach --name superschematic-pg \
             --env POSTGRES_PASSWORD=superschematic \
             --publish 5432:5432 \
-            "postgres:${POSTGRES_VERSION}-alpine" \
+            "$image" \
             -c fsync=off -c synchronous_commit=off -c full_page_writes=off
           for _ in $(seq 1 60); do
             if docker exec superschematic-pg pg_isready --host 127.0.0.1 --username postgres >/dev/null 2>&1; then exit 0; fi
