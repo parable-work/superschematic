@@ -382,7 +382,13 @@ fn build_atomic_bundle(
         auth_args.push(format!("http.extraHeader=Authorization: Bearer {tok}"));
     }
 
-    ensure_commit_in_mirror(&mirror_str, &auth_args, &req.clone_url, &req.sha)?;
+    ensure_commit_in_mirror(
+        &mirror_str,
+        &auth_args,
+        &req.clone_url,
+        &req.sha,
+        req.base_sha.as_deref(),
+    )?;
 
     let resolved_base = resolve_base_commit_in_mirror(
         &mirror_str,

@@ -313,6 +313,13 @@ network access from the pod. Under `--executor host` it fetches from the
 mirror into the check's workspace. Mirror operations are serialized per
 repository.
 
+After Pods accepts a sandbox, the runner prepares the bundle while it
+waits for readiness. It waits for both steps before upload. The runner
+can tell Git it already has the claim's pinned base commit. This can
+reduce fetch traffic when no local branch points to that commit. The
+bundle still contains the full history for offline checkout. Concurrent
+checks for the same bundle share one build.
+
 `--git-mode clone` has the pod clone `gitCloneUrl` itself, with no
 credentials, so the pod needs network access to a URL it can read.
 
@@ -523,11 +530,19 @@ trace root.
 | `ci.plan` | `CheckClaim.traceparent` (when valid) | `ci.task.name`, `ci.task.tier`, `ci.check.id`, `ci.change.id`, `ci.sha`, `ci.runner.name`, `ci.runner.pool`, `ci.executor`, `ci.check.outcome`, `ci.check.reused` |
 | `ci.check` | `CheckClaim.traceparent` (when valid) | Same as `ci.plan`, plus `ci.test.total`, `ci.test.passed`, `ci.test.failed`, `ci.test.errors`, `ci.test.skipped`, `ci.test.duration_ms` and `ci.test.assertion_passed` when the task declares `testReports` |
 | `ci.pod.provision` | `ci.plan` / `ci.check` | Propagates `traceparent` HTTP header on `POST /api/v1/pods` |
+| `ci.bundle.prepare` | `ci.plan` / `ci.check` | `ci.cache.hit` |
 | `ci.bundle.fetch` | `ci.plan` / `ci.check` | `ci.cache.hit`, `ci.transfer.bytes` |
 | `ci.outputs.restore` | `ci.check` | `ci.artifact.count`, `ci.transfer.bytes` |
 | `ci.task.execute` | `ci.plan` / `ci.check` | Propagates `traceparent` HTTP header on `POST /api/v1/pods/{id}/executions` and injects `TRACEPARENT` (plus `OTEL_EXPORTER_OTLP_ENDPOINT` when `TASKS_RUNNER_TASK_OTEL_ENDPOINT` is set) into task processes under both `sandbox` and `host` executors |
 | `ci.outputs.upload` | `ci.check` | `ci.artifact.count`, `ci.transfer.bytes` |
 | `ci.check.report` | `ci.plan` / `ci.check` | Check or plan report RPC |
+
+In sandbox bundle mode, `bundle.prepare` measures the local cache lookup,
+any wait for a build, Git work, and hashing. It can overlap
+`pod.provision`. The `bundle.fetch` phase now measures upload separately.
+For a cache miss or an upload of at least one second, the runner also
+logs the check ID, cache hit, byte count, preparation and upload times
+in seconds, and upload status.
 
 ### Metrics
 

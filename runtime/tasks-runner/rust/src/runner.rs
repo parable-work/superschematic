@@ -693,30 +693,16 @@ impl WorkerContext {
             claim.lease_token.clone(),
             self.lease_renew_interval,
         );
-        let mut prov_span = self
-            .telemetry
-            .start_span("ci.pod.provision", parent_ctx.as_ref());
-        let prov_traceparent = prov_span.traceparent();
         let mut pod_id = None;
         let ready = self
-            .provision_ready_pod(claim, prov_traceparent.as_deref(), &mut pod_id)
+            .prepare_workspace(claim, parent_ctx.as_ref(), &pool, &mut pod_id)
             .await;
-        if let Err(ref err) = ready {
-            prov_span.set_error(err.to_string());
-        }
-        self.telemetry.record_phase_duration(
-            prov_span.elapsed_secs(),
-            "pod.provision",
-            &pool,
-            false,
-        );
-        prov_span.end();
-
         let outcome = match ready {
             Err(err) => Err(err),
-            Ok((id, epoch)) if is_plan => self
+            Ok((id, epoch, checkout)) if is_plan => self
                 .run_plan_in_pod(
                     id,
+                    &checkout,
                     claim,
                     start,
                     &mut lease_guard,
@@ -726,9 +712,10 @@ impl WorkerContext {
                 )
                 .await
                 .map(|()| CheckResult::Passed),
-            Ok((id, epoch)) => {
+            Ok((id, epoch, checkout)) => {
                 self.run_task_in_pod(
                     id,
+                    &checkout,
                     claim,
                     start,
                     &mut lease_guard,
@@ -1007,6 +994,62 @@ impl WorkerContext {
         unreachable!("the last create always returns its result")
     }
 
+    async fn prepare_workspace<'a>(
+        &self,
+        claim: &CheckClaim,
+        parent_ctx: Option<&TraceContext>,
+        pool: &str,
+        active: &'a mut Option<String>,
+    ) -> Result<(&'a str, Option<i64>, String), Error> {
+        // Only fetch after admission. Always finish readiness, even on a Git
+        // error, so the caller can delete the active pod (including a replacement).
+        let (accepted, admission) = tokio::sync::oneshot::channel();
+        let provision = async {
+            let mut prov_span = self.telemetry.start_span("ci.pod.provision", parent_ctx);
+            let prov_traceparent = prov_span.traceparent();
+            let ready = self
+                .provision_ready_pod(claim, prov_traceparent.as_deref(), active, accepted)
+                .await;
+            if let Err(ref err) = ready {
+                prov_span.set_error(err.to_string());
+            }
+            self.telemetry.record_phase_duration(
+                prov_span.elapsed_secs(),
+                "pod.provision",
+                pool,
+                false,
+            );
+            prov_span.end();
+            ready
+        };
+        let prepare = async {
+            if self.config.git_mode == GitMode::Clone {
+                return Ok(None);
+            }
+            admission
+                .await
+                .map_err(|_| Error::Pods("pod was not admitted".into()))?;
+            let mut span = self.telemetry.start_span("ci.bundle.prepare", parent_ctx);
+            let result = self.prepare_repo_bundle(claim).await;
+            let hit = result.as_ref().is_ok_and(|b| b.cache_hit);
+            span.set_bool("ci.cache.hit", hit);
+            if let Err(err) = &result {
+                span.set_error(err.to_string());
+            }
+            let elapsed = span.elapsed_secs();
+            self.telemetry
+                .record_phase_duration(elapsed, "bundle.prepare", pool, hit);
+            span.end();
+            result.map(|bundle| Some((bundle, elapsed)))
+        };
+        let (ready, prepared) = tokio::join!(provision, prepare);
+        let (id, epoch) = ready?;
+        let checkout = self
+            .stage_repo_in_pod(id, claim, prepared?, parent_ctx, pool)
+            .await?;
+        Ok((id, epoch, checkout))
+    }
+
     // Keep the active ID in the caller for cleanup on every error path. No
     // repository staging or execution is reachable until this method returns.
     async fn provision_ready_pod<'a>(
@@ -1014,6 +1057,7 @@ impl WorkerContext {
         claim: &CheckClaim,
         traceparent: Option<&str>,
         active: &'a mut Option<String>,
+        accepted: tokio::sync::oneshot::Sender<()>,
     ) -> Result<(&'a str, Option<i64>), Error> {
         let pods = self.pods()?;
         // A reacquired check keeps its ID, but the earlier Pod can already be
@@ -1027,6 +1071,7 @@ impl WorkerContext {
             u128::from_be_bytes(bytes)
         );
         let id = active.insert(self.provision_pod(claim, traceparent, &key, None).await?);
+        let _ = accepted.send(());
         let timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
         let deadline = tokio::time::Instant::now() + timeout;
         let expired = |_| Error::Pods("timed out waiting for pod readiness".into());
@@ -1094,6 +1139,7 @@ impl WorkerContext {
     async fn run_plan_in_pod(
         &self,
         pod_id: &str,
+        checkout_cmd: &str,
         claim: &CheckClaim,
         start: Instant,
         lease_guard: &mut CheckLeaseGuard,
@@ -1104,9 +1150,6 @@ impl WorkerContext {
         let pods = self.pods()?;
         let timeout_secs = claim.timeout_seconds.unwrap_or(1800).max(60);
 
-        let checkout_cmd = self
-            .stage_repo_in_pod(pod_id, claim, parent_ctx, pool)
-            .await?;
         let plan_cmd = format!(
             "{checkout_cmd} && {} tasks plan {} --file {} > \"$WS/plan.json\"",
             shell_quote(&self.config.plan_bin),
@@ -1245,6 +1288,7 @@ impl WorkerContext {
     async fn run_task_in_pod(
         &self,
         pod_id: &str,
+        checkout_cmd: &str,
         claim: &CheckClaim,
         start: Instant,
         lease_guard: &mut CheckLeaseGuard,
@@ -1256,13 +1300,10 @@ impl WorkerContext {
         let pods = self.pods()?;
         let timeout_secs = claim.timeout_seconds.unwrap_or(1800).max(60);
 
-        let checkout_cmd = self
-            .stage_repo_in_pod(pod_id, claim, parent_ctx, pool)
-            .await?;
         let (clone_status, clone_logs) = self
             .exec_and_wait(
                 pod_id,
-                &checkout_cmd,
+                checkout_cmd,
                 &self.config.workspace_dir,
                 timeout_secs,
                 runtime_epoch,
@@ -2041,13 +2082,14 @@ impl WorkerContext {
         &self,
         pod_id: &str,
         claim: &CheckClaim,
+        bundle: Option<(PreparedBundle, f64)>,
         parent_ctx: Option<&TraceContext>,
         pool: &str,
     ) -> Result<String, Error> {
         let mut span = self.telemetry.start_span("ci.bundle.fetch", parent_ctx);
         let warm_base = self.config.pods_base_id.is_some();
-        match self.config.git_mode {
-            GitMode::Clone => {
+        match bundle {
+            None => {
                 span.set_bool("ci.cache.hit", false);
                 span.set_int("ci.transfer.bytes", 0);
                 self.telemetry.record_phase_duration(
@@ -2065,21 +2107,7 @@ impl WorkerContext {
                     warm_base,
                 ))
             }
-            GitMode::Bundle => {
-                let prepared = match self.prepare_repo_bundle(claim).await {
-                    Ok(p) => p,
-                    Err(err) => {
-                        span.set_error(err.to_string());
-                        self.telemetry.record_phase_duration(
-                            span.elapsed_secs(),
-                            "bundle.fetch",
-                            pool,
-                            false,
-                        );
-                        span.end();
-                        return Err(err);
-                    }
-                };
+            Some((prepared, prepare_secs)) => {
                 let cache_hit = prepared.cache_hit;
                 let size_bytes = prepared.size_bytes;
                 span.set_bool("ci.cache.hit", cache_hit);
@@ -2098,6 +2126,13 @@ impl WorkerContext {
                         Some((&prepared.sha256, size_bytes)),
                     )
                     .await;
+                let upload_secs = span.elapsed_secs();
+                if !cache_hit || upload_secs >= 1.0 {
+                    eprintln!(
+                        "bundle check={:?} hit={cache_hit} bytes={size_bytes} prepare_s={prepare_secs:.3} upload_s={upload_secs:.3} ok={}",
+                        claim.check.id, upload_res.is_ok()
+                    );
+                }
                 if let Err(err) = upload_res {
                     span.set_error(err.to_string());
                     self.telemetry.record_phase_duration(
@@ -2286,31 +2321,40 @@ pub(crate) fn ensure_commit_in_mirror(
     auth_args: &[String],
     clone_url: &str,
     sha: &str,
+    base_sha: Option<&str>,
 ) -> Result<(), Error> {
-    let commit_obj = format!("{sha}^{{commit}}");
-    if run_host_git_vec(&[
-        "-C".into(),
-        mirror_str.into(),
-        "cat-file".into(),
-        "-e".into(),
-        commit_obj.clone(),
-    ])
-    .is_ok()
-    {
+    let check_commit = |id: &str| {
+        run_host_git_vec(&[
+            "-C".into(),
+            mirror_str.into(),
+            "cat-file".into(),
+            "-e".into(),
+            format!("{id}^{{commit}}"),
+        ])
+    };
+    if check_commit(sha).is_ok() {
         return Ok(());
     }
 
-    let mut direct_args: Vec<String> = vec!["-C".into(), mirror_str.into()];
-    direct_args.extend(auth_args.iter().cloned());
-    direct_args.extend([
-        "fetch".into(),
-        "-q".into(),
-        "--no-tags".into(),
-        clone_url.into(),
-        sha.into(),
-    ]);
-
-    if run_host_git_vec(&direct_args).is_err() {
+    let fetch = |tip: Option<&str>| {
+        let mut args: Vec<String> = vec!["-C".into(), mirror_str.into()];
+        args.extend(auth_args.iter().cloned());
+        args.extend(["fetch".into(), "-q".into(), "--no-tags".into()]);
+        if let Some(base) = tip {
+            args.push(format!("--negotiation-tip={base}"));
+        }
+        args.extend([clone_url.into(), sha.into()]);
+        run_host_git_vec(&args)
+    };
+    // A direct SHA fetch leaves no branch after we remove the bundle refs.
+    // Give Git the claim's local, immutable base to negotiate shared history.
+    let tip = base_sha.filter(|s| {
+        matches!(s.len(), 40 | 64)
+            && s.bytes().all(|c| c.is_ascii_hexdigit())
+            && check_commit(s).is_ok()
+    });
+    // Preserve the plain SHA fetch for older clients and servers.
+    if fetch(tip).is_err() && (tip.is_none() || fetch(None).is_err()) {
         let mut fallback_args: Vec<String> = vec!["-C".into(), mirror_str.into()];
         fallback_args.extend(auth_args.iter().cloned());
         fallback_args.extend([
@@ -2324,13 +2368,7 @@ pub(crate) fn ensure_commit_in_mirror(
         run_host_git_vec(&fallback_args)?;
     }
 
-    run_host_git_vec(&[
-        "-C".into(),
-        mirror_str.into(),
-        "cat-file".into(),
-        "-e".into(),
-        commit_obj,
-    ])
+    check_commit(sha)
 }
 
 pub(crate) fn resolve_base_commit_in_mirror(
@@ -2341,7 +2379,7 @@ pub(crate) fn resolve_base_commit_in_mirror(
     base_sha: Option<&str>,
 ) -> Option<String> {
     if let Some(bsha) = base_sha {
-        if ensure_commit_in_mirror(mirror_str, auth_args, clone_url, bsha).is_ok() {
+        if ensure_commit_in_mirror(mirror_str, auth_args, clone_url, bsha, None).is_ok() {
             return Some(bsha.to_string());
         }
         return None;

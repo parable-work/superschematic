@@ -879,8 +879,16 @@ async fn readiness_recovery_stops_on_repeat_failure_or_lost_authority() {
     }
 }
 
+#[tokio::test]
+async fn denied_creation_skips_git_and_bundle_errors_still_clean_up() {
+    run_lint(Readiness::Denied).await;
+    run_lint(Readiness::MissingBundle).await;
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Readiness {
+    Denied,
+    MissingBundle,
     Normal,
     Services,
     Replace,
@@ -914,7 +922,26 @@ fn assert_replacement_order(log: &[String]) {
     );
 }
 
+fn assert_pod_cleanup(case: Readiness, log: &[String], store: &TempDir, deletions: usize) {
+    let replaced = matches!(case, Readiness::Repeat | Readiness::Revoked);
+    assert_eq!(
+        log.iter().filter(|e| e.starts_with("check-")).count(),
+        1 + usize::from(replaced),
+        "{case:?} {log:?}"
+    );
+    assert_eq!(log.iter().any(|e| e == "delete"), case != Readiness::Denied);
+    if matches!(case, Readiness::Denied | Readiness::MissingBundle) {
+        assert_eq!(
+            store.path().join("git/bundles").exists(),
+            case == Readiness::MissingBundle
+        );
+    }
+    assert_eq!(deletions, usize::from(replaced));
+}
+
 async fn run_lint(case: Readiness) {
+    let store = TempDir::new("fail-store");
+    let missing_repo = format!("file://{}/missing", store.path().display());
     let events = Arc::new(Mutex::new(Vec::<String>::new()));
     let forge_events = events.clone();
     let sha = "b".repeat(40);
@@ -947,7 +974,7 @@ async fn run_lint(case: Readiness) {
                 ok_json(json!({
                     "check": { "id": "chk-lint", "name": "lint", "pipelineRunId": "run-2", "sha": sha_c },
                     "repository": "demo/repo",
-                    "gitCloneUrl": "http://127.0.0.1:9/v2/git/demo/repo.git",
+                    "gitCloneUrl": missing_repo,
                     "sha": sha_c,
                     "tier": "pr",
                     "imageDigest": null,
@@ -1005,11 +1032,17 @@ async fn run_lint(case: Readiness) {
             let key = req.headers["idempotency-key"].clone();
             let first = !key.ends_with("-replacement");
             pod_events.lock().unwrap().push(key);
+            if case == Readiness::Denied {
+                return (403, "application/json".into(), r#"{"error":"rejected"}"#.into());
+            }
             let id = if first && case != Readiness::Normal { "initial" } else { "pod-fail-1" };
             created_json(json!({"podId": id}))
         }
         ("GET", "/api/v1/pods/initial") => {
             let mut log = pod_events.lock().unwrap();
+            if case == Readiness::MissingBundle {
+                return ok_json(json!({"state":"running", "runtimeEpoch":1, "readiness":{"commands_ready":true}}));
+            }
             if case == Readiness::Failed {
                 return ok_json(json!({"state":"failed"}));
             }
@@ -1069,7 +1102,6 @@ async fn run_lint(case: Readiness) {
     })
     .await;
 
-    let store = TempDir::new("fail-store");
     let cfg = RunnerConfig {
         executor: ExecutorMode::Sandbox,
         forge_url: forge_url.clone(),
@@ -1104,7 +1136,11 @@ async fn run_lint(case: Readiness) {
         max_concurrency: 1,
         labels: vec![],
         poll_interval_ms: 10,
-        git_mode: GitMode::Clone,
+        git_mode: if matches!(case, Readiness::Denied | Readiness::MissingBundle) {
+            GitMode::Bundle
+        } else {
+            GitMode::Clone
+        },
         pod_ready_timeout_secs: if case == Readiness::Expired { 1 } else { 30 },
         once: true,
     };
@@ -1124,14 +1160,7 @@ async fn run_lint(case: Readiness) {
     }
     if !matches!(case, Readiness::Normal | Readiness::Replace) {
         assert_eq!(outcome.expect("check errors keep the runner alive"), 1);
-        let replaced = matches!(case, Readiness::Repeat | Readiness::Revoked);
-        assert_eq!(
-            log.iter().filter(|e| e.starts_with("check-")).count(),
-            1 + usize::from(replaced),
-            "{case:?} {log:?}"
-        );
-        assert!(log.iter().any(|e| e == "delete"));
-        assert_eq!(deleted.lock().unwrap().len(), usize::from(replaced));
+        assert_pod_cleanup(case, &log, &store, deleted.lock().unwrap().len());
         assert_eq!(*exec_count.lock().unwrap(), 0);
         let reps = reports.lock().unwrap();
         assert_eq!(reps.len(), 1);

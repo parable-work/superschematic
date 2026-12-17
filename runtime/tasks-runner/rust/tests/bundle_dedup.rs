@@ -218,6 +218,7 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
         queue: VecDeque<Value>,
         reported: Vec<String>,
         next_pod: usize,
+        ready: Vec<String>,
         next_transfer: usize,
         transfer_expected_shas: Vec<String>,
         uploaded_bundles: Vec<Vec<u8>>,
@@ -269,6 +270,8 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
     })
     .await;
 
+    let store_dir = TempDir::new("sf-store");
+    let bundles = store_dir.path().join("git/bundles");
     let pods_st = Arc::clone(&shared);
     let pods_url = start_server(move |req| {
         let mut st = pods_st.lock().unwrap();
@@ -283,6 +286,14 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
             }
             ("GET", p) if p.starts_with("/api/v1/pods/") && !p[13..].contains('/') => {
                 let id = &p[13..];
+                // Only release readiness after a completed bundle exists.
+                // Serial preparation would never pass this barrier.
+                let ready = fs::read_dir(&bundles).is_ok_and(|mut entries| {
+                    entries.any(|e| e.is_ok_and(|entry| !entry.file_name().to_string_lossy().starts_with('.')))
+                });
+                if ready {
+                    st.ready.push(id.to_owned());
+                }
                 HttpResponse::json(
                     200,
                     json!({
@@ -290,7 +301,7 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
                             "id": id,
                             "state": "running",
                             "runtimeEpoch": 1,
-                            "readiness": { "commands_ready": true }
+                            "readiness": { "commands_ready": ready }
                         }
                     }),
                 )
@@ -308,6 +319,7 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
                 let pod_id = p
                     .trim_start_matches("/api/v1/pods/")
                     .trim_end_matches("/transfers");
+                assert!(st.ready.iter().any(|id| id == pod_id), "upload before ready");
                 HttpResponse::json(
                     201,
                     json!({
@@ -364,7 +376,6 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
     })
     .await;
 
-    let store_dir = TempDir::new("sf-store");
     let cfg = RunnerConfig {
         executor: ExecutorMode::Sandbox,
         forge_url: forge_url.clone(),
@@ -399,7 +410,7 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
         // Force streaming /transfers for every bundle upload.
         inline_file_limit_bytes: 0,
         git_mode: GitMode::Bundle,
-        pod_ready_timeout_secs: 30,
+        pod_ready_timeout_secs: 5,
         poll_interval_ms: 10,
         listen_addr: None,
         once: true,
@@ -462,6 +473,48 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
     let repo_out = pod_ws.path().join("repo");
     assert_eq!(run_git(&repo_out, &["rev-parse", "HEAD"]), head_sha);
     assert_eq!(run_git(&repo_out, &["rev-parse", "origin/main"]), base_sha);
+}
+
+#[tokio::test]
+async fn a_pinned_base_saves_a_second_download_without_a_persistent_ref() {
+    let root = TempDir::new("negotiation");
+    let (repo, c1, c2, c3) = init_three_commit_repo(root.path());
+    let git_dir = root.path().join("git");
+    let mirror = git_dir.join("repo.git");
+    fs::create_dir_all(&mirror).unwrap();
+    run_git(&mirror, &["init", "-q", "--bare"]);
+    // Keep small incoming packs, so duplicate objects cannot disappear during unpack.
+    run_git(&mirror, &["config", "fetch.unpackLimit", "1"]);
+    let cache = RepoBundleCache::new();
+    let locks = tokio::sync::Mutex::new(BTreeMap::new());
+    for (head, base) in [(&c2, &c1), (&c3, &c2)] {
+        let req = BundleRequest {
+            git_dir: git_dir.clone(),
+            repo_slug: "repo".into(),
+            clone_url: format!("file://{}", repo.display()),
+            sha: head.clone(),
+            base_ref: Some("main".into()),
+            base_sha: Some(base.clone()),
+            forge_token: None,
+        };
+        let bundle = cache.get_or_build(req, &locks).await.unwrap();
+        let path = bundle.bundle_path.to_str().unwrap();
+        run_git(&repo, &["bundle", "verify", path]);
+        assert!(run_git(&mirror, &["for-each-ref"]).is_empty());
+    }
+    let expected = run_git(&repo, &["rev-list", "--objects", &c3])
+        .lines()
+        .count();
+    let sizes = run_git(&mirror, &["count-objects", "-v"]);
+    let stored: usize = sizes
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("in-pack: ")
+                .or_else(|| line.strip_prefix("count: "))
+        })
+        .map(|v| v.parse::<usize>().unwrap())
+        .sum();
+    assert_eq!(stored, expected, "the second fetch resent base objects");
 }
 
 #[tokio::test]
