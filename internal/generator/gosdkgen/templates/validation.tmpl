@@ -5,8 +5,14 @@ import (
 	"errors"
 {{- end}}
 	"fmt"
+{{- if .QueryPatterns}}
+	"regexp"
+{{- end}}
 {{- if or .ChecksQueryListItems .HasDecimalArgRules}}
 	"strings"
+{{- end}}
+{{- if .QueryPatterns}}
+	"sync"
 {{- end}}
 
 	types "{{.TypesModule}}"
@@ -14,6 +20,18 @@ import (
 	"{{.Naming.HTTPRuntimeGoModule}}/filterparse"
 {{- end}}
 )
+
+{{- with .QueryPatterns}}
+
+// The patterns the methods check query parameters against, each compiled by
+// the first check that needs it and kept. One that regexp cannot compile
+// fails every check of it.
+var (
+{{- range .}}
+	{{patternVar .}} = sync.OnceValues(func() (*regexp.Regexp, error) { return regexp.Compile("{{escapeGoString .}}") })
+{{- end}}
+)
+{{- end}}
 
 // ValidationError reports client-side input validation failures.
 type ValidationError struct {

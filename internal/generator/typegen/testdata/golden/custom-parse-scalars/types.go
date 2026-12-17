@@ -387,6 +387,21 @@ func mapFromJSONValue(data []byte) (map[string]any, error) {
 	return result, nil
 }
 
+// The patterns the checks below match text against, each compiled by the
+// first check that needs it and kept. One that regexp cannot compile fails
+// every check of it.
+var (
+	validationPattern3e5debfb5db972ab = sync.OnceValues(func() (*regexp.Regexp, error) {
+		return regexp.Compile("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")
+	})
+	validationPatternb30a658e4d75530e = sync.OnceValues(func() (*regexp.Regexp, error) { return regexp.Compile("^(\\d+(\\.\\d+)?(ns|us|µs|ms|s|m|h))+$") })
+	validationPatternf86bc5d56f120c64 = sync.OnceValues(func() (*regexp.Regexp, error) {
+		return regexp.Compile("^P(?:[0-9]{1,9}Y)?(?:[0-9]{1,9}M)?(?:[0-9]{1,9}W)?(?:[0-9]{1,9}D)?(?:T(?:[0-9]{1,9}H)?(?:[0-9]{1,9}M)?(?:[0-9]{1,9}(?:\\.[0-9]{1,9})?S)?)?$")
+	})
+	validationPattern25b62f904e95d773 = sync.OnceValues(func() (*regexp.Regexp, error) { return regexp.Compile("^[+-]?[0-9]+(\\.[0-9]+)?$") })
+	validationPattern3b2ab981a620c73d = sync.OnceValues(func() (*regexp.Regexp, error) { return regexp.Compile("^[0-9A-Za-z]{1,22}$") })
+)
+
 // jsonObjectField is a field of a JSON-object scalar (its json_schema type
 // mapping is "object": Generic.StringMap, Geo.Location) as decodeJSONObjects
 // reads it: its JSON key, the scalar, a pointer to the field, whether it is
@@ -819,7 +834,7 @@ func checkTemporalDurationText(text string) (string, []ValidationError) {
 	if utf8.RuneCountInString(text) > 32 {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "maxLength", Message: "must be at most 32 characters"})
 	}
-	if matched, err := regexp.MatchString("^(\\d+(\\.\\d+)?(ns|us|µs|ms|s|m|h))+$", text); err != nil || !matched {
+	if re, err := validationPatternb30a658e4d75530e(); err != nil || !re.MatchString(text) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -925,7 +940,7 @@ func validateGenericDecimalValue(value GenericDecimal, required bool) (bool, []V
 		return false, coreErrs
 	}
 	var ruleErrs []ValidationError
-	if matched, err := regexp.MatchString("^[+-]?[0-9]+(\\.[0-9]+)?$", string(value)); err != nil || !matched {
+	if re, err := validationPattern25b62f904e95d773(); err != nil || !re.MatchString(string(value)) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -976,7 +991,7 @@ func validateIdentityUUIDValue(value IdentityUUID, required bool) (bool, []Valid
 		return false, coreErrs
 	}
 	var ruleErrs []ValidationError
-	if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+	if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -1000,7 +1015,7 @@ func validateIdentityUserIDValue(value IdentityUserID, required bool) (bool, []V
 		return false, coreErrs
 	}
 	var ruleErrs []ValidationError
-	if matched, err := regexp.MatchString("^[0-9A-Za-z]{1,22}$", value.String()); err != nil || !matched {
+	if re, err := validationPattern3b2ab981a620c73d(); err != nil || !re.MatchString(value.String()) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -1054,7 +1069,7 @@ func validateTemporalDurationValue(value TemporalDuration, required bool) (bool,
 	if utf8.RuneCountInString(value.String()) > 32 {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "maxLength", Message: "must be at most 32 characters"})
 	}
-	if matched, err := regexp.MatchString("^(\\d+(\\.\\d+)?(ns|us|µs|ms|s|m|h))+$", value.String()); err != nil || !matched {
+	if re, err := validationPatternb30a658e4d75530e(); err != nil || !re.MatchString(value.String()) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -1189,7 +1204,7 @@ func validateTemporalPeriodValue(value TemporalPeriod, required bool) (bool, []V
 	if utf8.RuneCountInString(string(value)) < 3 {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "minLength", Message: "must be at least 3 characters"})
 	}
-	if matched, err := regexp.MatchString("^P(?:[0-9]{1,9}Y)?(?:[0-9]{1,9}M)?(?:[0-9]{1,9}W)?(?:[0-9]{1,9}D)?(?:T(?:[0-9]{1,9}H)?(?:[0-9]{1,9}M)?(?:[0-9]{1,9}(?:\\.[0-9]{1,9})?S)?)?$", string(value)); err != nil || !matched {
+	if re, err := validationPatternf86bc5d56f120c64(); err != nil || !re.MatchString(string(value)) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {

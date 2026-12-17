@@ -20,19 +20,19 @@ import (
 
 // runGeneratedModuleTest writes output as a module wired against the real
 // superscalar binding, adds code as a test file inside it, vets the module
-// and runs the test.
-func runGeneratedModuleTest(t *testing.T, output *ModuleOutput, name, code string) {
+// and runs the test with flags.
+func runGeneratedModuleTest(t *testing.T, output *ModuleOutput, name, code string, flags ...string) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping generated-module run in -short mode")
 	}
-	runGeneratedModuleTestWith(t, testpaths.Local(t), output, name, code)
+	runGeneratedModuleTestWith(t, testpaths.Local(t), output, name, code, flags...)
 }
 
 // runGeneratedModuleTestWith is runGeneratedModuleTest against paths, such
 // as a scalar library with the validation package go.enums_package needs
 // (splitScalarLibrary).
-func runGeneratedModuleTestWith(t *testing.T, paths naming.LocalPaths, output *ModuleOutput, name, code string) {
+func runGeneratedModuleTestWith(t *testing.T, paths naming.LocalPaths, output *ModuleOutput, name, code string, flags ...string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), name)
 	if err := SetReplacePaths(output, paths, dir); err != nil {
@@ -54,7 +54,7 @@ func runGeneratedModuleTestWith(t *testing.T, paths naming.LocalPaths, output *M
 	if out, err := vet.CombinedOutput(); err != nil {
 		t.Fatalf("generated %s module does not vet: %v\n%s", name, err, out)
 	}
-	run := exec.Command("go", "test", "-count=1", ".")
+	run := exec.Command("go", append(append([]string{"test", "-count=1"}, flags...), ".")...)
 	run.Dir = dir
 	if out, err := run.CombinedOutput(); err != nil {
 		t.Fatalf("generated %s test failed: %v\n%s", name, err, out)

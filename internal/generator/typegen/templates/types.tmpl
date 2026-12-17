@@ -14,7 +14,7 @@ import (
 {{- if gt (len .Types) 0}}
 	"fmt"
 	"reflect"
-{{- if .NeedsRegexp}}
+{{- if .ValidationPatterns}}
 	"regexp"
 {{- end}}
 	"sort"
@@ -531,6 +531,17 @@ func mapFromJSONValue(data []byte) (map[string]any, error) {
 
 	return result, nil
 }
+{{- with .ValidationPatterns}}
+
+// The patterns the checks below match text against, each compiled by the
+// first check that needs it and kept. One that regexp cannot compile fails
+// every check of it.
+var (
+{{- range .}}
+	{{patternVar .}} = sync.OnceValues(func() (*regexp.Regexp, error) { return regexp.Compile("{{escapeString .}}") })
+{{- end}}
+)
+{{- end}}
 {{- if .NeedsDecimalDigits}}
 
 // checkDecimalDigits checks the digit rules of a Generic.Decimal (D84) on
@@ -1142,7 +1153,7 @@ func check{{.Symbol}}Text(text string) (string, []ValidationError) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "maxLength", Message: "{{escapeString .Message}}"})
 	}
 {{- else if eq .Validator "pattern"}}
-	if matched, err := regexp.MatchString("{{escapeString (printf "%v" .Value)}}", text); err != nil || !matched {
+	if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString(text) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "{{escapeString .Message}}"})
 	}
 {{- end}}
@@ -1465,7 +1476,7 @@ func validate{{.Symbol}}Value(value {{.Symbol}}, required bool) (bool, []Validat
 {{- else if eq .Validator "maxLength"}}
 	if utf8.RuneCountInString({{validationStringExpr $check.Field "value"}}) > {{printf "%v" .Value}} {
 {{- else if eq .Validator "pattern"}}
-	if matched, err := regexp.MatchString("{{escapeString (printf "%v" .Value)}}", {{validationStringExpr $check.Field "value"}}); err != nil || !matched {
+	if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $check.Field "value"}}) {
 {{- else if eq .Validator "min"}}
 	if float64(value) < {{printf "%v" .Value}} {
 {{- else if eq .Validator "max"}}
@@ -2054,7 +2065,7 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 		{{else if eq .Validator "maxLength"}}
 		if utf8.RuneCountInString({{validationStringExpr $field "value"}}) > {{printf "%v" .Value}} {
 		{{else if eq .Validator "pattern"}}
-		if matched, err := regexp.MatchString("{{escapeString (printf "%v" .Value)}}", {{validationStringExpr $field "value"}}); err != nil || !matched {
+		if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $field "value"}}) {
 		{{else if eq .Validator "min"}}
 		if float64(value) < {{printf "%v" .Value}} {
 		{{else if eq .Validator "max"}}
@@ -2116,13 +2127,13 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 		{{else if eq .Validator "pattern"}}
 		{{if $field.IsArray}}
 		for i, item := range value {
-			if matched, err := regexp.MatchString("{{escapeString (printf "%v" .Value)}}", {{validationStringExpr $field "item"}}); err != nil || !matched {
+			if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $field "item"}}) {
 				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
 				errors.AddFieldError(fieldKey, "pattern", "{{escapeString .Message}}")
 			}
 		}
 		{{else}}
-		if matched, err := regexp.MatchString("{{escapeString (printf "%v" .Value)}}", {{validationStringExpr $field "value"}}); err != nil || !matched {
+		if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $field "value"}}) {
 			errors.AddFieldError("{{$field.Name}}", "pattern", "{{escapeString .Message}}")
 		}
 		{{end}}
@@ -2206,13 +2217,13 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 		{{else if eq .Validator "pattern"}}
 		{{if $field.IsArray}}
 		for i, item := range value {
-			if matched, err := regexp.MatchString("{{escapeString (printf "%v" .Value)}}", {{validationStringExpr $field "item"}}); err != nil || !matched {
+			if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $field "item"}}) {
 				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
 				errors.AddFieldError(fieldKey, "pattern", "{{escapeString .Message}}")
 			}
 		}
 		{{else}}
-		if matched, err := regexp.MatchString("{{escapeString (printf "%v" .Value)}}", {{validationStringExpr $field "value"}}); err != nil || !matched {
+		if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $field "value"}}) {
 			errors.AddFieldError("{{$field.Name}}", "pattern", "{{escapeString .Message}}")
 		}
 		{{end}}
@@ -2278,7 +2289,7 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 		}
 		{{else if eq .Validator "pattern"}}
 		for i, item := range value {
-			if matched, err := regexp.MatchString("{{escapeString (printf "%v" .Value)}}", {{validationStringExpr $field "item"}}); err != nil || !matched {
+			if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $field "item"}}) {
 				fieldKey := fmt.Sprintf("{{$field.Name}}[%d]", i)
 				errors.AddFieldError(fieldKey, "pattern", "{{escapeString .Message}}")
 			}
@@ -2315,7 +2326,7 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 			errors.AddFieldError("{{$field.Name}}", "maxLength", "{{escapeString .Message}}")
 		}
 		{{else if eq .Validator "pattern"}}
-		if matched, err := regexp.MatchString("{{escapeString (printf "%v" .Value)}}", {{validationStringExpr $field "value"}}); err != nil || !matched {
+		if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $field "value"}}) {
 			errors.AddFieldError("{{$field.Name}}", "pattern", "{{escapeString .Message}}")
 		}
 		{{else if eq .Validator "min"}}
@@ -2344,7 +2355,7 @@ func (t *{{.Name}}) Validate() ValidationErrors {
 			errors.AddFieldError("{{$field.Name}}", "maxLength", "{{escapeString .Message}}")
 		}
 		{{else if eq .Validator "pattern"}}
-		if matched, err := regexp.MatchString("{{escapeString (printf "%v" .Value)}}", {{validationStringExpr $field "value"}}); err != nil || !matched {
+		if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $field "value"}}) {
 			errors.AddFieldError("{{$field.Name}}", "pattern", "{{escapeString .Message}}")
 		}
 		{{else if eq .Validator "min"}}
@@ -3316,7 +3327,7 @@ func {{.AccessorName}}() {{.Type}} {
 					errors.AddFieldError(fmt.Sprintf("{{$f.Name}}[%d][%d]", i, j), "maxLength", "{{escapeString .Message}}")
 				}
 {{- else if eq .Validator "pattern"}}
-				if matched, err := regexp.MatchString("{{escapeString (printf "%v" .Value)}}", {{validationStringExpr $f "item"}}); err != nil || !matched {
+				if re, err := {{patternVar .Value}}(); err != nil || !re.MatchString({{validationStringExpr $f "item"}}) {
 					errors.AddFieldError(fmt.Sprintf("{{$f.Name}}[%d][%d]", i, j), "pattern", "{{escapeString .Message}}")
 				}
 {{- else if eq .Validator "min"}}

@@ -394,6 +394,17 @@ func mapFromJSONValue(data []byte) (map[string]any, error) {
 	return result, nil
 }
 
+// The patterns the checks below match text against, each compiled by the
+// first check that needs it and kept. One that regexp cannot compile fails
+// every check of it.
+var (
+	validationPatternc3641f8544d7c02f = sync.OnceValues(func() (*regexp.Regexp, error) { return regexp.Compile("@") })
+	validationPattern3e5debfb5db972ab = sync.OnceValues(func() (*regexp.Regexp, error) {
+		return regexp.Compile("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")
+	})
+	validationPatternff0339236a0f7cdd = sync.OnceValues(func() (*regexp.Regexp, error) { return regexp.Compile("^[a-z0-9]+(?:[-_][a-z0-9]+)*$") })
+)
+
 // jsonValueMissing reports whether a required field of a scalar that holds
 // any JSON value (Generic.JSON), or a JSON array held as a generic JSON
 // value, has none: it is absent, which decodes to the zero value, or it is
@@ -723,7 +734,7 @@ func validateIdentitySlugValue(value IdentitySlug, required bool) (bool, []Valid
 	if utf8.RuneCountInString(string(value)) < 1 {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "minLength", Message: "must be at least 1 characters"})
 	}
-	if matched, err := regexp.MatchString("^[a-z0-9]+(?:[-_][a-z0-9]+)*$", string(value)); err != nil || !matched {
+	if re, err := validationPatternff0339236a0f7cdd(); err != nil || !re.MatchString(string(value)) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -747,7 +758,7 @@ func validateIdentityUUIDValue(value IdentityUUID, required bool) (bool, []Valid
 		return false, coreErrs
 	}
 	var ruleErrs []ValidationError
-	if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+	if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -1163,7 +1174,7 @@ func (t *Tenant) Validate() ValidationErrors {
 	} else {
 		value := t.Email
 
-		if matched, err := regexp.MatchString("@", string(value)); err != nil || !matched {
+		if re, err := validationPatternc3641f8544d7c02f(); err != nil || !re.MatchString(string(value)) {
 			errors.AddFieldError("email", "pattern", "invalid format")
 		}
 

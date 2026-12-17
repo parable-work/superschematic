@@ -491,5 +491,8 @@ func templateFuncs() template.FuncMap {
 		// cannot hold every other character raw (#1223).
 		"escapeString": goutil.EscapeString,
 		"commentText":  goutil.CommentText,
+		// patternVar names the variable that compiles a pattern rule's
+		// value once (ModuleOutput.ValidationPatterns).
+		"patternVar": func(value any) string { return goutil.PatternVar(fmt.Sprint(value)) },
 	}
 }

@@ -449,6 +449,15 @@ func mapFromJSONValue(data []byte) (map[string]any, error) {
 	return result, nil
 }
 
+// The patterns the checks below match text against, each compiled by the
+// first check that needs it and kept. One that regexp cannot compile fails
+// every check of it.
+var (
+	validationPattern3e5debfb5db972ab = sync.OnceValues(func() (*regexp.Regexp, error) {
+		return regexp.Compile("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")
+	})
+)
+
 func mapFromYAMLValue(data []byte) (map[string]any, error) {
 	var result map[string]any
 	if err := yaml.Unmarshal(data, &result); err != nil {
@@ -743,7 +752,7 @@ func (t *GridView) Validate() ValidationErrors {
 	{
 		value := t.Id
 
-		if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+		if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 			errors.AddFieldError("id", "pattern", "invalid format")
 		}
 

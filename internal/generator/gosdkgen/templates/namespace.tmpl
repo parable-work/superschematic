@@ -17,9 +17,6 @@ import (
 {{- if .NeedsURL}}
 	"net/url"
 {{- end}}
-{{- if .NeedsRegexp}}
-	"regexp"
-{{- end}}
 {{- if or .NeedsRuntime .NeedsTypes .NeedsFilterparse}}
 
 {{ if .NeedsFilterparse }}	"{{ .SDK.Naming.HTTPRuntimeGoModule }}/filterparse"
@@ -357,7 +354,7 @@ func (n *{{$.Namespace.StructName}}) {{.MethodName}}(
 			{{- $next = "} else if"}}
 			{{- end}}
 			{{- if .ValidatePattern}}
-			{{$next}} matched, err := regexp.MatchString("{{escapeGoString .ValidatePattern}}", itemText); err != nil || !matched {
+			{{$next}} re, err := {{patternVar .ValidatePattern}}(); err != nil || !re.MatchString(itemText) {
 				queryParamValidationErrors.AddFieldError(itemPath, "pattern", "invalid format")
 			{{- $next = "} else if"}}
 			{{- end}}
@@ -417,8 +414,7 @@ func (n *{{$.Namespace.StructName}}) {{.MethodName}}(
 			}
 			{{- end}}
 			{{- if .ValidatePattern}}
-			queryParamMatchesPattern, queryParamPatternErr := regexp.MatchString("{{escapeGoString .ValidatePattern}}", queryParamValue)
-			if queryParamPatternErr != nil || !queryParamMatchesPattern {
+			if re, err := {{patternVar .ValidatePattern}}(); err != nil || !re.MatchString(queryParamValue) {
 				queryParamFieldErrors = append(queryParamFieldErrors, types.ValidationError{Validator: "pattern", Message: "{{.Name}} has an invalid format"})
 			}
 			{{- end}}
@@ -453,8 +449,7 @@ func (n *{{$.Namespace.StructName}}) {{.MethodName}}(
 		}
 		{{- end}}
 		{{- if .ValidatePattern}}
-		queryParamMatchesPattern, queryParamPatternErr := regexp.MatchString("{{escapeGoString .ValidatePattern}}", queryParamValue)
-		if queryParamPatternErr != nil || !queryParamMatchesPattern {
+		if re, err := {{patternVar .ValidatePattern}}(); err != nil || !re.MatchString(queryParamValue) {
 			queryParamFieldErrors = append(queryParamFieldErrors, types.ValidationError{Validator: "pattern", Message: "{{.Name}} has an invalid format"})
 		}
 		{{- end}}

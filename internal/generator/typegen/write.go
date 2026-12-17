@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/goutil"
 	"github.com/parable-work/superschematic/internal/profile"
 )
 
@@ -41,18 +42,21 @@ func (o *ModuleOutput) WritesScalars() bool {
 	return len(o.Scalars) > 0 || len(o.Types) > 0 || len(o.ImportedTypes) > 0 || len(o.ImportedUnions) > 0
 }
 
-// NeedsRegexp reports whether types.go emits regexp-based pattern checks.
-func (o *ModuleOutput) NeedsRegexp() bool {
+// ValidationPatterns returns the distinct patterns types.go checks text
+// against, sorted. Each is a package variable (goutil.PatternVar) that
+// compiles the pattern once.
+func (o *ModuleOutput) ValidationPatterns() []string {
+	var patterns []string
 	for _, typeInfo := range o.Types {
 		for _, field := range typeInfo.Fields {
 			for _, rule := range append(append([]codegen.ValidationRule(nil), field.Validations...), field.ScalarRules...) {
 				if rule.Validator == "pattern" {
-					return true
+					patterns = append(patterns, fmt.Sprint(rule.Value))
 				}
 			}
 		}
 	}
-	return false
+	return goutil.DistinctPatterns(patterns)
 }
 
 // NeedsRuneCount reports whether types.go emits a length check, which counts
