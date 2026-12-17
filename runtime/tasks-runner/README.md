@@ -129,8 +129,12 @@ labels, platform, cores and memory.
 of them or has no free cores or memory left, sending its labels and its free
 `cores` and `memoryGb` with each claim. A claim's `cores` and `memoryGb`
 (1 each when absent, capped at what is free) are held until the check
-finishes. It polls every `--poll-interval-ms` while idle and heartbeats the
-runner to the forge every 15 seconds. Each check's lease is renewed every
+finishes. It polls every `--poll-interval-ms` while idle.
+
+The runner renews its presence every 15 seconds while polling, waiting for
+claim responses and draining. A renewal times out after five seconds.
+The runner logs the consecutive failure count and the next recovery.
+A failed renewal leaves active checks running. Each check's lease is renewed every
 15 seconds from the claim until just before its report, through pod
 provisioning, readiness, staging, the command and output capture.
 
@@ -172,9 +176,10 @@ a numeric `Retry-After` up to five minutes. Active checks and heartbeats
 continue. Bootstrap failures, permanent claim failures, any claim failure
 with `--once`, and worker panics remain fatal (exit status `1`).
 
-**Drain.** On `SIGINT` or `SIGTERM` the runner stops claiming, turns
-`/readyz` to `503`, finishes the checks in flight, removes their pods, and
-exits `0`.
+**Drain.** On `SIGINT` or `SIGTERM` the runner turns `/readyz` to `503`
+and stops sending new claim requests. It waits for a pending claim response
+because the forge may already have granted a lease. It finishes all assigned
+checks, removes their pods, stops renewing presence and exits `0` on success.
 
 ## Executors
 
@@ -481,16 +486,26 @@ pods with a base snapshot or services, custom sccache server endpoints
 and tasks with a memory kill.
 
 The probe uses `/usr/local/bin/sccache --show-stats --stats-format=json`
-and `/usr/bin/jq` to return only the two Rust counts. It starts after
-output collection. The two-second deadline covers queue time, command
-execution, retries and log collection. The runner omits both fields if the
-probe fails, lacks an attestation, or returns invalid counts or no cache
-activity. A probe failure leaves the check result unchanged. Only the
-task command supplies the check log.
+and `/usr/bin/jq` for the counts. It omits both fields when there is no
+cache activity. The same probe can report `scratch_bytes` even without
+cache activity. The value is the allocated space in the pod's private
+`/tmp` at completion. It cannot establish peak use or the backing medium.
+For example, gVisor can report a disk-backed Kubernetes `emptyDir` as
+`tmpfs`. The probe accepts that label on a distinct mount. It skips
+symlinks, ambiguous mounts and mounts on the root device.
+The directory walk has a half-second limit. A zero means the walk found
+no allocated blocks. A failed walk omits the field and leaves cache
+counts available.
 
-Treat the counts as advisory. The task can influence its own daemon.
-An execution attestation does not certify the counts. Never use them
-to grant access or decide whether to reuse a test result.
+The probe starts after output collection. Its two-second deadline covers
+queue time, command execution, retries and log collection. A failed or
+unattested probe contributes no hints and leaves the result unchanged.
+Only the task command supplies the check log.
+
+Treat both measurements as advisory. The task can influence the daemon
+and the files in its pod. An execution attestation does not certify the
+measurements. Never use them to grant access or decide whether to reuse
+a test result.
 
 When a sandbox reports `oomKilled`, the runner puts `oom_killed=true`
 immediately after the attestation field. A lost or timed-out execution

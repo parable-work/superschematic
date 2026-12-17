@@ -63,6 +63,7 @@ pub struct Runner {
     template_id: Option<String>,
     sandbox_profile: String,
     state: RunnerStateHandle,
+    runner_heartbeat_interval: Duration,
     lease_renew_interval: Duration,
     log_flush_interval: Duration,
     templates: Arc<Mutex<BTreeMap<String, String>>>,
@@ -235,6 +236,7 @@ impl Runner {
             template_id: None,
             sandbox_profile,
             state,
+            runner_heartbeat_interval: LEASE_RENEW_INTERVAL,
             lease_renew_interval: LEASE_RENEW_INTERVAL,
             log_flush_interval: DEFAULT_LIVE_LOG_FLUSH_INTERVAL,
             templates: Arc::new(Mutex::new(BTreeMap::new())),
@@ -277,6 +279,7 @@ impl Runner {
             template_id: None,
             sandbox_profile,
             state,
+            runner_heartbeat_interval: LEASE_RENEW_INTERVAL,
             lease_renew_interval: LEASE_RENEW_INTERVAL,
             log_flush_interval: DEFAULT_LIVE_LOG_FLUSH_INTERVAL,
             templates: Arc::new(Mutex::new(BTreeMap::new())),
@@ -307,6 +310,7 @@ impl Runner {
             template_id: None,
             sandbox_profile,
             state,
+            runner_heartbeat_interval: LEASE_RENEW_INTERVAL,
             lease_renew_interval: LEASE_RENEW_INTERVAL,
             log_flush_interval: DEFAULT_LIVE_LOG_FLUSH_INTERVAL,
             templates: Arc::new(Mutex::new(BTreeMap::new())),
@@ -325,6 +329,12 @@ impl Runner {
     /// Returns a reference to this runner's OpenTelemetry handle.
     pub fn telemetry(&self) -> &Telemetry {
         &self.telemetry
+    }
+
+    /// Overrides the runner presence interval independently of check leases.
+    pub fn with_runner_heartbeat_interval(mut self, interval: Duration) -> Self {
+        self.runner_heartbeat_interval = interval.max(Duration::from_millis(1));
+        self
     }
 
     /// Overrides the interval between background check lease heartbeats (useful in tests).
@@ -485,9 +495,51 @@ impl Runner {
         if self.runner_id.is_none() {
             self.bootstrap().await?;
         }
-        let runner_id = self.runner_id.clone().expect("bootstrapped runner_id");
+        let runner_id = self.runner_id.as_deref().expect("bootstrapped runner_id");
         let ctx = self.worker_context()?;
+        self.state.set_draining(false);
+        // Drive presence alongside the entire pool, including slow claim calls
+        // and shutdown. Dropping this select also cancels any in-flight renewal.
+        tokio::select! {
+            biased;
+            never = self.renew_presence(runner_id) => match never {},
+            result = self.claim_and_drain(runner_id, ctx, shutdown) => result,
+        }
+    }
 
+    async fn renew_presence(&self, runner_id: &str) -> std::convert::Infallible {
+        let interval = self.runner_heartbeat_interval;
+        let timeout = interval.min(Duration::from_secs(5));
+        let mut ticker = tokio::time::interval(interval);
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        ticker.tick().await; // Registration already renewed presence.
+        let mut failures = 0u64;
+        loop {
+            ticker.tick().await;
+            let beat = self.forge.heartbeat_runner(runner_id);
+            let reason = match tokio::time::timeout(timeout, beat).await {
+                Ok(Ok(())) => {
+                    if failures > 0 {
+                        eprintln!("runner heartbeat recovered (previous failures: {failures})");
+                        failures = 0;
+                    }
+                    continue;
+                }
+                Err(_) => "timeout",
+                Ok(Err(_)) => "request failed",
+            };
+            // SDK errors can carry URLs and remote response bodies.
+            failures = failures.saturating_add(1);
+            eprintln!("warning: runner heartbeat {reason} (consecutive failures: {failures})");
+        }
+    }
+
+    async fn claim_and_drain(
+        &self,
+        runner_id: &str,
+        ctx: Arc<WorkerContext>,
+        shutdown: impl Future<Output = ()> + Send,
+    ) -> Result<usize, Error> {
         let mut join_set: JoinSet<JoinedCheck> = JoinSet::new();
         let mut in_flight_cores: u32 = 0;
         let mut in_flight_memory_gb: u32 = 0;
@@ -498,10 +550,6 @@ impl Runner {
         let poll_interval = Duration::from_millis(self.config.poll_interval_ms.max(1));
         let mut backoff = Duration::from_millis(250);
         let mut retry_at = None;
-        let mut heartbeat = tokio::time::interval(LEASE_RENEW_INTERVAL);
-        heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        // Consume the immediate first tick so we heartbeat after one full interval.
-        heartbeat.tick().await;
 
         tokio::pin!(shutdown);
 
@@ -509,16 +557,28 @@ impl Runner {
             let now = tokio::time::Instant::now();
             if !draining && first_error.is_none() && retry_at.is_none_or(|at| now >= at) {
                 let before = join_set.len();
-                let result = self
-                    .claim_available(
-                        &runner_id,
+                let result = {
+                    let claims = self.claim_available(
+                        runner_id,
                         &ctx,
                         &mut join_set,
                         processed,
                         &mut in_flight_cores,
                         &mut in_flight_memory_gb,
-                    )
-                    .await;
+                    );
+                    tokio::pin!(claims);
+                    tokio::select! {
+                        biased;
+                        _ = &mut shutdown => {
+                            // The forge may already have granted a lease. Finish
+                            // the pending request but do not start another one.
+                            draining = true;
+                            self.state.set_draining(true);
+                            claims.await
+                        }
+                        result = &mut claims => result,
+                    }
+                };
                 if result.is_ok() || join_set.len() > before {
                     backoff = Duration::from_millis(250);
                     retry_at = None;
@@ -556,9 +616,6 @@ impl Runner {
                         draining = true;
                         self.state.set_draining(true);
                     }
-                    _ = heartbeat.tick() => {
-                        let _ = self.forge.heartbeat_runner(&runner_id).await;
-                    }
                     _ = tokio::time::sleep_until(next_poll) => {}
                 }
                 continue;
@@ -586,9 +643,6 @@ impl Runner {
                     );
                     self.state.set_counts(join_set.len(), processed);
                 }
-                _ = heartbeat.tick() => {
-                    let _ = self.forge.heartbeat_runner(&runner_id).await;
-                }
                 _ = tokio::time::sleep_until(next_poll), if can_poll_more => {}
             }
         }
@@ -603,7 +657,7 @@ impl Runner {
         in_flight_cores: &mut u32,
         in_flight_memory_gb: &mut u32,
     ) -> Result<(), crate::forge::ClaimFailure> {
-        while join_set.len() < self.config.max_concurrency {
+        while join_set.len() < self.config.max_concurrency && self.state.is_ready() {
             let free_cores = self.config.cores.saturating_sub(*in_flight_cores);
             let free_memory_gb = self.config.memory_gb.saturating_sub(*in_flight_memory_gb);
             if free_cores == 0 || free_memory_gb == 0 {
@@ -2962,10 +3016,15 @@ fn format_summary(
     if passed && status.oom_killed != Some(true) {
         append_task_measurements(&mut head, status);
         if let Some(cache) = rust_cache {
-            head.push_str(&format!(
-                " compiler_cache_hits={} compiler_cache_misses={}",
-                cache.hits, cache.misses
-            ));
+            if cache.hits > 0 || cache.misses > 0 {
+                head.push_str(&format!(
+                    " compiler_cache_hits={} compiler_cache_misses={}",
+                    cache.hits, cache.misses
+                ));
+            }
+            if let Some(bytes) = cache.scratch_bytes {
+                head.push_str(&format!(" scratch_bytes={bytes}"));
+            }
         }
     }
     let succeeded = status.state == "exited" && status.exit_code == Some(0);

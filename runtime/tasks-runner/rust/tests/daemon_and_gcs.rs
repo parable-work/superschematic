@@ -449,6 +449,7 @@ async fn health_server_serves_healthz_readyz_and_status_across_lifecycle() {
 
 #[derive(Default)]
 struct DrainTestState {
+    runner_beats: usize,
     queue: VecDeque<Value>,
     claimed_ids: Vec<String>,
     poll_failure: Option<u16>,
@@ -546,6 +547,10 @@ async fn start_drain_forge_server(state: Arc<Mutex<DrainTestState>>) -> String {
             ("POST", "/api/runners/register") => {
                 HttpResponse::json(201, json!({ "data": { "id": "r-drain" } }))
             }
+            ("POST", "/api/runners/r-drain/heartbeat") => {
+                st.runner_beats += 1;
+                HttpResponse::json(200, json!({ "data": { "id": "r-drain" } }))
+            }
             ("POST", "/api/runners/claim") => {
                 if !st.claimed_ids.is_empty() {
                     if let Some(status) = st.poll_failure.take() {
@@ -588,6 +593,60 @@ async fn start_drain_forge_server(state: Arc<Mutex<DrainTestState>>) -> String {
         }
     })
     .await
+}
+
+#[tokio::test]
+async fn renews_presence_during_stalled_claim_and_cancels_pending_beat_on_exit() {
+    async fn receive(listener: &TcpListener, path: &str) -> tokio::net::TcpStream {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = read_http_request(&mut socket).await.unwrap();
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, path);
+        socket
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let forge = format!("http://{}", listener.local_addr().unwrap());
+    let pods = start_drain_pods_server(Default::default(), Vec::new()).await;
+    let dir = TempDir::new("stalled-claim");
+    let mut runner = Runner::new(base_runner_config(forge, pods, dir.path()))
+        .unwrap()
+        .with_runner_heartbeat_interval(Duration::from_millis(50));
+    let state = runner.state_handle();
+    let (shutdown, signal) = oneshot::channel();
+    let worker = tokio::spawn(async move {
+        runner
+            .run_until_shutdown(async { signal.await.unwrap() })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut registration = receive(&listener, "/api/runners/register").await;
+        let registered = || HttpResponse::json(200, json!({"data":{"id":"stalled"}}));
+        write_http_response(&mut registration, registered()).await;
+        let mut claim = receive(&listener, "/api/runners/claim").await;
+        let path = "/api/runners/stalled/heartbeat";
+        let mut first = receive(&listener, path).await;
+        write_http_response(&mut first, HttpResponse::json(503, json!({"error":"busy"}))).await;
+        let mut retry = receive(&listener, path).await;
+        write_http_response(&mut retry, registered()).await;
+        shutdown.send(()).unwrap();
+        while state.is_ready() {
+            tokio::task::yield_now().await;
+        }
+        // Draining remains live until the pending claim has an outcome. An
+        // unanswered heartbeat cannot delay that outcome or survive the pool.
+        let mut pending = receive(&listener, path).await;
+        write_http_response(&mut claim, HttpResponse::json(200, json!({"data":null}))).await;
+        assert_eq!(worker.await.unwrap().unwrap(), 0);
+        assert_eq!(pending.read(&mut [0]).await.unwrap(), 0);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), listener.accept())
+                .await
+                .is_err()
+        );
+    })
+    .await
+    .expect("runner stuck waiting for a claim or heartbeat");
 }
 
 #[tokio::test]
@@ -661,7 +720,7 @@ async fn run_drain_case(poll_failure: Option<u16>, report_retry: Option<u16>) {
     let shared = Arc::new(Mutex::new(DrainTestState {
         poll_failure,
         report_retry,
-        hold_for_poll: interrupt,
+        hold_for_poll: true,
         resumed: interrupt.then_some(resumed_tx),
         in_flight_tx: Some(in_flight_tx),
         ..Default::default()
@@ -698,7 +757,8 @@ async fn run_drain_case(poll_failure: Option<u16>, report_retry: Option<u16>) {
     let pods = PodsClient::new(&pods_url, None)
         .unwrap()
         .with_poll_interval(Duration::from_millis(15));
-    let mut runner = Runner::with_clients(cfg, forge, pods);
+    let mut runner = Runner::with_clients(cfg, forge, pods)
+        .with_runner_heartbeat_interval(Duration::from_millis(30));
     let state = runner.state_handle();
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -720,6 +780,17 @@ async fn run_drain_case(poll_failure: Option<u16>, report_retry: Option<u16>) {
     }
     assert_eq!(state.snapshot().in_flight_checks, 1);
     shutdown_tx.send(()).expect("send shutdown");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !state.snapshot().draining {
+            tokio::task::yield_now().await;
+        }
+        let before = shared.lock().unwrap().runner_beats;
+        while shared.lock().unwrap().runner_beats == before {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("runner must renew presence during drain");
     shared.lock().unwrap().hold_for_poll = false;
 
     let processed = runner_task
