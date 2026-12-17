@@ -2310,8 +2310,15 @@ superschematic tasks test-impact HEAD^ HEAD --kind vitest --dir web --shards 4
 | `--tests` | none | Local JSON array of repository-relative Vitest files at head |
 | `--file` | none | Path to the committed task file. Requires `--task` and `--tests`. |
 | `--task` | none | Hermetic task whose `js-package` input covers the Vitest inventory. Requires `--file` and `--tests`. |
+| `--suite-dir` | none | Directory below `--dir`, relative to the repository. Requires `--task`, `--file` and the full Vitest `--tests` inventory. |
 | `--shards` | 1 | Maximum number of nonempty shards |
 | `--weights` | none | Repository-relative JSON file at head. It maps paths relative to `--dir` to integer costs. |
+
+With `--suite-dir`, `suiteDir` names the directory and `inventory`
+lists its reference files. The planner computes task scope and fallback
+reasons before it filters tests. The directory determines `total`,
+`selected`, `evidence` and `shards`. A directory with no input witness
+uses full mode. See [Compare a Vitest directory](/superschematic/guides/tasks/#compare-a-vitest-directory).
 
 With Vitest task scope, the optional `generatedReads` array lists reads
 that a direct content output supplies. Each entry names the `revision`,

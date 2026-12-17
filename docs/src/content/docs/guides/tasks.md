@@ -1688,6 +1688,32 @@ The heaviest test goes first into the lightest shard. Tests without a
 recorded weight use the median known cost among the candidates, or one if
 there are no known costs.
 
+### Compare a Vitest directory
+
+A replay can run the full contents of one test directory on both
+implementations and compare that reference with a reduced run.
+Choose the directory before inspecting the candidates. Pass all files
+from native discovery to the planner, including files in other directories.
+
+```sh
+superschematic tasks test-impact HEAD HEAD --kind vitest --dir web \
+  --file ci/tasks.json --task web-test --tests all-tests.json \
+  --suite-dir web/src/shop --input web/src/shop.ts
+```
+
+The planner checks the full task and its producers first. It then
+restricts the inventory, evidence paths and shards to the directory.
+The new `inventory` array lists every reference file in that directory.
+Compare it with independent Vitest discovery. A fallback still covers
+every file in the directory. Uncertain reads alone cannot select a
+smaller set. Empty directories and duplicate inventory files are errors.
+
+Run the entire directory and the selection separately. Keep the test
+files fixed on both implementations. Check that both runs executed the
+expected files and that the selection reproduced each failure. Preserve
+the full gate even if both runs agree. The result says nothing about
+tests outside the directory.
+
 ### Check which failures a selection would catch
 
 Choose a past fix with a regression test. Run the same tests twice.

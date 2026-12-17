@@ -17,6 +17,7 @@ import (
 // contracts, even when their own bytes did not change.
 type TestScope struct {
 	Kind, Dir, Weights string
+	SuiteDir           string
 	File, Task, Format string
 	Inputs, Tests      []string
 	Shards             int
@@ -28,6 +29,8 @@ type TestImpact struct {
 	Kind           string          `json:"kind"`
 	Dir            string          `json:"dir"`
 	Mode           string          `json:"mode"`
+	SuiteDir       string          `json:"suiteDir,omitempty"`
+	Inventory      []string        `json:"inventory,omitempty"`
 	Reasons        []string        `json:"reasons"`
 	Task           string          `json:"task,omitempty"`
 	OutsideTask    []string        `json:"outsideTask,omitempty"`
@@ -86,6 +89,17 @@ func CompareTests(base, head registry.TaskTree, reg *registry.Registry, s TestSc
 	if s.Task != "" || s.File != "" {
 		if s.Task == "" || !fs.ValidPath(s.File) || s.File == "." || s.Tests == nil {
 			return nil, fmt.Errorf("task scope needs --task, --file and --tests for Vitest")
+		}
+	}
+	if s.SuiteDir != "" {
+		if s.Task == "" || !fs.ValidPath(s.SuiteDir) || s.SuiteDir == "." ||
+			(s.Dir != "." && !strings.HasPrefix(s.SuiteDir, s.Dir+"/")) {
+			return nil, fmt.Errorf("--suite-dir needs a directory below --dir and a scoped Vitest task")
+		}
+		inventory := slices.Clone(s.Tests)
+		slices.Sort(inventory)
+		if len(slices.Compact(inventory)) != len(s.Tests) {
+			return nil, fmt.Errorf("duplicate test in --tests")
 		}
 	}
 	changes := map[string]bool{}
@@ -160,6 +174,26 @@ func CompareTests(base, head registry.TaskTree, reg *registry.Registry, s TestSc
 			report.OutsideTask = append(report.OutsideTask, file)
 		} else {
 			report.Reasons = append(report.Reasons, "no test path for "+file)
+		}
+	}
+	if s.SuiteDir != "" {
+		// Project only after resolving every change against the full inventory.
+		// A path outside this directory can still invalidate the whole task.
+		report.SuiteDir = s.SuiteDir
+		for test := range now.units {
+			if !strings.HasPrefix(test, s.SuiteDir+"/") {
+				delete(now.units, test)
+				delete(selected, test)
+			}
+		}
+		if len(now.units) == 0 {
+			return nil, fmt.Errorf("no tests in --suite-dir %s", s.SuiteDir)
+		}
+		report.Inventory = slices.Sorted(maps.Keys(now.units))
+		report.Total = len(now.units)
+		report.Evidence = slices.DeleteFunc(report.Evidence, func(e TestTrace) bool { return !now.units[e.Path[0]] })
+		if !slices.ContainsFunc(report.Evidence, func(e TestTrace) bool { return e.Reason == "input" }) {
+			report.Reasons = append(report.Reasons, "no input witness in "+s.SuiteDir)
 		}
 	}
 	if len(report.Reasons) > 0 {
