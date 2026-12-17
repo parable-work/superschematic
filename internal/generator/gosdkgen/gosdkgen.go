@@ -146,6 +146,10 @@ type SDKOutput struct {
 	// precision/scale rules; namespaces/validation.go then carries
 	// checkDecimalDigits.
 	HasDecimalArgRules bool
+	// QueryPatterns are the distinct patterns of the query parameters,
+	// sorted. namespaces/validation.go declares a variable for each
+	// (goutil.PatternVar), which compiles it once for every namespace.
+	QueryPatterns []string
 	// HasVectorArgRules reports whether an endpoint argument declares
 	// dimensions rules; namespaces/validation.go then carries
 	// checkVectorDimensions.
@@ -204,7 +208,6 @@ type NamespaceInfo struct {
 	NeedsRuntimePkg  bool
 	NeedsFmtPkg      bool
 	NeedsStringsPkg  bool
-	NeedsRegexpPkg   bool
 	Endpoints        []EndpointInfo
 	// Members are the namespace's fields that hold the operations of a
 	// table's behavior uses (D103), one per use: OrderNamespace.Status.
@@ -261,7 +264,6 @@ type namespaceTemplateData struct {
 	NeedsRuntime     bool
 	NeedsTypes       bool
 	NeedsStrings     bool
-	NeedsRegexp      bool
 	NeedsFilterparse bool
 	NeedsJSON        bool
 	NeedsIter        bool
@@ -708,6 +710,7 @@ func Generate(apiOutput *apigen.APIOutput, modulePath, packageName string, clock
 			}
 		}
 		for _, param := range converted.QueryParams {
+			output.QueryPatterns = append(output.QueryPatterns, param.ValidatePattern)
 			if param.ValidatePrecision != nil {
 				output.HasDecimalArgRules = true
 			}
@@ -802,9 +805,6 @@ func Generate(apiOutput *apigen.APIOutput, modulePath, packageName string, clock
 					}
 				}
 			}
-			if endpointNeedsRegexp(ep) {
-				ns.NeedsRegexpPkg = true
-			}
 		}
 		namespaces = append(namespaces, *ns)
 	}
@@ -812,6 +812,7 @@ func Generate(apiOutput *apigen.APIOutput, modulePath, packageName string, clock
 		return namespaces[i].Name < namespaces[j].Name
 	})
 	output.Namespaces = namespaces
+	output.QueryPatterns = goutil.DistinctPatterns(output.QueryPatterns)
 
 	return output, nil
 }
@@ -1186,7 +1187,7 @@ func WriteSDKWithToolsProfiled(output *SDKOutput, apiOutput *apigen.APIOutput, o
 	}
 
 	for _, ns := range output.Namespaces {
-		needsFmt, needsURL, needsRuntime, needsTypes, needsStrings, needsRegexp, needsFilterparse := namespaceImportFlags(ns)
+		needsFmt, needsURL, needsRuntime, needsTypes, needsStrings, needsFilterparse := namespaceImportFlags(ns)
 		namespaceOutput := namespaceTemplateData{
 			SDK:              output,
 			Namespace:        ns,
@@ -1195,7 +1196,6 @@ func WriteSDKWithToolsProfiled(output *SDKOutput, apiOutput *apigen.APIOutput, o
 			NeedsRuntime:     needsRuntime,
 			NeedsTypes:       needsTypes,
 			NeedsStrings:     needsStrings,
-			NeedsRegexp:      needsRegexp,
 			NeedsFilterparse: needsFilterparse,
 			NeedsJSON:        needsFilterparse || namespaceSorts(ns) || namespaceSubscribable(ns),
 			NeedsIter:        namespacePages(ns) || namespaceSubscribable(ns),
@@ -1439,6 +1439,7 @@ func customTemplateFuncs() template.FuncMap {
 			return false
 		},
 		"escapeGoString": goutil.EscapeString,
+		"patternVar":     goutil.PatternVar,
 	}
 }
 
@@ -1521,7 +1522,7 @@ func queryListElemGoType(param apigen.Param, scalarSymbols map[string]string) st
 	return qualifyType(param.Type, scalarSymbols)
 }
 
-func namespaceImportFlags(ns NamespaceInfo) (needsFmt, needsURL, needsRuntime, needsTypes, needsStrings, needsRegexp, needsFilterparse bool) {
+func namespaceImportFlags(ns NamespaceInfo) (needsFmt, needsURL, needsRuntime, needsTypes, needsStrings, needsFilterparse bool) {
 	needsTypes = ns.RequiresTypes
 	for _, ep := range ns.AllEndpoints() {
 		if len(ep.PathArgs) > 0 {
@@ -1572,9 +1573,6 @@ func namespaceImportFlags(ns NamespaceInfo) (needsFmt, needsURL, needsRuntime, n
 				// the key: fmt.Sprintf.
 				needsFmt = true
 			}
-		}
-		if endpointNeedsRegexp(ep) {
-			needsRegexp = true
 		}
 		if ep.Filter != nil {
 			// The filter's struct holds filterparse's typed filters and
@@ -1670,20 +1668,6 @@ func endpointHasValidationConstraints(endpoint EndpointInfo) bool {
 	}
 	for _, scalarArg := range endpoint.ScalarArgs {
 		if scalarArgHasValidationConstraints(scalarArg) {
-			return true
-		}
-	}
-	return false
-}
-
-func endpointNeedsRegexp(endpoint EndpointInfo) bool {
-	for _, queryParam := range endpoint.QueryParams {
-		if queryParam.ValidatePattern != "" {
-			return true
-		}
-	}
-	for _, scalarArg := range endpoint.ScalarArgs {
-		if scalarArg.ValidatePattern != "" {
 			return true
 		}
 	}

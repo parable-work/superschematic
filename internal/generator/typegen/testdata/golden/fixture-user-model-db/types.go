@@ -387,6 +387,16 @@ func mapFromJSONValue(data []byte) (map[string]any, error) {
 	return result, nil
 }
 
+// The patterns the checks below match text against, each compiled by the
+// first check that needs it and kept. One that regexp cannot compile fails
+// every check of it.
+var (
+	validationPattern3e5debfb5db972ab = sync.OnceValues(func() (*regexp.Regexp, error) {
+		return regexp.Compile("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")
+	})
+	validationPattern52f851fad882359b = sync.OnceValues(func() (*regexp.Regexp, error) { return regexp.Compile("^[0-9a-f]{64}$") })
+)
+
 // requiredStringDecode records required builtin string fields that
 // UnmarshalJSON saw as absent or null, which encoding/json leaves as ""
 // just like an explicit empty string. Validate reports "required" alone
@@ -710,7 +720,7 @@ func validateCryptoSHA256Value(value CryptoSHA256, required bool) (bool, []Valid
 	if utf8.RuneCountInString(string(value)) < 64 {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "minLength", Message: "must be at least 64 characters"})
 	}
-	if matched, err := regexp.MatchString("^[0-9a-f]{64}$", string(value)); err != nil || !matched {
+	if re, err := validationPattern52f851fad882359b(); err != nil || !re.MatchString(string(value)) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -761,7 +771,7 @@ func validateIdentityUUIDValue(value IdentityUUID, required bool) (bool, []Valid
 		return false, coreErrs
 	}
 	var ruleErrs []ValidationError
-	if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+	if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {

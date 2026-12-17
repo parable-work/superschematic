@@ -385,6 +385,13 @@ func mapFromJSONValue(data []byte) (map[string]any, error) {
 	return result, nil
 }
 
+// The patterns the checks below match text against, each compiled by the
+// first check that needs it and kept. One that regexp cannot compile fails
+// every check of it.
+var (
+	validationPatternff0339236a0f7cdd = sync.OnceValues(func() (*regexp.Regexp, error) { return regexp.Compile("^[a-z0-9]+(?:[-_][a-z0-9]+)*$") })
+)
+
 // requiredStringDecode records required builtin string fields that
 // UnmarshalJSON saw as absent or null, which encoding/json leaves as ""
 // just like an explicit empty string. Validate reports "required" alone
@@ -697,7 +704,7 @@ func validateIdentitySlugValue(value IdentitySlug, required bool) (bool, []Valid
 	if utf8.RuneCountInString(string(value)) < 1 {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "minLength", Message: "must be at least 1 characters"})
 	}
-	if matched, err := regexp.MatchString("^[a-z0-9]+(?:[-_][a-z0-9]+)*$", string(value)); err != nil || !matched {
+	if re, err := validationPatternff0339236a0f7cdd(); err != nil || !re.MatchString(string(value)) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {

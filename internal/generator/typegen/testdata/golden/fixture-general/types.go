@@ -385,6 +385,15 @@ func mapFromJSONValue(data []byte) (map[string]any, error) {
 	return result, nil
 }
 
+// The patterns the checks below match text against, each compiled by the
+// first check that needs it and kept. One that regexp cannot compile fails
+// every check of it.
+var (
+	validationPatternd85a270c6c92a7d0 = sync.OnceValues(func() (*regexp.Regexp, error) {
+		return regexp.Compile("^https?://[\\w\\-\\{\\}]+(\\.[\\w\\-\\{\\}]+)+([:/?#][\\w\\-\\._~:/?#\\[\\]@!\\$&'\\(\\)\\*\\+,;=\\{\\}%]*)?$")
+	})
+)
+
 // requiredStringDecode records required builtin string fields that
 // UnmarshalJSON saw as absent or null, which encoding/json leaves as ""
 // just like an explicit empty string. Validate reports "required" alone
@@ -721,7 +730,7 @@ func validateNetworkUrlValue(value NetworkUrl, required bool) (bool, []Validatio
 	if utf8.RuneCountInString(string(value)) > 2048 {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "maxLength", Message: "must be at most 2048 characters"})
 	}
-	if matched, err := regexp.MatchString("^https?://[\\w\\-\\{\\}]+(\\.[\\w\\-\\{\\}]+)+([:/?#][\\w\\-\\._~:/?#\\[\\]@!\\$&'\\(\\)\\*\\+,;=\\{\\}%]*)?$", string(value)); err != nil || !matched {
+	if re, err := validationPatternd85a270c6c92a7d0(); err != nil || !re.MatchString(string(value)) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {

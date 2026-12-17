@@ -2,9 +2,18 @@ package namespaces
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
+	"sync"
 
 	types "example.com/schemas/types/go/query-lists-api"
+)
+
+// The patterns the methods check query parameters against, each compiled by
+// the first check that needs it and kept. One that regexp cannot compile
+// fails every check of it.
+var (
+	validationPattern39c46b36474cb3e6 = sync.OnceValues(func() (*regexp.Regexp, error) { return regexp.Compile("^[a-z]+$") })
 )
 
 // ValidationError reports client-side input validation failures.

@@ -387,6 +387,19 @@ func mapFromJSONValue(data []byte) (map[string]any, error) {
 	return result, nil
 }
 
+// The patterns the checks below match text against, each compiled by the
+// first check that needs it and kept. One that regexp cannot compile fails
+// every check of it.
+var (
+	validationPattern3e5debfb5db972ab = sync.OnceValues(func() (*regexp.Regexp, error) {
+		return regexp.Compile("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")
+	})
+	validationPattern52f851fad882359b = sync.OnceValues(func() (*regexp.Regexp, error) { return regexp.Compile("^[0-9a-f]{64}$") })
+	validationPatternefc12812304abe36 = sync.OnceValues(func() (*regexp.Regexp, error) { return regexp.Compile("^[A-Z]{2}$") })
+	validationPatternff0339236a0f7cdd = sync.OnceValues(func() (*regexp.Regexp, error) { return regexp.Compile("^[a-z0-9]+(?:[-_][a-z0-9]+)*$") })
+	validationPattern1feebc15cba7c6dc = sync.OnceValues(func() (*regexp.Regexp, error) { return regexp.Compile("^\\+[1-9]\\d{1,14}$") })
+)
+
 // requiredStringDecode records required builtin string fields that
 // UnmarshalJSON saw as absent or null, which encoding/json leaves as ""
 // just like an explicit empty string. Validate reports "required" alone
@@ -770,7 +783,7 @@ func validateContactPhoneNumberValue(value ContactPhoneNumber, required bool) (b
 	if utf8.RuneCountInString(string(value)) > 16 {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "maxLength", Message: "must be at most 16 characters"})
 	}
-	if matched, err := regexp.MatchString("^\\+[1-9]\\d{1,14}$", string(value)); err != nil || !matched {
+	if re, err := validationPattern1feebc15cba7c6dc(); err != nil || !re.MatchString(string(value)) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -800,7 +813,7 @@ func validateCryptoSHA256Value(value CryptoSHA256, required bool) (bool, []Valid
 	if utf8.RuneCountInString(string(value)) < 64 {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "minLength", Message: "must be at least 64 characters"})
 	}
-	if matched, err := regexp.MatchString("^[0-9a-f]{64}$", string(value)); err != nil || !matched {
+	if re, err := validationPattern52f851fad882359b(); err != nil || !re.MatchString(string(value)) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -938,7 +951,7 @@ func validateIdentitySlugValue(value IdentitySlug, required bool) (bool, []Valid
 	if utf8.RuneCountInString(string(value)) < 1 {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "minLength", Message: "must be at least 1 characters"})
 	}
-	if matched, err := regexp.MatchString("^[a-z0-9]+(?:[-_][a-z0-9]+)*$", string(value)); err != nil || !matched {
+	if re, err := validationPatternff0339236a0f7cdd(); err != nil || !re.MatchString(string(value)) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -962,7 +975,7 @@ func validateIdentityUUIDValue(value IdentityUUID, required bool) (bool, []Valid
 		return false, coreErrs
 	}
 	var ruleErrs []ValidationError
-	if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+	if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -1821,7 +1834,7 @@ func (t *CheckoutAddress) Validate() ValidationErrors {
 	} else {
 		value := t.Country
 
-		if matched, err := regexp.MatchString("^[A-Z]{2}$", string(value)); err != nil || !matched {
+		if re, err := validationPatternefc12812304abe36(); err != nil || !re.MatchString(string(value)) {
 			errors.AddFieldError("country", "pattern", "invalid format")
 		}
 
@@ -6829,7 +6842,7 @@ func (t *Inventory) Validate() ValidationErrors {
 	{
 		value := t.Id
 
-		if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+		if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 			errors.AddFieldError("id", "pattern", "invalid format")
 		}
 
@@ -10561,7 +10574,7 @@ func (t *Refund) Validate() ValidationErrors {
 	{
 		value := t.CreatedBy
 
-		if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+		if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 			errors.AddFieldError("createdBy", "pattern", "invalid format")
 		}
 
@@ -14653,7 +14666,7 @@ func (t *ShippingAddress) Validate() ValidationErrors {
 	} else {
 		value := t.Country
 
-		if matched, err := regexp.MatchString("^[A-Z]{2}$", string(value)); err != nil || !matched {
+		if re, err := validationPatternefc12812304abe36(); err != nil || !re.MatchString(string(value)) {
 			errors.AddFieldError("country", "pattern", "invalid format")
 		}
 

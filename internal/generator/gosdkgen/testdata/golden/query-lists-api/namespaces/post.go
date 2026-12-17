@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"regexp"
 
 	"example.com/schemas/sdk/go/query-lists-api/runtime"
 	types "example.com/schemas/types/go/query-lists-api"
@@ -96,7 +95,7 @@ func (n *PostNamespace) CountPosts(
 				queryParamValidationErrors.AddFieldError(itemPath, "minLength", "must be at least 2 characters")
 			} else if len([]rune(itemText)) > 4 {
 				queryParamValidationErrors.AddFieldError(itemPath, "maxLength", "must be at most 4 characters")
-			} else if matched, err := regexp.MatchString("^[a-z]+$", itemText); err != nil || !matched {
+			} else if re, err := validationPattern39c46b36474cb3e6(); err != nil || !re.MatchString(itemText) {
 				queryParamValidationErrors.AddFieldError(itemPath, "pattern", "invalid format")
 			}
 		}

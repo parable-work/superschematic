@@ -68,7 +68,7 @@ func TestFilteredMethodsTakeATypedFilter(t *testing.T) {
 		// A namespace of the endpoint alone imports filterparse and, for
 		// its filter's JSON, fmt; the SDK's own runtime only when the
 		// endpoint has a query parameter or pages.
-		needsFmt, needsURL, needsRuntime, _, _, _, needsFilterparse := namespaceImportFlags(NamespaceInfo{Endpoints: []EndpointInfo{ep}})
+		needsFmt, needsURL, needsRuntime, _, _, needsFilterparse := namespaceImportFlags(NamespaceInfo{Endpoints: []EndpointInfo{ep}})
 		if !needsURL || !needsFilterparse || !needsFmt || needsRuntime != (ep.MethodName == "ListParts") {
 			t.Errorf("%s alone imports net/url %t, filterparse %t, fmt %t, runtime %t", ep.MethodName, needsURL, needsFilterparse, needsFmt, needsRuntime)
 		}

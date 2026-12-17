@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/goutil"
 	"github.com/parable-work/superschematic/loader"
 )
 
@@ -80,7 +81,7 @@ func TestScalarFieldRulesCheckedOnce(t *testing.T) {
 		`validateNetworkUrlValue(*t.Home, false)`,
 		`validateNetworkUrlValue(item, true)`,
 		`errors.AddFieldError("home", "maxLength", "must be at most 100 characters")`,
-		`regexp.MatchString("^https://", string(value))`,
+		`re, err := ` + goutil.PatternVar("^https://") + `(); err != nil || !re.MatchString(string(value))`,
 		`errors.AddFieldError(fieldKey, "maxLength", "must be at most 100 characters")`,
 	} {
 		if !strings.Contains(source, want) {
@@ -89,7 +90,8 @@ func TestScalarFieldRulesCheckedOnce(t *testing.T) {
 	}
 	// Network.Url's own maxLength (2048) and pattern appear once, in
 	// validateNetworkUrlValue, not next to each field.
-	for _, rule := range []string{`Validator: "maxLength", Message: "must be at most 2048 characters"`, `regexp.MatchString("^https?://`} {
+	scalarPattern := goutil.PatternVar(schema.Scalars["Network.Url"].Pattern)
+	for _, rule := range []string{`Validator: "maxLength", Message: "must be at most 2048 characters"`, `re, err := ` + scalarPattern + `()`} {
 		if got := strings.Count(source, rule); got != 1 {
 			t.Errorf("types.go has %d copies of the scalar's rule %q, want 1", got, rule)
 		}

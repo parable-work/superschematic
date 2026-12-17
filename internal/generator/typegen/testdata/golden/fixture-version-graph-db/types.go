@@ -396,6 +396,20 @@ func mapFromJSONValue(data []byte) (map[string]any, error) {
 	return result, nil
 }
 
+// The patterns the checks below match text against, each compiled by the
+// first check that needs it and kept. One that regexp cannot compile fails
+// every check of it.
+var (
+	validationPattern656afed866d1680a = sync.OnceValues(func() (*regexp.Regexp, error) {
+		return regexp.Compile("^(?:(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?|(?:0?[1-9]|1[0-2]):[0-5][0-9](?::[0-5][0-9])?\\s?[AaPp][Mm])$")
+	})
+	validationPattern3e5debfb5db972ab = sync.OnceValues(func() (*regexp.Regexp, error) {
+		return regexp.Compile("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")
+	})
+	validationPatternb30a658e4d75530e = sync.OnceValues(func() (*regexp.Regexp, error) { return regexp.Compile("^(\\d+(\\.\\d+)?(ns|us|µs|ms|s|m|h))+$") })
+	validationPattern3b2ab981a620c73d = sync.OnceValues(func() (*regexp.Regexp, error) { return regexp.Compile("^[0-9A-Za-z]{1,22}$") })
+)
+
 // jsonValueMissing reports whether a required field of a scalar that holds
 // any JSON value (Generic.JSON), or a JSON array held as a generic JSON
 // value, has none: it is absent, which decodes to the zero value, or it is
@@ -666,7 +680,7 @@ func checkTemporalDurationText(text string) (string, []ValidationError) {
 	if utf8.RuneCountInString(text) > 32 {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "maxLength", Message: "must be at most 32 characters"})
 	}
-	if matched, err := regexp.MatchString("^(\\d+(\\.\\d+)?(ns|us|µs|ms|s|m|h))+$", text); err != nil || !matched {
+	if re, err := validationPatternb30a658e4d75530e(); err != nil || !re.MatchString(text) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -905,7 +919,7 @@ func validateIdentityUUIDValue(value IdentityUUID, required bool) (bool, []Valid
 		return false, coreErrs
 	}
 	var ruleErrs []ValidationError
-	if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+	if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -929,7 +943,7 @@ func validateIdentityUserIDValue(value IdentityUserID, required bool) (bool, []V
 		return false, coreErrs
 	}
 	var ruleErrs []ValidationError
-	if matched, err := regexp.MatchString("^[0-9A-Za-z]{1,22}$", value.String()); err != nil || !matched {
+	if re, err := validationPattern3b2ab981a620c73d(); err != nil || !re.MatchString(value.String()) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -980,7 +994,7 @@ func validateTemporalDurationValue(value TemporalDuration, required bool) (bool,
 	if utf8.RuneCountInString(value.String()) > 32 {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "maxLength", Message: "must be at most 32 characters"})
 	}
-	if matched, err := regexp.MatchString("^(\\d+(\\.\\d+)?(ns|us|µs|ms|s|m|h))+$", value.String()); err != nil || !matched {
+	if re, err := validationPatternb30a658e4d75530e(); err != nil || !re.MatchString(value.String()) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -1004,7 +1018,7 @@ func validateTemporalTimeValue(value TemporalTime, required bool) (bool, []Valid
 		return false, coreErrs
 	}
 	var ruleErrs []ValidationError
-	if matched, err := regexp.MatchString("^(?:(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?|(?:0?[1-9]|1[0-2]):[0-5][0-9](?::[0-5][0-9])?\\s?[AaPp][Mm])$", string(value)); err != nil || !matched {
+	if re, err := validationPattern656afed866d1680a(); err != nil || !re.MatchString(string(value)) {
 		ruleErrs = append(ruleErrs, ValidationError{Validator: "pattern", Message: "invalid format"})
 	}
 	if len(ruleErrs) > 0 {
@@ -2801,7 +2815,7 @@ func (t *Recipe) Validate() ValidationErrors {
 	{
 		value := t.CreatedBy
 
-		if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+		if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 			errors.AddFieldError("createdBy", "pattern", "invalid format")
 		}
 
@@ -3142,7 +3156,7 @@ func (t *RecipeCommit) Validate() ValidationErrors {
 	{
 		value := t.CreatedBy
 
-		if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+		if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 			errors.AddFieldError("createdBy", "pattern", "invalid format")
 		}
 
@@ -4340,7 +4354,7 @@ func (t *RecipeRef) Validate() ValidationErrors {
 	{
 		value := t.CreatedBy
 
-		if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+		if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 			errors.AddFieldError("createdBy", "pattern", "invalid format")
 		}
 
@@ -4349,7 +4363,7 @@ func (t *RecipeRef) Validate() ValidationErrors {
 	{
 		value := t.UpdatedBy
 
-		if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+		if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 			errors.AddFieldError("updatedBy", "pattern", "invalid format")
 		}
 
@@ -4667,7 +4681,7 @@ func (t *RecipeRelease) Validate() ValidationErrors {
 	{
 		value := t.CreatedBy
 
-		if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+		if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 			errors.AddFieldError("createdBy", "pattern", "invalid format")
 		}
 
@@ -4676,7 +4690,7 @@ func (t *RecipeRelease) Validate() ValidationErrors {
 	{
 		value := t.UpdatedBy
 
-		if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+		if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 			errors.AddFieldError("updatedBy", "pattern", "invalid format")
 		}
 
@@ -5328,7 +5342,7 @@ func (t *Step) Validate() ValidationErrors {
 	{
 		value := t.CreatedBy
 
-		if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+		if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 			errors.AddFieldError("createdBy", "pattern", "invalid format")
 		}
 
@@ -5337,7 +5351,7 @@ func (t *Step) Validate() ValidationErrors {
 	{
 		value := t.UpdatedBy
 
-		if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+		if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 			errors.AddFieldError("updatedBy", "pattern", "invalid format")
 		}
 
@@ -6157,7 +6171,7 @@ func (t *Utensil) Validate() ValidationErrors {
 	{
 		value := t.Id
 
-		if matched, err := regexp.MatchString("^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$", value.String()); err != nil || !matched {
+		if re, err := validationPattern3e5debfb5db972ab(); err != nil || !re.MatchString(value.String()) {
 			errors.AddFieldError("id", "pattern", "invalid format")
 		}
 
