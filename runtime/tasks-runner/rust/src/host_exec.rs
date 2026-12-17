@@ -997,7 +997,7 @@ fn fetch_from_host_mirror(
         auth_args.push(format!("http.extraHeader=Authorization: Bearer {tok}"));
     }
 
-    ensure_commit_in_mirror(&mirror_str, &auth_args, clone_url, sha)?;
+    ensure_commit_in_mirror(&mirror_str, &auth_args, clone_url, sha, None)?;
     let resolved_base =
         resolve_base_commit_in_mirror(&mirror_str, &auth_args, clone_url, base_ref, base_sha);
     let base_branch = resolved_base

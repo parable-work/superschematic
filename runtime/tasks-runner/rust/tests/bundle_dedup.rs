@@ -46,6 +46,7 @@ impl Drop for TempDir {
 struct HttpRequest {
     method: String,
     path: String,
+    headers: BTreeMap<String, String>,
     body: Vec<u8>,
 }
 
@@ -116,8 +117,10 @@ async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<HttpReq
     let target = parts.next()?.to_string();
     let path = target.split('?').next().unwrap_or(&target).to_string();
     let mut content_length = 0usize;
+    let mut headers = BTreeMap::new();
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.to_ascii_lowercase(), v.trim().to_string());
             if k.eq_ignore_ascii_case("content-length") {
                 content_length = v.trim().parse().unwrap_or(0);
             }
@@ -132,7 +135,12 @@ async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<HttpReq
         body.extend_from_slice(&tmp[..n]);
     }
     body.truncate(content_length);
-    Some(HttpRequest { method, path, body })
+    Some(HttpRequest {
+        method,
+        path,
+        headers,
+        body,
+    })
 }
 
 async fn write_http_response(stream: &mut tokio::net::TcpStream, resp: HttpResponse) {
@@ -196,6 +204,119 @@ fn init_three_commit_repo(root: &Path) -> (PathBuf, String, String, String) {
 
 #[tokio::test]
 async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
+    exercise_transfers(Transfers::Concurrent).await;
+}
+
+#[tokio::test]
+async fn a_missing_source_is_replaced_and_only_the_new_original_is_reused() {
+    exercise_transfers(Transfers::Expired).await;
+}
+
+#[tokio::test]
+async fn a_denied_copy_never_falls_back_to_a_put() {
+    exercise_transfers(Transfers::Denied).await;
+}
+
+#[tokio::test]
+async fn different_or_missing_run_ids_never_reuse_a_transfer() {
+    exercise_transfers(Transfers::Unrelated).await;
+}
+
+#[tokio::test]
+async fn reuse_with_a_wrong_digest_never_reaches_checkout() {
+    exercise_transfers(Transfers::Mismatch).await;
+}
+
+#[tokio::test]
+async fn a_failed_first_upload_releases_the_waiters_without_publishing() {
+    exercise_transfers(Transfers::FirstFailed).await;
+}
+
+#[derive(Clone, Copy)]
+enum Transfers {
+    Concurrent,
+    Expired,
+    Denied,
+    Unrelated,
+    Mismatch,
+    FirstFailed,
+}
+
+#[derive(Default)]
+struct MockState {
+    queue: VecDeque<Value>,
+    reported: Vec<String>,
+    next_pod: usize,
+    ready: Vec<String>,
+    transfers: BTreeMap<String, Value>,
+    source: Option<String>,
+    probes: usize,
+    transfer_expected_shas: Vec<String>,
+    uploaded_bundles: Vec<Vec<u8>>,
+    checkout_shells: Vec<String>,
+}
+
+impl MockState {
+    fn complete(&mut self, case: Transfers, req: &HttpRequest) -> HttpResponse {
+        let id = req.path.rsplit('/').nth(1).unwrap();
+        let key = &req.headers["idempotency-key"];
+        if let Some(source) = req.headers.get("x-reuse-transfer") {
+            assert_eq!(key, &format!("reuse-{id}"));
+            assert_ne!(id, source);
+            assert_eq!(
+                Some(source),
+                self.source.as_ref(),
+                "copies must never become sources"
+            );
+            self.probes += 1;
+            if matches!(case, Transfers::Expired) && self.probes == 1 {
+                return HttpResponse::json(404, json!({"error":"missing"}));
+            }
+            if matches!(case, Transfers::Denied) {
+                return HttpResponse::json(403, json!({"error":"denied"}));
+            }
+        } else {
+            assert_eq!(key, &format!("complete-{id}"));
+            if matches!(case, Transfers::FirstFailed) && self.uploaded_bundles.len() == 1 {
+                return HttpResponse::json(409, json!({"error":"rejected"}));
+            }
+            self.source = Some(id.to_owned());
+        }
+        let mut transfer = self.transfers[id].clone();
+        transfer["state"] = json!("committed");
+        if matches!(case, Transfers::Mismatch) && self.probes > 0 {
+            transfer["expectedSha256"] = json!("0".repeat(64));
+        }
+        HttpResponse::json(200, json!({"data":transfer}))
+    }
+
+    fn verify(&self, case: Transfers) {
+        assert_eq!(self.reported.len(), 4);
+        let (puts, probes, checkouts) = match case {
+            Transfers::Concurrent => (1, 3, 4),
+            Transfers::Expired => (2, 3, 4),
+            Transfers::Denied | Transfers::Mismatch => (1, 3, 1),
+            Transfers::FirstFailed => (2, 2, 3),
+            Transfers::Unrelated => (4, 0, 4),
+        };
+        assert_eq!(self.transfers.len(), 4);
+        assert_eq!(self.probes, probes);
+        assert_eq!(self.uploaded_bundles.len(), puts);
+        assert_eq!(self.checkout_shells.len(), checkouts);
+        assert_eq!(self.transfer_expected_shas.len(), 4);
+        for bundle in &self.uploaded_bundles[1..] {
+            assert_eq!(
+                bundle, &self.uploaded_bundles[0],
+                "all uploads must contain identical cached bundle bytes"
+            );
+        }
+        for sha in &self.transfer_expected_shas[1..] {
+            assert_eq!(sha, &self.transfer_expected_shas[0]);
+        }
+    }
+}
+
+async fn exercise_transfers(case: Transfers) {
     let repo_root = TempDir::new("sf-repo");
     let (repo_dir, base_sha, head_sha, _c3) = init_three_commit_repo(repo_root.path());
     let clone_url = format!("file://{}", repo_dir.display());
@@ -213,23 +334,17 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
     .unwrap();
     let task_file_b64 = BASE64.encode(&task_file_bytes);
 
-    #[derive(Default)]
-    struct MockState {
-        queue: VecDeque<Value>,
-        reported: Vec<String>,
-        next_pod: usize,
-        next_transfer: usize,
-        transfer_expected_shas: Vec<String>,
-        uploaded_bundles: Vec<Vec<u8>>,
-        checkout_shells: Vec<String>,
-    }
-
     let shared = Arc::new(Mutex::new(MockState::default()));
     {
         let mut st = shared.lock().unwrap();
         for i in 1..=4 {
+            let run = match case {
+                Transfers::Unrelated if i < 3 => Some(format!("run-{i}")),
+                Transfers::Unrelated => None,
+                _ => Some("run-sf".to_owned()),
+            };
             st.queue.push_back(json!({
-                "check": { "id": format!("chk-sf-{i}"), "name": format!("t{i}"), "pipelineRunId": "run-sf", "sha": head_sha },
+                "check": { "id": format!("chk-sf-{i}"), "name": format!("t{i}"), "pipelineRunId": run, "sha": head_sha },
                 "repository": "acme/single-flight",
                 "gitCloneUrl": clone_url,
                 "sha": head_sha,
@@ -269,6 +384,8 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
     })
     .await;
 
+    let store_dir = TempDir::new("sf-store");
+    let bundles = store_dir.path().join("git/bundles");
     let pods_st = Arc::clone(&shared);
     let pods_url = start_server(move |req| {
         let mut st = pods_st.lock().unwrap();
@@ -283,6 +400,16 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
             }
             ("GET", p) if p.starts_with("/api/v1/pods/") && !p[13..].contains('/') => {
                 let id = &p[13..];
+                // Only release readiness after a completed bundle exists.
+                // Serial preparation would never pass this barrier.
+                let ready = fs::read_dir(&bundles).is_ok_and(|mut entries| {
+                    entries.any(|e| {
+                        e.is_ok_and(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+                    })
+                });
+                if ready {
+                    st.ready.push(id.to_owned());
+                }
                 HttpResponse::json(
                     200,
                     json!({
@@ -290,7 +417,7 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
                             "id": id,
                             "state": "running",
                             "runtimeEpoch": 1,
-                            "readiness": { "commands_ready": true }
+                            "readiness": { "commands_ready": ready }
                         }
                     }),
                 )
@@ -303,36 +430,36 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
                 if let Some(sha) = parsed["expectedSha256"].as_str() {
                     st.transfer_expected_shas.push(sha.to_string());
                 }
-                st.next_transfer += 1;
-                let tr_id = format!("tr-sf-{}", st.next_transfer);
+                let tr_id = format!("1pvr27rYq8YYf63nR0wVH{}", st.transfers.len());
                 let pod_id = p
                     .trim_start_matches("/api/v1/pods/")
                     .trim_end_matches("/transfers");
-                HttpResponse::json(
-                    201,
-                    json!({
-                        "data": {
-                            "id": tr_id,
-                            "podId": pod_id,
-                            "direction": "upload",
-                            "workspacePath": ".repo.bundle",
-                            "state": "pending",
-                            "contentPath": format!("/api/v1/pods/{pod_id}/transfers/{tr_id}/content")
-                        }
-                    }),
-                )
+                assert!(
+                    st.ready.iter().any(|id| id == pod_id),
+                    "upload before ready"
+                );
+                let transfer = json!({
+                    "id": tr_id,
+                    "podId": pod_id,
+                    "direction": parsed["direction"],
+                    "workspacePath": parsed["workspacePath"],
+                    "fileMode": parsed["fileMode"],
+                    "sizeBytes": parsed["sizeBytes"],
+                    "expectedSha256": parsed["expectedSha256"],
+                    "state": "staged",
+                    "contentPath": format!("/api/v1/pods/{pod_id}/transfers/{tr_id}/content")
+                });
+                st.transfers.insert(tr_id, transfer.clone());
+                HttpResponse::json(201, json!({"data": transfer}))
             }
             ("PUT", p) if p.ends_with("/content") => {
                 st.uploaded_bundles.push(req.body);
                 HttpResponse::json(200, json!({ "data": { "ok": true } }))
             }
-            ("POST", p) if p.ends_with("/complete") => {
-                HttpResponse::json(200, json!({ "data": { "id": "tr-done", "state": "completed" } }))
+            ("POST", p) if p.ends_with("/complete") => st.complete(case, &req),
+            ("GET", p) if p.ends_with("/files") => {
+                HttpResponse::json(200, json!({ "data": { "contentBase64": task_file_b64 } }))
             }
-            ("GET", p) if p.ends_with("/files") => HttpResponse::json(
-                200,
-                json!({ "data": { "contentBase64": task_file_b64 } }),
-            ),
             ("POST", p) if p.ends_with("/executions") => {
                 let parsed: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
                 if let Some(shell) = parsed["shell"].as_str() {
@@ -345,9 +472,7 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
                     json!({ "data": { "id": "exec-ok", "state": "running" } }),
                 )
             }
-            ("GET", p) if p.ends_with("/events") => {
-                HttpResponse::json(200, json!({ "data": {} }))
-            }
+            ("GET", p) if p.ends_with("/events") => HttpResponse::json(200, json!({ "data": {} })),
             ("GET", p) if p.contains("/executions/") => HttpResponse::json(
                 200,
                 json!({
@@ -364,7 +489,6 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
     })
     .await;
 
-    let store_dir = TempDir::new("sf-store");
     let cfg = RunnerConfig {
         executor: ExecutorMode::Sandbox,
         forge_url: forge_url.clone(),
@@ -389,7 +513,11 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
         labels: vec![String::from("linux/amd64")],
         cores: 4,
         memory_gb: 8,
-        max_concurrency: 4,
+        max_concurrency: if matches!(case, Transfers::Concurrent | Transfers::FirstFailed) {
+            4
+        } else {
+            1
+        },
         workspace_dir: String::from("/workspace"),
         image_map: BTreeMap::new(),
         output_store: store_dir.path().to_path_buf(),
@@ -399,7 +527,7 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
         // Force streaming /transfers for every bundle upload.
         inline_file_limit_bytes: 0,
         git_mode: GitMode::Bundle,
-        pod_ready_timeout_secs: 30,
+        pod_ready_timeout_secs: 5,
         poll_interval_ms: 10,
         listen_addr: None,
         once: true,
@@ -411,7 +539,7 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
         .with_poll_interval(Duration::from_millis(5));
     let mut runner = Runner::with_clients(cfg, forge, pods);
 
-    let processed = runner.run().await.expect("all 4 concurrent checks pass");
+    let processed = runner.run().await.expect("all four checks report");
     assert_eq!(processed, 4);
     assert_eq!(
         runner.bundle_cache_stats(),
@@ -420,22 +548,11 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
             hits: 3,
             disk_hits: 0,
         },
-        "4 concurrent checks for one commit must build the git bundle exactly once"
+        "four checks for one commit must build the git bundle exactly once"
     );
 
     let st = shared.lock().unwrap();
-    assert_eq!(st.reported.len(), 4);
-    assert_eq!(st.uploaded_bundles.len(), 4);
-    assert_eq!(st.transfer_expected_shas.len(), 4);
-    for bundle in &st.uploaded_bundles[1..] {
-        assert_eq!(
-            bundle, &st.uploaded_bundles[0],
-            "all concurrent checks must upload identical cached bundle bytes"
-        );
-    }
-    for sha in &st.transfer_expected_shas[1..] {
-        assert_eq!(sha, &st.transfer_expected_shas[0]);
-    }
+    st.verify(case);
 
     // Verify no leftover temp bundle files exist in `<store>/git/bundles`.
     let bundles_dir = store_dir.path().join("git/bundles");
@@ -462,6 +579,48 @@ async fn concurrent_bundle_checks_coalesce_single_flight_and_reuse_cache() {
     let repo_out = pod_ws.path().join("repo");
     assert_eq!(run_git(&repo_out, &["rev-parse", "HEAD"]), head_sha);
     assert_eq!(run_git(&repo_out, &["rev-parse", "origin/main"]), base_sha);
+}
+
+#[tokio::test]
+async fn a_pinned_base_saves_a_second_download_without_a_persistent_ref() {
+    let root = TempDir::new("negotiation");
+    let (repo, c1, c2, c3) = init_three_commit_repo(root.path());
+    let git_dir = root.path().join("git");
+    let mirror = git_dir.join("repo.git");
+    fs::create_dir_all(&mirror).unwrap();
+    run_git(&mirror, &["init", "-q", "--bare"]);
+    // Keep small incoming packs, so duplicate objects cannot disappear during unpack.
+    run_git(&mirror, &["config", "fetch.unpackLimit", "1"]);
+    let cache = RepoBundleCache::new();
+    let locks = tokio::sync::Mutex::new(BTreeMap::new());
+    for (head, base) in [(&c2, &c1), (&c3, &c2)] {
+        let req = BundleRequest {
+            git_dir: git_dir.clone(),
+            repo_slug: "repo".into(),
+            clone_url: format!("file://{}", repo.display()),
+            sha: head.clone(),
+            base_ref: Some("main".into()),
+            base_sha: Some(base.clone()),
+            forge_token: None,
+        };
+        let bundle = cache.get_or_build(req, &locks).await.unwrap();
+        let path = bundle.bundle_path.to_str().unwrap();
+        run_git(&repo, &["bundle", "verify", path]);
+        assert!(run_git(&mirror, &["for-each-ref"]).is_empty());
+    }
+    let expected = run_git(&repo, &["rev-list", "--objects", &c3])
+        .lines()
+        .count();
+    let sizes = run_git(&mirror, &["count-objects", "-v"]);
+    let stored: usize = sizes
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("in-pack: ")
+                .or_else(|| line.strip_prefix("count: "))
+        })
+        .map(|v| v.parse::<usize>().unwrap())
+        .sum();
+    assert_eq!(stored, expected, "the second fetch resent base objects");
 }
 
 #[tokio::test]

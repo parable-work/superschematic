@@ -820,6 +820,7 @@ async fn sandbox_check_exports_otlp_traces_and_delta_metrics_with_propagation() 
         "ci.plan",
         "ci.check",
         "ci.bundle.fetch",
+        "ci.bundle.prepare",
         "ci.pod.provision",
         "ci.outputs.restore",
         "ci.task.execute",

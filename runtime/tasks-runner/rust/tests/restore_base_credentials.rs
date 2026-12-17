@@ -244,6 +244,7 @@ struct Wave5MockState {
     uploaded_files: Vec<(String, Vec<u8>)>,
     exec_shells: Vec<String>,
     reject_credentials_once: bool,
+    reject_resources_once: bool,
     pod_seq: usize,
     exec_seq: usize,
 }
@@ -267,8 +268,17 @@ async fn start_w5a_pods_server(
                     .cloned()
                     .unwrap_or_default();
                 st.create_bodies.push((idem, body.clone()));
-                if st.reject_credentials_once && body.get("credentialBindings").is_some() {
-                    st.reject_credentials_once = false;
+                let rejected =
+                    if st.reject_credentials_once && body.get("credentialBindings").is_some() {
+                        st.reject_credentials_once = false;
+                        Some("credentialBindings")
+                    } else if st.reject_resources_once && body.get("resources").is_some() {
+                        st.reject_resources_once = false;
+                        Some("resources")
+                    } else {
+                        None
+                    };
+                if let Some(field) = rejected {
                     return HttpResponse::json(
                         400,
                         json!({
@@ -278,7 +288,7 @@ async fn start_w5a_pods_server(
                             "code": "bad_request",
                             "details": {
                                 "location": "body",
-                                "reason": "unknown fields: credentialBindings"
+                                "reason": format!("unknown fields: {field}")
                             }
                         }),
                     );
@@ -366,6 +376,75 @@ async fn start_w5a_forge_server(state: Arc<Mutex<Wave5MockState>>) -> String {
         }
     })
     .await
+}
+
+#[tokio::test]
+async fn sandbox_command_reads_only_accepted_hints_and_preserves_explicit_env() {
+    let img = format!("sha256:{}", "7".repeat(64));
+    let sha = "a".repeat(40);
+    for (cores, memory, explicit, reject, expected) in [
+        (Some(3), Some(7), json!({}), false, "3 7168"),
+        (None, Some(2), json!({}), false, "unset 2048"),
+        (Some(1), None, json!({}), false, "1 unset"),
+        (None, None, json!({}), false, "unset unset"),
+        (
+            Some(3),
+            Some(7),
+            json!({"TASK_CPU_CORES":"2","TASK_MEMORY_MIB":"512"}),
+            false,
+            "2 512",
+        ),
+        (Some(3), Some(7), json!({}), true, "unset unset"),
+    ] {
+        let store = TempDir::new("task-hints");
+        let shared = Arc::new(Mutex::new(Wave5MockState {
+            reject_resources_once: reject,
+            ..Default::default()
+        }));
+        let task_file = json!({"version": 2, "tasks": {"show": {
+            "image":img, "platform":"linux/amd64", "hermetic":true,
+            "run":["sh", "-c", r#"echo "${TASK_CPU_CORES-unset} ${TASK_MEMORY_MIB-unset}""#],
+            "env": explicit
+        }}});
+        shared.lock().unwrap().queue.push_back(json!({
+            "check":{"id":"chk-env","name":"show","pipelineRunId":"run-env","sha":sha},
+            "repository":"acme/env", "gitCloneUrl":"https://example.invalid/repo.git",
+            "sha":sha, "imageDigest":img, "platform":"linux/amd64", "uses":[],
+            "cores":cores, "memoryGb":memory, "timeoutSeconds":60, "leaseToken":"lease-env"
+        }));
+        let pods_url =
+            start_w5a_pods_server(shared.clone(), serde_json::to_vec(&task_file).unwrap()).await;
+        let forge_url = start_w5a_forge_server(shared.clone()).await;
+        let cfg = base_config(
+            forge_url.clone(),
+            pods_url.clone(),
+            store.path(),
+            GitMode::Clone,
+        );
+        let forge = ForgeClient::new(&forge_url, None).unwrap();
+        let pods = PodsClient::new(&pods_url, None)
+            .unwrap()
+            .with_poll_interval(Duration::from_millis(5));
+        let mut runner = Runner::with_clients(cfg, forge, pods);
+        assert_eq!(runner.run().await.unwrap(), 1);
+
+        // Execute the emitted task script in a clean workspace. Skip the mock checkout.
+        fs::create_dir(store.path().join("repo")).unwrap();
+        let state = shared.lock().unwrap();
+        let command = state.exec_shells.last().expect("task script");
+        let out = Command::new("sh")
+            .args(["-c", command])
+            .current_dir(store.path())
+            .env_clear()
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), expected);
+    }
 }
 
 #[tokio::test]
@@ -489,6 +568,20 @@ async fn parallel_restore_uses_deduplicates_blobs_and_runs_single_unpack_exec() 
 
 #[tokio::test]
 async fn bundle_mode_with_base_ref_and_base_sha_populates_origin_base_offline() {
+    exercise_checkout(2, false, false).await;
+}
+
+#[tokio::test]
+async fn warm_bundle_checkout_preserves_the_workspace_and_bounds_parallelism() {
+    exercise_checkout(8, true, false).await;
+}
+
+#[tokio::test]
+async fn bundle_checkout_is_serial_if_pods_drops_the_cpu_request() {
+    exercise_checkout(2, false, true).await;
+}
+
+async fn exercise_checkout(cores: u32, warm: bool, reject_resources: bool) {
     let origin_dir = TempDir::new("origin-repo");
     run_git(origin_dir.path(), &["init", "-q", "-b", "main"]);
     run_git(origin_dir.path(), &["config", "user.name", "Test"]);
@@ -497,7 +590,13 @@ async fn bundle_mode_with_base_ref_and_base_sha_populates_origin_base_offline() 
         &["config", "user.email", "test@example.com"],
     );
     fs::write(origin_dir.path().join("README.md"), "base\n").unwrap();
-    run_git(origin_dir.path(), &["add", "README.md"]);
+    // Git only starts parallel workers for a sufficiently large checkout.
+    let files = origin_dir.path().join("files");
+    fs::create_dir(&files).unwrap();
+    for i in 0..512 {
+        fs::write(files.join(format!("input-{i}")), format!("payload {i}")).unwrap();
+    }
+    run_git(origin_dir.path(), &["add", "README.md", "files"]);
     run_git(origin_dir.path(), &["commit", "-q", "-m", "base commit"]);
     let base_sha = run_git(origin_dir.path(), &["rev-parse", "HEAD"]);
 
@@ -521,7 +620,10 @@ async fn bundle_mode_with_base_ref_and_base_sha_populates_origin_base_offline() 
     });
     let task_file_bytes = serde_json::to_vec(&task_file).unwrap();
 
-    let shared = Arc::new(Mutex::new(Wave5MockState::default()));
+    let shared = Arc::new(Mutex::new(Wave5MockState {
+        reject_resources_once: reject_resources,
+        ..Default::default()
+    }));
     let clone_url = format!("file://{}", origin_dir.path().display());
     shared.lock().unwrap().queue.push_back(json!({
         "check": { "id": "chk-base-bundle", "name": "diffcheck", "pipelineRunId": "run-b", "sha": head_sha },
@@ -533,7 +635,7 @@ async fn bundle_mode_with_base_ref_and_base_sha_populates_origin_base_offline() 
         "imageDigest": img,
         "platform": "linux/amd64",
         "uses": [],
-        "cores": 1,
+        "cores": cores,
         "memoryGb": 1,
         "timeoutSeconds": 60,
         "leaseToken": "lease-base"
@@ -543,12 +645,16 @@ async fn bundle_mode_with_base_ref_and_base_sha_populates_origin_base_offline() 
     let forge_url = start_w5a_forge_server(Arc::clone(&shared)).await;
 
     let store_dir = TempDir::new("base-bundle-store");
-    let cfg = base_config(
+    let mut cfg = base_config(
         forge_url.clone(),
         pods_url.clone(),
         store_dir.path(),
         GitMode::Bundle,
     );
+    cfg.cores = cores;
+    if warm {
+        cfg.pods_base_id = Some("warm-base".into());
+    }
     let forge = ForgeClient::new(&forge_url, None).unwrap();
     let pods = PodsClient::new(&pods_url, None)
         .unwrap()
@@ -575,14 +681,50 @@ async fn bundle_mode_with_base_ref_and_base_sha_populates_origin_base_offline() 
     // Execute the exact pod checkout script offline in a fresh workspace.
     let pod_ws = TempDir::new("offline-pod-ws");
     fs::write(pod_ws.path().join(".repo.bundle"), &bundle_bytes).unwrap();
+    let repo_dir = pod_ws.path().join("repo");
+    if warm {
+        run_git(pod_ws.path(), &["init", "-q", "repo"]);
+        fs::write(repo_dir.join("keep"), "warm state").unwrap();
+    }
+    let trace = pod_ws.path().join("trace.jsonl");
     let status = Command::new("sh")
+        .env("GIT_TRACE2_EVENT", &trace)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ALLOW_PROTOCOL", "file")
         .current_dir(pod_ws.path())
         .args(["-c", &checkout_shell])
         .status()
         .expect("run checkout script offline");
     assert!(status.success(), "offline checkout script failed");
 
-    let repo_dir = pod_ws.path().join("repo");
+    // Inspect the actual Git processes. In serial mode the checkout runs in-process.
+    let workers = fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["event"] == "cmd_name" && event["name"] == "checkout--worker")
+        .count();
+    if reject_resources {
+        assert_eq!(workers, 0);
+    } else {
+        assert!(workers > 1 && workers <= 4 && workers <= cores as usize);
+    }
+    if warm {
+        assert_eq!(
+            fs::read_to_string(repo_dir.join("keep")).unwrap(),
+            "warm state"
+        );
+    }
+    assert_eq!(
+        run_git(&repo_dir, &["write-tree"]),
+        run_git(origin_dir.path(), &["rev-parse", "HEAD^{tree}"])
+    );
+    run_git(&repo_dir, &["diff", "--exit-code", "HEAD"]);
+    assert_eq!(
+        run_git(&repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "HEAD"
+    );
     assert_eq!(run_git(&repo_dir, &["rev-parse", "HEAD"]), head_sha);
     assert_eq!(run_git(&repo_dir, &["rev-parse", "origin/main"]), base_sha);
     assert_eq!(
