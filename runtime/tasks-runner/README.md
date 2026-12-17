@@ -129,8 +129,12 @@ labels, platform, cores and memory.
 of them or has no free cores or memory left, sending its labels and its free
 `cores` and `memoryGb` with each claim. A claim's `cores` and `memoryGb`
 (1 each when absent, capped at what is free) are held until the check
-finishes. It polls every `--poll-interval-ms` while idle and heartbeats the
-runner to the forge every 15 seconds. Each check's lease is renewed every
+finishes. It polls every `--poll-interval-ms` while idle.
+
+The runner renews its presence every 15 seconds while polling, waiting for
+claim responses and draining. A renewal times out after five seconds.
+The runner logs the consecutive failure count and the next recovery.
+A failed renewal leaves active checks running. Each check's lease is renewed every
 15 seconds from the claim until just before its report, through pod
 provisioning, readiness, staging, the command and output capture.
 
@@ -172,9 +176,10 @@ a numeric `Retry-After` up to five minutes. Active checks and heartbeats
 continue. Bootstrap failures, permanent claim failures, any claim failure
 with `--once`, and worker panics remain fatal (exit status `1`).
 
-**Drain.** On `SIGINT` or `SIGTERM` the runner stops claiming, turns
-`/readyz` to `503`, finishes the checks in flight, removes their pods, and
-exits `0`.
+**Drain.** On `SIGINT` or `SIGTERM` the runner turns `/readyz` to `503`
+and stops sending new claim requests. It waits for a pending claim response
+because the forge may already have granted a lease. It finishes all assigned
+checks, removes their pods, stops renewing presence and exits `0` on success.
 
 ## Executors
 
