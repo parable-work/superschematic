@@ -78,6 +78,17 @@ struct ProvisionedPod {
 }
 
 impl ProvisionedPod {
+    // Use the allocation Pods accepted, including compatibility fallbacks.
+    // Never let Git size the worker pool from the node's CPU count.
+    fn checkout_workers(&self) -> i64 {
+        let millis = self
+            .resources
+            .as_ref()
+            .and_then(|r| r.vcpu_millis)
+            .unwrap_or_default();
+        (millis / 1000).clamp(1, 4)
+    }
+
     fn apply_task_hints(&self, env: &mut BTreeMap<String, String>) {
         let Some(resources) = &self.resources else {
             return;
@@ -1074,7 +1085,7 @@ impl WorkerContext {
         let (ready, prepared) = tokio::join!(provision, prepare);
         let (pod, epoch) = ready?;
         let checkout = self
-            .stage_repo_in_pod(&pod.id, claim, prepared?, parent_ctx, pool)
+            .stage_repo_in_pod(pod, claim, prepared?, parent_ctx, pool)
             .await?;
         Ok((pod, epoch, checkout))
     }
@@ -2115,7 +2126,7 @@ impl WorkerContext {
 
     async fn stage_repo_in_pod(
         &self,
-        pod_id: &str,
+        pod: &ProvisionedPod,
         claim: &CheckClaim,
         bundle: Option<(PreparedBundle, f64)>,
         parent_ctx: Option<&TraceContext>,
@@ -2153,7 +2164,7 @@ impl WorkerContext {
                 let upload_res = self
                     .pods()?
                     .upload_repo_bundle(
-                        pod_id,
+                        &pod.id,
                         claim,
                         &prepared,
                         self.config.inline_file_limit_bytes,
@@ -2202,6 +2213,7 @@ impl WorkerContext {
                     &claim.sha,
                     base_ref,
                     warm_base,
+                    pod.checkout_workers(),
                 ))
             }
         }
@@ -2516,6 +2528,7 @@ fn build_bundle_checkout_script(
     sha: &str,
     base_bundle_ref: Option<(&str, &str)>,
     warm_base: bool,
+    checkout_workers: i64,
 ) -> String {
     let ref_q = shell_quote(ref_name);
     let sha_q = shell_quote(sha);
@@ -2526,31 +2539,21 @@ fn build_bundle_checkout_script(
         }
         None => String::new(),
     };
-    if warm_base {
-        format!(
-            "set -e; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; \
-             WS=\"$PWD\"; \
-             if [ ! -d \"$WS/repo/.git\" ]; then git init -q \"$WS/repo\"; fi; \
-             git -C \"$WS/repo\" fetch -q --no-tags \"$WS/.repo.bundle\" {ref_q}; \
-             git -C \"$WS/repo\" checkout -q --detach FETCH_HEAD; \
-             {base_fetch}rm -f \"$WS/.repo.bundle\"; \
-             cd \"$WS/repo\"; \
-             actual=$(git rev-parse HEAD); \
-             [ \"$actual\" = {sha_q} ]"
-        )
+    let init = if warm_base {
+        r#"if [ ! -d "$WS/repo/.git" ]; then git init -q "$WS/repo"; fi"#
     } else {
-        format!(
-            "set -e; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; \
-             WS=\"$PWD\"; rm -rf \"$WS/repo\"; \
-             git init -q \"$WS/repo\"; \
-             git -C \"$WS/repo\" fetch -q --no-tags \"$WS/.repo.bundle\" {ref_q}; \
-             git -C \"$WS/repo\" checkout -q --detach FETCH_HEAD; \
-             {base_fetch}rm -f \"$WS/.repo.bundle\"; \
-             cd \"$WS/repo\"; \
-             actual=$(git rev-parse HEAD); \
-             [ \"$actual\" = {sha_q} ]"
-        )
-    }
+        r#"rm -rf "$WS/repo"; git init -q "$WS/repo""#
+    };
+    format!(
+        "set -e; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; \
+         WS=\"$PWD\"; {init}; \
+         git -C \"$WS/repo\" fetch -q --no-tags \"$WS/.repo.bundle\" {ref_q}; \
+         git -C \"$WS/repo\" -c checkout.workers={checkout_workers} checkout -q --detach FETCH_HEAD; \
+         {base_fetch}rm -f \"$WS/.repo.bundle\"; \
+         cd \"$WS/repo\"; \
+         actual=$(git rev-parse HEAD); \
+         [ \"$actual\" = {sha_q} ]"
+    )
 }
 
 fn service_spec_to_container(spec: &ServiceSpec) -> ServiceContainerSpec {

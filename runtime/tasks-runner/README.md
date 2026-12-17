@@ -327,6 +327,12 @@ reduce fetch traffic when no local branch points to that commit. The
 bundle still contains the full history for offline checkout. Concurrent
 checks for the same bundle share one build.
 
+In bundle mode, Git can check out large worktrees in parallel. The runner
+sets one checkout worker per whole CPU in the request that Pods accepted,
+up to four workers. Without a CPU allocation the runner requests one worker.
+This setting applies only to the checkout command. It leaves the task's
+Git configuration unchanged.
+
 Each pod gets its own transfer for a large `.repo.bundle` (mode `0600`).
 The runner sends the bytes once and waits for Pods to confirm the upload.
 Other checks can ask Pods to copy that original transfer by sending its ID
