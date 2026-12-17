@@ -260,7 +260,7 @@ impl MockState {
     fn complete(&mut self, case: Transfers, req: &HttpRequest) -> HttpResponse {
         let id = req.path.rsplit('/').nth(1).unwrap();
         let key = &req.headers["idempotency-key"];
-        if let Some(source) = req.headers.get("x-parable-reuse-transfer") {
+        if let Some(source) = req.headers.get("x-reuse-transfer") {
             assert_eq!(key, &format!("reuse-{id}"));
             assert_ne!(id, source);
             assert_eq!(

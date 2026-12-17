@@ -336,7 +336,7 @@ Git configuration unchanged.
 Each pod gets its own transfer for a large `.repo.bundle` (mode `0600`).
 The runner sends the bytes once and waits for Pods to confirm the upload.
 Other checks can ask Pods to copy that original transfer by sending its ID
-in `X-Parable-Reuse-Transfer` on the completion request. Pods authorizes
+in `X-Reuse-Transfer` on the completion request. Pods authorizes
 each copy. A missing source (HTTP 404) triggers a normal upload with a
 separate completion key. Other errors stop the check.
 

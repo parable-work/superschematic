@@ -780,7 +780,7 @@ impl PodsClient {
                 request_hook: Some(Arc::new(move |request| {
                     request
                         .header("Idempotency-Key", &key)
-                        .header("X-Parable-Reuse-Transfer", &source)
+                        .header("X-Reuse-Transfer", &source)
                 })),
                 ..Default::default()
             }
