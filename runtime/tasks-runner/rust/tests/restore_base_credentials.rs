@@ -661,7 +661,7 @@ async fn provision_pod_forwards_credential_bindings_and_falls_back_on_400() {
     assert_eq!(bodies.len(), 3);
 
     // Check 1: forwards policy-ref bindings without any secret values.
-    assert_eq!(bodies[0].0, "check-chk-cred-1");
+    assert!(bodies[0].0.starts_with("check-chk-cred-1-"));
     assert_eq!(
         bodies[0].1["credentialBindings"],
         json!([
@@ -683,9 +683,9 @@ async fn provision_pod_forwards_credential_bindings_and_falls_back_on_400() {
     );
 
     // Check 2: first attempt sends credentialBindings; retry strips it cleanly.
-    assert_eq!(bodies[1].0, "check-chk-cred-2");
+    assert!(bodies[1].0.starts_with("check-chk-cred-2-"));
     assert!(bodies[1].1.get("credentialBindings").is_some());
-    assert_eq!(bodies[2].0, "check-chk-cred-2-compat-1");
+    assert_eq!(bodies[2].0, format!("{}-compat-1", bodies[1].0));
     assert!(bodies[2].1.get("credentialBindings").is_none());
 }
 

@@ -111,7 +111,7 @@ superschematic-tasks-runner --forge-url ... --pods-url ... --once
 | Exit status | When |
 | --- | --- |
 | `0` | `--once` drained the queue, or a `SIGINT` or `SIGTERM` drain finished |
-| `1` | Bootstrap or a claim failed, or a worker task panicked, after the checks in flight finished |
+| `1` | Bootstrap failed, a claim failed permanently or in `--once` mode, or a worker panicked. Checks in flight finish first |
 | `2` | A flag or an environment variable is invalid, or the configuration is incomplete |
 
 ## A check's life
@@ -152,13 +152,25 @@ the forge, and on a pass captures every declared output. The result is
 when the command did not exit (a timeout, a cancellation, a lost pod). The
 timeout is the claim's `timeoutSeconds`, 1800 seconds when absent.
 
-**Errors.** When pod creation, staging, restoring, capturing or reporting
-fails for a check, the runner removes any created pod or workspace, reports
+**Errors.** A transient error during a terminal plan or check report can
+mean that the response was lost after the forge accepted the result. The
+runner sends the same report and lease token once more after 250 ms or a
+numeric `Retry-After` of at most ten seconds. It skips longer delays and
+limits the second request to 20 seconds. If that fails, it logs an
+unconfirmed outcome and leaves recovery to the forge lease. It never
+sends a conflicting result for that attempt.
+
+When pod creation, staging, restoring, capturing or a definitive report
+validation fails for a check, the runner removes any created pod or workspace, reports
 the check `errored` with `runner error: <message>` as its summary, logs a
 warning, releases the check's cores and memory, and stays alive to claim
 subsequent checks. A task command that exits non-zero is reported `failed`
-and the runner goes on. Bootstrap failures, claim failures, and worker panics
-remain fatal (exit status `1`).
+and the runner goes on. In daemon mode, network errors and HTTP 408, 429
+or 5xx responses delay the next claim poll. Backoff grows from 250 ms to
+30 seconds. It respects the configured poll interval up to 30 seconds and
+a numeric `Retry-After` up to five minutes. Active checks and heartbeats
+continue. Bootstrap failures, permanent claim failures, any claim failure
+with `--once`, and worker panics remain fatal (exit status `1`).
 
 **Drain.** On `SIGINT` or `SIGTERM` the runner stops claiming, turns
 `/readyz` to `503`, finishes the checks in flight, removes their pods, and
@@ -175,7 +187,9 @@ Each check runs in a pod of the `tasks-sandbox-api` backend at `--pods-url`.
   `tasks-runner-<name>-<12 hex>`, created once and cached). Any other claim
   runs from the default template.
 - **The pod.** The runner creates it with an `Idempotency-Key` of
-  `check-<id>`, the template, `--pods-trust-class`, `--workspace-dir` as its
+  `check-<id>-<nonce>`. Transport retries share a key. A new claim gets a
+  fresh random nonce so it cannot reopen a terminated pod. The runner
+  sends the template, `--pods-trust-class`, `--workspace-dir` as its
   working directory, and `context` and `labels` naming the repository, check
   and task. It adds `baseId` (`--pods-base-id`), `cacheMounts`
   (`--cache-mount`), the claim's `services`, and `credentialBindings`. Each

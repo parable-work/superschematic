@@ -21,6 +21,7 @@ path = "src/main.rs"
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22.1"
+getrandom = "0.4.4"
 httpdate = "1.0"
 quick-xml = "0.41.0"
 regex = "1.13.2"
