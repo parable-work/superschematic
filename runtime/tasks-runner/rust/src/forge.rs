@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use superschematic_tasks_forge_api_sdk::namespaces::checks::ReadCheckLogQueryParams;
 use superschematic_tasks_forge_api_sdk::{ClientConfig, SDKError, TasksForgeApiSdk};
 pub use superschematic_tasks_forge_api_types::{
@@ -12,6 +14,12 @@ pub use superschematic_tasks_forge_api_types::{
 use crate::error::{format_api_error, Error};
 
 const DEFAULT_FORGE_TIMEOUT_MS: u64 = 60_000;
+
+pub(crate) struct ClaimFailure {
+    pub(crate) error: Error,
+    pub(crate) transient: bool,
+    pub(crate) retry_after: Option<u64>,
+}
 
 /// HTTP client for the schema-defined `tasks-forge-api` runner contract.
 #[derive(Clone)]
@@ -63,11 +71,22 @@ impl ForgeClient {
 
     /// Claims the next eligible check for this runner, or returns `None` if idle.
     pub async fn claim(&self, req: ClaimCheckInput) -> Result<Option<CheckClaim>, Error> {
+        self.poll_claim(req).await.map_err(|failure| failure.error)
+    }
+
+    pub(crate) async fn poll_claim(
+        &self,
+        req: ClaimCheckInput,
+    ) -> Result<Option<CheckClaim>, ClaimFailure> {
         self.sdk
             .runners
             .claim_check(req, None)
             .await
-            .map_err(|err| map_sdk_error("runners.claim_check", err))
+            .map_err(|err| ClaimFailure {
+                transient: err.is_transient(),
+                retry_after: err.retry_after(),
+                error: map_sdk_error("runners.claim_check", err),
+            })
     }
 
     /// Renews the lease on a currently executing check.
@@ -96,11 +115,12 @@ impl ForgeClient {
         plan_check_id: &str,
         req: ReportPlanInput,
     ) -> Result<ReportPlanResult, Error> {
-        self.sdk
-            .checks
-            .report_plan(plan_check_id.to_string(), req, None)
-            .await
-            .map_err(|err| map_sdk_error("checks.report_plan", err))
+        report_with_lease("checks.report_plan", || {
+            self.sdk
+                .checks
+                .report_plan(plan_check_id.to_string(), req.clone(), None)
+        })
+        .await
     }
 
     /// Reports the terminal result and outputs of a task check.
@@ -109,11 +129,12 @@ impl ForgeClient {
         check_id: &str,
         req: ReportCheckInput,
     ) -> Result<CheckView, Error> {
-        self.sdk
-            .checks
-            .report_check(check_id.to_string(), req, None)
-            .await
-            .map_err(|err| map_sdk_error("checks.report_check", err))
+        report_with_lease("checks.report_check", || {
+            self.sdk
+                .checks
+                .report_check(check_id.to_string(), req.clone(), None)
+        })
+        .await
     }
 
     /// Appends a live log chunk for a running check (`POST /api/checks/{id}/log`).
@@ -153,6 +174,33 @@ impl ForgeClient {
             .read_check_log(check_id.to_string(), Some(&query), None)
             .await
             .map_err(|err| map_sdk_error("checks.read_check_log", err))
+    }
+}
+
+/// Retry only the exact same terminal report. A committed report releases
+/// the lease, fencing a late replay. Never substitute a different result
+/// after a lost response, even when the retry gets a stale-token rejection.
+async fn report_with_lease<T, F: std::future::Future<Output = Result<T, SDKError>>>(
+    op: &'static str,
+    send: impl Fn() -> F,
+) -> Result<T, Error> {
+    let first = match send().await {
+        Ok(value) => return Ok(value),
+        Err(err) if !err.is_transient() => return Err(map_sdk_error(op, err)),
+        Err(err) => err,
+    };
+    // Limit the additional wait once lease heartbeats have stopped.
+    let delay = first
+        .retry_after()
+        .map(Duration::from_secs)
+        .unwrap_or(Duration::from_millis(250));
+    if delay > Duration::from_secs(10) {
+        return Err(Error::UnconfirmedReport(op));
+    }
+    tokio::time::sleep(delay).await;
+    match tokio::time::timeout(Duration::from_secs(20), send()).await {
+        Ok(Ok(value)) => Ok(value),
+        _ => Err(Error::UnconfirmedReport(op)),
     }
 }
 

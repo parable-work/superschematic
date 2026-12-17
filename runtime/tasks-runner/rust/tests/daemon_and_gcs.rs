@@ -168,6 +168,10 @@ where
                     return;
                 };
                 let resp = h(req);
+                if resp.status == 0 {
+                    // Simulate losing the response after the server received the request.
+                    return;
+                }
                 let status_text = match resp.status {
                     200 => "OK",
                     201 => "Created",
@@ -447,7 +451,12 @@ async fn health_server_serves_healthz_readyz_and_status_across_lifecycle() {
 struct DrainTestState {
     queue: VecDeque<Value>,
     claimed_ids: Vec<String>,
+    poll_failure: Option<u16>,
+    hold_for_poll: bool,
+    resumed: Option<oneshot::Sender<()>>,
     reported_ids: Vec<String>,
+    report_retry: Option<u16>,
+    report_bodies: Vec<Value>,
     deleted_pods: Vec<String>,
     exec_polls: usize,
     exec_seq: usize,
@@ -505,7 +514,7 @@ async fn start_drain_pods_server(
                             let _ = tx.send(());
                         }
                     }
-                    if st.exec_polls < 8 {
+                    if st.exec_polls < 8 || st.hold_for_poll {
                         return HttpResponse::json(
                             200,
                             json!({ "data": { "id": "exec-d-2", "state": "running" } }),
@@ -538,6 +547,15 @@ async fn start_drain_forge_server(state: Arc<Mutex<DrainTestState>>) -> String {
                 HttpResponse::json(201, json!({ "data": { "id": "r-drain" } }))
             }
             ("POST", "/api/runners/claim") => {
+                if !st.claimed_ids.is_empty() {
+                    if let Some(status) = st.poll_failure.take() {
+                        return HttpResponse::json(status, json!({"error":"unavailable"}));
+                    }
+                    if let Some(tx) = st.resumed.take() {
+                        let _ = tx.send(());
+                        return HttpResponse::json(200, json!({"data":null}));
+                    }
+                }
                 let next = st.queue.pop_front().unwrap_or(Value::Null);
                 if let Some(id) = next
                     .get("check")
@@ -554,6 +572,16 @@ async fn start_drain_forge_server(state: Arc<Mutex<DrainTestState>>) -> String {
                     .trim_end_matches("/report")
                     .to_string();
                 st.reported_ids.push(id);
+                st.report_bodies
+                    .push(serde_json::from_slice(&req.body).unwrap());
+                if let Some(status) = st.report_retry {
+                    if st.report_bodies.len() == 1 {
+                        return HttpResponse::json(0, Value::Null);
+                    }
+                    if status != 200 {
+                        return HttpResponse::json(status, json!({"error":"stale token"}));
+                    }
+                }
                 HttpResponse::json(200, json!({ "data": { "ok": true } }))
             }
             _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
@@ -564,6 +592,60 @@ async fn start_drain_forge_server(state: Arc<Mutex<DrainTestState>>) -> String {
 
 #[tokio::test]
 async fn graceful_shutdown_drains_in_flight_check_and_stops_claiming_new_checks() {
+    run_drain_case(None, None).await;
+}
+
+#[tokio::test]
+async fn transient_claim_error_resumes_polling_before_other_work_finishes() {
+    for failure in [0, 429, 503] {
+        run_drain_case(Some(failure), None).await;
+    }
+}
+
+#[tokio::test]
+async fn lost_report_response_replays_only_the_original_result() {
+    // The forge may have committed the first report and fenced the token.
+    for replay_status in [200, 409] {
+        run_drain_case(None, Some(replay_status)).await;
+    }
+}
+
+#[tokio::test]
+async fn permanent_claim_errors_and_once_fail_without_retry() {
+    for (status, once) in [(403, false), (503, true)] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probe = Arc::clone(&calls);
+        let url = start_server(move |req| match req.path.as_str() {
+            "/api/runners/register" => HttpResponse::json(201, json!({"data":{"id":"runner"}})),
+            "/api/runners/claim" => {
+                probe.fetch_add(1, Ordering::SeqCst);
+                HttpResponse::json(status, json!({"error":"claim failed"}))
+            }
+            _ => HttpResponse::json(404, Value::Null),
+        })
+        .await;
+        let pods_url = start_drain_pods_server(Default::default(), Vec::new()).await;
+        let dir = TempDir::new("permanent");
+        let mut config = base_runner_config(url.clone(), pods_url.clone(), dir.path());
+        config.once = once;
+        let mut runner = Runner::with_clients(
+            config,
+            ForgeClient::new(url, None).unwrap(),
+            PodsClient::new(pods_url, None).unwrap(),
+        );
+        let err = tokio::time::timeout(Duration::from_secs(4), runner.run())
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            matches!(err, superschematic_tasks_runner::Error::Http{status: actual,..} if actual==status)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+async fn run_drain_case(poll_failure: Option<u16>, report_retry: Option<u16>) {
+    let interrupt = poll_failure.is_some();
     let img = "sha256:6666666666666666666666666666666666666666666666666666666666666666";
     let task_file = json!({
         "version": 2,
@@ -575,7 +657,12 @@ async fn graceful_shutdown_drains_in_flight_check_and_stops_claiming_new_checks(
     let sha = "abcdef0123456789abcdef0123456789abcdef01";
 
     let (in_flight_tx, in_flight_rx) = oneshot::channel();
+    let (resumed_tx, resumed_rx) = oneshot::channel();
     let shared = Arc::new(Mutex::new(DrainTestState {
+        poll_failure,
+        report_retry,
+        hold_for_poll: interrupt,
+        resumed: interrupt.then_some(resumed_tx),
         in_flight_tx: Some(in_flight_tx),
         ..Default::default()
     }));
@@ -602,7 +689,11 @@ async fn graceful_shutdown_drains_in_flight_check_and_stops_claiming_new_checks(
     let forge_url = start_drain_forge_server(Arc::clone(&shared)).await;
 
     let dir = TempDir::new("drain");
-    let cfg = base_runner_config(forge_url.clone(), pods_url.clone(), dir.path());
+    let mut cfg = base_runner_config(forge_url.clone(), pods_url.clone(), dir.path());
+    if interrupt {
+        cfg.max_concurrency = 2;
+        shared.lock().unwrap().queue.pop_back();
+    }
     let forge = ForgeClient::new(&forge_url, None).unwrap();
     let pods = PodsClient::new(&pods_url, None)
         .unwrap()
@@ -621,8 +712,15 @@ async fn graceful_shutdown_drains_in_flight_check_and_stops_claiming_new_checks(
 
     // Wait until chk-drain-1 is actively executing, then trigger graceful shutdown.
     in_flight_rx.await.expect("chk-drain-1 entered execution");
+    if interrupt {
+        tokio::time::timeout(Duration::from_secs(5), resumed_rx)
+            .await
+            .expect("claim poll should recover")
+            .unwrap();
+    }
     assert_eq!(state.snapshot().in_flight_checks, 1);
     shutdown_tx.send(()).expect("send shutdown");
+    shared.lock().unwrap().hold_for_poll = false;
 
     let processed = runner_task
         .await
@@ -635,9 +733,18 @@ async fn graceful_shutdown_drains_in_flight_check_and_stops_claiming_new_checks(
 
     let st = shared.lock().unwrap();
     assert_eq!(st.claimed_ids, vec!["chk-drain-1"]);
-    assert_eq!(st.reported_ids, vec!["chk-drain-1"]);
+    assert_eq!(
+        st.reported_ids,
+        vec!["chk-drain-1"; if report_retry.is_some() { 2 } else { 1 }]
+    );
+    assert_eq!(st.report_bodies[0]["result"], "passed");
+    assert!(st.report_bodies.iter().all(|b| b == &st.report_bodies[0]));
     assert_eq!(st.deleted_pods, vec!["pod-drain-1"]);
-    assert_eq!(st.queue.len(), 1, "chk-drain-2 must remain unclaimed");
+    assert_eq!(
+        st.queue.len(),
+        usize::from(!interrupt),
+        "no further checks should be claimed"
+    );
 }
 
 #[tokio::test]

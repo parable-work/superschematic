@@ -2039,7 +2039,7 @@ async fn provision_pod_forwards_positive_claim_resources_and_falls_back_on_400()
         let mut st = shared.lock().unwrap();
         assert_eq!(st.create_bodies.len(), cases.len());
         for ((id, _, _, expected), (key, body)) in cases.iter().zip(st.create_bodies.drain(..)) {
-            assert_eq!(key, format!("check-{id}"));
+            assert!(key.starts_with(&format!("check-{id}-")));
             assert_eq!(body.get("resources"), expected.as_ref(), "claim {id}");
         }
 
@@ -2052,8 +2052,20 @@ async fn provision_pod_forwards_positive_claim_resources_and_falls_back_on_400()
 
     let bodies = shared.lock().unwrap().create_bodies.clone();
     assert_eq!(bodies.len(), 2);
-    assert_eq!(bodies[0].0, "check-legacy");
+    assert!(bodies[0].0.starts_with("check-legacy-"));
     assert_eq!(bodies[0].1["resources"]["memoryMib"], 8192);
-    assert_eq!(bodies[1].0, "check-legacy-compat-1");
+    assert_eq!(bodies[1].0, format!("{}-compat-1", bodies[0].0));
     assert!(bodies[1].1.get("resources").is_none());
+
+    // The same check can return to the queue after a lost lease. This
+    // acquisition must not resurrect the previous Pod or send the token.
+    let mut reclaimed = claim("legacy", Some(4), Some(8));
+    reclaimed["leaseToken"] = json!("renewed-test-token");
+    shared.lock().unwrap().queue.push_back(reclaimed);
+    assert_eq!(runner.run().await.unwrap(), 1);
+    let state = shared.lock().unwrap();
+    let next = &state.create_bodies[2].0;
+    assert_ne!(next, &bodies[0].0);
+    assert_ne!(next, &bodies[1].0);
+    assert!(!next.contains("renewed-test-token"));
 }

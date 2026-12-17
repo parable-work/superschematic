@@ -586,6 +586,9 @@ async fn report_host_error(
     parent_ctx: Option<&TraceContext>,
     pool: &str,
 ) {
+    if matches!(err, Error::UnconfirmedReport(_)) {
+        return;
+    }
     let mut report_span = ctx.telemetry.start_span("ci.check.report", parent_ctx);
     let toolchain = claim.toolchain.clone().or_else(|| {
         if claim.image_digest.is_some() {

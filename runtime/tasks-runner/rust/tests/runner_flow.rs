@@ -845,9 +845,9 @@ async fn end_to_end_plan_build_test_and_blob_restore_flow() {
     let p_st = pods_state.lock().unwrap();
     assert_eq!(p_st.templates.len(), 1);
     assert_eq!(p_st.created_pods.len(), 3);
-    assert_eq!(p_st.created_pods[0].0, "check-chk-plan");
-    assert_eq!(p_st.created_pods[1].0, "check-chk-build");
-    assert_eq!(p_st.created_pods[2].0, "check-chk-test");
+    assert!(p_st.created_pods[0].0.starts_with("check-chk-plan-"));
+    assert!(p_st.created_pods[1].0.starts_with("check-chk-build-"));
+    assert!(p_st.created_pods[2].0.starts_with("check-chk-test-"));
     assert_eq!(p_st.deleted_pods, vec!["pod-1", "pod-2", "pod-3"]);
     assert_eq!(p_st.uploaded_files.len(), 1);
     assert_eq!(p_st.uploaded_files[0].1, ".restore-0.tar.gz");
@@ -890,6 +890,28 @@ enum Readiness {
     Failed,
     Expired,
     Revoked,
+}
+
+fn assert_replacement_order(log: &[String]) {
+    assert!(log[0].starts_with("check-chk-lint-"));
+    let replacement = format!("{}-replacement", log[0]);
+    assert_eq!(
+        log,
+        [
+            log[0].as_str(),
+            "gateway",
+            "gateway",
+            "delete",
+            "terminating",
+            "confirmed",
+            "renew",
+            replacement.as_str(),
+            "ready",
+            "renew",
+            "/api/v1/pods/pod-fail-1/executions",
+            "/api/v1/pods/pod-fail-1/executions"
+        ]
+    );
 }
 
 async fn run_lint(case: Readiness) {
@@ -981,7 +1003,7 @@ async fn run_lint(case: Readiness) {
         }
         ("POST", "/api/v1/pods") => {
             let key = req.headers["idempotency-key"].clone();
-            let first = key == "check-chk-lint";
+            let first = !key.ends_with("-replacement");
             pod_events.lock().unwrap().push(key);
             let id = if first && case != Readiness::Normal { "initial" } else { "pod-fail-1" };
             created_json(json!({"podId": id}))
@@ -1098,23 +1120,7 @@ async fn run_lint(case: Readiness) {
     let outcome = runner.run().await;
     let log = events.lock().unwrap();
     if case == Readiness::Replace {
-        assert_eq!(
-            *log,
-            [
-                "check-chk-lint",
-                "gateway",
-                "gateway",
-                "delete",
-                "terminating",
-                "confirmed",
-                "renew",
-                "check-chk-lint-replacement",
-                "ready",
-                "renew",
-                "/api/v1/pods/pod-fail-1/executions",
-                "/api/v1/pods/pod-fail-1/executions"
-            ]
-        );
+        assert_replacement_order(&log);
     }
     if !matches!(case, Readiness::Normal | Readiness::Replace) {
         assert_eq!(outcome.expect("check errors keep the runner alive"), 1);
@@ -1791,9 +1797,9 @@ async fn provision_pod_retries_without_context_on_400_unknown_fields() {
 
     let tries = attempts.lock().unwrap();
     assert_eq!(tries.len(), 2);
-    assert_eq!(tries[0].0, "check-chk-compat");
+    assert!(tries[0].0.starts_with("check-chk-compat-"));
     assert!(tries[0].1.get("context").is_some());
-    assert_eq!(tries[1].0, "check-chk-compat-nocontext");
+    assert_eq!(tries[1].0, format!("{}-nocontext", tries[0].0));
     assert!(
         !tries[1].1.as_object().unwrap().contains_key("context"),
         "retry payload must omit context key entirely: {}",

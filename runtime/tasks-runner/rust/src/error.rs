@@ -10,6 +10,8 @@ pub enum Error {
         message: String,
     },
     Forge(String),
+    /// The server may have accepted the original result and released its lease.
+    UnconfirmedReport(&'static str),
     Pods(String),
     Execution(String),
     Tasks(superschematic_tasks::Error),
@@ -28,6 +30,7 @@ impl fmt::Display for Error {
                 message,
             } => write!(f, "http {status} from {url}: {message}"),
             Self::Forge(msg) => write!(f, "forge: {msg}"),
+            Self::UnconfirmedReport(op) => write!(f, "forge: {op} outcome unconfirmed"),
             Self::Pods(msg) => write!(f, "pods: {msg}"),
             Self::Execution(msg) => write!(f, "execution: {msg}"),
             Self::Tasks(err) => write!(f, "tasks: {err}"),

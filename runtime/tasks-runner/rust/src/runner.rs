@@ -463,6 +463,8 @@ impl Runner {
         let mut draining = false;
 
         let poll_interval = Duration::from_millis(self.config.poll_interval_ms.max(1));
+        let mut backoff = Duration::from_millis(250);
+        let mut retry_at = None;
         let mut heartbeat = tokio::time::interval(LEASE_RENEW_INTERVAL);
         heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
         // Consume the immediate first tick so we heartbeat after one full interval.
@@ -471,18 +473,42 @@ impl Runner {
         tokio::pin!(shutdown);
 
         loop {
-            if !draining && first_error.is_none() {
-                self.claim_available(
-                    &runner_id,
-                    &ctx,
-                    &mut join_set,
-                    &mut in_flight_cores,
-                    &mut in_flight_memory_gb,
-                    &mut first_error,
-                )
-                .await;
-                self.state.set_counts(join_set.len(), processed);
+            let now = tokio::time::Instant::now();
+            if !draining && first_error.is_none() && retry_at.is_none_or(|at| now >= at) {
+                let before = join_set.len();
+                let result = self
+                    .claim_available(
+                        &runner_id,
+                        &ctx,
+                        &mut join_set,
+                        processed,
+                        &mut in_flight_cores,
+                        &mut in_flight_memory_gb,
+                    )
+                    .await;
+                if result.is_ok() || join_set.len() > before {
+                    backoff = Duration::from_millis(250);
+                    retry_at = None;
+                }
+                match result {
+                    Ok(()) => {}
+                    Err(failure) if failure.transient && !self.config.once => {
+                        // The server may have acquired a lease before the response was lost.
+                        // A later poll requests new work. Only the forge can recover a lost lease.
+                        let suggested =
+                            Duration::from_secs(failure.retry_after.unwrap_or(0).min(300));
+                        let delay = backoff
+                            .max(suggested)
+                            .max(poll_interval.min(Duration::from_secs(30)));
+                        eprintln!("warning: transient claim failure, polling again in {delay:?}");
+                        retry_at = Some(tokio::time::Instant::now() + delay);
+                        backoff = (backoff * 2).min(Duration::from_secs(30));
+                    }
+                    Err(failure) => first_error = Some(failure.error),
+                }
             }
+            // Joins and heartbeats still run during backoff. Neither shortens the deadline.
+            let next_poll = retry_at.unwrap_or_else(|| tokio::time::Instant::now() + poll_interval);
 
             if join_set.is_empty() {
                 if let Some(err) = first_error {
@@ -500,7 +526,7 @@ impl Runner {
                     _ = heartbeat.tick() => {
                         let _ = self.forge.heartbeat_runner(&runner_id).await;
                     }
-                    _ = tokio::time::sleep(poll_interval) => {}
+                    _ = tokio::time::sleep_until(next_poll) => {}
                 }
                 continue;
             }
@@ -530,7 +556,7 @@ impl Runner {
                 _ = heartbeat.tick() => {
                     let _ = self.forge.heartbeat_runner(&runner_id).await;
                 }
-                _ = tokio::time::sleep(poll_interval), if can_poll_more => {}
+                _ = tokio::time::sleep_until(next_poll), if can_poll_more => {}
             }
         }
     }
@@ -540,32 +566,25 @@ impl Runner {
         runner_id: &str,
         ctx: &Arc<WorkerContext>,
         join_set: &mut JoinSet<JoinedCheck>,
+        processed: usize,
         in_flight_cores: &mut u32,
         in_flight_memory_gb: &mut u32,
-        first_error: &mut Option<Error>,
-    ) {
+    ) -> Result<(), crate::forge::ClaimFailure> {
         while join_set.len() < self.config.max_concurrency {
             let free_cores = self.config.cores.saturating_sub(*in_flight_cores);
             let free_memory_gb = self.config.memory_gb.saturating_sub(*in_flight_memory_gb);
             if free_cores == 0 || free_memory_gb == 0 {
                 break;
             }
-            let claimed = match self
+            let claimed = self
                 .forge
-                .claim(ClaimCheckInput {
+                .poll_claim(ClaimCheckInput {
                     runner_id: runner_id.to_string(),
                     labels: self.config.labels.clone(),
                     free_cores: i64::from(free_cores),
                     free_memory_gb: i64::from(free_memory_gb),
                 })
-                .await
-            {
-                Ok(c) => c,
-                Err(err) => {
-                    *first_error = Some(err);
-                    break;
-                }
-            };
+                .await?;
             let Some(claim) = claimed else {
                 break;
             };
@@ -586,7 +605,10 @@ impl Runner {
                     result,
                 }
             });
+            // Publish each acquisition before the next poll can block or retry.
+            self.state.set_counts(join_set.len(), processed);
         }
+        Ok(())
     }
 
     /// Executes one claimed check (either `plan` or a concrete task).
@@ -777,6 +799,9 @@ impl WorkerContext {
         parent_ctx: Option<&TraceContext>,
         pool: &str,
     ) {
+        if matches!(err, Error::UnconfirmedReport(_)) {
+            return;
+        }
         let mut report_span = self.telemetry.start_span("ci.check.report", parent_ctx);
         if let Err(rep_err) = self
             .forge
@@ -991,7 +1016,16 @@ impl WorkerContext {
         active: &'a mut Option<String>,
     ) -> Result<(&'a str, Option<i64>), Error> {
         let pods = self.pods()?;
-        let key = format!("check-{}", claim.check.id);
+        // A reacquired check keeps its ID, but the earlier Pod can already be
+        // terminal. Scope retries to this acquisition without exposing the lease token.
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes)
+            .map_err(|err| Error::Pods(format!("cannot create pod request key: {err}")))?;
+        let key = format!(
+            "check-{}-{:032x}",
+            claim.check.id,
+            u128::from_be_bytes(bytes)
+        );
         let id = active.insert(self.provision_pod(claim, traceparent, &key, None).await?);
         let timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
         let deadline = tokio::time::Instant::now() + timeout;
