@@ -167,3 +167,24 @@ func TestVitestFollowsTrackedAssetGlobsAndKeepsComputedImports(t *testing.T) {
 	require.Equal(t, "candidates", got.Mode)
 	require.Contains(t, got.Evidence, TestTrace{Revision: "head", Path: []string{"asset.test.ts", "icons/two.svg"}, Reason: "input"})
 }
+
+func TestVitestDistinguishesRequireMethodsFromLoaders(t *testing.T) {
+	const methods = `
+		interface Registry { require(id: string): unknown }
+		const registry = { require(id) { return id } }
+		const invoke = (require: Registry) => registry.require("a")
+	`
+	files := map[string]string{
+		"methods.test.ts":  methods,
+		"call.test.ts":     methods + "\nrequire(id)\n{ use(id) }",
+		"broken.test.ts":   methods + "\nrequire(",
+		"dynamic.test.ts":  methods + "\nimport(id)",
+		"body.test.ts":     "const x = { require(id) { return require(id) } }",
+		"computed.test.ts": methods + "\nconst y = { [require(id)]: true }",
+		"ordinary.test.ts": "export {}",
+	}
+	scope := TestScope{Kind: "vitest", Dir: ".", Shards: 1, Inputs: []string{"ordinary.test.ts"}}
+	got := compareTestFiles(t, files, nil, scope)
+	require.Equal(t, "candidates", got.Mode, got.Reasons)
+	require.Equal(t, []string{"body.test.ts", "broken.test.ts", "call.test.ts", "computed.test.ts", "dynamic.test.ts", "ordinary.test.ts"}, got.Selected)
+}

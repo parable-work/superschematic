@@ -25,16 +25,17 @@ type TestScope struct {
 // TestImpact describes candidates within one suite. A report never
 // authorizes a skip. Full means to keep the entire suite.
 type TestImpact struct {
-	Kind        string      `json:"kind"`
-	Dir         string      `json:"dir"`
-	Mode        string      `json:"mode"`
-	Reasons     []string    `json:"reasons"`
-	Task        string      `json:"task,omitempty"`
-	OutsideTask []string    `json:"outsideTask,omitempty"`
-	Total       int         `json:"total"`
-	Selected    []string    `json:"selected"`
-	Evidence    []TestTrace `json:"evidence"`
-	Shards      [][]string  `json:"shards"`
+	Kind           string          `json:"kind"`
+	Dir            string          `json:"dir"`
+	Mode           string          `json:"mode"`
+	Reasons        []string        `json:"reasons"`
+	Task           string          `json:"task,omitempty"`
+	OutsideTask    []string        `json:"outsideTask,omitempty"`
+	GeneratedReads []GeneratedRead `json:"generatedReads,omitempty"`
+	Total          int             `json:"total"`
+	Selected       []string        `json:"selected"`
+	Evidence       []TestTrace     `json:"evidence"`
+	Shards         [][]string      `json:"shards"`
 }
 
 // TestTrace follows a test to a change or a read with an unknown target.
@@ -45,18 +46,19 @@ type TestTrace struct {
 }
 
 type testGraph struct {
-	units    map[string]bool
-	reads    map[string][]string
-	gaps     map[string]string
-	fallback string
+	units     map[string]bool
+	reads     map[string][]string
+	gaps      map[string]string
+	generated map[string]GeneratedRead
+	fallback  string
 }
 
-func (s TestScope) graph(tree registry.TaskTree, reg *registry.Registry) (*testGraph, error) {
+func (s TestScope) graph(tree registry.TaskTree, reg *registry.Registry, generated testOutputs) (*testGraph, error) {
 	g := &testGraph{units: map[string]bool{}, reads: map[string][]string{}, gaps: map[string]string{}}
 	var err error
 	switch s.Kind {
 	case "vitest":
-		err = g.vitest(tree, s)
+		err = g.vitest(tree, s, generated)
 	case "go":
 		err = g.goPackages(tree, s.Dir)
 	case "rust":
@@ -104,7 +106,12 @@ func CompareTests(base, head registry.TaskTree, reg *registry.Registry, s TestSc
 		}
 	}
 
-	now, err := s.graph(head, reg)
+	var scope vitestScope
+	var scopeErr error
+	if s.Task != "" {
+		scope, scopeErr = s.taskScope(base, head, reg, changes)
+	}
+	now, err := s.graph(head, reg, scope.head)
 	if err != nil {
 		return nil, fmt.Errorf("head: %w", err)
 	}
@@ -119,6 +126,11 @@ func CompareTests(base, head registry.TaskTree, reg *registry.Registry, s TestSc
 			report.Reasons = append(report.Reasons, side+": "+g.fallback)
 			return
 		}
+		for _, file := range slices.Sorted(maps.Keys(g.generated)) {
+			edge := g.generated[file]
+			edge.Revision = side
+			report.GeneratedReads = append(report.GeneratedReads, edge)
+		}
 		for _, trace := range g.trace(side, changes, now.units, reached) {
 			selected[trace.Path[0]] = true
 			report.Evidence = append(report.Evidence, trace)
@@ -126,7 +138,7 @@ func CompareTests(base, head registry.TaskTree, reg *registry.Registry, s TestSc
 	}
 	collect(now, "head")
 	if !slices.Equal(base.Entries(), head.Entries()) {
-		before, err := s.graph(base, reg)
+		before, err := s.graph(base, reg, scope.base)
 		if err != nil {
 			report.Reasons = append(report.Reasons, "base: "+err.Error())
 		} else {
@@ -137,18 +149,14 @@ func CompareTests(base, head registry.TaskTree, reg *registry.Registry, s TestSc
 		report.Reasons = append(report.Reasons, "no input changes")
 	}
 	report.Task = s.Task
-	var inside map[string]bool
-	if s.Task != "" && len(reached) > 0 && len(report.Reasons) == 0 {
-		inside, err = s.taskScope(base, head, reg, changes)
-		if err != nil {
-			report.Reasons = append(report.Reasons, err.Error())
-		}
+	if scopeErr != nil {
+		report.Reasons = append(report.Reasons, scopeErr.Error())
 	}
 	for _, file := range slices.Sorted(maps.Keys(changes)) {
 		if reached[file] {
 			continue
 		}
-		if inside != nil && !inside[file] && s.Dir != "." && !strings.HasPrefix(file, s.Dir+"/") {
+		if len(reached) > 0 && scope.inside != nil && !scope.inside[file] && s.Dir != "." && !strings.HasPrefix(file, s.Dir+"/") {
 			report.OutsideTask = append(report.OutsideTask, file)
 		} else {
 			report.Reasons = append(report.Reasons, "no test path for "+file)

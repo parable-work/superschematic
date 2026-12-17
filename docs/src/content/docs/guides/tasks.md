@@ -1617,7 +1617,10 @@ caller even when its bytes stay the same. Supply that caller with
   read. The command follows a single local Vite asset glob such as
   `import.meta.glob('./icons/*.svg', { query: '?raw' })` when tracked
   files match. Other computed reads, missing runtime imports and empty
-  globs keep their readers. A tsconfig the command cannot read, parse
+  globs without a known producer keep their readers. The TypeScript
+  parser distinguishes a method named `require` from a module load.
+  A bare dynamic `require` in the same file still keeps the reader.
+  A tsconfig the command cannot read, parse
   or resolve keeps the full suite.
 - Go follows imports inside one module and includes all build tags. An
   edit to a test file affects its own package. An edit to a regular file
@@ -1644,6 +1647,34 @@ The whole suite stays selected if a plan fails or no changed path
 reaches a surviving test. It also stays selected if a task or producer
 changes definition, or a resolver reports a changed value without
 identifying the file it read.
+
+A web test may import a generated file that Git does not track.
+Declare the file in its producer's `paths` output with `keyBy: "content"`.
+The test task must consume the output through a direct `uses` edge.
+An `after` edge only orders the tasks.
+
+With task scope, `generatedReads` identifies two kinds of reads.
+
+- A relative import or a TypeScript path alias can name a JSON file.
+  One output must name the exact file. A directory alone cannot establish
+  that the file exists.
+- A literal Vite asset glob such as
+  `import.meta.glob('../dist/icons/*', { query: '?url' })`
+  reads a set of files. One output must cover the whole directory.
+  The set can be empty.
+
+The preview reads the task graph from Git. It never opens local build
+artifacts. A competing output, a computed pattern or an unknown option
+keeps the reader uncertain. When a producer input changes, the report
+lists it in `changedInputs` and keeps the readers. A producer edit without
+another test path still selects the full suite. To inspect the readers
+of a generated file directly, pass its repository path.
+
+```sh
+superschematic tasks test-impact HEAD HEAD --kind vitest --dir web \
+  --tests tests.json --file ci/tasks.json --task web-test \
+  --input web/generated/model.json
+```
 
 Read `evidence` to see a path from each candidate to an input or uncertain
 read. The command follows each revision independently. If an input in scope
