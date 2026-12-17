@@ -244,6 +244,7 @@ struct Wave5MockState {
     uploaded_files: Vec<(String, Vec<u8>)>,
     exec_shells: Vec<String>,
     reject_credentials_once: bool,
+    reject_resources_once: bool,
     pod_seq: usize,
     exec_seq: usize,
 }
@@ -267,8 +268,17 @@ async fn start_w5a_pods_server(
                     .cloned()
                     .unwrap_or_default();
                 st.create_bodies.push((idem, body.clone()));
-                if st.reject_credentials_once && body.get("credentialBindings").is_some() {
-                    st.reject_credentials_once = false;
+                let rejected =
+                    if st.reject_credentials_once && body.get("credentialBindings").is_some() {
+                        st.reject_credentials_once = false;
+                        Some("credentialBindings")
+                    } else if st.reject_resources_once && body.get("resources").is_some() {
+                        st.reject_resources_once = false;
+                        Some("resources")
+                    } else {
+                        None
+                    };
+                if let Some(field) = rejected {
                     return HttpResponse::json(
                         400,
                         json!({
@@ -278,7 +288,7 @@ async fn start_w5a_pods_server(
                             "code": "bad_request",
                             "details": {
                                 "location": "body",
-                                "reason": "unknown fields: credentialBindings"
+                                "reason": format!("unknown fields: {field}")
                             }
                         }),
                     );
@@ -366,6 +376,75 @@ async fn start_w5a_forge_server(state: Arc<Mutex<Wave5MockState>>) -> String {
         }
     })
     .await
+}
+
+#[tokio::test]
+async fn sandbox_command_reads_only_accepted_hints_and_preserves_explicit_env() {
+    let img = format!("sha256:{}", "7".repeat(64));
+    let sha = "a".repeat(40);
+    for (cores, memory, explicit, reject, expected) in [
+        (Some(3), Some(7), json!({}), false, "3 7168"),
+        (None, Some(2), json!({}), false, "unset 2048"),
+        (Some(1), None, json!({}), false, "1 unset"),
+        (None, None, json!({}), false, "unset unset"),
+        (
+            Some(3),
+            Some(7),
+            json!({"TASK_CPU_CORES":"2","TASK_MEMORY_MIB":"512"}),
+            false,
+            "2 512",
+        ),
+        (Some(3), Some(7), json!({}), true, "unset unset"),
+    ] {
+        let store = TempDir::new("task-hints");
+        let shared = Arc::new(Mutex::new(Wave5MockState {
+            reject_resources_once: reject,
+            ..Default::default()
+        }));
+        let task_file = json!({"version": 2, "tasks": {"show": {
+            "image":img, "platform":"linux/amd64", "hermetic":true,
+            "run":["sh", "-c", r#"echo "${TASK_CPU_CORES-unset} ${TASK_MEMORY_MIB-unset}""#],
+            "env": explicit
+        }}});
+        shared.lock().unwrap().queue.push_back(json!({
+            "check":{"id":"chk-env","name":"show","pipelineRunId":"run-env","sha":sha},
+            "repository":"acme/env", "gitCloneUrl":"https://example.invalid/repo.git",
+            "sha":sha, "imageDigest":img, "platform":"linux/amd64", "uses":[],
+            "cores":cores, "memoryGb":memory, "timeoutSeconds":60, "leaseToken":"lease-env"
+        }));
+        let pods_url =
+            start_w5a_pods_server(shared.clone(), serde_json::to_vec(&task_file).unwrap()).await;
+        let forge_url = start_w5a_forge_server(shared.clone()).await;
+        let cfg = base_config(
+            forge_url.clone(),
+            pods_url.clone(),
+            store.path(),
+            GitMode::Clone,
+        );
+        let forge = ForgeClient::new(&forge_url, None).unwrap();
+        let pods = PodsClient::new(&pods_url, None)
+            .unwrap()
+            .with_poll_interval(Duration::from_millis(5));
+        let mut runner = Runner::with_clients(cfg, forge, pods);
+        assert_eq!(runner.run().await.unwrap(), 1);
+
+        // Execute the emitted task script in a clean workspace. Skip the mock checkout.
+        fs::create_dir(store.path().join("repo")).unwrap();
+        let state = shared.lock().unwrap();
+        let command = state.exec_shells.last().expect("task script");
+        let out = Command::new("sh")
+            .args(["-c", command])
+            .current_dir(store.path())
+            .env_clear()
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), expected);
+    }
 }
 
 #[tokio::test]

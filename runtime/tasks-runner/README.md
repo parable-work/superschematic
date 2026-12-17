@@ -202,6 +202,13 @@ Each check runs in a pod of the `tasks-sandbox-api` backend at `--pods-url`.
   When the backend answers `400` naming unknown fields, the runner drops the
   fields it names (or every optional field, when it names none) and tries
   again with another idempotency key, up to three more times.
+- **Task resource hints.** A sandbox task can read `TASK_CPU_CORES` and
+  `TASK_MEMORY_MIB` to tune its concurrency and memory use. These are the
+  positive claim values in the accepted pod request. They are advisory
+  and do not guarantee capacity. Explicit task environment values take
+  precedence. The runner skips missing values and skips both hints if a
+  compatibility retry drops `resources`. These hints only apply to the
+  task command. They do not affect planning, host execution or cache keys.
 - **Connection failures.** A keyed pod create, command start or inline
   file write retries a transient connection failure only before the client
   sends the request. The five waits are 500 ms, 1.5 s, 3 s, 5 s and 6 s

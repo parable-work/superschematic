@@ -71,6 +71,28 @@ pub struct Runner {
     telemetry: Telemetry,
 }
 
+/// Preserve the accepted request. A compatibility retry can drop resources.
+struct ProvisionedPod {
+    id: String,
+    resources: Option<PodResourcesInput>,
+}
+
+impl ProvisionedPod {
+    fn apply_task_hints(&self, env: &mut BTreeMap<String, String>) {
+        let Some(resources) = &self.resources else {
+            return;
+        };
+        if let Some(millis) = resources.vcpu_millis {
+            env.entry("TASK_CPU_CORES".into())
+                .or_insert_with(|| (millis / 1000).to_string());
+        }
+        if let Some(mib) = resources.memory_mib {
+            env.entry("TASK_MEMORY_MIB".into())
+                .or_insert_with(|| mib.to_string());
+        }
+    }
+}
+
 /// Immutable shared context cloned into each concurrent check execution task.
 #[derive(Clone)]
 struct WorkerContext {
@@ -693,15 +715,15 @@ impl WorkerContext {
             claim.lease_token.clone(),
             self.lease_renew_interval,
         );
-        let mut pod_id = None;
+        let mut active = None;
         let ready = self
-            .prepare_workspace(claim, parent_ctx.as_ref(), &pool, &mut pod_id)
+            .prepare_workspace(claim, parent_ctx.as_ref(), &pool, &mut active)
             .await;
         let outcome = match ready {
             Err(err) => Err(err),
-            Ok((id, epoch, checkout)) if is_plan => self
+            Ok((pod, epoch, checkout)) if is_plan => self
                 .run_plan_in_pod(
-                    id,
+                    &pod.id,
                     &checkout,
                     claim,
                     start,
@@ -712,9 +734,9 @@ impl WorkerContext {
                 )
                 .await
                 .map(|()| CheckResult::Passed),
-            Ok((id, epoch, checkout)) => {
+            Ok((pod, epoch, checkout)) => {
                 self.run_task_in_pod(
-                    id,
+                    pod,
                     &checkout,
                     claim,
                     start,
@@ -727,7 +749,7 @@ impl WorkerContext {
                 .await
             }
         };
-        if let Some(id) = &pod_id {
+        if let Some(ProvisionedPod { id, .. }) = &active {
             if let Err(err) = self.pods()?.delete_pod(id).await {
                 eprintln!("warning: failed to terminate pod {id}: {err}");
             }
@@ -755,7 +777,9 @@ impl WorkerContext {
                 self.report_errored_check(
                     claim,
                     start,
-                    pod_id.as_deref().unwrap_or("unprovisioned"),
+                    active
+                        .as_ref()
+                        .map_or("unprovisioned", |pod| pod.id.as_str()),
                     &err,
                     parent_ctx.as_ref(),
                     &pool,
@@ -895,7 +919,7 @@ impl WorkerContext {
         traceparent: Option<&str>,
         key: &str,
         deadline: Option<tokio::time::Instant>,
-    ) -> Result<String, Error> {
+    ) -> Result<ProvisionedPod, Error> {
         let template_id = self.resolve_template_for_claim(claim).await?;
         let pipeline_run_id = claim.check.pipeline_run_id.clone().unwrap_or_default();
         let context = HashMap::from([
@@ -949,7 +973,12 @@ impl WorkerContext {
                 .create_pod_with_trace(&idempotency_key, req.clone(), traceparent)
                 .await
             {
-                Ok(pod_id) => return Ok(pod_id),
+                Ok(id) => {
+                    return Ok(ProvisionedPod {
+                        id,
+                        resources: req.resources,
+                    })
+                }
                 Err(Error::Http {
                     status: 400,
                     ref message,
@@ -999,8 +1028,8 @@ impl WorkerContext {
         claim: &CheckClaim,
         parent_ctx: Option<&TraceContext>,
         pool: &str,
-        active: &'a mut Option<String>,
-    ) -> Result<(&'a str, Option<i64>, String), Error> {
+        active: &'a mut Option<ProvisionedPod>,
+    ) -> Result<(&'a ProvisionedPod, Option<i64>, String), Error> {
         // Only fetch after admission. Always finish readiness, even on a Git
         // error, so the caller can delete the active pod (including a replacement).
         let (accepted, admission) = tokio::sync::oneshot::channel();
@@ -1043,11 +1072,11 @@ impl WorkerContext {
             result.map(|bundle| Some((bundle, elapsed)))
         };
         let (ready, prepared) = tokio::join!(provision, prepare);
-        let (id, epoch) = ready?;
+        let (pod, epoch) = ready?;
         let checkout = self
-            .stage_repo_in_pod(id, claim, prepared?, parent_ctx, pool)
+            .stage_repo_in_pod(&pod.id, claim, prepared?, parent_ctx, pool)
             .await?;
-        Ok((id, epoch, checkout))
+        Ok((pod, epoch, checkout))
     }
 
     // Keep the active ID in the caller for cleanup on every error path. No
@@ -1056,9 +1085,9 @@ impl WorkerContext {
         &self,
         claim: &CheckClaim,
         traceparent: Option<&str>,
-        active: &'a mut Option<String>,
+        active: &'a mut Option<ProvisionedPod>,
         accepted: tokio::sync::oneshot::Sender<()>,
-    ) -> Result<(&'a str, Option<i64>), Error> {
+    ) -> Result<(&'a ProvisionedPod, Option<i64>), Error> {
         let pods = self.pods()?;
         // A reacquired check keeps its ID, but the earlier Pod can already be
         // terminal. Scope retries to this acquisition without exposing the lease token.
@@ -1070,7 +1099,9 @@ impl WorkerContext {
             claim.check.id,
             u128::from_be_bytes(bytes)
         );
-        let id = active.insert(self.provision_pod(claim, traceparent, &key, None).await?);
+        let id = &active
+            .insert(self.provision_pod(claim, traceparent, &key, None).await?)
+            .id;
         let _ = accepted.send(());
         let timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
         let deadline = tokio::time::Instant::now() + timeout;
@@ -1102,15 +1133,17 @@ impl WorkerContext {
                 );
                 // Never abandon an in-flight create. Keep its ID for deletion
                 // even when the response arrives after the readiness deadline.
-                let id = active.insert(
-                    self.provision_pod(
-                        claim,
-                        traceparent,
-                        &format!("{key}-replacement"),
-                        Some(deadline),
+                let id = &active
+                    .insert(
+                        self.provision_pod(
+                            claim,
+                            traceparent,
+                            &format!("{key}-replacement"),
+                            Some(deadline),
+                        )
+                        .await?,
                     )
-                    .await?,
-                );
+                    .id;
                 if *id == old {
                     return Err(Error::Pods("replacement returned the previous pod".into()));
                 }
@@ -1132,7 +1165,7 @@ impl WorkerContext {
         if tokio::time::Instant::now() >= deadline {
             return Err(Error::Pods("pod readiness deadline expired".into()));
         }
-        Ok((active.as_deref().expect("ready pod"), epoch))
+        Ok((active.as_ref().expect("ready pod"), epoch))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1287,7 +1320,7 @@ impl WorkerContext {
     #[allow(clippy::too_many_arguments)]
     async fn run_task_in_pod(
         &self,
-        pod_id: &str,
+        pod: &ProvisionedPod,
         checkout_cmd: &str,
         claim: &CheckClaim,
         start: Instant,
@@ -1297,6 +1330,7 @@ impl WorkerContext {
         runtime_epoch: Option<i64>,
         pool: &str,
     ) -> Result<CheckResult, Error> {
+        let pod_id = pod.id.as_str();
         let pods = self.pods()?;
         let timeout_secs = claim.timeout_seconds.unwrap_or(1800).max(60);
 
@@ -1335,6 +1369,7 @@ impl WorkerContext {
         let mut exec_span = self.telemetry.start_span("ci.task.execute", parent_ctx);
         let exec_traceparent = exec_span.traceparent();
         let mut task_env = spec.env.clone();
+        pod.apply_task_hints(&mut task_env);
         apply_task_trace_env(
             &mut task_env,
             exec_traceparent.as_deref(),
