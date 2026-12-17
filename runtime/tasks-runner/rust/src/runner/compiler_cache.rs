@@ -17,6 +17,8 @@ cache_counts() {
 
 scratch_bytes() {
     [ -d /tmp ] && [ ! -L /tmp ] || return 1
+    # gVisor can label a disk-backed emptyDir as tmpfs. Check for a
+    # distinct mount without inferring the backing medium from that label.
     /usr/bin/awk '
         $5 == "/" { roots++; root = $3 }
         $5 == "/tmp" {
@@ -24,11 +26,11 @@ scratch_bytes() {
             for (i = 7; i <= NF; i++) if ($i == "-") { fs = $(i + 1); break }
         }
         END { exit !(roots == 1 && mounts == 1 && root != device &&
-                     fs != "" && fs !~ /^(tmpfs|devtmpfs|ramfs)$/) }
+                     fs != "" && fs !~ /^(devtmpfs|ramfs)$/) }
     ' /proc/self/mountinfo || return 1
     usage=$(/usr/bin/timeout -s KILL 0.5s /usr/bin/du -sx -B1 -- /tmp) || return 1
     bytes=${usage%%[[:space:]]*}
-    case "$bytes" in ''|0|*[!0-9]*) return 1 ;; esac
+    case "$bytes" in ''|*[!0-9]*) return 1 ;; esac
     printf '%s' "$bytes"
 }
 
@@ -62,7 +64,7 @@ impl RustCache {
             Reading::WithScratch {
                 counts,
                 scratch_bytes,
-            } => (counts, (scratch_bytes > 0).then_some(scratch_bytes)),
+            } => (counts, Some(scratch_bytes)),
         };
         (hits.checked_add(misses)? > 0 || scratch_bytes.is_some()).then_some(Self {
             hits,
@@ -135,7 +137,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn scratch_requires_a_distinct_disk_mount_and_never_emits_paths() {
+    fn scratch_requires_a_distinct_mount_and_never_emits_paths() {
         use std::process::Command;
         let dir = tempfile::tempdir().unwrap();
         let tmp = dir.path().join("scratch");
@@ -165,9 +167,15 @@ mod tests {
             RustCache::parse(&stdout)
         };
         let disk = "2 1 8:2 / scratch rw shared:10 - ext4 scratchdisk rw\n";
-        assert!(read(disk).unwrap().scratch_bytes.unwrap() > 0);
+        let used = read(disk).unwrap().scratch_bytes.unwrap();
+        assert!(used > 0);
+        // A GKE gVisor sandbox reports this label for a private emptyDir.
+        let gvisor = "2 1 0:37 / scratch rw - tmpfs tmpfs rw\n";
+        assert_eq!(read(gvisor).unwrap().scratch_bytes, Some(used));
+        assert!(read(&gvisor.replace("0:37", "8:1")).is_none());
+        assert!(read(&format!("{disk}{gvisor}")).is_none());
         assert!(read("").is_none());
-        assert!(read(&disk.replace("ext4", "tmpfs")).is_none());
+        assert!(read(&disk.replace("ext4", "devtmpfs")).is_none());
         assert!(read(&disk.replace("8:2", "8:1")).is_none());
         assert!(read(&disk.repeat(2)).is_none());
         std::fs::rename(&tmp, dir.path().join("other")).unwrap();

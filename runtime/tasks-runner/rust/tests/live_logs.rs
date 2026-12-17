@@ -620,8 +620,9 @@ async fn scratch_measurement_is_independent_of_rust_cache_activity() {
         ),
         (
             r#"{"counts":[2,1],"scratch_bytes":0}"#,
-            " compiler_cache_hits=2 compiler_cache_misses=1",
+            " compiler_cache_hits=2 compiler_cache_misses=1 scratch_bytes=0",
         ),
+        (r#"{"counts":[0,0],"scratch_bytes":0}"#, " scratch_bytes=0"),
     ] {
         let report = stream_check(passed_execution(), Some(Probe::Output(output))).await;
         assert_eq!(

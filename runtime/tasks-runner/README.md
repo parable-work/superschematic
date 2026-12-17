@@ -488,11 +488,14 @@ and tasks with a memory kill.
 The probe uses `/usr/local/bin/sccache --show-stats --stats-format=json`
 and `/usr/bin/jq` for the counts. It omits both fields when there is no
 cache activity. The same probe can report `scratch_bytes` even without
-cache activity. This is allocated disk space in a separate `/tmp` mount
-at completion. It cannot measure peak use. The probe skips symlinks,
-memory filesystems, ambiguous mounts and mounts on the root device.
-It bounds the disk walk to half a second. Only a positive byte count
-can reach the summary. A failed disk walk leaves cache counts available.
+cache activity. The value is the allocated space in the pod's private
+`/tmp` at completion. It cannot establish peak use or the backing medium.
+For example, gVisor can report a disk-backed Kubernetes `emptyDir` as
+`tmpfs`. The probe accepts that label on a distinct mount. It skips
+symlinks, ambiguous mounts and mounts on the root device.
+The directory walk has a half-second limit. A zero means the walk found
+no allocated blocks. A failed walk omits the field and leaves cache
+counts available.
 
 The probe starts after output collection. Its two-second deadline covers
 queue time, command execution, retries and log collection. A failed or
