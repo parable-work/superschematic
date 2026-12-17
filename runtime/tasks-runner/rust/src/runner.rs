@@ -3016,10 +3016,15 @@ fn format_summary(
     if passed && status.oom_killed != Some(true) {
         append_task_measurements(&mut head, status);
         if let Some(cache) = rust_cache {
-            head.push_str(&format!(
-                " compiler_cache_hits={} compiler_cache_misses={}",
-                cache.hits, cache.misses
-            ));
+            if cache.hits > 0 || cache.misses > 0 {
+                head.push_str(&format!(
+                    " compiler_cache_hits={} compiler_cache_misses={}",
+                    cache.hits, cache.misses
+                ));
+            }
+            if let Some(bytes) = cache.scratch_bytes {
+                head.push_str(&format!(" scratch_bytes={bytes}"));
+            }
         }
     }
     let succeeded = status.state == "exited" && status.exit_code == Some(0);

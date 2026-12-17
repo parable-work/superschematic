@@ -608,6 +608,31 @@ async fn rust_cache_hint_comes_from_the_probe_and_stays_out_of_live_logs() {
 }
 
 #[tokio::test]
+async fn scratch_measurement_is_independent_of_rust_cache_activity() {
+    for (output, expected) in [
+        (
+            r#"{"counts":[0,0],"scratch_bytes":8192}"#,
+            " scratch_bytes=8192",
+        ),
+        (
+            r#"{"counts":[0,6],"scratch_bytes":8192}"#,
+            " compiler_cache_hits=0 compiler_cache_misses=6 scratch_bytes=8192",
+        ),
+        (
+            r#"{"counts":[2,1],"scratch_bytes":0}"#,
+            " compiler_cache_hits=2 compiler_cache_misses=1",
+        ),
+    ] {
+        let report = stream_check(passed_execution(), Some(Probe::Output(output))).await;
+        assert_eq!(
+            summary_header(&report),
+            format!("state=exited exit_code=0 attestation=present{expected}")
+        );
+        assert!(!report["summary"].as_str().unwrap().contains(output));
+    }
+}
+
+#[tokio::test]
 async fn unavailable_rust_cache_evidence_never_changes_the_task_result() {
     for probe in [
         Probe::Output("[0,0]"),
@@ -616,6 +641,7 @@ async fn unavailable_rust_cache_evidence_never_changes_the_task_result() {
         Probe::Unattested,
         Probe::ReusedExecution,
         Probe::SharedEndpoint,
+        Probe::Sidecar,
     ] {
         let report = stream_check(passed_execution(), Some(probe)).await;
         assert_eq!(report["result"], "passed");
@@ -668,6 +694,7 @@ enum Probe {
     Unattested,
     ReusedExecution,
     SharedEndpoint,
+    Sidecar,
     Skip,
 }
 
@@ -698,7 +725,7 @@ async fn stream_check(mut terminal: Value, probe: Option<Probe>) -> Value {
     .unwrap();
 
     let forge_state = Arc::new(Mutex::new(LiveForgeState::default()));
-    forge_state.lock().unwrap().claims.push_back(json!({
+    let mut claim = json!({
         "check": { "id": "chk-live-pod", "name": "stream-demo", "pipelineRunId": "run-lp", "sha": sha },
         "repository": "acme/live",
         "gitCloneUrl": "https://example.invalid/repo.git",
@@ -710,7 +737,11 @@ async fn stream_check(mut terminal: Value, probe: Option<Probe>) -> Value {
         "memoryGb": 1,
         "timeoutSeconds": 60,
         "leaseToken": "lease-live-pod"
-    }));
+    });
+    if matches!(probe, Some(Probe::Sidecar)) {
+        claim["services"] = json!([{"name":"db", "image":"postgres:16"}]);
+    }
+    forge_state.lock().unwrap().claims.push_back(claim);
 
     let saw_live_chunk = Arc::new(AtomicBool::new(false));
     let forge_st_srv = Arc::clone(&forge_state);
@@ -874,7 +905,7 @@ async fn stream_check(mut terminal: Value, probe: Option<Probe>) -> Value {
         assert_eq!(
             exec_counter.load(Ordering::SeqCst),
             match probe {
-                None | Some(Probe::SharedEndpoint | Probe::Skip) => 2,
+                None | Some(Probe::SharedEndpoint | Probe::Sidecar | Probe::Skip) => 2,
                 _ => 3,
             },
             "one checkout, one task execution and at most one eligible probe"

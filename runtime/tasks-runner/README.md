@@ -486,16 +486,23 @@ pods with a base snapshot or services, custom sccache server endpoints
 and tasks with a memory kill.
 
 The probe uses `/usr/local/bin/sccache --show-stats --stats-format=json`
-and `/usr/bin/jq` to return only the two Rust counts. It starts after
-output collection. The two-second deadline covers queue time, command
-execution, retries and log collection. The runner omits both fields if the
-probe fails, lacks an attestation, or returns invalid counts or no cache
-activity. A probe failure leaves the check result unchanged. Only the
-task command supplies the check log.
+and `/usr/bin/jq` for the counts. It omits both fields when there is no
+cache activity. The same probe can report `scratch_bytes` even without
+cache activity. This is allocated disk space in a separate `/tmp` mount
+at completion. It cannot measure peak use. The probe skips symlinks,
+memory filesystems, ambiguous mounts and mounts on the root device.
+It bounds the disk walk to half a second. Only a positive byte count
+can reach the summary. A failed disk walk leaves cache counts available.
 
-Treat the counts as advisory. The task can influence its own daemon.
-An execution attestation does not certify the counts. Never use them
-to grant access or decide whether to reuse a test result.
+The probe starts after output collection. Its two-second deadline covers
+queue time, command execution, retries and log collection. A failed or
+unattested probe contributes no hints and leaves the result unchanged.
+Only the task command supplies the check log.
+
+Treat both measurements as advisory. The task can influence the daemon
+and the files in its pod. An execution attestation does not certify the
+measurements. Never use them to grant access or decide whether to reuse
+a test result.
 
 When a sandbox reports `oomKilled`, the runner puts `oom_killed=true`
 immediately after the attestation field. A lost or timed-out execution
