@@ -327,6 +327,18 @@ reduce fetch traffic when no local branch points to that commit. The
 bundle still contains the full history for offline checkout. Concurrent
 checks for the same bundle share one build.
 
+Each pod gets its own transfer for a large `.repo.bundle` (mode `0600`).
+The runner sends the bytes once and waits for Pods to confirm the upload.
+Other checks can ask Pods to copy that original transfer by sending its ID
+in `X-Parable-Reuse-Transfer` on the completion request. Pods authorizes
+each copy. A missing source (HTTP 404) triggers a normal upload with a
+separate completion key. Other errors stop the check.
+
+Each Pods client remembers up to 64 original transfer IDs in memory.
+A copy requires the same pipeline run ID, repository, commit, bundle
+SHA-256 and byte count. The runner uses normal uploads for checks without
+a run ID, inline writes and unrelated files.
+
 `--git-mode clone` has the pod clone `gitCloneUrl` itself, with no
 credentials, so the pod needs network access to a URL it can read.
 
@@ -538,7 +550,7 @@ trace root.
 | `ci.check` | `CheckClaim.traceparent` (when valid) | Same as `ci.plan`, plus `ci.test.total`, `ci.test.passed`, `ci.test.failed`, `ci.test.errors`, `ci.test.skipped`, `ci.test.duration_ms` and `ci.test.assertion_passed` when the task declares `testReports` |
 | `ci.pod.provision` | `ci.plan` / `ci.check` | Propagates `traceparent` HTTP header on `POST /api/v1/pods` |
 | `ci.bundle.prepare` | `ci.plan` / `ci.check` | `ci.cache.hit` |
-| `ci.bundle.fetch` | `ci.plan` / `ci.check` | `ci.cache.hit`, `ci.transfer.bytes` |
+| `ci.bundle.fetch` | `ci.plan` / `ci.check` | `ci.cache.hit`, `ci.transfer.bytes`, `ci.bundle.reused` |
 | `ci.outputs.restore` | `ci.check` | `ci.artifact.count`, `ci.transfer.bytes` |
 | `ci.task.execute` | `ci.plan` / `ci.check` | Propagates `traceparent` HTTP header on `POST /api/v1/pods/{id}/executions` and injects `TRACEPARENT` (plus `OTEL_EXPORTER_OTLP_ENDPOINT` when `TASKS_RUNNER_TASK_OTEL_ENDPOINT` is set) into task processes under both `sandbox` and `host` executors |
 | `ci.outputs.upload` | `ci.check` | `ci.artifact.count`, `ci.transfer.bytes` |
@@ -547,9 +559,12 @@ trace root.
 In sandbox bundle mode, `bundle.prepare` measures the local cache lookup,
 any wait for a build, Git work, and hashing. It can overlap
 `pod.provision`. The `bundle.fetch` phase now measures upload separately.
-For a cache miss or an upload of at least one second, the runner also
-logs the check ID, cache hit, byte count, preparation and upload times
-in seconds, and upload status.
+Each bundle log records the check ID, local cache hit (`hit`), bundle size
+(`bytes`), preparation and upload times in seconds, and upload status.
+Successful transfers also report whether Pods copied the bundle (`reused`)
+and how many payload bytes the runner sent (`controller_bytes`). This count
+excludes retries, failed transfers, encoding overhead and traffic from
+object storage to the pod.
 
 ### Metrics
 

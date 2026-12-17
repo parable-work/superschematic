@@ -25,6 +25,8 @@ use tokio::io::AsyncWriteExt;
 use crate::error::{format_api_error, format_reqwest_error, Error};
 use crate::store::{hex_encode, sha256_file};
 
+mod bundles;
+
 const DEFAULT_PODS_TIMEOUT_MS: u64 = 120_000;
 const STREAM_TRANSFER_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_TRANSFER_TCP_KEEPALIVE: Duration = Duration::from_secs(60);
@@ -114,6 +116,7 @@ pub struct PodsClient {
     file_write: Arc<FileEndpoint>,
     transfer_create: Arc<FileEndpoint>,
     transfer_complete: Arc<FileEndpoint>,
+    bundle_sources: Arc<bundles::BundleSources>,
     /// Streaming upload client: no `read_timeout` because HTTP/1.1 streaming
     /// `PUT` requests send zero response bytes until the full body finishes.
     http_upload: reqwest::Client,
@@ -373,6 +376,7 @@ impl PodsClient {
             file_write: FileEndpoint::new(&file_write, "write_file"),
             transfer_create: FileEndpoint::new(&sdk, "create_transfer"),
             transfer_complete: FileEndpoint::new(&sdk, "complete_transfer"),
+            bundle_sources: Arc::default(),
             sdk,
             http_upload,
             http_download,
@@ -758,12 +762,36 @@ impl PodsClient {
         transfer_id: &str,
         actual_sha256: &str,
     ) -> Result<TransferView, Error> {
-        let opts = RequestOptions::with_header(
-            "Idempotency-Key",
-            format!("complete-{transfer_id}"),
-            None,
-            None,
-        );
+        self.complete_with_source(pod_id, transfer_id, actual_sha256, None)
+            .await
+    }
+
+    async fn complete_with_source(
+        &self,
+        pod_id: &str,
+        transfer_id: &str,
+        actual_sha256: &str,
+        source: Option<&str>,
+    ) -> Result<TransferView, Error> {
+        let opts = if let Some(source) = source {
+            let source = source.to_owned();
+            let key = format!("reuse-{transfer_id}");
+            RequestOptions {
+                request_hook: Some(Arc::new(move |request| {
+                    request
+                        .header("Idempotency-Key", &key)
+                        .header("X-Parable-Reuse-Transfer", &source)
+                })),
+                ..Default::default()
+            }
+        } else {
+            RequestOptions::with_header(
+                "Idempotency-Key",
+                format!("complete-{transfer_id}"),
+                None,
+                None,
+            )
+        };
         self.transfer_complete
             .send(&self.retry_delays, || {
                 self.transfer_complete.sdk.transfers.complete_transfer(
@@ -822,10 +850,37 @@ impl PodsClient {
             Some((digest, size)) => (digest.to_string(), size),
             None => sha256_file(local_path).await?,
         };
+        if let Some(transfer) = self
+            .start_upload(
+                pod_id,
+                workspace_path,
+                local_path,
+                mode,
+                inline_limit_bytes,
+                (&sha256, size_bytes),
+            )
+            .await?
+        {
+            self.send_upload(pod_id, &transfer, local_path, &sha256, size_bytes)
+                .await?;
+        }
+        Ok(sha256)
+    }
+
+    // An inline write or a legacy /files fallback needs no streaming transfer.
+    async fn start_upload(
+        &self,
+        pod_id: &str,
+        workspace_path: &str,
+        local_path: &Path,
+        mode: Option<&str>,
+        inline_limit_bytes: u64,
+        (sha256, size_bytes): (&str, u64),
+    ) -> Result<Option<TransferView>, Error> {
         if size_bytes <= inline_limit_bytes {
             let bytes = tokio::fs::read(local_path).await?;
             self.put_file(pod_id, workspace_path, &bytes, mode).await?;
-            return Ok(sha256);
+            return Ok(None);
         }
 
         let mut idem_hasher = Sha256::new();
@@ -842,7 +897,7 @@ impl PodsClient {
                     direction: TransferDirection::Upload,
                     workspace_path: workspace_path.to_string(),
                     file_mode: mode.map(str::to_string),
-                    expected_sha256: Some(sha256.clone()),
+                    expected_sha256: Some(sha256.to_string()),
                     size_bytes: i64::try_from(size_bytes).ok(),
                 },
             )
@@ -855,19 +910,32 @@ impl PodsClient {
             }) => {
                 let bytes = tokio::fs::read(local_path).await?;
                 self.put_file(pod_id, workspace_path, &bytes, mode).await?;
-                return Ok(sha256);
+                return Ok(None);
             }
             Err(err) => return Err(err),
         };
 
+        Ok(Some(transfer))
+    }
+
+    // Return the original completion response and the successful PUT payload size.
+    async fn send_upload(
+        &self,
+        pod_id: &str,
+        transfer: &TransferView,
+        local_path: &Path,
+        sha256: &str,
+        size_bytes: u64,
+    ) -> Result<(Option<TransferView>, u64), Error> {
         let transfer_state = transfer
             .state
             .as_deref()
             .map(|s| s.trim().to_ascii_lowercase());
         if matches!(transfer_state.as_deref(), Some("completed")) {
-            return Ok(sha256);
+            return Ok((None, 0));
         }
 
+        let mut sent = 0;
         if !matches!(transfer_state.as_deref(), Some("uploaded")) {
             let target_url = self.resolve_transfer_content_url(
                 pod_id,
@@ -877,12 +945,10 @@ impl PodsClient {
             );
             self.upload_transfer_content_with_retry(&target_url, local_path, size_bytes)
                 .await?;
+            sent = size_bytes;
         }
-
-        let _ = self
-            .complete_transfer(pod_id, &transfer.id, &sha256)
-            .await?;
-        Ok(sha256)
+        let result = self.complete_transfer(pod_id, &transfer.id, sha256).await?;
+        Ok((Some(result), sent))
     }
 
     async fn upload_transfer_content_with_retry(

@@ -2152,23 +2152,26 @@ impl WorkerContext {
                 );
                 let upload_res = self
                     .pods()?
-                    .upload_file_from_path_with_digest(
+                    .upload_repo_bundle(
                         pod_id,
-                        ".repo.bundle",
-                        &prepared.bundle_path,
-                        Some("0600"),
+                        claim,
+                        &prepared,
                         self.config.inline_file_limit_bytes,
-                        Some((&prepared.sha256, size_bytes)),
                     )
                     .await;
                 let upload_secs = span.elapsed_secs();
-                if !cache_hit || upload_secs >= 1.0 {
+                if let Ok(upload) = &upload_res {
+                    span.set_bool("ci.bundle.reused", upload.reused);
                     eprintln!(
-                        "bundle check={:?} hit={cache_hit} bytes={size_bytes} prepare_s={prepare_secs:.3} upload_s={upload_secs:.3} ok={}",
-                        claim.check.id, upload_res.is_ok()
+                        "bundle check={:?} hit={cache_hit} bytes={size_bytes} prepare_s={prepare_secs:.3} upload_s={upload_secs:.3} ok=true reused={} controller_bytes={}",
+                        claim.check.id, upload.reused, upload.controller_bytes
                     );
                 }
                 if let Err(err) = upload_res {
+                    eprintln!(
+                        "bundle check={:?} hit={cache_hit} bytes={size_bytes} prepare_s={prepare_secs:.3} upload_s={upload_secs:.3} ok=false",
+                        claim.check.id
+                    );
                     span.set_error(err.to_string());
                     self.telemetry.record_phase_duration(
                         span.elapsed_secs(),
