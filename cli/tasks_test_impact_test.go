@@ -25,7 +25,7 @@ func TestTasksTestImpactUsesCommittedFiles(t *testing.T) {
 	var report inttasks.TestImpact
 	require.NoError(t, json.Unmarshal([]byte(out), &report))
 	require.Equal(t, []string{"web/a.test.ts"}, report.Selected)
-	for _, flags := range [][]string{{"--input", "../untracked"}, {"--shards", "0"}, {"--kind", "unknown"}} {
+	for _, flags := range [][]string{{"--suite-dir", "web/unit"}, {"--input", "../untracked"}, {"--shards", "0"}, {"--kind", "unknown"}} {
 		_, _, err := runTasksSplit(t, append(args, flags...)...)
 		require.Error(t, err)
 	}
