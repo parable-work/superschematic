@@ -120,7 +120,9 @@ export function validate{{.Type.Name}}(value: {{.Type.Name}} | null | undefined)
     if (value.{{.TSName}} !== null && value.{{.TSName}} !== undefined && typeof value.{{.TSName}} === 'object' && !Array.isArray(value.{{.TSName}})) {
       for (const [key, nested] of Object.entries(value.{{.TSName}})) {
         {{if .IsArray}}
-        if (Array.isArray(nested)) {
+        if (!Array.isArray(nested)) {
+          {{template "mapListError" .}}
+        } else {
           nested.forEach((item, index) => validateNested(item, `{{.TSName}}.${key}[${index}]`));
         }
         {{else}}
@@ -184,7 +186,9 @@ export function validate{{.Type.Name}}(value: {{.Type.Name}} | null | undefined)
     if (value.{{.TSName}} !== null && value.{{.TSName}} !== undefined && typeof value.{{.TSName}} === 'object' && !Array.isArray(value.{{.TSName}})) {
       for (const [key, member] of Object.entries(value.{{.TSName}})) {
         {{if .IsArray}}
-        if (Array.isArray(member)) {
+        if (!Array.isArray(member)) {
+          {{template "mapListError" .}}
+        } else {
           member.forEach((item, index) => validateUnion(item, `{{.TSName}}.${key}[${index}]`));
         }
         {{else}}
@@ -225,7 +229,9 @@ export function validate{{.Type.Name}}(value: {{.Type.Name}} | null | undefined)
   if (value.{{.TSName}} !== null && value.{{.TSName}} !== undefined && typeof value.{{.TSName}} === 'object' && !Array.isArray(value.{{.TSName}})) {
     for (const [key, val] of Object.entries(value.{{.TSName}})) {
       {{if .IsArray}}
-      if (Array.isArray(val)) {
+      if (!Array.isArray(val)) {
+        {{template "mapListError" .}}
+      } else {
         val.forEach((item, index) => {
           const [valid, fieldErrors] = validate{{.ScalarInfo.Symbol}}{{if mapArrayElementRequired .}}Required{{end}}(item);
           if (!valid && fieldErrors) {
@@ -298,7 +304,9 @@ export function validate{{.Type.Name}}(value: {{.Type.Name}} | null | undefined)
   if (value.{{.TSName}} !== null && value.{{.TSName}} !== undefined && typeof value.{{.TSName}} === 'object' && !Array.isArray(value.{{.TSName}})) {
     for (const [key, val] of Object.entries(value.{{.TSName}})) {
       {{if .IsArray}}
-      if (Array.isArray(val)) {
+      if (!Array.isArray(val)) {
+        {{template "mapListError" .}}
+      } else {
         val.forEach((item, index) => {
           const [valid, fieldErrors] = validate{{.Type}}{{if mapArrayElementRequired .}}Required{{end}}(item);
           if (!valid && fieldErrors) {
@@ -377,7 +385,9 @@ export function validate{{.Type.Name}}(value: {{.Type.Name}} | null | undefined)
   if (value.{{.TSName}} !== null && value.{{.TSName}} !== undefined && typeof value.{{.TSName}} === 'object' && !Array.isArray(value.{{.TSName}})) {
     for (const [key, val] of Object.entries(value.{{.TSName}})) {
       {{if .IsArray}}
-      if (Array.isArray(val)) {
+      if (!Array.isArray(val)) {
+        {{template "mapListError" .}}
+      } else {
         val.forEach((item, index) => {{$check}}(errors, `{{.TSName}}.${key}[${index}]`, item));
       }
       {{else}}
@@ -1067,6 +1077,10 @@ export function parse{{.Type.Name}}FromJSON(input: unknown): {{.Type.Name}} {
   {{- end}}
 }
 {{end}}
+{{- /* A map of lists can have nullable list elements, but each key must hold a list. */}}
+{{- define "mapListError" -}}
+addFieldError(errors, `{{.TSName}}.${key}`, "type", "expected an array");
+{{- end}}
 {{- /* ownDefaults fills the type's own @default values in candidate, for the
    keys it leaves out. A null counts as left out, except in a @strictJSON
    type, where only an absent key does. parse<Type>Input and

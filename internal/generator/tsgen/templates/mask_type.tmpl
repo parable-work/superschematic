@@ -28,7 +28,13 @@ export function maskSecrets{{.Type.Name}}(value: {{.Type.Name}}): {{.Type.Name}}
     {{.TSName}}: value.{{.TSName}},
 {{- else if .IsMap}}
 {{- if index $.MaskableTypeSet .Type}}
-{{- if .Required}}
+{{- if .IsArray}}
+    {{.TSName}}: value.{{.TSName}} !== null && value.{{.TSName}} !== undefined
+      ? Object.fromEntries(Object.entries(value.{{.TSName}}).map(([key, items]) => [
+          key, items.map((item) => item === null ? item : maskSecrets{{.Type}}(item)),
+        ]))
+      : {{if .Required}}{}{{else}}null{{end}},
+{{- else if .Required}}
     {{.TSName}}: value.{{.TSName}} !== null && value.{{.TSName}} !== undefined
       ? Object.fromEntries(Object.entries(value.{{.TSName}}).map(([key, item]) => [key, maskSecrets{{.Type}}(item)]))
       : {},
