@@ -32,7 +32,7 @@ uuid = { version = "1.28.0", features = ["v4"] }
 tokio-postgres = { version = "0.7.18", optional = true }
 # The buffer a parameter writes its text into, already in tokio-postgres's
 # tree.
-bytes = { version = "1.11", optional = true }
+bytes = { version = "1.12.1", optional = true }
 # The class of a server's error, which says when a command is busy. Its
 # classes alone: the caller's client brings its own TLS.
 superschematic-engine-pg = { path = "../pg", optional = true }

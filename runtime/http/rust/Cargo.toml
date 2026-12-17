@@ -49,7 +49,7 @@ tokio = { version = "1.52.2", features = ["macros", "rt", "signal", "sync", "tim
 tokio-util = { version = "0.7.19", optional = true }
 # Why a service credential was refused, for the log.
 tracing = { version = "0.1.41", default-features = false, features = ["std"] }
-uuid = { version = "1", features = ["serde", "v4"] }
+uuid = { version = "1.28.0", features = ["serde", "v4"] }
 # The http-client feature's HTTP client, over rustls on aws-lc-rs, the TLS
 # the generated Rust SDKs use, so a service that also calls other APIs
 # builds one stack and links no OpenSSL. The platform's verifier checks a
@@ -213,7 +213,7 @@ otel = ["logging", "http-client", "dep:opentelemetry", "dep:opentelemetry_sdk", 
 # The test signers publish an RSA key's modulus and exponent as a JWK.
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "ring-io"] }
 tokio = { version = "1.52.2", features = ["macros", "rt-multi-thread", "time", "test-util"] }
-tower = { version = "0.5", features = ["util"] }
+tower = { version = "0.5.3", features = ["util"] }
 # The telemetry test's OTLP receiver decodes the export requests with the
 # exporter's own message types.
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "metrics", "logs"] }
