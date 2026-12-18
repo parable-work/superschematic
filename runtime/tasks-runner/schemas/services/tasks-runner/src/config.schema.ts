@@ -107,6 +107,9 @@ export abstract class TasksRunnerEnvConfig {
   >;
   TASKS_RUNNER_CORES: Default<Validate<Generic.Int64, { min: 1; max: 1024 }>, 4>;
   TASKS_RUNNER_MEMORY_GB: Default<Validate<Generic.Int64, { min: 1; max: 16384 }>, 8>;
+  TASKS_RUNNER_HARDWARE_CLASS: Nullable<Validate<Identity.Slug, { maxLength: 64 }>>;
+  TASKS_RUNNER_RUNTIME_CLASS: Nullable<Validate<Identity.Slug, { maxLength: 64 }>>;
+  TASKS_RUNNER_STORAGE_TIER: Nullable<Validate<Identity.Slug, { maxLength: 64 }>>;
   TASKS_RUNNER_MAX_CONCURRENCY: Default<Validate<Generic.Int64, { min: 1; max: 256 }>, 4>;
   TASKS_RUNNER_WORKSPACE_DIR: Default<
     Validate<

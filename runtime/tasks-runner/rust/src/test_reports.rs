@@ -84,11 +84,23 @@ impl SkippedTestCase {
     }
 }
 
-/// Parsed JUnit XML report counts plus individual skipped test cases.
+/// Per-testcase duration and outcome extracted from JUnit XML for dynamic sharding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedTestCaseTiming {
+    pub key: String,
+    pub duration_ms: u64,
+    pub outcome: String,
+}
+
+pub const MAX_REPORTED_TEST_TIMINGS: usize = 2000;
+
+/// Parsed JUnit XML report counts plus individual skipped test cases and timings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParsedJunitReport {
     pub summary: TestReportSummary,
     pub skipped_cases: Vec<SkippedTestCase>,
+    pub timings: Vec<ParsedTestCaseTiming>,
 }
 
 /// Combined result of evaluating all `testReports` declared on a task.
@@ -99,6 +111,8 @@ pub struct TestReportEvaluation {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub by_format: BTreeMap<String, TestReportSummary>,
     pub violations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timings: Vec<ParsedTestCaseTiming>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +142,7 @@ impl CaseOutcome {
 struct ActiveTestCase {
     classname: String,
     name: String,
+    duration_ms: u64,
     outcome: CaseOutcome,
     skip_message: String,
     skip_body: String,
@@ -152,6 +167,7 @@ pub fn parse_junit_xml(xml: &[u8]) -> Result<ParsedJunitReport, Error> {
         ..TestReportSummary::default()
     };
     let mut skipped_cases = Vec::new();
+    let mut timings = Vec::new();
     let mut active_case: Option<ActiveTestCase> = None;
 
     loop {
@@ -167,6 +183,7 @@ pub fn parse_junit_xml(xml: &[u8]) -> Result<ParsedJunitReport, Error> {
                     &mut saw_case_time,
                     &mut summary,
                     &mut skipped_cases,
+                    &mut timings,
                     &mut active_case,
                 )?;
             }
@@ -181,6 +198,7 @@ pub fn parse_junit_xml(xml: &[u8]) -> Result<ParsedJunitReport, Error> {
                     &mut saw_case_time,
                     &mut summary,
                     &mut skipped_cases,
+                    &mut timings,
                     &mut active_case,
                 )?;
             }
@@ -197,7 +215,7 @@ pub fn parse_junit_xml(xml: &[u8]) -> Result<ParsedJunitReport, Error> {
                     }
                     b"testcase" => {
                         if let Some(tc) = active_case.take() {
-                            finish_testcase(tc, &mut summary, &mut skipped_cases);
+                            finish_testcase(tc, &mut summary, &mut skipped_cases, &mut timings);
                         }
                     }
                     _ => {}
@@ -241,7 +259,7 @@ pub fn parse_junit_xml(xml: &[u8]) -> Result<ParsedJunitReport, Error> {
     }
 
     if let Some(tc) = active_case.take() {
-        finish_testcase(tc, &mut summary, &mut skipped_cases);
+        finish_testcase(tc, &mut summary, &mut skipped_cases, &mut timings);
     }
 
     if !saw_junit_root {
@@ -262,6 +280,7 @@ pub fn parse_junit_xml(xml: &[u8]) -> Result<ParsedJunitReport, Error> {
     Ok(ParsedJunitReport {
         summary,
         skipped_cases,
+        timings,
     })
 }
 
@@ -276,6 +295,7 @@ fn handle_start_or_empty(
     saw_case_time: &mut bool,
     summary: &mut TestReportSummary,
     skipped_cases: &mut Vec<SkippedTestCase>,
+    timings: &mut Vec<ParsedTestCaseTiming>,
     active_case: &mut Option<ActiveTestCase>,
 ) -> Result<(), Error> {
     let qname = e.name();
@@ -297,24 +317,29 @@ fn handle_start_or_empty(
         b"testcase" => {
             *saw_junit_root = true;
             if let Some(prev) = active_case.take() {
-                finish_testcase(prev, summary, skipped_cases);
+                finish_testcase(prev, summary, skipped_cases, timings);
             }
             let classname = attr_string(e, b"classname")?.unwrap_or_default();
             let name = attr_string(e, b"name")?.unwrap_or_default();
-            if let Some(t) = parse_time_attr(e)? {
-                *case_duration_secs += t;
-                *saw_case_time = true;
-            }
+            let duration_ms = match parse_time_attr(e)? {
+                Some(t) => {
+                    *case_duration_secs += t;
+                    *saw_case_time = true;
+                    secs_to_ms(t)
+                }
+                None => 0,
+            };
             let tc = ActiveTestCase {
                 classname,
                 name,
+                duration_ms,
                 outcome: CaseOutcome::Passed,
                 skip_message: String::new(),
                 skip_body: String::new(),
                 in_skipped: false,
             };
             if is_empty {
-                finish_testcase(tc, summary, skipped_cases);
+                finish_testcase(tc, summary, skipped_cases, timings);
             } else {
                 *active_case = Some(tc);
             }
@@ -351,21 +376,51 @@ fn finish_testcase(
     tc: ActiveTestCase,
     summary: &mut TestReportSummary,
     skipped_cases: &mut Vec<SkippedTestCase>,
+    timings: &mut Vec<ParsedTestCaseTiming>,
 ) {
     summary.total = summary.total.saturating_add(1);
-    match tc.outcome {
-        CaseOutcome::Passed => summary.passed = summary.passed.saturating_add(1),
-        CaseOutcome::Failed => summary.failed = summary.failed.saturating_add(1),
-        CaseOutcome::Errored => summary.errors = summary.errors.saturating_add(1),
+    let outcome_str = match tc.outcome {
+        CaseOutcome::Passed => {
+            summary.passed = summary.passed.saturating_add(1);
+            "passed"
+        }
+        CaseOutcome::Failed => {
+            summary.failed = summary.failed.saturating_add(1);
+            "failed"
+        }
+        CaseOutcome::Errored => {
+            summary.errors = summary.errors.saturating_add(1);
+            "errored"
+        }
         CaseOutcome::Skipped => {
             summary.skipped = summary.skipped.saturating_add(1);
-            skipped_cases.push(SkippedTestCase {
-                classname: tc.classname,
-                name: tc.name,
-                message: tc.skip_message,
-                body: tc.skip_body,
+            "skipped"
+        }
+    };
+    if timings.len() < MAX_REPORTED_TEST_TIMINGS {
+        let key = if tc.classname.is_empty() {
+            tc.name.clone()
+        } else if tc.name.is_empty() {
+            tc.classname.clone()
+        } else {
+            format!("{}::{}", tc.classname, tc.name)
+        };
+        let key: String = key.chars().take(512).collect();
+        if !key.is_empty() {
+            timings.push(ParsedTestCaseTiming {
+                key,
+                duration_ms: tc.duration_ms.min(86_400_000),
+                outcome: outcome_str.to_owned(),
             });
         }
+    }
+    if tc.outcome == CaseOutcome::Skipped {
+        skipped_cases.push(SkippedTestCase {
+            classname: tc.classname,
+            name: tc.name,
+            message: tc.skip_message,
+            body: tc.skip_body,
+        });
     }
 }
 
@@ -508,6 +563,11 @@ pub fn evaluate_test_reports_in_dir(
                     for sk in parsed.skipped_cases {
                         spec_skips.push((rel.clone(), sk));
                     }
+                    let remaining = MAX_REPORTED_TEST_TIMINGS.saturating_sub(eval.timings.len());
+                    if remaining > 0 {
+                        eval.timings
+                            .extend(parsed.timings.into_iter().take(remaining));
+                    }
                 }
                 Err(err) => {
                     eval.violations.push(format!(
@@ -618,5 +678,34 @@ pub fn build_pack_optional_paths_script(remote_rel: &str, paths: &[String]) -> S
              if [ \"$found\" -eq 0 ]; then echo \"{NO_MATCH_MARKER}\"; exit 0; fi; \
              tar -czf \"$WS/\"{rel_q} -- \"$@\"; {size_suffix}"
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_junit_xml_extracts_per_testcase_timings_and_outcomes() {
+        let xml = br#"<testsuite name="ponder" tests="3">
+            <testcase classname="specs/a.spec.ts" name="loads dashboard" time="1.250" />
+            <testcase classname="specs/b.spec.ts" name="handles error" time="0.500"><failure message="boom"/></testcase>
+            <testcase classname="" name="standalone" time="2.0"><skipped message="env"/></testcase>
+        </testsuite>"#;
+        let parsed = parse_junit_xml(xml).unwrap();
+        assert_eq!(parsed.summary.total, 3);
+        assert_eq!(parsed.summary.passed, 1);
+        assert_eq!(parsed.summary.failed, 1);
+        assert_eq!(parsed.summary.skipped, 1);
+        assert_eq!(parsed.timings.len(), 3);
+        assert_eq!(parsed.timings[0].key, "specs/a.spec.ts::loads dashboard");
+        assert_eq!(parsed.timings[0].duration_ms, 1250);
+        assert_eq!(parsed.timings[0].outcome, "passed");
+        assert_eq!(parsed.timings[1].key, "specs/b.spec.ts::handles error");
+        assert_eq!(parsed.timings[1].duration_ms, 500);
+        assert_eq!(parsed.timings[1].outcome, "failed");
+        assert_eq!(parsed.timings[2].key, "standalone");
+        assert_eq!(parsed.timings[2].duration_ms, 2000);
+        assert_eq!(parsed.timings[2].outcome, "skipped");
     }
 }

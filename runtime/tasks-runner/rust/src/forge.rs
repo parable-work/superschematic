@@ -8,7 +8,8 @@ pub use superschematic_tasks_forge_api_types::{
     CheckResult, CheckView, ClaimCheckInput, ClaimedCheck, ClaimedUsedOutput, EphemeralMountSpec,
     InputDigest, OutputKeyBy, OutputKind, PlannedTask, PlannedTaskUse, RegisterRunnerInput,
     ReportCheckInput, ReportCheckOutputInput, ReportPlanInput, ReportPlanResult, RunnerListView,
-    RunnerStatus, RunnerView, ServiceResourcesSpec, ServiceSpec, SubmittedPlan,
+    RunnerStatus, RunnerView, ServiceResourcesSpec, ServiceSpec, SubmittedPlan, TestCaseTiming,
+    TestTimingHint,
 };
 
 use crate::error::{format_api_error, Error};

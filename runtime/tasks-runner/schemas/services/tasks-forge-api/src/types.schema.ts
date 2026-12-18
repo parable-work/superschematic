@@ -42,6 +42,9 @@ export abstract class RegisterRunnerInput {
   >;
   cores: Validate<Generic.Int64, { min: 1; max: 1024 }>;
   memoryGb: Validate<Generic.Int64, { min: 1; max: 16384 }>;
+  hardwareClass: Nullable<Validate<Identity.Slug, { maxLength: 64 }>>;
+  runtimeClass: Nullable<Validate<Identity.Slug, { maxLength: 64 }>>;
+  storageTier: Nullable<Validate<Identity.Slug, { maxLength: 64 }>>;
 }
 
 export abstract class RunnerView {
@@ -53,6 +56,9 @@ export abstract class RunnerView {
   platforms: Nullable<string[]>;
   cores: Nullable<Generic.Int64>;
   memoryGb: Nullable<Generic.Int64>;
+  hardwareClass: Nullable<Validate<Identity.Slug, { maxLength: 64 }>>;
+  runtimeClass: Nullable<Validate<Identity.Slug, { maxLength: 64 }>>;
+  storageTier: Nullable<Validate<Identity.Slug, { maxLength: 64 }>>;
   lastHeartbeatAt: Nullable<Temporal.DateTime>;
 }
 
@@ -161,6 +167,20 @@ export abstract class CheckClaim {
   timeoutSeconds: Nullable<Validate<Temporal.Seconds, { min: 1; max: 86400 }>>;
   leaseToken: Secret<Validate<string, { minLength: 1; maxLength: 512 }>>;
   traceparent: Nullable<Validate<string, { minLength: 1; maxLength: 256 }>>;
+  testTimings: Nullable<Validate<TestTimingHint[], { listMax: 2000 }>>;
+}
+
+@strictJSON
+export abstract class TestTimingHint {
+  key: Validate<string, { minLength: 1; maxLength: 512 }>;
+  durationMs: Validate<Temporal.Milliseconds, { min: 0; max: 86400000 }>;
+}
+
+@strictJSON
+export abstract class TestCaseTiming {
+  key: Validate<string, { minLength: 1; maxLength: 512 }>;
+  durationMs: Validate<Temporal.Milliseconds, { min: 0; max: 86400000 }>;
+  outcome: Validate<Identity.Slug, { maxLength: 32 }>;
 }
 
 @strictJSON
@@ -296,6 +316,9 @@ export abstract class ReportCheckInput {
   result: CheckResult;
   summary: Validate<string, { minLength: 0; maxLength: 65536 }>;
   runnerSeconds: Validate<Temporal.Seconds, { min: 0; max: 604800 }>;
+  provisionSeconds: Nullable<Validate<Temporal.Seconds, { min: 0; max: 604800 }>>;
+  transferSeconds: Nullable<Validate<Temporal.Seconds, { min: 0; max: 604800 }>>;
+  commandSeconds: Nullable<Validate<Temporal.Seconds, { min: 0; max: 604800 }>>;
   imageDigest: Nullable<
     Validate<string, { minLength: 71; maxLength: 71; pattern: "^sha256:[0-9a-f]{64}$" }>
   >;
@@ -307,6 +330,7 @@ export abstract class ReportCheckInput {
   >;
   evidence: AttestationEvidence;
   outputs: Validate<ReportCheckOutputInput[], { listMax: 256 }>;
+  testTimings: Nullable<Validate<TestCaseTiming[], { listMax: 2000 }>>;
 }
 
 export abstract class CheckOutputView {
