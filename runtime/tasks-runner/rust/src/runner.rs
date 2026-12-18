@@ -3071,7 +3071,7 @@ fn build_parallel_restore_script(remote_archives: &[String]) -> String {
     }
     // Extract each archive concurrently into an isolated per-archive staging
     // directory so parallel `tar` workers never race on `mkdir` of shared
-    // parent paths (such as `platform-schemas/dist/...` under gVisor), then
+    // parent paths (such as a shared `dist/...` tree under gVisor), then
     // merge into `$WS/repo` via hardlinks (falling back to copy when needed).
     // Uses a compact loop so tasks with 70+ upstream outputs stay well under
     // the sandbox 16 KiB shell-command limit.
