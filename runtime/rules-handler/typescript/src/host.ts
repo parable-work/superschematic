@@ -4,13 +4,15 @@
 // transaction, its reads answered, its unit applied whole, run again from
 // fresh state when a fence did not hold, up to the layout's maxAttempts
 // times, then refused as busy. The runner runs what the change queue holds
-// and the deadlines due, each a request of its own.
+// and the deadlines due, each a request of its own. A batch (#1317) runs
+// an item at a time in the one transaction, each item's unit applied before
+// the next reads, and an item refused rolls back the ones before it.
 //
 // A store's answer to a read may be the JSON text it holds (RawJson), which
 // the loop splices into the module's input as it is, so a row's fields
 // reach the handler as the store keeps them.
 
-import type { Answer, Caller, Context, DueDeadline, HttpResponseJson, Policy, QueuedChange, QueuedEvent, Refusal, HandlerRequest, Step, StoreAnswer, StoreRead, Unit } from './contract.js';
+import type { Answer, BatchItem, Caller, Context, DueDeadline, HttpResponseJson, Policy, QueuedChange, QueuedEvent, Refusal, HandlerRequest, Step, StoreAnswer, StoreRead, Unit } from './contract.js';
 import { encode, JSON_CODEC, RawJson, type Codec } from './json.js';
 import { compute, FORMULAS_USE, pendingOf, refusedSources, settlingCaller, staleRows, type FormulaSettling } from './formulas.js';
 import type { HandlerModule } from './wasm.js';
@@ -82,6 +84,8 @@ export interface Store {
    * it stands (a row of the id exists).
    */
   apply(unit: Unit): boolean;
+  /** True for a store that applies one unit a request (AsyncStore.oneUnit); a store that holds a transaction open leaves it out. */
+  readonly oneUnit?: boolean;
 }
 
 /**
@@ -112,6 +116,14 @@ export interface AsyncStore {
   read(read: StoreRead): StoreAnswer | RawJson | Promise<StoreAnswer | RawJson>;
   /** Applies a unit in the transaction: true when applied, false when a fence moved. */
   apply(unit: Unit): boolean | Promise<boolean>;
+  /**
+   * True for a store that applies one unit a request and holds no
+   * transaction open from a request's reads to its writes (Cloudflare D1).
+   * A batch (#1317) runs whole on it, as one unit, and is refused when an
+   * item reads what an item before it wrote; on any other store its items
+   * run one at a time in the request's transaction.
+   */
+  readonly oneUnit?: boolean;
 }
 
 /** What a request came to: its answer or its refusal, and, when asked for, the HTTP response the handler wrote it as. */
@@ -254,6 +266,88 @@ async function settleFormulasAsync(handler: HandlerModule, store: AsyncStore, at
   return again.outcome.ok ? again.outcome : attempt.outcome;
 }
 
+// A batch (#1317) a host runs an item at a time: one of two items or more,
+// on a store that holds the request's transaction open.
+type Batch = Extract<HandlerRequest, { kind: 'batch' }>;
+
+function batchOf(request: HandlerRequest, store: { readonly oneUnit?: boolean }): Batch | undefined {
+  return request.kind === 'batch' && store.oneUnit !== true && request.items.length > 1 && (request.offset ?? 0) === 0 && request.total === undefined ? request : undefined;
+}
+
+// itemOf is one item of a batch as the batch of one the handler runs: it
+// says where the item stands, so the handler draws the item's own id and
+// names it in a refusal.
+function itemOf(batch: Batch, offset: number): HandlerRequest {
+  return { kind: 'batch', items: [batch.items[offset] as BatchItem], offset, total: batch.items.length };
+}
+
+// A batch an item refused: the refusal, which takes back what the items
+// before it wrote.
+interface Undone {
+  readonly undone: Outcome;
+}
+
+function isUndone(tried: Outcome | typeof MOVED | Undone): tried is Undone {
+  return tried !== MOVED && 'undone' in tried;
+}
+
+// attemptBatch runs a batch's items one at a time in the store's
+// transaction, each one's unit applied before the next reads, so an item
+// reads what the ones before it wrote. The formulas the items left stale
+// settle once, after the last, and a create or an update whose row had one
+// answers with the row as the settle left it.
+function attemptBatch(handler: HandlerModule, store: Store, batch: Batch, context: Context, options: ServeOptions, maxReadRounds: number, codec: Codec): Outcome | typeof MOVED | Undone {
+  const results: unknown[] = [];
+  const rows: ({ type: string; id: string } | undefined)[] = [];
+  const unit: Unit = { writes: [] };
+  for (const [offset, item] of batch.items.entries()) {
+    const one = itemOf(batch, offset);
+    const attempt = attemptOnce(handler, store, one, headOf(one, context, options, codec, undefined), maxReadRounds, codec);
+    if (attempt === MOVED) return MOVED;
+    if (!attempt.outcome.ok) return { undone: attempt.outcome };
+    results.push(...(attempt.outcome.response as { results: unknown[] }).results);
+    rows.push(rowOf(item, attempt.unit));
+    unit.writes.push(...attempt.unit.writes);
+  }
+  const whole: Attempt = { outcome: { ok: true, response: { results } }, unit };
+  if (options.formulas === undefined || staleRows(unit).length === 0) return whole.outcome;
+  if (settleFormulas(handler, store, whole, batch, context, options, maxReadRounds, codec) === MOVED) return MOVED;
+  for (const [index, row] of rows.entries()) {
+    if (row === undefined) continue;
+    const asked: HandlerRequest = { kind: 'get', type: row.type, id: row.id };
+    const again = attemptOnce(handler, store, asked, headOf(asked, context, options, codec, undefined), maxReadRounds, codec);
+    if (again === MOVED) return MOVED;
+    if (again.outcome.ok) results[index] = again.outcome.response;
+  }
+  return whole.outcome;
+}
+
+async function attemptBatchAsync(handler: HandlerModule, store: AsyncStore, batch: Batch, context: Context, options: ServeOptions, maxReadRounds: number, codec: Codec): Promise<Outcome | typeof MOVED | Undone> {
+  const results: unknown[] = [];
+  const rows: ({ type: string; id: string } | undefined)[] = [];
+  const unit: Unit = { writes: [] };
+  for (const [offset, item] of batch.items.entries()) {
+    const one = itemOf(batch, offset);
+    const attempt = await attemptOnceAsync(handler, store, one, headOf(one, context, options, codec, undefined), maxReadRounds, codec);
+    if (attempt === MOVED) return MOVED;
+    if (!attempt.outcome.ok) return { undone: attempt.outcome };
+    results.push(...(attempt.outcome.response as { results: unknown[] }).results);
+    rows.push(rowOf(item, attempt.unit));
+    unit.writes.push(...attempt.unit.writes);
+  }
+  const whole: Attempt = { outcome: { ok: true, response: { results } }, unit };
+  if (options.formulas === undefined || staleRows(unit).length === 0) return whole.outcome;
+  if ((await settleFormulasAsync(handler, store, whole, batch, context, options, maxReadRounds, codec)) === MOVED) return MOVED;
+  for (const [index, row] of rows.entries()) {
+    if (row === undefined) continue;
+    const asked: HandlerRequest = { kind: 'get', type: row.type, id: row.id };
+    const again = await attemptOnceAsync(handler, store, asked, headOf(asked, context, options, codec, undefined), maxReadRounds, codec);
+    if (again === MOVED) return MOVED;
+    if (again.outcome.ok) results[index] = again.outcome.response;
+  }
+  return whole.outcome;
+}
+
 /**
  * Runs one request to its outcome over a store, in a transaction of its
  * own: committed when its unit applies (a refused request's unit, a
@@ -264,13 +358,18 @@ export function serve(handler: HandlerModule, store: Store, request: HandlerRequ
   const { maxAttempts, maxReadRounds } = handler.layout();
   store.setNamespace?.(context.namespace ?? 'default');
   const head = headOf(request, context, options, codec, options.respond);
+  const batch = batchOf(request, store);
   try {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       store.begin();
-      let outcome: Outcome | typeof MOVED;
+      let outcome: Outcome | typeof MOVED | Undone;
       try {
-        const attempt = attemptOnce(handler, store, request, head, maxReadRounds, codec);
-        outcome = attempt === MOVED ? MOVED : settleFormulas(handler, store, attempt, request, context, options, maxReadRounds, codec);
+        if (batch !== undefined) {
+          outcome = attemptBatch(handler, store, batch, context, options, maxReadRounds, codec);
+        } else {
+          const attempt = attemptOnce(handler, store, request, head, maxReadRounds, codec);
+          outcome = attempt === MOVED ? MOVED : settleFormulas(handler, store, attempt, request, context, options, maxReadRounds, codec);
+        }
       } catch (error) {
         store.rollback();
         throw error;
@@ -278,6 +377,10 @@ export function serve(handler: HandlerModule, store: Store, request: HandlerRequ
       if (outcome === MOVED) {
         store.rollback();
         continue;
+      }
+      if (isUndone(outcome)) {
+        store.rollback();
+        return outcome.undone;
       }
       store.commit();
       return outcome;
@@ -381,13 +484,18 @@ export async function serveAsync(
   const { maxAttempts, maxReadRounds } = handler.layout();
   await store.setNamespace?.(context.namespace ?? 'default');
   const head = headOf(request, context, options, codec, options.respond);
+  const batch = batchOf(request, store);
   try {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       await store.begin();
-      let outcome: Outcome | typeof MOVED;
+      let outcome: Outcome | typeof MOVED | Undone;
       try {
-        const attempt = await attemptOnceAsync(handler, store, request, head, maxReadRounds, codec);
-        outcome = attempt === MOVED ? MOVED : await settleFormulasAsync(handler, store, attempt, request, context, options, maxReadRounds, codec);
+        if (batch !== undefined) {
+          outcome = await attemptBatchAsync(handler, store, batch, context, options, maxReadRounds, codec);
+        } else {
+          const attempt = await attemptOnceAsync(handler, store, request, head, maxReadRounds, codec);
+          outcome = attempt === MOVED ? MOVED : await settleFormulasAsync(handler, store, attempt, request, context, options, maxReadRounds, codec);
+        }
       } catch (error) {
         await store.rollback();
         throw error;
@@ -395,6 +503,10 @@ export async function serveAsync(
       if (outcome === MOVED) {
         await store.rollback();
         continue;
+      }
+      if (isUndone(outcome)) {
+        await store.rollback();
+        return outcome.undone;
       }
       await store.commit();
       return outcome;

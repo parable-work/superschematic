@@ -323,6 +323,12 @@ namespace, and invalid namespaces are refused with `400 bad_request`).
 {"kind": "plan", "documents": [ ... ], "renames": ["task.title=task.summary"]}
 ```
 
+A [batch](/superschematic/guides/development-mode/#batches) is among
+them: `POST /namespaces/{namespace}/batch` and the `batch` tool apply
+several writes of rows in the request's one database transaction, each
+item's statements run before the next item reads, and an item refused
+rolls the transaction back.
+
 The host asks an access policy before each request, as development mode
 does, in the same JSON (`Runtime::with_policy`,
 [The access policy](/superschematic/guides/development-mode/#the-access-policy)),

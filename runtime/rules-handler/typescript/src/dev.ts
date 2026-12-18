@@ -116,6 +116,8 @@ export interface Responses {
   change: Json;
   types: { namespace: string; name: string; liveVersion: number }[];
   tools: ToolEntry[];
+  /** Each item's answer, in the batch's order (#1317). */
+  batch: { results: Json[] };
 }
 
 /** What a request of a kind answers. */

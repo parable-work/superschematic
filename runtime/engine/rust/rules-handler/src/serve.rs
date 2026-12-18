@@ -62,8 +62,8 @@ pub fn serve_publishing<S: Store>(
     store.set_namespace(context.namespace());
     for _ in 0..MAX_ATTEMPTS {
         store.begin()?;
-        match attempt(handler, store, request, context) {
-            Ok(Some((response, signals, wrote))) => {
+        match attempt_whole(handler, store, request, context) {
+            Ok(Tried::Applied(response, signals, wrote)) => {
                 store.commit()?;
                 return Ok(Published {
                     response,
@@ -71,7 +71,17 @@ pub fn serve_publishing<S: Store>(
                     wrote,
                 });
             }
-            Ok(None) => store.rollback()?,
+            Ok(Tried::Moved) => store.rollback()?,
+            // A batch an item refused: what the items before it wrote goes
+            // with the rollback.
+            Ok(Tried::Undone(refusal)) => {
+                store.rollback()?;
+                return Ok(Published {
+                    response: Err(refusal),
+                    signals: Vec::new(),
+                    wrote: false,
+                });
+            }
             Err(refusal) => {
                 store.rollback()?;
                 return Err(refusal);
@@ -87,23 +97,80 @@ pub fn serve_publishing<S: Store>(
     ))
 }
 
-// attempt runs a request once in the store's transaction: its response, the
-// signals its unit sent and whether it wrote, when its unit applied, `None`
-// when a fence did not hold.
-#[allow(clippy::type_complexity)]
+// What one run of a request in the store's transaction came to.
+enum Tried {
+    /// Its unit applied: its response, the signals the unit sent and
+    /// whether it wrote.
+    Applied(
+        Result<Value, Refusal>,
+        Vec<crate::signals::HostSignal>,
+        bool,
+    ),
+    /// A fence did not hold.
+    Moved,
+    /// A refusal that takes back what the transaction wrote so far.
+    Undone(Refusal),
+}
+
+// attempt_whole runs a request once in the store's transaction. A batch
+// (#1317) runs an item at a time, each a batch of one that says where it
+// stands, its unit applied before the next item reads, so an item reads
+// what the ones before it wrote; the first item refused undoes them all.
+fn attempt_whole<S: Store>(
+    handler: &Handler<'_>,
+    store: &mut S,
+    request: &Request,
+    context: &Context,
+) -> Result<Tried, Refusal> {
+    let Request::Batch {
+        items,
+        offset: 0,
+        total: None,
+    } = request
+    else {
+        return attempt(handler, store, request, context);
+    };
+    if items.len() < 2 {
+        return attempt(handler, store, request, context);
+    }
+    let mut results = Vec::with_capacity(items.len());
+    let mut signals = Vec::new();
+    let mut wrote = false;
+    for (offset, item) in items.iter().enumerate() {
+        let one = Request::Batch {
+            items: vec![item.clone()],
+            offset,
+            total: Some(items.len()),
+        };
+        match attempt(handler, store, &one, context)? {
+            Tried::Applied(Ok(mut response), sent, written) => {
+                if let Some(Value::Array(result)) = response.get_mut("results").map(Value::take) {
+                    results.extend(result);
+                }
+                signals.extend(sent);
+                wrote |= written;
+            }
+            Tried::Applied(Err(refusal), ..) | Tried::Undone(refusal) => {
+                return Ok(Tried::Undone(refusal))
+            }
+            Tried::Moved => return Ok(Tried::Moved),
+        }
+    }
+    Ok(Tried::Applied(
+        Ok(serde_json::json!({"results": results})),
+        signals,
+        wrote,
+    ))
+}
+
+// attempt runs a request once in the store's transaction: applied when its
+// unit applied, moved when a fence did not hold.
 fn attempt<S: Store>(
     handler: &Handler<'_>,
     store: &mut S,
     request: &Request,
     context: &Context,
-) -> Result<
-    Option<(
-        Result<Value, Refusal>,
-        Vec<crate::signals::HostSignal>,
-        bool,
-    )>,
-    Refusal,
-> {
+) -> Result<Tried, Refusal> {
     let mut answers = StoreAnswers::new();
     for _ in 0..MAX_READ_ROUNDS {
         match handler.run(request, context, &answers) {
@@ -116,9 +183,9 @@ fn attempt<S: Store>(
             HandlerStep::Done(Done { response, unit }) => {
                 let wrote = !unit.is_empty();
                 if !wrote || store.apply(&unit)? {
-                    return Ok(Some((response, unit.signals, wrote)));
+                    return Ok(Tried::Applied(response, unit.signals, wrote));
                 }
-                return Ok(None);
+                return Ok(Tried::Moved);
             }
         }
     }

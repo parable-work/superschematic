@@ -872,7 +872,11 @@ impl Handler<'_> {
     /// dequeued or released.
     pub(crate) fn admit(&self, request: &Request, context: &Context) -> Result<(), Refusal> {
         let (action, type_name) = match request {
-            Request::Deadline { .. } | Request::Change { .. } => return Ok(()),
+            // A batch admits its caller itself, and each item is admitted
+            // as the request it is.
+            Request::Deadline { .. } | Request::Change { .. } | Request::Batch { .. } => {
+                return Ok(())
+            }
             Request::Define { .. }
             | Request::Operation { .. }
             | Request::TableOperation { .. }

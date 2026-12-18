@@ -99,6 +99,8 @@ export class D1Store implements AsyncStore {
   readonly #codec: Codec;
   /** The behaviors whose shared sub-tables the store holds, by name: each one's table. */
   readonly #subTables = new Map<string, string>();
+  /** D1 holds no transaction open for a request: a batch runs whole, as one unit (AsyncStore.oneUnit). */
+  readonly oneUnit = true;
   #namespace = 'default';
   #open = false;
   #fences: Fence[] = [];
