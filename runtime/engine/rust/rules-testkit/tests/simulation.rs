@@ -211,6 +211,35 @@ fn the_formulas_example_settles_a_chain_and_stops_where_a_value_did_not_move() {
     assert_eq!(failed["settled"]["total"]["error"]["class"], "input");
 }
 
+/// A sheet's rows in the order a person sets (#1316): a create at the end
+/// of its sheet, a move that writes the one row and one that writes none,
+/// a move beside a row of another sheet and a write of the position
+/// refused, an arrange that writes the fewest rows, and a row that changes
+/// sheet placed at the end of the one it joins.
+#[test]
+fn the_ordered_example_moves_one_row_and_arranges_with_the_fewest_writes() {
+    let ordered = report(&["examples/ordered.json", "--explain"], 0);
+    assert_eq!(ordered["passed"], true);
+    let position =
+        |step: usize| ordered["steps"][step]["outcome"]["row"]["owned"]["rank"]["position"].clone();
+    // Each sheet starts at the middle key, and a create goes a step above
+    // the last.
+    assert_eq!(
+        [position(0), position(1), position(2)],
+        ["V", "V0001", "V0002"]
+    );
+    assert_eq!(position(3), "V");
+    // Water moves between Rent and Power; the same move again writes
+    // nothing.
+    assert_eq!(position(4), "V0000V");
+    assert_eq!(
+        ordered["steps"][5]["outcome"]["rows"],
+        serde_json::json!([])
+    );
+    // Power joins the plan after Launch.
+    assert_eq!(position(10), "V0001");
+}
+
 #[test]
 fn fulfillment_examples_cover_expiry_price_corrections_and_lost_responses() {
     let waitlist = report(&["examples/waitlist.json", "--explain"], 0);

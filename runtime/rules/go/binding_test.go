@@ -107,7 +107,7 @@ func TestNativeDeclarationsAreTheFiles(t *testing.T) {
 	}
 	// The declarative behaviors (D103's step 5) another test of this
 	// process handed the native core follow its own (rules.Declare).
-	if want := []string{"Workflow", "Reactions", "Constants", "StateRules", "Approvals", "Timers", "Lease", "Presence", "Budget", "Retries", "Seats", "Reconcile", "Schedules", "Pool", "Rollups", "Dependencies", "Numbering", "Revisions", "Comments", "Derived", "Provenance", "Stock", "Holds", "Calendar", "Payments", "Recurrence", "Blueprint", "Aliased", "Moderation", "Collaborative", "ServiceClock", "Checklist", "Evidence", "Waitlist", "EffectiveDates", "ExternalAction", "Formulas"}; len(names) < len(want) || !slices.Equal(names[:len(want)], want) {
+	if want := []string{"Workflow", "Reactions", "Constants", "StateRules", "Approvals", "Timers", "Lease", "Presence", "Budget", "Retries", "Seats", "Reconcile", "Schedules", "Pool", "Rollups", "Dependencies", "Numbering", "Revisions", "Comments", "Derived", "Provenance", "Stock", "Holds", "Calendar", "Payments", "Recurrence", "Blueprint", "Aliased", "Moderation", "Collaborative", "ServiceClock", "Checklist", "Evidence", "Waitlist", "EffectiveDates", "ExternalAction", "Formulas", "Ordered"}; len(names) < len(want) || !slices.Equal(names[:len(want)], want) {
 		t.Fatalf("the core declares %q, want %q first", names, want)
 	}
 	// Comments' writes are beside the row (D103's step 4).
@@ -163,7 +163,7 @@ func TestNativeDeclarationsAreTheFiles(t *testing.T) {
 			}
 		}
 	}
-	if want := map[string]string{"Lease.expireHolder": "schema", "Pool.pick": "schema", "Derived.staleDerivations": "schema", "Derived.settleDerivations": "schema", "Derived.failedDerivations": "schema", "Formulas.staleFormulas": "schema", "Calendar.findAvailability": "schema", "Payments.listPaymentActions": "schema", "Aliased.resolve": "schema"}; !maps.Equal(scopes, want) {
+	if want := map[string]string{"Lease.expireHolder": "schema", "Pool.pick": "schema", "Derived.staleDerivations": "schema", "Derived.settleDerivations": "schema", "Derived.failedDerivations": "schema", "Formulas.staleFormulas": "schema", "Ordered.arrange": "schema", "Calendar.findAvailability": "schema", "Payments.listPaymentActions": "schema", "Aliased.resolve": "schema"}; !maps.Equal(scopes, want) {
 		t.Fatalf("the operations of a table as a whole = %v, want %v", scopes, want)
 	}
 	if got := byName["Budget"].Contracts; len(got) != 1 || got[0].Name != "Capacity" || got[0].Role != "implements" {

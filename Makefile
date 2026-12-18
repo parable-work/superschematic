@@ -70,6 +70,7 @@ setup:
 	cd runtime/http/typescript && bun install
 	cd runtime/versiongraph/typescript && bun install
 	cd runtime/rules/typescript && bun install
+	cd runtime/formulas/typescript && bun install
 	cd runtime/rules-handler/typescript && bun install
 	cd runtime/schema/python && uv sync
 	cd runtime/versiongraph/python && uv sync
@@ -241,6 +242,7 @@ ts:
 	cd packages && bun install --frozen-lockfile && bun run typecheck && bun test
 	cd runtime/schema/typescript && bun install --frozen-lockfile && bun run typecheck && bun run build && bun run test
 	cd runtime/rules/typescript && bun install --frozen-lockfile && bun run typecheck && bun run test
+	cd runtime/formulas/typescript && bun install --frozen-lockfile && bun run typecheck && bun run test
 	cd runtime/rules-handler/typescript && bun install --frozen-lockfile && bun run typecheck && bun run test
 	cd runtime/http/typescript && bun install --frozen-lockfile && bun run build && bun run test
 	cd runtime/versiongraph/typescript && bun install --frozen-lockfile && bun run typecheck && bun run test

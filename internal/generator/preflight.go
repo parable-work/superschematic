@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -30,6 +31,8 @@ import (
 //   - the keys of Encrypted<T> fields (D85): a DB service's config names
 //     one, and each API server that opens the DB's ORM holds that secret in
 //     its @envVars (checkEncryptionKeys);
+//   - a Formulas field that gives its source (#1314): a Go or a Rust API
+//     server has no evaluator to run one (checkFormulaSources);
 //   - a Stack service's environments (checkStack, #1130): each resolves as
 //     the stack generator resolves it, a provider of each runtime feature
 //     its APIs use among the checks, with nothing written.
@@ -93,10 +96,67 @@ func CheckPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaConfig, opts Opti
 	if err := r.checkEncryptionKeys(enabled); err != nil {
 		problems = append(problems, err)
 	}
+	if err := r.checkFormulaSources(); err != nil {
+		problems = append(problems, err)
+	}
 	if err := r.checkStack(); err != nil {
 		problems = append(problems, err)
 	}
 	return errors.Join(problems...)
+}
+
+// checkFormulaSources refuses a Go or a Rust API server over a database
+// one of whose tables gives a Formulas field its source (#1314). The
+// behaviors' core runs no function: a host with an evaluator runs a
+// source, and the evaluator (@superschematic/formulas) is TypeScript's.
+// Behind a Go or a Rust server the field would never hold a value, so the
+// build says so, as it refuses a Go or a Rust worker of event sinks
+// (#1096). The first such field is reported, tables in name order and
+// fields in name order. A database the check cannot load is reported by
+// its own check.
+func (r run) checkFormulaSources() error {
+	if r.Schema.Kind != ir.SchemaKindAPI || !r.Outputs.APIEnabled() {
+		return nil
+	}
+	language := map[string]string{APILanguageGo: "Go", APILanguageRust: "Rust"}[r.Outputs.API.Language]
+	if language == "" {
+		return nil
+	}
+	db, _, ok := r.Schema.Database()
+	if !ok {
+		return nil
+	}
+	schema, err := r.LoadDependency(db)
+	if err != nil || schema == nil {
+		return nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {
+		td := schema.Types[name]
+		if td == nil {
+			continue
+		}
+		for _, ref := range td.Behaviors {
+			if ref.Name != "Formulas" || len(ref.Config) == 0 {
+				continue
+			}
+			var config struct {
+				Fields map[string]struct {
+					Source *string `json:"source"`
+				} `json:"fields"`
+			}
+			if json.Unmarshal(ref.Config, &config) != nil {
+				continue
+			}
+			for _, field := range slices.Sorted(maps.Keys(config.Fields)) {
+				if config.Fields[field].Source == nil {
+					continue
+				}
+				return fmt.Errorf("schema %s: its %s server opens %s, whose %s.%s gives its formula's source (#1314), which a host with an evaluator runs: a %s server has none, so the field would never hold a value; name a function for the field and settle it from the implementation, or serve %s in TypeScript and settle it with @superschematic/formulas",
+					r.Config.Name, language, db, td.Name, field, language, r.Config.Name)
+			}
+		}
+	}
+	return nil
 }
 
 // checkStack resolves every environment of the stack a Stack service

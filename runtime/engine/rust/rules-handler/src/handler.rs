@@ -202,6 +202,24 @@ pub enum Request {
         #[serde(default)]
         params: Value,
     },
+    /// Several writes as one act (#1317): creates, updates, deletes and
+    /// operations of rows, of one type or several, in order, all of them or
+    /// none ([`crate::batch`]). Each item is the request it would be alone.
+    /// A host whose store holds a transaction open runs the items one at a
+    /// time, each a batch of one that says where it stands (`offset`, of
+    /// `total`), so an item reads what the ones before it wrote.
+    Batch {
+        items: Vec<Request>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        offset: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total: Option<usize>,
+    },
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// What a request runs with beside itself: its caller, the time in epoch
@@ -278,6 +296,7 @@ pub struct Handler<'a> {
     declarations: &'a Declarations,
     policy: &'a Policy,
     reading: Reading,
+    sources: Option<&'a BTreeMap<String, String>>,
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
     jit: Option<Arc<crate::jit::JitCache>>,
 }
@@ -528,7 +547,7 @@ pub(crate) fn names_row(held: &Value, id: &str) -> bool {
     matches!((uuid_of(held), uuid_of(id)), (Some(a), Some(b)) if a == b)
 }
 
-fn refused(refusal: Refusal) -> HandlerStep {
+pub(crate) fn refused(refusal: Refusal) -> HandlerStep {
     HandlerStep::Done(Done {
         response: Err(refusal),
         unit: Unit::default(),
@@ -570,6 +589,7 @@ impl<'a> Handler<'a> {
             declarations,
             policy: &ALLOW_ALL,
             reading: Reading::default(),
+            sources: None,
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
             jit: None,
         }
@@ -636,6 +656,18 @@ impl<'a> Handler<'a> {
         self
     }
 
+    /// The handler of a host that runs a Formulas field's source (#1314),
+    /// with the sources it refuses, each with why (one that does not
+    /// compile, one that is no function). A define takes a field that
+    /// gives a source only from such a host, and none of the sources
+    /// listed. Without it the host has no evaluator, and a define refuses
+    /// every field that gives a source.
+    #[must_use]
+    pub fn with_formula_sources(mut self, refused: &'a BTreeMap<String, String>) -> Self {
+        self.sources = Some(refused);
+        self
+    }
+
     /// How the handler asks its store for a list, a unique field and a
     /// relation's delete.
     pub fn reading(&self) -> Reading {
@@ -698,6 +730,25 @@ impl<'a> Handler<'a> {
     /// inputs, so a host resumes a request by running it again with more
     /// answers.
     pub fn run(&self, request: &Request, context: &Context, answers: &StoreAnswers) -> HandlerStep {
+        if let Request::Batch {
+            items,
+            offset,
+            total,
+        } = request
+        {
+            return self.batch(items, *offset, *total, context, answers);
+        }
+        self.run_one(request, context, answers)
+    }
+
+    /// Runs one request that is no batch: a request alone, or a batch's
+    /// item.
+    pub(crate) fn run_one(
+        &self,
+        request: &Request,
+        context: &Context,
+        answers: &StoreAnswers,
+    ) -> HandlerStep {
         let mut reads = Reads {
             answers,
             need: Vec::new(),
@@ -829,6 +880,9 @@ impl<'a> Handler<'a> {
                 operation,
                 params,
             } => self.namespace_operation(behavior, operation, params, context, &mut reads),
+            Request::Batch { .. } => Err(Refusal::invalid_argument(
+                "a batch's item is a create, an update, a delete or an operation, not a batch",
+            )),
         };
         outcome.unwrap_or_else(refused)
     }
@@ -867,7 +921,9 @@ impl<'a> Handler<'a> {
         ) {
             Step::Done(Outcome::Refused(refusal)) => Err(refusal),
             Step::Done(Outcome::Changed(_)) => crate::publish::derived_own_secret_check(model)
-                .and_then(|()| crate::publish::formulas_secret_check(model)),
+                .and_then(|()| crate::publish::formulas_secret_check(model))
+                .and_then(|()| crate::publish::ordered_within_check(model))
+                .and_then(|()| crate::publish::formulas_source_check(model, self.sources)),
             other => Err(Refusal::internal(format!(
                 "the define check of {} asked for {other:?}",
                 model.name
@@ -1375,6 +1431,14 @@ impl<'a> Handler<'a> {
         };
         let model = live.model(type_name)?;
         let conds = filter::compile(model, &live.models, filter_given)?;
+        // A list with no sort of a type whose rows a person orders reads
+        // them in that order (#1316).
+        let ordered = if sort.is_empty() {
+            filter::ordered_sort(model)
+        } else {
+            Vec::new()
+        };
+        let sort = if sort.is_empty() { &ordered[..] } else { sort };
         let order = filter::ordering(model, sort)?;
         let limit = limit.unwrap_or(DEFAULT_LIMIT);
         if limit == 0 || limit > MAX_LIMIT {

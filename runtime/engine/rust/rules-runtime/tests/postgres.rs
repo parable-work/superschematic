@@ -116,6 +116,11 @@ scenario!(
     common::plan_without_applying
 );
 scenario!(
+    a_publish_of_config_alone_migrates_nothing,
+    "config",
+    common::config_only_publish
+);
+scenario!(
     a_list_answers_in_sql_as_development_mode_does_from_every_row,
     "parity",
     common::parity::lists_answer_as_development_mode
@@ -357,6 +362,18 @@ fn a_development_store_moves_with_its_rows() {
         .expect("a development store");
     common::moves::development_moves_with_its_rows(&database.open(), &binaries, &mut dev);
 }
+
+scenario!(
+    ordered_rows_read_as_development_mode,
+    "ordered_rows",
+    common::parity::ordered_rows_read_as_development_mode
+);
+
+scenario!(
+    a_batch_answers_as_development_mode,
+    "batch",
+    common::parity::a_batch_answers_as_development_mode
+);
 
 scenario!(
     targeted_behavior_reads_answer_as_development_mode,

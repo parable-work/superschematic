@@ -105,9 +105,9 @@ func keysOf[V any](m map[string]V) []string {
 // several fields, when a type the build adds is the schema's, and when
 // Timers' config does not fit the table.
 func TestTimersChecks(t *testing.T) {
-	// These four core behaviors must be anchored on fields. Every other
+	// These five core behaviors must be anchored on fields. Every other
 	// core behavior should be suggested in registration order.
-	fieldBehaviors := []string{"Workflow", "Reconcile", "Numbering", "Aliased"}
+	fieldBehaviors := []string{"Workflow", "Reconcile", "Numbering", "Aliased", "Ordered"}
 	var tableBehaviors []string
 	for _, name := range registry.RulesBehaviors {
 		if !slices.Contains(fieldBehaviors, name) {

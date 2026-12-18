@@ -29,7 +29,7 @@ use serde_json::{json, Map, Value};
 use superschematic_rules::{Code, ConfigIssue, ConfigIssueKind, Refusal, ValidationIssue};
 
 use crate::bridge;
-use crate::document::{self, Kind, Model, Use};
+use crate::document::{self, Field, Kind, Model, Use};
 use crate::handler::{names_row, unpublished_target, Context, Done, Handler, HandlerStep, Reads};
 use crate::store::{StoreWrite, StoredRow, Unit};
 use crate::validate;
@@ -70,6 +70,7 @@ pub(crate) fn publish(
         }
     }
     derived_linked_check(&model, &live.models)?;
+    formulas_linked_check(&model, &live.models)?;
     let old = live.models.get(type_name).cloned();
     let renamed = field_renames(type_name, renames, old.as_ref(), &model)?;
     let version = live.versions.get(type_name).copied().unwrap_or(0) + 1;
@@ -485,6 +486,46 @@ fn waiting(reads: &mut Reads<'_>) -> HandlerStep {
     HandlerStep::Read(std::mem::take(&mut reads.need))
 }
 
+/// formulas_source_check refuses a Formulas field that gives its source
+/// (#1314) on a host with no evaluator to run one (`sources` is `None`),
+/// and a source the host's evaluator refused, with its reason. The core
+/// only compares a source; what runs it is the host's.
+pub(crate) fn formulas_source_check(
+    model: &Model,
+    sources: Option<&BTreeMap<String, String>>,
+) -> Result<(), Refusal> {
+    for used in &model.uses {
+        if used.spec.behavior != "Formulas" {
+            continue;
+        }
+        let Some(fields) = used
+            .spec
+            .config
+            .as_ref()
+            .and_then(|config| config.get("fields"))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        for (name, entry) in fields {
+            let Some(source) = entry.get("source").and_then(Value::as_str) else {
+                continue;
+            };
+            let reason = match sources {
+                None => format!(
+                    "fields: {name} gives its source, and this host has no evaluator to run one"
+                ),
+                Some(refused) => match refused.get(source) {
+                    Some(why) => format!("fields: {name}'s source is refused: {why}"),
+                    None => continue,
+                },
+            };
+            return Err(rule_refusal(model, used, "Formulas", reason));
+        }
+    }
+    Ok(())
+}
+
 fn derived_rule_refusal(model: &Model, used: &Use, reason: String) -> Refusal {
     rule_refusal(model, used, "Derived", reason)
 }
@@ -589,6 +630,368 @@ pub(crate) fn formulas_secret_check(model: &Model) -> Result<(), Refusal> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// A Formulas use, its fields and its sets.
+type FormulasUse<'m> = (
+    &'m Use,
+    &'m Map<String, Value>,
+    Option<&'m Map<String, Value>>,
+);
+
+/// The Formulas use of a model with its fields and its sets, when it has
+/// one whose config reads.
+fn formulas_of(model: &Model) -> Option<FormulasUse<'_>> {
+    let used = model
+        .uses
+        .iter()
+        .find(|used| used.spec.behavior == "Formulas")?;
+    let config = used.spec.config.as_ref()?;
+    let fields = config.get("fields").and_then(Value::as_object)?;
+    Some((used, fields, config.get("sets").and_then(Value::as_object)))
+}
+
+/// What a formula's field reads, in its from's order.
+fn formula_from(entry: &Value) -> impl Iterator<Item = &str> {
+    entry
+        .get("from")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
+/// The fields of its type a set reads of each row: the field it folds, the
+/// fields it hands and the fields its where holds, each once.
+fn set_reads(set: &Value) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    let named = set.get("field").and_then(Value::as_str).into_iter();
+    let handed = set
+        .get("fields")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    let held = set
+        .get("where")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|held| held.keys().map(String::as_str));
+    for field in named.chain(handed).chain(held) {
+        if !out.contains(&field) {
+            out.push(field);
+        }
+    }
+    out
+}
+
+/// What a field holds, in a sentence.
+fn held_words(field: &Field) -> String {
+    match field.type_name.as_str() {
+        "Generic.JSON" => "any JSON value".to_owned(),
+        "number" => "a number".to_owned(),
+        other => format!("a {other}"),
+    }
+}
+
+/// The type a path of to-one relations from `model` ends at; None when a
+/// relation or its type is not there.
+fn path_end<'m>(
+    models: &BTreeMap<&str, &'m Model>,
+    model: &'m Model,
+    input: &str,
+) -> Option<(&'m Model, String)> {
+    let segments: Vec<&str> = input.split('.').collect();
+    let (leaf, hops) = segments.split_last()?;
+    let mut at = model;
+    for hop in hops {
+        let relation = at.relation(hop)?.relation.as_ref()?;
+        at = models.get(relation.target.as_str())?;
+    }
+    Some((at, (*leaf).to_owned()))
+}
+
+/// The formula fields a formula field reads: on its own row, on a row a
+/// path reaches and on the rows of a set, each once.
+fn formula_reads(
+    models: &BTreeMap<&str, &Model>,
+    node: &(String, String),
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let Some(model) = models.get(node.0.as_str()) else {
+        return out;
+    };
+    let Some((_, fields, sets)) = formulas_of(model) else {
+        return out;
+    };
+    let Some(entry) = fields.get(&node.1) else {
+        return out;
+    };
+    let mut add = |on: &Model, field: &str| {
+        let next = (on.name.clone(), field.to_owned());
+        let formula = formulas_of(on).is_some_and(|(_, fields, _)| fields.contains_key(field));
+        if formula && !out.contains(&next) {
+            out.push(next);
+        }
+    };
+    for input in formula_from(entry) {
+        if input.contains('.') {
+            if let Some((end, leaf)) = path_end(models, model, input) {
+                add(end, &leaf);
+            }
+        } else if let Some(set) = sets.and_then(|sets| sets.get(input)) {
+            let linking = set
+                .get("schema")
+                .and_then(Value::as_str)
+                .and_then(|schema| models.get(schema));
+            if let Some(linking) = linking {
+                for field in set_reads(set) {
+                    add(linking, field);
+                }
+            }
+        } else {
+            add(model, input);
+        }
+    }
+    out
+}
+
+/// A circle of formulas that comes back to a formula field of `model`
+/// through another type, as the fields it passes; None when there is none.
+fn formulas_ring(models: &BTreeMap<&str, &Model>, model: &Model) -> Option<Vec<(String, String)>> {
+    fn walk(
+        models: &BTreeMap<&str, &Model>,
+        start: &(String, String),
+        at: &(String, String),
+        path: &mut Vec<(String, String)>,
+        seen: &mut BTreeSet<(String, String)>,
+    ) -> bool {
+        path.push(at.clone());
+        for next in formula_reads(models, at) {
+            if next == *start {
+                path.push(next);
+                return true;
+            }
+            if seen.insert(next.clone()) && walk(models, start, &next, path, seen) {
+                return true;
+            }
+        }
+        path.pop();
+        false
+    }
+    let (_, fields, _) = formulas_of(model)?;
+    for name in fields.keys() {
+        let start = (model.name.clone(), name.clone());
+        let mut path = Vec::new();
+        let mut seen = BTreeSet::new();
+        if walk(models, &start, &start, &mut path, &mut seen)
+            && path.iter().any(|(on, _)| *on != model.name)
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Checks what the Formulas uses read beyond their rows (#1315) against the
+/// published models with `model` among them: a path's relations each a
+/// to-one relation onto a published type and its field one of the last
+/// type; a set's link a to-one relation of its type to the use's, and the
+/// fields it reads fields of that type, a number for a sum, a min and a
+/// max; none of them secret, since `pending` answers a formula's inputs;
+/// and no circle of formulas through another type. Every published use is
+/// held to it, the one of `model` first, since a version of a type changes
+/// what the formulas of another read of it. A set whose type has no
+/// published version reads no rows, and is checked when it has one.
+fn formulas_linked_check(
+    model: &Model,
+    live_models: &BTreeMap<String, Model>,
+) -> Result<(), Refusal> {
+    let mut models: BTreeMap<&str, &Model> = live_models
+        .iter()
+        .map(|(name, live)| (name.as_str(), live))
+        .collect();
+    models.insert(model.name.as_str(), model);
+    let others = models
+        .values()
+        .copied()
+        .filter(|other| other.name != model.name);
+    for owner in std::iter::once(model).chain(others) {
+        formulas_linked_check_of(owner, &models)?;
+    }
+    Ok(())
+}
+
+fn formulas_linked_check_of(model: &Model, models: &BTreeMap<&str, &Model>) -> Result<(), Refusal> {
+    let Some((used, fields, sets)) = formulas_of(model) else {
+        return Ok(());
+    };
+    let refuse = |reason: String| Err(rule_refusal(model, used, "Formulas", reason));
+    for (name, entry) in fields {
+        for input in formula_from(entry).filter(|input| input.contains('.')) {
+            let segments: Vec<&str> = input.split('.').collect();
+            let mut at = model;
+            for hop in &segments[..segments.len() - 1] {
+                let Some(relation) = at.relation(hop).and_then(|field| field.relation.as_ref())
+                else {
+                    return refuse(format!(
+                        "fields: {name} reads {input}: {hop} is not a to-one relation of {} (its relations: {})",
+                        at.name,
+                        relation_names(at)
+                    ));
+                };
+                let Some(target) = models.get(relation.target.as_str()) else {
+                    return refuse(format!(
+                        "fields: {name} reads {input}: {} has no published version",
+                        relation.target
+                    ));
+                };
+                at = target;
+            }
+            let leaf = segments[segments.len() - 1];
+            let Some(read) = at.field(leaf) else {
+                return refuse(format!(
+                    "fields: {name} reads {input}: {} has no field {leaf}",
+                    at.name
+                ));
+            };
+            if read.secret {
+                return refuse(format!(
+                    "fields: {name} reads {input}, which is secret: a secret is in no operation's result"
+                ));
+            }
+        }
+    }
+    for (name, set) in sets.into_iter().flatten() {
+        let schema = set
+            .get("schema")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let link = set.get("link").and_then(Value::as_str).unwrap_or_default();
+        let Some(linking) = models.get(schema) else {
+            continue;
+        };
+        let points = |field: &&Field| {
+            field
+                .relation
+                .as_ref()
+                .is_some_and(|relation| relation.target == model.name)
+        };
+        if !linking.relation(link).is_some_and(|field| points(&field)) {
+            let pointing: Vec<&str> = linking
+                .fields
+                .iter()
+                .filter(points)
+                .filter_map(|field| {
+                    field
+                        .relation
+                        .as_ref()
+                        .map(|relation| relation.name.as_str())
+                })
+                .collect();
+            let known = if pointing.is_empty() {
+                "none".to_owned()
+            } else {
+                pointing.join(", ")
+            };
+            return refuse(format!(
+                "sets: {name}: {schema} has no to-one relation {link} to {} (its relations to {}: {known})",
+                model.name, model.name
+            ));
+        }
+        for field in set_reads(set) {
+            let Some(read) = linking.field(field).filter(|read| !read.list) else {
+                return refuse(format!(
+                    "sets: {name}: {schema} has no field {field} a set reads"
+                ));
+            };
+            if read.secret {
+                return refuse(format!(
+                    "sets: {name} reads {schema}'s {field}, which is secret: a secret is in no operation's result"
+                ));
+            }
+        }
+        let fold = set.get("fold").and_then(Value::as_str);
+        let folded = set
+            .get("field")
+            .and_then(Value::as_str)
+            .and_then(|field| linking.field(field));
+        if let (Some(fold), Some(folded)) = (fold, folded) {
+            if !matches!(folded.kind, Kind::Number | Kind::Integer) {
+                return refuse(format!(
+                    "sets: {name}: {fold} takes a number or integer field, and {schema}'s {} holds {}",
+                    folded.name,
+                    held_words(folded)
+                ));
+            }
+        }
+        let held = set.get("where").and_then(Value::as_object);
+        for field in held.into_iter().flat_map(|held| held.keys()) {
+            let Some(read) = linking.field(field) else {
+                continue;
+            };
+            if !matches!(
+                read.kind,
+                Kind::Text | Kind::Number | Kind::Integer | Kind::Bool | Kind::Enum(_)
+            ) {
+                return refuse(format!(
+                    "sets: {name}: where holds a string, a number or a boolean, and {schema}'s {field} holds {}",
+                    held_words(read)
+                ));
+            }
+        }
+    }
+    if let Some(ring) = formulas_ring(models, model) {
+        let named: Vec<String> = ring
+            .iter()
+            .map(|(on, field)| format!("{on}.{field}"))
+            .collect();
+        return refuse(format!(
+            "fields: {}: formulas that read one another in a circle have no order to compute in",
+            named.join(" reads ")
+        ));
+    }
+    Ok(())
+}
+
+/// Checks that the within of an Ordered use (#1316) names a field one group
+/// can be told by: no list, map or JSON, and no field
+/// marked `secret`, whose value would name a row of the use's ends.
+pub(crate) fn ordered_within_check(model: &Model) -> Result<(), Refusal> {
+    for used in &model.uses {
+        if used.spec.behavior != "Ordered" {
+            continue;
+        }
+        let Some(within) = used
+            .spec
+            .config
+            .as_ref()
+            .and_then(|config| config.get("within"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let Some(field) = model.fields.iter().find(|field| {
+            field.name == within
+                || field
+                    .relation
+                    .as_ref()
+                    .is_some_and(|relation| relation.name == within)
+        }) else {
+            continue;
+        };
+        let reason = if field.list || !field.kind.sorts() {
+            format!("within {within} holds a list, a map or JSON, which no one group is told by")
+        } else if field.secret {
+            format!(
+                "within {within} is secret: a group is named by what it holds, and a secret is in no table but its own"
+            )
+        } else {
+            continue;
+        };
+        return Err(rule_refusal(model, used, "Ordered", reason));
     }
     Ok(())
 }

@@ -15,7 +15,7 @@ import (
 )
 
 // coreBehaviorNames are the behaviors New registers, sorted.
-var coreBehaviorNames = []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Checklist", "Collaborative", "Comments", "Constants", "Dependencies", "Derived", "EffectiveDates", "Evidence", "ExternalAction", "Formulas", "Holds", "Lease", "Moderation", "Numbering",
+var coreBehaviorNames = []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Checklist", "Collaborative", "Comments", "Constants", "Dependencies", "Derived", "EffectiveDates", "Evidence", "ExternalAction", "Formulas", "Holds", "Lease", "Moderation", "Numbering", "Ordered",
 	"Payments", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "ServiceClock", "StateRules", "Stock", "Timers", "Waitlist", "Workflow"}
 
 // rulesOnlyBehaviorNames are the core behaviors the behaviors' core alone

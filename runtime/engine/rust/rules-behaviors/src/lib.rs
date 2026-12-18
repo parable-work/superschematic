@@ -106,6 +106,9 @@
 //! runs each from its registered declaration, whose `rules` hand the
 //! vocabulary's field rules ([`Constants`], [`StateRules`]) the use's
 //! config.
+//! [`Ordered`] (#1316): a table's rows in an order a person sets, each
+//! row's position an order key on a field, with a key between any two.
+//!
 //! [`Formulas`] (#1312, #1313): own fields a host's function computes from
 //! other own fields of the row, each stale while the hash of its function
 //! and inputs differs from the one it was settled under, kept in dependency
@@ -162,6 +165,8 @@ pub mod lease;
 pub mod moderation;
 mod moves;
 pub mod numbering;
+pub mod order_keys;
+pub mod ordered;
 mod paging;
 pub mod payments;
 mod periods;
@@ -211,6 +216,7 @@ pub use lease::{Lease, LeaseConfig, HOLD_TYPES};
 pub use moderation::{Moderation, ModerationConfig};
 pub use moves::StatusMove;
 pub use numbering::{Numbering, NumberingConfig};
+pub use ordered::{Ordered, OrderedConfig};
 pub use payments::{Payments, PaymentsConfig};
 pub use pool::{Pool, PoolConfig};
 pub use presence::{Presence, PresenceConfig};
@@ -247,7 +253,7 @@ use superschematic_rules::Core;
 /// (`behaviors::NAMES`) of the ones ported so far, then the ones only the
 /// core implements (D104), then those D103's step 4 ports in its later
 /// waves, in the order they were ported.
-pub const NAMES: [&str; 37] = [
+pub const NAMES: [&str; 38] = [
     workflow::NAME,
     reactions::NAME,
     constants::NAME,
@@ -285,6 +291,7 @@ pub const NAMES: [&str; 37] = [
     effective_dates::NAME,
     external_action::NAME,
     formulas::NAME,
+    ordered::NAME,
 ];
 
 /// The declaration file of each behavior [`core`] registers, in its order:
@@ -292,7 +299,7 @@ pub const NAMES: [&str; 37] = [
 /// a binding hands its host whole (D103), each field's column type, the
 /// value field, the sub-tables, whether it arms deadlines and whether it
 /// hears its row's writes with the rest.
-pub const DECLARATIONS: [&str; 37] = [
+pub const DECLARATIONS: [&str; 38] = [
     workflow::DECLARATION,
     reactions::DECLARATION,
     constants::DECLARATION,
@@ -330,6 +337,7 @@ pub const DECLARATIONS: [&str; 37] = [
     effective_dates::DECLARATION,
     external_action::DECLARATION,
     formulas::DECLARATION,
+    ordered::DECLARATION,
 ];
 
 /// The contracts between behaviors the core defines (D104), each a name a
@@ -379,6 +387,7 @@ pub fn core() -> Core {
         .with(EffectiveDates)
         .with(ExternalAction)
         .with(Formulas)
+        .with(Ordered)
 }
 
 #[cfg(all(

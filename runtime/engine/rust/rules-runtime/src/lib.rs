@@ -754,7 +754,8 @@ impl Runtime {
         publish: &Publish,
     ) -> Result<Checked, Refusal> {
         let service = record::service_of(&publish.documents, publish.service.as_deref())?;
-        let (recorded, model) = match store {
+        let mut store = store;
+        let (recorded, model) = match store.as_deref_mut() {
             Some(store) => {
                 let recorded = store.read_record()?;
                 if let Some(recorded) = &recorded {
@@ -864,6 +865,27 @@ impl Runtime {
             .iter()
             .filter_map(|hazard| hazard.get("id").cloned())
             .collect();
+        // What the publish moves besides the tables (#1320): the types
+        // whose definition changes, and the formula fields it makes stale
+        // on every row a recorded type holds.
+        let changed = record::changed(
+            recorded.as_ref(),
+            &record::versions_after(recorded.as_ref(), &publish.documents, &layout),
+        );
+        let mut stale = Vec::new();
+        if let (Some(store), Some(recorded)) = (store, recorded.as_ref()) {
+            for (type_name, fields) in record::stale_formulas(recorded, &publish.documents) {
+                let Some(table) = recorded.layout.types.get(&type_name) else {
+                    continue;
+                };
+                stale.push(json!({
+                    "type": type_name,
+                    "use": "Formulas",
+                    "fields": fields,
+                    "rows": store.count_rows(&table.table)?,
+                }));
+            }
+        }
         let summary = json!({
             "service": service,
             "dialect": dialect.as_str(),
@@ -874,6 +896,8 @@ impl Runtime {
             "steps": steps,
             "hazards": hazards,
             "refused": refused_ids,
+            "changed": changed,
+            "stale": stale,
         });
         Ok(Checked {
             service,
@@ -950,8 +974,10 @@ impl Runtime {
 
     /// The plan a publish would apply in the primary namespace, without
     /// applying it: its service, the models it goes from and to, its steps
-    /// in order with each one's statements and hazards, every hazard, and
-    /// the ids of those a publish refuses unless it allows them.
+    /// in order with each one's statements and hazards, every hazard, the
+    /// ids of those a publish refuses unless it allows them, the types
+    /// whose definition changes (`changed`), and the formula fields it
+    /// makes stale with the rows each table holds (`stale`).
     pub fn plan(&mut self, publish: &Publish) -> Result<Value, Refusal> {
         let primary = self.primary_namespace.clone();
         self.plan_in(&primary, publish)
@@ -974,7 +1000,9 @@ impl Runtime {
     /// plans from the recorded model, refuses what the plan does not allow,
     /// applies the plan through the runner, records the documents and the
     /// layout next to the model, and serves the new layout from the next
-    /// request.
+    /// request. A plan with no step from the model the database is at
+    /// migrates nothing (#1320): a host that applies its own plans records
+    /// the documents alone, and answers `migrated` false.
     pub fn publish(&mut self, publish: &Publish) -> Result<Value, Refusal> {
         let primary = self.primary_namespace.clone();
         self.publish_in(&primary, publish)
@@ -1051,9 +1079,20 @@ impl Runtime {
         // The handler must serve every table over the plan's layout before
         // the plan runs.
         record::serve(&record, &core, &declarations)?;
+        // A plan with no step from the model the database is at migrates
+        // nothing (#1320): what changed is what a behavior is configured
+        // with, a formula's function or its revision say. A server that
+        // applies its own plans then writes the record alone, with no
+        // runner. The planner decides what is nothing to migrate.
+        let nothing_to_migrate = self.plans.is_none()
+            && checked.recorded.is_some()
+            && checked.plan.steps.is_empty()
+            && checked.plan.from == checked.plan.to;
+        let migrated = !(nothing_to_migrate && store.record_alone(&record)?);
         // The runner writes the record in the transaction that finishes
         // the plan, so no server reads the model moved before its layout.
         match &mut self.plans {
+            _ if !migrated => {}
             None => store
                 .db
                 .apply_plan(&checked.document, &checked.plan, &record, &binaries)?,
@@ -1080,6 +1119,7 @@ impl Runtime {
         let mut answer = checked.summary;
         if let Value::Object(members) = &mut answer {
             members.insert("applied".into(), Value::Bool(true));
+            members.insert("migrated".into(), Value::Bool(migrated));
             members.insert("versions".into(), json!(record.versions));
         }
         Ok(answer)
@@ -1259,13 +1299,13 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "plan",
-            "description": "The plan a publish of the schema documents would apply to the database, without applying it: its steps in order, each with its SQL and its hazards, and the ids of the hazards a publish refuses unless it allows them.",
+            "description": "The plan a publish of the schema documents would apply to the database, without applying it: its steps in order, each with its SQL and its hazards, the ids of the hazards a publish refuses unless it allows them, the types whose definition changes, and the formula fields it makes stale with the rows each table holds.",
             "inputSchema": input,
             "annotations": superschematic_rules_handler::tools::annotations(true, false, false),
         }),
         json!({
             "name": "publish",
-            "description": "Publishes the database's schema documents: plans the migration from the model the database recorded, refuses a destructive or data-dependent hazard it does not allow, applies the plan and serves the new tables from the next request.",
+            "description": "Publishes the database's schema documents: plans the migration from the model the database recorded, refuses a destructive or data-dependent hazard it does not allow, applies the plan and serves the new tables from the next request. A plan with no step migrates nothing: the documents are recorded alone.",
             "inputSchema": input,
             "annotations": superschematic_rules_handler::tools::annotations(false, false, false),
         }),

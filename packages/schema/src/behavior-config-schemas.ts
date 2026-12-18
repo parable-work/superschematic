@@ -323,15 +323,32 @@ export type DerivedConfigSchema = {
 export type FormulasConfigSchema = {
   /** The formula fields, by own top-level field. */
   readonly fields: { readonly [key: string]: {
-    /** The own top-level fields the function reads, other formula fields among them, never the field itself. */
+    /** What the function reads, never the field itself: own top-level fields, other formula fields among them; a field of a row a path of to-one relations reaches (customer.tier); and a set of the config, by its name. */
     readonly from: readonly string[];
-    /** The name of the function that computes the value, which the host maps to code and the core only compares. */
-    readonly function: string;
-    /** A text the author moves when the function's body changes, so that every row's value is stale again. */
+    /** The name of the function that computes the value, which the host maps to code and the core only compares. A field names a function or gives its source, never both. */
+    readonly function?: string;
+    /** A text the author moves when a named function's body changes, so that every row's value is stale again. */
     readonly revision?: string;
+    /** The function itself: one JavaScript or TypeScript function of an object of its inputs, which a host with an evaluator runs and the core only compares. An edit of it makes every row's value stale. */
+    readonly source?: string;
   } };
   /** The permission a caller needs to read what is pending and to settle. */
   readonly permission: string;
+  /** The sets a formula reads, by name: the instances of another schema that point at the instance through a to-one relation, folded to one number or handed as the fields named of each. */
+  readonly sets?: { readonly [key: string]: {
+    /** For sum, min and max, the numeric field of the set's instances. */
+    readonly field?: string;
+    /** For a set with no fold, the own fields of each instance the function is handed, as a list of objects in key order. */
+    readonly fields?: readonly string[];
+    /** What the set is folded to: how many instances it has, or the sum, the least or the greatest of field over those that hold a number. A set gives a fold or fields, never both. */
+    readonly fold?: 'count' | 'sum' | 'min' | 'max';
+    /** That schema's to-one relation to this type, by its name. */
+    readonly link: string;
+    /** The schema whose instances point at this type's. */
+    readonly schema: string;
+    /** The own fields an instance of the set holds, each with its value; every instance that points here when absent. */
+    readonly where?: { readonly [key: string]: string | number | boolean };
+  } };
 };
 
 /** Holds' configSchema. */
@@ -443,6 +460,12 @@ export type NumberingConfigSchema = {
     /** The link's name in the type's Links config. */
     readonly link: string;
   };
+};
+
+/** Ordered's configSchema. */
+export type OrderedConfigSchema = {
+  /** What the rows are ordered within: an own field or a to-one relation of the table, a sheet's rows among themselves. One order for the whole table when absent. It stays while the table has rows. */
+  readonly within?: string;
 };
 
 /** Payments' configSchema. */
@@ -880,6 +903,7 @@ export interface BehaviorConfigSchemas {
   Holds: HoldsConfigSchema;
   Lease: LeaseConfigSchema;
   Numbering: NumberingConfigSchema;
+  Ordered: OrderedConfigSchema;
   Payments: PaymentsConfigSchema;
   Presence: PresenceConfigSchema;
   Provenance: ProvenanceConfigSchema;

@@ -26,7 +26,8 @@ import type {
   Refusal,
   Routed,
 } from './contract.js';
-import { runDue, runDueAsync, serve, serveAsync, RefusalError, type AsyncStore, type Outcome, type Ran, type Store } from './host.js';
+import { compute, FORMULAS_USE, pendingOf, settlingCaller, type Computed, type FormulaRunner, type FormulaSettling } from './formulas.js';
+import { runDue, runDueAsync, serve, serveAsync, refusalOf, RefusalError, type AsyncStore, type Outcome, type Ran, type ServeOptions, type Store } from './host.js';
 import { encode, JSON_CODEC, type Codec } from './json.js';
 import { loadHandler, type HandlerModule, type WasmSource } from './wasm.js';
 
@@ -115,6 +116,8 @@ export interface Responses {
   change: Json;
   types: { namespace: string; name: string; liveVersion: number }[];
   tools: ToolEntry[];
+  /** Each item's answer, in the batch's order (#1317). */
+  batch: { results: Json[] };
 }
 
 /** What a request of a kind answers. */
@@ -186,6 +189,60 @@ export interface DevOptions {
   readonly uuid?: () => string;
   /** The MCP endpoint's transport; without it the endpoint is 404. */
   readonly mcp?: DevMcp;
+  /**
+   * The host's formula evaluator (#1314); @superschematic/formulas makes
+   * one. With it a define takes a Formulas field that gives its source, a
+   * write that leaves a row with a stale formula settles the row's sources
+   * in its own transaction, as the runner, and a publish recalculates the
+   * type's rows. Without it the host refuses a define of such a field.
+   */
+  readonly formulas?: FormulaRunner;
+  /**
+   * When the host computes a type's rows again: after each publish of the
+   * type, whose sources may have changed, or only when asked
+   * (recalculate). After each publish unless given; nothing without
+   * formulas.
+   */
+  readonly recalculate?: 'afterPublish' | 'whenAsked';
+}
+
+/** What a recalculation did: the rows it settled, and how many of their fields took a value and how many an error. */
+export interface Recalculated {
+  rows: number;
+  settled: number;
+  failed: number;
+}
+
+// The rows a recalculation reads at a time: staleFormulas' most.
+const RECALCULATE_PAGE = 100;
+
+// A recalculation reads a type's rows that hold a stale formula a page at
+// a time: the request of a page, and the page's rows and next cursor from
+// its answer.
+function staleFormulasRequest(type: string, cursor: string | null): HandlerRequest {
+  return { kind: 'tableOperation', type, use: FORMULAS_USE, operation: 'staleFormulas', params: { all: true, limit: RECALCULATE_PAGE, ...(cursor === null ? {} : { cursor }) } };
+}
+
+function stalePage(answer: unknown): { rows: { id: string; pending: NonNullable<ReturnType<typeof pendingOf>> }[]; next: string | null } {
+  const page = answer as { items?: unknown; next?: unknown } | null;
+  const rows = [];
+  for (const item of Array.isArray(page?.items) ? page.items : []) {
+    const pending = pendingOf(item);
+    const id = (item as { id?: unknown } | null)?.id;
+    if (pending !== undefined && typeof id === 'string') rows.push({ id, pending });
+  }
+  return { rows, next: typeof page?.next === 'string' ? page.next : null };
+}
+
+function settleOperation(type: string, id: string, basis: string, computed: Computed): HandlerRequest {
+  return { kind: 'operation', type, id, use: FORMULAS_USE, operation: 'settle', params: { basis, values: computed.values, errors: computed.errors } };
+}
+
+function tally(into: Recalculated, answer: unknown): void {
+  const settled = answer as { settled?: unknown; failed?: unknown } | null;
+  into.rows += 1;
+  into.settled += Array.isArray(settled?.settled) ? settled.settled.length : 0;
+  into.failed += Array.isArray(settled?.failed) ? settled.failed.length : 0;
 }
 
 const encoder = new TextEncoder();
@@ -263,6 +320,8 @@ export class Dev {
   readonly #heartbeat: number;
   readonly #uuid: () => string;
   readonly #mcp: DevMcp | undefined;
+  readonly #formulas: FormulaSettling | undefined;
+  readonly #recalculate: 'afterPublish' | 'whenAsked';
 
   /**
    * The host over a store. store may be a function that makes one from the
@@ -288,6 +347,8 @@ export class Dev {
     this.#heartbeat = options.heartbeat ?? 5000;
     this.#uuid = options.uuid ?? (() => crypto.randomUUID());
     this.#mcp = options.mcp;
+    this.#formulas = options.formulas === undefined ? undefined : { evaluator: options.formulas, caller: this.#runner, fresh: () => ({ request: this.#uuid(), id: this.#uuid() }) };
+    this.#recalculate = options.recalculate ?? 'afterPublish';
     // A policy the handler cannot read fails here, not at the first request.
     this.#call('events', { mode: 'admit', caller: { ...SYSTEM_CALLER }, query: {}, policy: this.#policy });
   }
@@ -313,8 +374,18 @@ export class Dev {
       this.store,
       request,
       { caller, now: this.#clock(), request: requestId, id: this.#uuid(), namespace: ns },
-      { policy: this.#policy, codec: this.#codec, ...(respond === undefined ? {} : { respond: { answer: respond, requestId } }) },
+      { ...this.#serving(), ...(respond === undefined ? {} : { respond: { answer: respond, requestId } }) },
     );
+    if (outcome.ok && request.kind === 'publish' && this.#formulas !== undefined && this.#recalculate === 'afterPublish') {
+      try {
+        this.#recalculateIn(request.type, ns);
+      } catch (error) {
+        if (error instanceof RefusalError) {
+          return { ok: false, refusal: error.refusal };
+        }
+        throw error;
+      }
+    }
     if (this.#drain === 'afterEachRequest') {
       try {
         this.runDue(ns);
@@ -326,6 +397,66 @@ export class Dev {
       }
     }
     return outcome;
+  }
+
+  // What every run of the host's is served with.
+  #serving(): ServeOptions {
+    return { policy: this.#policy, codec: this.#codec, ...(this.#formulas === undefined ? {} : { formulas: this.#formulas }) };
+  }
+
+  /**
+   * Computes again every row of a type that holds a stale formula field
+   * (#1314), a page of rows at a time, each row's settle a transaction of
+   * its own, as the runner: what a host runs after a source or a revision
+   * changed, when it does not recalculate after each publish. A
+   * RefusalError when the host has no formula evaluator, or the type
+   * composes no Formulas. The runner settles holding the permission the
+   * type's Formulas config names.
+   */
+  recalculate(type: string, namespace = 'default'): Recalculated {
+    if (this.#formulas === undefined) {
+      throw new RefusalError(refusalOf('invalid_argument', 'recalculate: this host has no formula evaluator (the formulas option)'));
+    }
+    const done = this.#recalculateIn(type, namespace || 'default', true);
+    if (this.#drain === 'afterEachRequest') {
+      this.runDue(namespace || 'default');
+    }
+    return done;
+  }
+
+  // The recalculation itself. A type that composes no Formulas has nothing
+  // to compute, which only a caller that asked by name is told.
+  #recalculateIn(type: string, namespace: string, asked = false): Recalculated {
+    const formulas = this.#formulas;
+    const done: Recalculated = { rows: 0, settled: 0, failed: 0 };
+    if (formulas === undefined) return done;
+    const as = (caller: Caller) => (request: HandlerRequest): Outcome =>
+      serve(this.handler, this.store, request, { caller, now: this.#clock(), namespace, ...formulas.fresh() }, this.#serving());
+    // The runner settles holding the permission the type's config names.
+    const described = as(formulas.caller)({ kind: 'describe', type });
+    const caller = described.ok ? settlingCaller(formulas.caller, described.response) : undefined;
+    if (caller === undefined) {
+      if (asked) throw new RefusalError(described.ok ? refusalOf('invalid_argument', `recalculate: ${type} composes no Formulas`) : described.refusal);
+      return done;
+    }
+    const run = as(caller);
+    let cursor: string | null = null;
+    do {
+      const listed = run(staleFormulasRequest(type, cursor));
+      if (!listed.ok) {
+        if (asked) throw new RefusalError(listed.refusal);
+        return done;
+      }
+      const page = stalePage(listed.response);
+      for (const row of page.rows) {
+        const computed = compute(formulas.evaluator, row.pending.items);
+        if (computed === undefined) continue;
+        const settled = run(settleOperation(type, row.id, row.pending.basis, computed));
+        if (settled.ok) tally(done, settled.response);
+      }
+      cursor = page.next;
+    } while (cursor !== null);
+    return done;
   }
 
   /** Serves one request as a caller: its answer, or a RefusalError carrying its refusal. */
@@ -346,10 +477,7 @@ export class Dev {
       for (const ns of targets) {
         this.store.setNamespace?.(ns);
         ran.push(
-          ...runDue(this.handler, this.store, this.#clock(), this.#runner, () => ({ request: this.#uuid(), id: this.#uuid() }), {
-            policy: this.#policy,
-            codec: this.#codec,
-          }),
+          ...runDue(this.handler, this.store, this.#clock(), this.#runner, () => ({ request: this.#uuid(), id: this.#uuid() }), this.#serving()),
         );
       }
     } finally {
@@ -596,6 +724,8 @@ export class AsyncDev {
   readonly #heartbeat: number;
   readonly #uuid: () => string;
   readonly #mcp: DevMcp | undefined;
+  readonly #formulas: FormulaSettling | undefined;
+  readonly #recalculate: 'afterPublish' | 'whenAsked';
   #queue: Promise<void> = Promise.resolve();
 
   static async open(
@@ -621,6 +751,8 @@ export class AsyncDev {
     this.#heartbeat = options.heartbeat ?? 5000;
     this.#uuid = options.uuid ?? (() => crypto.randomUUID());
     this.#mcp = options.mcp;
+    this.#formulas = options.formulas === undefined ? undefined : { evaluator: options.formulas, caller: this.#runner, fresh: () => ({ request: this.#uuid(), id: this.#uuid() }) };
+    this.#recalculate = options.recalculate ?? 'afterPublish';
     this.#call('events', { mode: 'admit', caller: { ...SYSTEM_CALLER }, query: {}, policy: this.#policy });
   }
 
@@ -649,8 +781,18 @@ export class AsyncDev {
         this.store,
         request,
         { caller, now: this.#clock(), request: requestId, id: this.#uuid(), namespace: ns },
-        { policy: this.#policy, codec: this.#codec, ...(respond === undefined ? {} : { respond: { answer: respond, requestId } }) },
+        { ...this.#serving(), ...(respond === undefined ? {} : { respond: { answer: respond, requestId } }) },
       );
+      if (outcome.ok && request.kind === 'publish' && this.#formulas !== undefined && this.#recalculate === 'afterPublish') {
+        try {
+          await this.#recalculateIn(request.type, ns);
+        } catch (error) {
+          if (error instanceof RefusalError) {
+            return { ok: false, refusal: error.refusal };
+          }
+          throw error;
+        }
+      }
       if (this.#drain === 'afterEachRequest') {
         try {
           await this.#runDueUnlocked(ns);
@@ -663,6 +805,60 @@ export class AsyncDev {
       }
       return outcome;
     });
+  }
+
+  // What every run of the host's is served with.
+  #serving(): ServeOptions {
+    return { policy: this.#policy, codec: this.#codec, ...(this.#formulas === undefined ? {} : { formulas: this.#formulas }) };
+  }
+
+  /**
+   * Computes again every row of a type that holds a stale formula field
+   * (#1314), as Dev's recalculate does, over an asynchronous store.
+   */
+  recalculate(type: string, namespace = 'default'): Promise<Recalculated> {
+    return this.#serialized(async () => {
+      if (this.#formulas === undefined) {
+        throw new RefusalError(refusalOf('invalid_argument', 'recalculate: this host has no formula evaluator (the formulas option)'));
+      }
+      const done = await this.#recalculateIn(type, namespace || 'default', true);
+      if (this.#drain === 'afterEachRequest') {
+        await this.#runDueUnlocked(namespace || 'default');
+      }
+      return done;
+    });
+  }
+
+  async #recalculateIn(type: string, namespace: string, asked = false): Promise<Recalculated> {
+    const formulas = this.#formulas;
+    const done: Recalculated = { rows: 0, settled: 0, failed: 0 };
+    if (formulas === undefined) return done;
+    const as = (caller: Caller) => (request: HandlerRequest): Promise<Outcome> =>
+      serveAsync(this.handler, this.store, request, { caller, now: this.#clock(), namespace, ...formulas.fresh() }, this.#serving());
+    const described = await as(formulas.caller)({ kind: 'describe', type });
+    const caller = described.ok ? settlingCaller(formulas.caller, described.response) : undefined;
+    if (caller === undefined) {
+      if (asked) throw new RefusalError(described.ok ? refusalOf('invalid_argument', `recalculate: ${type} composes no Formulas`) : described.refusal);
+      return done;
+    }
+    const run = as(caller);
+    let cursor: string | null = null;
+    do {
+      const listed = await run(staleFormulasRequest(type, cursor));
+      if (!listed.ok) {
+        if (asked) throw new RefusalError(listed.refusal);
+        return done;
+      }
+      const page = stalePage(listed.response);
+      for (const row of page.rows) {
+        const computed = compute(formulas.evaluator, row.pending.items);
+        if (computed === undefined) continue;
+        const settled = await run(settleOperation(type, row.id, row.pending.basis, computed));
+        if (settled.ok) tally(done, settled.response);
+      }
+      cursor = page.next;
+    } while (cursor !== null);
+    return done;
   }
 
   async request<R extends HandlerRequest>(caller: Caller, request: R, namespace = 'default'): Promise<ResponseOf<R>> {
@@ -681,10 +877,7 @@ export class AsyncDev {
       for (const ns of targets) {
         await this.store.setNamespace?.(ns);
         ran.push(
-          ...(await runDueAsync(this.handler, this.store, this.#clock(), this.#runner, () => ({ request: this.#uuid(), id: this.#uuid() }), {
-            policy: this.#policy,
-            codec: this.#codec,
-          })),
+          ...(await runDueAsync(this.handler, this.store, this.#clock(), this.#runner, () => ({ request: this.#uuid(), id: this.#uuid() }), this.#serving())),
         );
       }
     } finally {

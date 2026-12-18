@@ -71,7 +71,12 @@ export interface RowChange {
 /**
  * What a request asks (the handler's Request). A type's name is `type`; a
  * use's id is `use`, empty for the one use whose behavior declares the
- * operation.
+ * operation. A batch (#1317) is several writes of rows as one request,
+ * applied in order in one transaction, all of them or none: it answers
+ * `{ results }`, each item's answer in order, and the first item refused
+ * refuses it, its refusal's details naming the item (`item`). `offset` and
+ * `total` are the host loop's, for the one item it hands the handler at a
+ * time.
  */
 export type HandlerRequest =
   | { kind: 'define'; document: Document }
@@ -87,7 +92,18 @@ export type HandlerRequest =
   | { kind: 'deadline'; type: string; id: string; use: string; name: string; at: number; payload?: unknown }
   | { kind: 'change'; type: string; id: string; change: unknown; seq?: number }
   | { kind: 'types' }
-  | { kind: 'tools' };
+  | { kind: 'tools' }
+  | { kind: 'batch'; items: BatchItem[]; offset?: number; total?: number };
+
+/**
+ * One item of a batch (#1317): a create, an update, a delete or an
+ * operation of a row, as the request it would be alone.
+ */
+export type BatchItem =
+  | { kind: 'create'; type: string; data?: Fields; params?: Fields }
+  | { kind: 'update'; type: string; id: string; patch: Fields; preconditions?: Fields; expectedVersion?: number }
+  | { kind: 'delete'; type: string; id: string; preconditions?: Fields; expectedVersion?: number }
+  | { kind: 'operation'; type: string; id: string; use: string; operation: string; params?: unknown; preconditions?: Fields; expectedVersion?: number };
 
 /** What a request runs with beside itself: its caller, the time in epoch milliseconds, the host's id for it, a fresh version 4 UUID, hyphenated, and its namespace (defaulting to "default"). */
 export interface Context {

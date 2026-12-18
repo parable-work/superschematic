@@ -526,6 +526,54 @@ pub struct Sort {
     pub desc: bool,
 }
 
+/// The sort of a list that gives none, of a type whose rows a person
+/// orders (#1316): by what its first Ordered use orders within, when it
+/// names one, then by the use's position. Rows that hold no position read
+/// last. None for a type with no such use, whose rows read in key order.
+pub fn ordered_sort(model: &Model) -> Vec<Sort> {
+    let Some(used) = model
+        .uses
+        .iter()
+        .find(|used| used.spec.behavior == "Ordered")
+    else {
+        return Vec::new();
+    };
+    let Some(position) = model
+        .owned
+        .iter()
+        .find(|owned| owned.use_id == used.id() && owned.value)
+    else {
+        return Vec::new();
+    };
+    let mut sort = Vec::new();
+    let within = used
+        .spec
+        .config
+        .as_ref()
+        .and_then(|config| config.get("within"))
+        .and_then(Value::as_str);
+    if let Some(within) = within {
+        let field = model.fields.iter().find(|field| {
+            field
+                .relation
+                .as_ref()
+                .is_some_and(|relation| relation.name == within)
+        });
+        let field = field.or_else(|| model.fields.iter().find(|field| field.name == within));
+        if let Some(field) = field.filter(|field| !field.list && field.kind.sorts()) {
+            sort.push(Sort {
+                field: field.name.clone(),
+                desc: false,
+            });
+        }
+    }
+    sort.push(Sort {
+        field: position.field.clone(),
+        desc: false,
+    });
+    sort
+}
+
 impl Sort {
     /// A sort as a query writes it: `placedAt`, or `-placedAt` descending.
     pub fn parse(text: &str) -> Sort {

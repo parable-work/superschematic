@@ -1,7 +1,7 @@
 // Formulas' class (D103): the build derives formulas.behavior.json from it
 // (make behaviors), which the behaviors' core reads.
 import { Generic } from "superscalar";
-import { computed, declaresBehavior, volatile, type Integer, type JsonSchema } from "@superschematic/db";
+import { computed, declaresBehavior, volatile, type Hears, type Integer, type JsonSchema } from "@superschematic/db";
 
 /** A string that is not empty. */
 type Named = JsonSchema<string, { minLength: 1 }>;
@@ -10,21 +10,59 @@ interface FormulasConfig {
   /** The formula fields, by own top-level field. */
   fields: JsonSchema<Record<JsonSchema<string, { minLength: 1; maxLength: 64 }>, {
     /**
-     * The own top-level fields the function reads, other formula fields
-     * among them, never the field itself.
+     * What the function reads, never the field itself: own top-level
+     * fields, other formula fields among them; a field of a row a path of
+     * to-one relations reaches (customer.tier); and a set of the config, by
+     * its name.
      */
     from: JsonSchema<Named[], { minItems: 1; maxItems: 16; uniqueItems: true }>;
     /**
      * The name of the function that computes the value, which the host maps
-     * to code and the core only compares.
+     * to code and the core only compares. A field names a function or gives
+     * its source, never both.
      */
-    function: JsonSchema<string, { minLength: 1; maxLength: 200 }>;
+    function?: JsonSchema<string, { minLength: 1; maxLength: 200 }>;
     /**
-     * A text the author moves when the function's body changes, so that
+     * The function itself: one JavaScript or TypeScript function of an
+     * object of its inputs, which a host with an evaluator runs and the
+     * core only compares. An edit of it makes every row's value stale.
+     */
+    source?: JsonSchema<string, { minLength: 1; maxLength: 8192 }>;
+    /**
+     * A text the author moves when a named function's body changes, so that
      * every row's value is stale again.
      */
     revision?: JsonSchema<string, { minLength: 1; maxLength: 64 }>;
   }>, { minProperties: 1; maxProperties: 64 }>;
+  /**
+   * The sets a formula reads, by name: the instances of another schema
+   * that point at the instance through a to-one relation, folded to one
+   * number or handed as the fields named of each.
+   */
+  sets?: JsonSchema<Record<JsonSchema<string, { pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$" }>, Hears<{
+    /** The schema whose instances point at this type's. */
+    schema: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+    /** That schema's to-one relation to this type, by its name. */
+    link: Named;
+    /**
+     * The own fields an instance of the set holds, each with its value;
+     * every instance that points here when absent.
+     */
+    where?: JsonSchema<Record<string, string | number | boolean>, { minProperties: 1; maxProperties: 8 }>;
+    /**
+     * What the set is folded to: how many instances it has, or the sum, the
+     * least or the greatest of field over those that hold a number. A set
+     * gives a fold or fields, never both.
+     */
+    fold?: "count" | "sum" | "min" | "max";
+    /** For sum, min and max, the numeric field of the set's instances. */
+    field?: Named;
+    /**
+     * For a set with no fold, the own fields of each instance the function
+     * is handed, as a list of objects in key order.
+     */
+    fields?: JsonSchema<Named[], { minItems: 1; maxItems: 16; uniqueItems: true }>;
+  }>>, { maxProperties: 16 }>;
   /** The permission a caller needs to read what is pending and to settle. */
   permission: Named;
 }
@@ -32,17 +70,23 @@ interface FormulasConfig {
 /** One stale formula field of a row. */
 interface PendingItem {
   field: string;
-  function: string;
+  /** The function's name, for a field that names one. */
+  function?: string;
+  /** The function's source, for a field that gives it. */
+  source?: string;
   revision?: string;
   /**
-   * The inputs that hold a value, by field name. An input named in awaits
-   * holds the value it had before; the caller replaces it with the one it
-   * computes.
+   * The inputs that hold a value, by the name from gives each: a field's
+   * name, a path, a set's name. An input named in awaits holds the value it
+   * had before; the caller replaces it with the one it computes.
    */
   inputs: object;
   /** The formula fields among its inputs that are stale too, and listed before it. */
   awaits: string[];
-  /** The formula fields among its inputs whose function failed. */
+  /**
+   * The inputs that give it no value: the formula fields whose function
+   * failed, and the sets with more instances than a formula reads.
+   */
   failed: string[];
   /** The field's JSON Schema: what the value must be. */
   output: JsonSchema<unknown, { type: ["object", "boolean"] }>;
@@ -116,8 +160,9 @@ enum FormulasVeto {
 
 /**
  * Own fields a function computes from other own fields of the row, formula
- * fields among them. The core runs no function: it hashes each field's
- * function name, revision, output and inputs, holds the field stale while
+ * fields among them, from fields of the rows its to-one relations reach, and
+ * from sets of the rows that point at it. The core runs no function: it hashes each field's
+ * function name or source, revision, output and inputs, holds the field stale while
  * that hash differs from the one it was settled under, and takes the values
  * a host computed through settle. A field that reads another formula field
  * awaits it, the fields are kept in dependency order, and a cycle refuses the
@@ -168,7 +213,9 @@ export abstract class Formulas<C extends FormulasConfig> {
 
   /**
    * Lists the rows that hold a stale formula field, in key order, each as
-   * pending answers it. Needs the config's permission.
+   * pending answers it. A write of a row a path reaches flags no row, so
+   * with a path in the config it reads every row. Needs the config's
+   * permission.
    * @scope schema
    * @checks permission
    */

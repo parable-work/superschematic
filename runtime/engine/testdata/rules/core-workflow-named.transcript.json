@@ -38,7 +38,8 @@
     "Waitlist",
     "EffectiveDates",
     "ExternalAction",
-    "Formulas"
+    "Formulas",
+    "Ordered"
   ],
   "scenarios": [
     {

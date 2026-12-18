@@ -80,6 +80,9 @@ pub(crate) struct Served {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Types {
     pub model_hash: String,
+    /// Each type's version in the record the types were read from: what a
+    /// publish that moves no model still moves (#1320).
+    pub versions: BTreeMap<String, i64>,
     pub types: BTreeMap<String, Served>,
     pub models: BTreeMap<String, Model>,
 }
@@ -238,6 +241,7 @@ pub(crate) fn serve(
         .collect();
     Ok(Types {
         model_hash: record.model_hash.clone(),
+        versions: record.versions.clone(),
         types,
         models,
     })
@@ -291,6 +295,57 @@ pub(crate) fn versions_after(
             None => 1,
         };
         out.insert(type_name.clone(), version);
+    }
+    out
+}
+
+/// The types a publish moves on: those whose version is not the recorded
+/// one's, a new type among them, in name order.
+pub(crate) fn changed(previous: Option<&Record>, versions: &BTreeMap<String, i64>) -> Vec<String> {
+    versions
+        .iter()
+        .filter(|(type_name, version)| {
+            previous.and_then(|previous| previous.versions.get(*type_name)) != Some(*version)
+        })
+        .map(|(type_name, _)| type_name.clone())
+        .collect()
+}
+
+/// A type's Formulas config in documents: the `fields` of its first
+/// Formulas use, by field.
+fn formulas(documents: &[Value], type_name: &str) -> Option<serde_json::Map<String, Value>> {
+    type_document(documents, type_name)?
+        .get("types")?
+        .get(type_name)?
+        .get("behaviors")?
+        .as_array()?
+        .iter()
+        .find(|used| used.get("name").and_then(Value::as_str) == Some("Formulas"))?
+        .get("config")?
+        .get("fields")?
+        .as_object()
+        .cloned()
+}
+
+/// The formula fields a publish of `documents` makes stale on every row of
+/// a recorded type (#1320): each field of a type's Formulas config that the
+/// recorded documents lack or give another formula, by type, in name
+/// order. A type the record does not hold has no row to make stale.
+pub(crate) fn stale_formulas(previous: &Record, documents: &[Value]) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    for type_name in previous.layout.types.keys() {
+        let Some(now) = formulas(documents, type_name) else {
+            continue;
+        };
+        let before = formulas(&previous.documents, type_name).unwrap_or_default();
+        let fields: Vec<String> = now
+            .iter()
+            .filter(|(field, formula)| before.get(*field) != Some(*formula))
+            .map(|(field, _)| field.clone())
+            .collect();
+        if !fields.is_empty() {
+            out.push((type_name.clone(), fields));
+        }
     }
     out
 }
@@ -379,5 +434,85 @@ mod tests {
         assert!(order["enums"].get("Size").is_some());
         assert!(order["types"].get("Customer").is_some());
         assert!(type_document(&documents, "Invoice").is_none());
+    }
+
+    fn lines(formulas: Value) -> Vec<Value> {
+        vec![json!({"name": "shop-db", "kind": "DB", "types": {
+            "Line": {"name": "Line", "fields": [], "behaviors": [
+                {"name": "Workflow", "field": "status", "config": {}},
+                {"name": "Formulas", "implements": true, "config": {"permission": "p", "fields": formulas}}
+            ]},
+            "Order": {"name": "Order", "fields": []}
+        }})]
+    }
+
+    fn recorded(documents: Vec<Value>, versions: &[(&str, i64)]) -> Record {
+        let table = |name: &str| {
+            json!({"type": name, "table": name.to_lowercase(),
+                   "key": {"field": "id", "column": "id", "type": "Identity.UUID"},
+                   "version": "_version", "own": [], "uses": [],
+                   "spec": {"name": name, "fields": [], "uses": []}})
+        };
+        Record {
+            service: "shop-db".to_owned(),
+            model_hash: "m1".to_owned(),
+            versions: versions
+                .iter()
+                .map(|(name, version)| ((*name).to_owned(), *version))
+                .collect(),
+            documents,
+            layout: serde_json::from_value(
+                json!({"types": {"Line": table("Line"), "Order": table("Order")}}),
+            )
+            .expect("a layout"),
+        }
+    }
+
+    #[test]
+    fn a_publish_names_the_types_it_moves_and_the_formulas_it_makes_stale() {
+        let subtotal = json!({"from": ["quantity"], "function": "lines.subtotal"});
+        let before = recorded(
+            lines(json!({"subtotal": subtotal.clone()})),
+            &[("Line", 3), ("Order", 1)],
+        );
+
+        // The same documents move nothing.
+        let same = lines(json!({"subtotal": subtotal.clone()}));
+        let versions = versions_after(Some(&before), &same, &before.layout);
+        assert_eq!(changed(Some(&before), &versions), Vec::<String>::new());
+        assert_eq!(stale_formulas(&before, &same), vec![]);
+
+        // A revision moves the type on, and makes the field stale; a field
+        // the config adds is stale too, and one it keeps is not.
+        let moved = lines(json!({
+            "subtotal": {"from": ["quantity"], "function": "lines.subtotal", "revision": "2"},
+            "total": {"from": ["subtotal"], "function": "lines.total"}
+        }));
+        let versions = versions_after(Some(&before), &moved, &before.layout);
+        assert_eq!(
+            versions,
+            BTreeMap::from([("Line".to_owned(), 4), ("Order".to_owned(), 1)])
+        );
+        assert_eq!(changed(Some(&before), &versions), vec!["Line".to_owned()]);
+        assert_eq!(
+            stale_formulas(&before, &moved),
+            vec![(
+                "Line".to_owned(),
+                vec!["subtotal".to_owned(), "total".to_owned()]
+            )]
+        );
+        let kept = lines(
+            json!({"subtotal": subtotal, "total": {"from": ["subtotal"], "function": "lines.total"}}),
+        );
+        assert_eq!(
+            stale_formulas(&before, &kept),
+            vec![("Line".to_owned(), vec!["total".to_owned()])]
+        );
+
+        // A first publish moves every type, and has no row to make stale.
+        assert_eq!(
+            changed(None, &versions_after(None, &moved, &before.layout)),
+            vec!["Line".to_owned(), "Order".to_owned()]
+        );
     }
 }

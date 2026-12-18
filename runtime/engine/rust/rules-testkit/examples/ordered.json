@@ -1,0 +1,30 @@
+{
+  "types": [
+    {
+      "name": "Row",
+      "fields": [
+        {"name": "title", "type": "string"},
+        {"name": "sheet", "type": "string"}
+      ],
+      "uses": [
+        {"behavior": "Ordered", "anchor": {"field": "rank"}, "config": {"within": "sheet"}}
+      ]
+    }
+  ],
+  "callers": {
+    "editor": {"subject": "alice"}
+  },
+  "steps": [
+    {"type": "Row", "caller": "editor", "now": 1, "action": {"kind": "create", "id": "r1", "own": {"title": "Rent", "sheet": "costs"}}},
+    {"type": "Row", "caller": "editor", "now": 2, "action": {"kind": "create", "id": "r2", "own": {"title": "Power", "sheet": "costs"}}},
+    {"type": "Row", "caller": "editor", "now": 3, "action": {"kind": "create", "id": "r3", "own": {"title": "Water", "sheet": "costs"}}},
+    {"type": "Row", "caller": "editor", "now": 4, "action": {"kind": "create", "id": "p1", "own": {"title": "Launch", "sheet": "plan"}}},
+    {"type": "Row", "caller": "editor", "now": 5, "action": {"kind": "operation", "key": "r3", "useId": "rank", "operation": "moveBefore", "params": {"id": "r2"}}, "expect": {"result": {"position": "V0000V"}}},
+    {"type": "Row", "caller": "editor", "now": 6, "action": {"kind": "operation", "key": "r3", "useId": "rank", "operation": "moveBefore", "params": {"id": "r2"}}, "expect": {"result": {"position": "V0000V"}, "rows": []}},
+    {"type": "Row", "caller": "editor", "now": 7, "action": {"kind": "operation", "key": "r3", "useId": "rank", "operation": "moveAfter", "params": {"id": "p1"}}, "expect": {"refusal": {"code": "invalid_argument"}, "rows": []}},
+    {"type": "Row", "caller": "editor", "now": 8, "action": {"kind": "update", "key": "r3", "patch": {"rank": "A"}}, "expect": {"refusal": {"code": "invalid_instance"}, "rows": []}},
+    {"type": "Row", "caller": "editor", "now": 9, "action": {"kind": "operation", "key": "r1", "useId": "rank", "operation": "moveToEnd", "params": {}}, "expect": {"result": {"position": "V0003"}}},
+    {"type": "Row", "caller": "editor", "now": 10, "action": {"kind": "tableOperation", "useId": "rank", "operation": "arrange", "params": {"ids": ["r1", "r2", "r3"], "within": "costs"}}, "expect": {"result": {"moved": [{"id": "r1", "position": "A"}, {"id": "r2", "position": "L"}]}}},
+    {"type": "Row", "caller": "editor", "now": 11, "action": {"kind": "update", "key": "r2", "patch": {"sheet": "plan"}}}
+  ]
+}

@@ -32,6 +32,7 @@ import type {
   HoldsConfig,
   LeaseConfig,
   NumberingConfig,
+  OrderedConfig,
   PaymentsConfig,
   PresenceConfig,
   ProvenanceConfig,
@@ -62,6 +63,7 @@ import type {
   HoldsConfigSchema,
   LeaseConfigSchema,
   NumberingConfigSchema,
+  OrderedConfigSchema,
   PaymentsConfigSchema,
   PresenceConfigSchema,
   ProvenanceConfigSchema,
@@ -171,6 +173,7 @@ holds<Equal<NumberingConfig["reset"], NumberingConfigSchema["reset"]>>();
 holds<Matches<TimersConfig, TimersConfigSchema, "status">>();
 holds<Matches<DerivedConfig, DerivedConfigSchema>>();
 holds<Matches<FormulasConfig, FormulasConfigSchema>>();
+holds<Matches<OrderedConfig, OrderedConfigSchema>>();
 holds<Matches<ProvenanceConfig, ProvenanceConfigSchema>>();
 holds<Matches<LeaseConfig, LeaseConfigSchema, "status">>();
 holds<Matches<AssignmentConfig, AssignmentConfigSchema>>();

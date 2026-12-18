@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -153,6 +154,60 @@ func TestCheckPreflightChecksEncryptionKeys(t *testing.T) {
 			}
 			if err := CheckPreflight(apiOf(tc.op, key), cfg, opts); err != nil && strings.Contains(err.Error(), "Encrypted<T>") {
 				t.Fatalf("CheckPreflight of an API that holds the key = %v", err)
+			}
+		})
+	}
+}
+
+// CheckPreflight refuses a Go or a Rust API server over a database with a
+// Formulas field that gives its source (#1314): neither has an evaluator
+// to run one. A TypeScript server, and a field that names its function,
+// pass.
+func TestCheckPreflightRefusesAFormulaSourceBehindAGoOrRustServer(t *testing.T) {
+	database := func(formula string) *ir.Schema {
+		return &ir.Schema{Name: "orders-db", Kind: ir.SchemaKindDB, Types: map[string]*ir.TypeDef{
+			"Line": {Name: "Line", Role: ir.RoleDBTable,
+				Behaviors: []ir.BehaviorRef{{Name: "Formulas", Implements: true, Config: json.RawMessage(`{"permission": "lines.compute", "fields": {"subtotal": {"from": ["quantity"], ` + formula + `}}}`)}},
+				Fields: []*ir.FieldDef{
+					{Name: "quantity", TypeRef: ir.TypeRef{Name: "number"}},
+					{Name: "subtotal", TypeRef: ir.TypeRef{Name: "number"}},
+				}},
+		}}
+	}
+	api := &ir.Schema{Name: "orders-api", Kind: ir.SchemaKindAPI, Types: map[string]*ir.TypeDef{},
+		Dependencies: []ir.ServiceRef{{Name: "orders-db", Kind: ir.SchemaKindDB}}}
+	const source = `"source": "({ quantity }) => quantity * 2"`
+	for _, tc := range []struct {
+		language, formula, want string
+	}{
+		{"GO", source, "schema orders-api: its Go server opens orders-db, whose Line.subtotal gives its formula's source (#1314), which a host with an evaluator runs: a Go server has none"},
+		{"RUST", source, "schema orders-api: its Rust server opens orders-db, whose Line.subtotal gives its formula's source (#1314), which a host with an evaluator runs: a Rust server has none"},
+		{"TYPESCRIPT", source, ""},
+		{"GO", `"function": "lines.subtotal"`, ""},
+	} {
+		t.Run(tc.language+" "+tc.formula[:9], func(t *testing.T) {
+			keyed := map[string]any{"enabled": true}
+			dbCfg := &schemaconfig.SchemaConfig{Name: "orders-db", Kind: ir.SchemaKindDB, Outputs: map[string]any{"types": map[string]any{LangGo: keyed, LangTypeScript: keyed}}}
+			opts := Options{
+				Naming: naming.Default(),
+				LoadDependency: func(name string) (*ir.Schema, error) {
+					if name == "orders-db" {
+						return database(tc.formula), nil
+					}
+					return nil, errors.New("no such service")
+				},
+				DependencyConfig: func(name string) (*schemaconfig.SchemaConfig, bool) { return dbCfg, name == "orders-db" },
+			}
+			cfg := &schemaconfig.SchemaConfig{Name: "orders-api", Kind: ir.SchemaKindAPI, Outputs: map[string]any{
+				"types": map[string]any{strings.ToLower(tc.language): keyed},
+				"api":   map[string]any{"enabled": true, "language": tc.language},
+			}}
+			err := CheckPreflight(api, cfg, opts)
+			switch {
+			case tc.want == "" && err != nil && strings.Contains(err.Error(), "formula"):
+				t.Fatalf("CheckPreflight = %v, want no refusal of the formula", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Fatalf("CheckPreflight = %v, want it to say %q", err, tc.want)
 			}
 		})
 	}

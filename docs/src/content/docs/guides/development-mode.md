@@ -103,7 +103,8 @@ or its only type. A document may also be the type itself, with `name`,
   field, is anchored on a field of that name, as the table `format
   --to=ts` writes the schema as has it (D117). A General schema's
   Workflow is the field `status`, its use is `status`, and a type with a
-  `status` field of its own is refused. Numbering's is `label`.
+  `status` field of its own is refused. Numbering's is `label`, and
+  Ordered's is `position`.
 
 A behavior's fields read as a table's columns do. A field use's value is
 the field itself (`status`), and its other fields follow the field's name
@@ -116,8 +117,9 @@ Constants, StateRules, Approvals, Timers, Lease, Presence, Budget, Retries,
 Seats, Reconcile, Schedules, Pool, Rollups, Dependencies, Numbering,
 Revisions, Comments, Derived and Provenance, commerce's Stock, Holds,
 Calendar and Payments
-([Selling and booking](/superschematic/guides/commerce/)), Blueprint, and
-[Formulas](/superschematic/guides/formulas/).
+([Selling and booking](/superschematic/guides/commerce/)), Blueprint,
+[Formulas](/superschematic/guides/formulas/) and
+[Ordered](/superschematic/guides/ordered/).
 `examples/engine-notes` and `examples/engine-jobs` run on development mode
 alone. `test/notes.dev.test.ts` serves the notes schema with
 `@superschematic/rules-handler` over a SQLite file, and
@@ -163,7 +165,11 @@ they stand. `describe` lists them under `computed`.
 - Formulas' `hasStale` and `hasError` are owned fields of each row, which
   a list filters on as `formulasHasStale` and `formulasHasError`. A formula
   field's output comes from the type's fields, as a derived field's does,
-  and a formula field that is `required` is refused at define.
+  and a formula field that is `required` is refused at define. A formula
+  that [gives its source](/superschematic/guides/formulas/#give-a-formula-its-source)
+  is defined only on a host with an evaluator: the TypeScript host given
+  `formulas`, which settles such fields in the write's transaction. The
+  Rust server refuses one.
 - Provenance's `inReview` is an owned field of each row, which a list
   filters on as `Provenance.inReview`.
 - Blueprint's create stamps a row of the child type per step of its
@@ -185,6 +191,7 @@ they stand. `describe` lists them under `computed`.
 | `list` | A page of rows a filter keeps, in a sort's order. |
 | `operation` | A behavior's operation of a row. With no use named, the one use that declares the operation. |
 | `tableOperation` | A behavior's operation of the table as a whole, such as Pool's `pick`. |
+| `batch` | Several creates, updates, deletes and operations of rows, applied in order, all of them or none. See [Batches](#batches). |
 | `types` | The live types the caller may read, each with its version. |
 | `tools` | The MCP tools the caller may call. See below. |
 
@@ -293,6 +300,7 @@ refused with `400 bad_request`.
 | `POST` | `/namespaces/{namespace}/schemas/{type}/operations/{operation}` | A behavior's operation of the table. |
 | `POST` | `/namespaces/{namespace}/schemas/{type}/instances/{id}/signals/{behavior}/{name}` | A caller's signal about a row, its data the body. `204`. |
 | `POST` | `/namespaces/{namespace}/behaviors/{behavior}/operations/{operation}` | A behavior's operation of the namespace as a whole. |
+| `POST` | `/namespaces/{namespace}/batch` | Several writes of rows as one request: `{ "items": [...] }`. See [Batches](#batches). |
 | `GET` | `/namespaces/{namespace}/events` | The namespace's event queue, with signals beside it on `signals=1`. |
 | `POST` | `/namespaces/{namespace}/mcp` | The namespace's MCP endpoint. |
 
@@ -330,6 +338,63 @@ The router has no transport under it
 (`superschematic_rules_handler::http`): `route` reads a method, a path, a
 query, headers and a body as a request, and `respond` writes the answer.
 `Dev::http` runs both in one call.
+
+## Batches
+
+`POST /namespaces/{namespace}/batch` takes several writes of rows as one
+request (#1317), which is what a paste, a fill down or an import of a
+sheet is:
+
+```json
+{ "items": [
+  { "kind": "create", "type": "Line", "data": { "sheetId": "s1", "quantity": 2 } },
+  { "kind": "update", "type": "Line", "id": "l7", "patch": { "quantity": 4 }, "expectedVersion": 3 },
+  { "kind": "delete", "type": "Line", "id": "l9" },
+  { "kind": "operation", "type": "Line", "id": "l2", "operation": "moveToStart", "params": {} }
+] }
+```
+
+| Item | Its members |
+|------|-------------|
+| `create` | `type`, `data`, and `id` and `behaviors` as the create route reads them. |
+| `update` | `type`, `id`, `patch`, a merge patch. |
+| `delete` | `type`, `id`. |
+| `operation` | `type`, `id`, `operation` (`<use>.<operation>` where two uses declare it), `params`. |
+
+An update, a delete and an operation take `expectedVersion`, the row's
+version as `If-Match` names it, and `preconditions`.
+
+- **All of them or none.** The items apply in order in one transaction.
+  The first item refused refuses the batch with that item's own code and
+  status, a message that names it, `batch item 4 (create Sheet): ...`,
+  and its index as `details.item`. Nothing the items before it wrote is
+  kept.
+- **Each item is checked as itself.** The access policy is asked about
+  each item as it is about the request alone, and each item passes the
+  type's validation, its unique fields, its relations and its behaviors'
+  rules. A batch may not write what its items could not.
+- **One answer.** The answer's `results` holds each item's answer in the
+  items' order: a create's or an update's row, a delete's `deleted`, an
+  operation's own answer.
+- **Later items read earlier ones.** A row a batch creates is there for
+  the items after it: a line may name a sheet the batch made, and rows
+  added to an `Ordered` table stand in the order of their items.
+- **Formulas settle once.** A host with a formula evaluator settles the
+  rows the batch left stale after the last item, in the same transaction,
+  and a create's and an update's result is its row as the settle left it.
+- **A bound.** A batch holds at most 1,000 items, and a larger one is
+  `400`. The body limit is the server's own.
+
+A batch holds writes of rows alone: a read, a define, a publish and an
+operation of a table are requests of their own.
+
+On D1, which has no interactive transaction, a batch is one unit: every
+item reads the rows as they were before the batch. An item that reads
+what an item before it writes, such as a line on a sheet the same batch
+creates, or a second row of a type with a unique field or an `Ordered`
+field, is refused as `400 invalid_argument`, with the item named, and the
+batch writes nothing. Send such items in a batch of their own, after the
+one they read.
 
 ## From TypeScript
 
@@ -582,6 +647,8 @@ the live types of that namespace, as the engine makes its own:
   `<type>_delete`, such as `order_create`;
 - one tool per operation a type's uses declare, such as
   `task_transition`;
+- `batch`, several of those writes as one call ([Batches](#batches)),
+  listed for a caller who may write a live type;
 - `list_schemas`, `describe_schema`, `define_schema` and
   `publish_schema`, so an agent can work a schema out with you.
 

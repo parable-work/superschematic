@@ -94,6 +94,13 @@ fn script() -> Vec<Request> {
         limit: Some(2),
         cursor: None,
     };
+    let points = |points: u64| Request::Update {
+        type_name: "Task".into(),
+        id: "t3".into(),
+        patch: object(json!({ "points": points })),
+        preconditions: Map::new(),
+        expected_version: None,
+    };
     vec![
         Request::Define { document: project },
         Request::Publish {
@@ -229,6 +236,28 @@ fn script() -> Vec<Request> {
             type_name: "Policy".into(),
             id: "y1".into(),
         },
+        // A batch (#1317): writes of three types as one request, none of
+        // which reads what one before it wrote, so a store that applies one
+        // unit a request answers it as one that holds a transaction open.
+        Request::Batch {
+            items: vec![
+                create("Project", json!({"id": "p3", "name": "Plan"})),
+                points(13),
+                create("Invoice", json!({"id": "i4", "title": "d"})),
+            ],
+            offset: 0,
+            total: None,
+        },
+        // One whose second item is refused writes nothing of its first.
+        Request::Batch {
+            items: vec![points(21), create("Project", json!({"id": "p4"}))],
+            offset: 0,
+            total: None,
+        },
+        Request::Get {
+            type_name: "Task".into(),
+            id: "t3".into(),
+        },
     ]
 }
 
@@ -285,8 +314,19 @@ fn the_same_requests_answer_alike_over_memory_and_over_sqlite() {
             (22, "conflict"),         // the tightened title fails t1
             (25, "not_found"),        // Timers has no operation nothing
             (38, "invalid_instance"), // the approval clears a required title
+            (41, "invalid_instance"), // a batch whose second item has no name
         ]
     );
+    // A batch answers each item's result in order, and one an item refused
+    // wrote nothing: the row its first item patched is as the batch before
+    // left it (#1317).
+    let results = over_memory[40]["ok"]["results"]
+        .as_array()
+        .expect("results");
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[1]["points"], 13);
+    assert_eq!(results[2]["number"], "INV-04");
+    assert_eq!(over_memory[42]["ok"]["points"], 13);
     // Numbering's count is the table's: a delete leaves a gap.
     let numbers: Vec<&Value> = [28, 29, 31]
         .iter()
