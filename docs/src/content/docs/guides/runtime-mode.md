@@ -152,12 +152,42 @@ where the compiler is, by a CLI or the platform's own service, and sends
 it with the schemas in `planned`, beside its layout. The publish holds it
 to the database it meets as it holds its own plans.
 
+### A publish that migrates nothing
+
+A change of what a behavior is configured with changes no table: the
+function a [formula](/superschematic/guides/formulas/) names, say, or its
+`revision`. The planner answers such documents with a plan of no step,
+from the model the database is at to the same model. A server that
+applies its own plans then skips steps 4 and 5. It writes the documents,
+the layout and each type's next version to `superschematic_runtime` in
+one transaction, with no runner, and answers `"migrated": false`. A
+server whose runner is a job still gives it the plan.
+
+A plan and a publish also answer what moves besides the tables:
+
+```json
+{
+  "steps": [],
+  "changed": ["Line"],
+  "stale": [
+    { "type": "Line", "use": "Formulas", "fields": ["subtotal"], "rows": 1204 }
+  ]
+}
+```
+
+`changed` lists the types whose definition differs from the recorded
+one. `stale` lists, for each recorded type, the formula fields whose
+formula the documents add or change, and how many rows the table holds:
+every one of them holds that field stale after the publish. Ask for the
+plan to read the count before you publish.
+
 ## Every server follows a publish
 
 Each request reads, in its own transaction, the model the database is
-at. When that hash has moved since the last request, it reads the record
-again. So every server of the environment follows a publish, whichever
-server made it, with no restart.
+at and the versions its record holds. When either has moved since the
+last request, it reads the record again. So every server of the
+environment follows a publish, whichever server made it, with no
+restart, and that includes a publish that moved no model.
 
 - A request holds the database's one writer from its start: `BEGIN
   IMMEDIATE` on SQLite, and on Postgres an advisory lock that a publish
