@@ -156,6 +156,17 @@ to the subscriptions of the event's tenant alone. Each tenant's log numbers
 its events from 1, so a cursor is a tenant's
 ([MCP Events](/superschematic/reference/mcp-tools/#mcp-events-iomodelcontextprotocolevents-sep-3415)).
 
+The MCP task tables are plain tables as well: `defaultScoped: true` scopes
+`@mcpTasks("tasks")` as any other table and `@queue() @mcpTasks("work")` as
+any other queue. The TypeScript, Go and Rust task stores name the tenant in
+every statement on them. A task is kept in the tenant of the `tools/call`
+that made it. `tasks/get`, `tasks/update` and `tasks/cancel` find it at that
+tenant's host alone. Its worker runs it in that tenant, as its caller with
+the roles the caller holds there. A task whose tenant is gone, or whose
+caller has left the tenant, fails and runs nothing. Leave the work queue
+tenant-scoped: its message carries the tenant to the worker
+([Tasks on a tenant-scoped database](/superschematic/reference/mcp-tools/#tasks-on-a-tenant-scoped-database)).
+
 An API service sets `tenancy` to choose how incoming requests resolve the
 active tenant:
 
