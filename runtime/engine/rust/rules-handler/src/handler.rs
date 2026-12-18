@@ -882,6 +882,7 @@ impl<'a> Handler<'a> {
             Step::Done(Outcome::Refused(refusal)) => Err(refusal),
             Step::Done(Outcome::Changed(_)) => crate::publish::derived_own_secret_check(model)
                 .and_then(|()| crate::publish::formulas_secret_check(model))
+                .and_then(|()| crate::publish::ordered_within_check(model))
                 .and_then(|()| crate::publish::formulas_source_check(model, self.sources)),
             other => Err(Refusal::internal(format!(
                 "the define check of {} asked for {other:?}",
@@ -1390,6 +1391,14 @@ impl<'a> Handler<'a> {
         };
         let model = live.model(type_name)?;
         let conds = filter::compile(model, &live.models, filter_given)?;
+        // A list with no sort of a type whose rows a person orders reads
+        // them in that order (#1316).
+        let ordered = if sort.is_empty() {
+            filter::ordered_sort(model)
+        } else {
+            Vec::new()
+        };
+        let sort = if sort.is_empty() { &ordered[..] } else { sort };
         let order = filter::ordering(model, sort)?;
         let limit = limit.unwrap_or(DEFAULT_LIMIT);
         if limit == 0 || limit > MAX_LIMIT {

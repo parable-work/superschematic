@@ -447,6 +447,12 @@ export type NumberingConfigSchema = {
   };
 };
 
+/** Ordered's configSchema. */
+export type OrderedConfigSchema = {
+  /** What the rows are ordered within: an own field or a to-one relation of the table, a sheet's rows among themselves. One order for the whole table when absent. It stays while the table has rows. */
+  readonly within?: string;
+};
+
 /** Payments' configSchema. */
 export type PaymentsConfigSchema = {
   /** What becomes of money captured while the instance is in a voidOn state, such as a payment reported after a hold expired: refund records a refund of it; keep leaves it for an operator. keep when absent. */
@@ -882,6 +888,7 @@ export interface BehaviorConfigSchemas {
   Holds: HoldsConfigSchema;
   Lease: LeaseConfigSchema;
   Numbering: NumberingConfigSchema;
+  Ordered: OrderedConfigSchema;
   Payments: PaymentsConfigSchema;
   Presence: PresenceConfigSchema;
   Provenance: ProvenanceConfigSchema;

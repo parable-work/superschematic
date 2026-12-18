@@ -759,6 +759,33 @@ export interface NumberingConfig {
  */
 export type Numbering<C extends NumberingConfig> = string | null;
 
+/** Ordered's config on a field (#1316). */
+export interface OrderedConfig {
+  /** What the rows are ordered within: an own field or a to-one relation of the table, by its name, a sheet's rows among themselves. One order for the whole table when absent. It stays while the table has rows. */
+  readonly within?: string;
+}
+
+/**
+ * A table's rows in an order a person sets (#1316): `rank: Ordered` for
+ * one order of the whole table, `rank: Ordered<{ within: "sheet" }>` for
+ * each sheet's rows among themselves. The type stays a table: the field's
+ * column holds the row's position, an order key that sorts as text, with a
+ * key between any two, so a move writes one row. A create puts its row at
+ * the end of its group, and so does a write that moves the row's within.
+ * Only the use's operations change a position: rank.moveBefore and
+ * rank.moveAfter put the row beside another of its group, rank.moveToStart
+ * and rank.moveToEnd at an end, and the table's rank.arrange takes every
+ * row of a group in the order wanted and writes the fewest. The use's ends
+ * are a table of its own, kept for the table as a whole
+ * (row_rank_ends), which every placement writes held to the version it
+ * read, so two placements in one group never take one position. The
+ * position is null on a row made before the table composed Ordered, until
+ * arrange places it. A list with no sort, in development and runtime
+ * mode, reads the rows in this order. A repository's row types the field
+ * string | null.
+ */
+export type Ordered<C extends OrderedConfig = {}> = string | null;
+
 /** Aliased's config on a field (D147). */
 export interface AliasedConfig {
   /** How two names read as one: lower, the default, ignores their case and their runs of white space; slug keeps only their letters and digits, in lower case. */

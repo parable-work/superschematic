@@ -118,6 +118,8 @@ export type {
   ModerationOn,
   Numbering,
   NumberingConfig,
+  Ordered,
+  OrderedConfig,
   Aliased,
   AliasedConfig,
   OnDeleteAction,

@@ -103,7 +103,8 @@ or its only type. A document may also be the type itself, with `name`,
   field, is anchored on a field of that name, as the table `format
   --to=ts` writes the schema as has it (D117). A General schema's
   Workflow is the field `status`, its use is `status`, and a type with a
-  `status` field of its own is refused. Numbering's is `label`.
+  `status` field of its own is refused. Numbering's is `label`, and
+  Ordered's is `position`.
 
 A behavior's fields read as a table's columns do. A field use's value is
 the field itself (`status`), and its other fields follow the field's name
@@ -116,8 +117,9 @@ Constants, StateRules, Approvals, Timers, Lease, Presence, Budget, Retries,
 Seats, Reconcile, Schedules, Pool, Rollups, Dependencies, Numbering,
 Revisions, Comments, Derived and Provenance, commerce's Stock, Holds,
 Calendar and Payments
-([Selling and booking](/superschematic/guides/commerce/)), Blueprint, and
-[Formulas](/superschematic/guides/formulas/).
+([Selling and booking](/superschematic/guides/commerce/)), Blueprint,
+[Formulas](/superschematic/guides/formulas/) and
+[Ordered](/superschematic/guides/ordered/).
 `examples/engine-notes` and `examples/engine-jobs` run on development mode
 alone. `test/notes.dev.test.ts` serves the notes schema with
 `@superschematic/rules-handler` over a SQLite file, and

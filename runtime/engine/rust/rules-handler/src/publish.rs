@@ -633,6 +633,46 @@ pub(crate) fn formulas_secret_check(model: &Model) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Checks that the within of an Ordered use (#1316) names a field one group
+/// can be told by: no list, map or JSON, and no field
+/// marked `secret`, whose value would name a row of the use's ends.
+pub(crate) fn ordered_within_check(model: &Model) -> Result<(), Refusal> {
+    for used in &model.uses {
+        if used.spec.behavior != "Ordered" {
+            continue;
+        }
+        let Some(within) = used
+            .spec
+            .config
+            .as_ref()
+            .and_then(|config| config.get("within"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let Some(field) = model.fields.iter().find(|field| {
+            field.name == within
+                || field
+                    .relation
+                    .as_ref()
+                    .is_some_and(|relation| relation.name == within)
+        }) else {
+            continue;
+        };
+        let reason = if field.list || !field.kind.sorts() {
+            format!("within {within} holds a list, a map or JSON, which no one group is told by")
+        } else if field.secret {
+            format!(
+                "within {within} is secret: a group is named by what it holds, and a secret is in no table but its own"
+            )
+        } else {
+            continue;
+        };
+        return Err(rule_refusal(model, used, "Ordered", reason));
+    }
+    Ok(())
+}
+
 /// Checks cross-type linked `from` paths of any Derived use on `model`
 /// against the live published models: every intermediate hop is a to-one
 /// relation onto a published type, the leaf field exists on the target

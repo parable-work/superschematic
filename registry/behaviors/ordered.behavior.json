@@ -1,0 +1,263 @@
+{
+  "name": "Ordered",
+  "description": "A table's rows in an order a person sets. Each row holds a position, an order key with a key between any two, so a move writes one row and no row after it. A create goes to the end of its group. With within, the rows are ordered within each value of a field or a to-one relation, and a row whose within moves goes to the end of the group it joins. A list with no sort reads the rows in order. Nothing else writes a position.",
+  "configSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "within": {
+        "description": "What the rows are ordered within: an own field or a to-one relation of the table, a sheet's rows among themselves. One order for the whole table when absent. It stays while the table has rows.",
+        "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "fields": [
+    {
+      "name": "position",
+      "description": "The row's position in its group: an order key of 0-9A-Za-z that sorts by its bytes. Absent on a row made before its table composed Ordered, until a move or arrange gives it one.",
+      "type": "string",
+      "optional": true
+    }
+  ],
+  "value": "position",
+  "tables": [
+    {
+      "name": "ends",
+      "description": "On a table, one row per group, kept for the table as a whole: the lowest and the highest position the group has given, which a delete leaves where they were, and how many placements it has made. Every placement writes it held to the version it read, so two at once never take one position.",
+      "key": "scope",
+      "scope": "schema",
+      "fields": [
+        {
+          "name": "scope",
+          "description": "The group: * for the whole table, - for the rows whose within holds none, else = and the value.",
+          "type": "string"
+        },
+        {
+          "name": "first",
+          "description": "The lowest position the group has given.",
+          "type": "string"
+        },
+        {
+          "name": "last",
+          "description": "The highest position the group has given.",
+          "type": "string"
+        },
+        {
+          "name": "moves",
+          "description": "How many placements the group has made.",
+          "type": "Generic.Int64"
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "moveBefore",
+      "description": "Moves the row before another of its group. Writes nothing when it is there already.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The row to move beside, of the same group.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "description": "The row's position.",
+        "properties": {
+          "position": {
+            "description": "The row's position.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "position"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "name": "moveAfter",
+      "description": "Moves the row after another of its group. Writes nothing when it is there already.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "The row to move beside, of the same group.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "description": "The row's position.",
+        "properties": {
+          "position": {
+            "description": "The row's position.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "position"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "name": "moveToStart",
+      "description": "Moves the row to the start of its group.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "description": "The row's position.",
+        "properties": {
+          "position": {
+            "description": "The row's position.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "position"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "name": "moveToEnd",
+      "description": "Moves the row to the end of its group.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "description": "The row's position.",
+        "properties": {
+          "position": {
+            "description": "The row's position.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "position"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "name": "place",
+      "description": "Gives the row a position. It is arrange's own: any other caller is refused.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "position": {
+            "description": "The position: an order key.",
+            "pattern": "^[0-9A-Za-z]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "position"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "description": "The row's position.",
+        "properties": {
+          "position": {
+            "description": "The row's position.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "position"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "name": "arrange",
+      "description": "Puts every row of one group in the order given, with new positions for the fewest: the longest run already in order keeps its own. It also shortens positions that many moves at one place made long.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "description": "Every row of the group, in the order wanted.",
+            "items": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 10000,
+            "type": "array"
+          },
+          "within": {
+            "description": "The group to arrange, as the config's within holds it: required when the config names one, null for the rows that hold none."
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "description": "The rows it moved.",
+        "properties": {
+          "moved": {
+            "description": "The rows given a new position, in the order wanted.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "position": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "position"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "moved"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "scope": "schema"
+    }
+  ]
+}

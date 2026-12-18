@@ -2552,6 +2552,30 @@
           "if": {
             "properties": {
               "name": {
+                "const": "Ordered"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "additionalProperties": false,
+                "properties": {
+                  "within": {
+                    "description": "What the rows are ordered within: an own field or a to-one relation of the table, a sheet's rows among themselves. One order for the whole table when absent. It stays while the table has rows.",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
                 "const": "Payments"
               }
             }
@@ -5131,6 +5155,7 @@
             "Lease",
             "Moderation",
             "Numbering",
+            "Ordered",
             "Payments",
             "Pool",
             "Presence",

@@ -52,6 +52,8 @@ export interface BehaviorConfigs {
   Derived: DerivedConfig;
   /** Own fields a function computes from other own fields, formula fields among them, which a host reads in dependency order and settles. */
   Formulas: FormulasConfig;
+  /** The type's instances in an order a person sets, each one's position a key on a field, with a key between any two. */
+  Ordered: OrderedConfig;
   /** Who set each own field last and through what, with an optional review that gates states of the type's Workflow. */
   Provenance: ProvenanceConfig;
   /** An exclusive, time-bounded lease on the instance, with a fencing token, heartbeats and directives to its holder. */
@@ -426,6 +428,16 @@ export interface ProvenanceReview {
   readonly below?: number;
   /** The permission a reviewer needs to accept or reject. */
   readonly permission: string;
+}
+
+/** Ordered's config. */
+export interface OrderedConfig {
+  /**
+   * What the instances are ordered within: an own field or a to-one
+   * relation of the type, by its name. One order for all of them when
+   * absent.
+   */
+  readonly within?: string;
 }
 
 /** Numbering's config. */

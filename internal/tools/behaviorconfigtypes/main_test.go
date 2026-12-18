@@ -41,7 +41,7 @@ func TestBehaviorsAreTheEngines(t *testing.T) {
 			t.Errorf("%s is listed", name)
 		}
 	}
-	if len(names) != 24 {
-		t.Errorf("%d behaviors, want the 24 BehaviorConfigs lists", len(names))
+	if len(names) != 25 {
+		t.Errorf("%d behaviors, want the 25 BehaviorConfigs lists", len(names))
 	}
 }

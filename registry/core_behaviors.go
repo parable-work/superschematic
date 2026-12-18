@@ -67,6 +67,7 @@ var coreBehaviors = []struct{ file, pkg string }{
 	{"holds", ComposablePackage},
 	{"payments", ComposablePackage},
 	{"formulas", ComposablePackage},
+	{"ordered", ComposablePackage},
 	{"seats", RulesPackage},
 	{"reconcile", RulesPackage},
 	{"schedules", RulesPackage},
@@ -183,6 +184,9 @@ var RulesBehaviors = []string{"Workflow", "Reactions", "Constants", "StateRules"
 	// #1312's Formulas: own fields a host's function computes, kept stale
 	// by their inputs' hash and in dependency order (#1313).
 	"Formulas",
+	// #1316's Ordered: a table's rows in an order a person sets, a
+	// position each on a field.
+	"Ordered",
 }
 
 // tableCreatesRows are the behaviors a table's create of a row runs that

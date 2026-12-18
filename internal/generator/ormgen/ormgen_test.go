@@ -84,6 +84,10 @@ const stepsFixture = "fixture-steps-db"
 // shared table of its own, with no repository.
 const numberingFixture = "fixture-numbering-db"
 
+// orderedFixture is the DB fixture whose Row and View carry Ordered on
+// their rank (#1316).
+const orderedFixture = "fixture-ordered-db"
+
 // revisionsFixture is the DB fixture whose Policy and Note implement
 // Revisions (D103's step 4): its operations under Revisions(), each
 // revision and proposal a sub-table row with no repository.
@@ -161,7 +165,7 @@ func generateFixture(t *testing.T, svc string, configure ...func(*Options)) *ORM
 	// tables.
 	var loadOpts []loader.Option
 	var reg *registry.Registry
-	if svc == workflowFixture || svc == timersFixture || svc == reactionsFixture || svc == approvalsFixture || svc == agentsFixture || svc == seatsFixture || svc == schedulesFixture || svc == poolFixture || svc == stepsFixture || svc == numberingFixture || svc == revisionsFixture || svc == commentsFixture || svc == derivedProvenanceFixture || svc == commerceFixture || svc == calendarFixture || svc == paymentsFixture || svc == mergeFixture || svc == blueprintFixture || svc == aliasedFixture || svc == sqliteReferencesFixture {
+	if svc == workflowFixture || svc == timersFixture || svc == reactionsFixture || svc == approvalsFixture || svc == agentsFixture || svc == seatsFixture || svc == schedulesFixture || svc == poolFixture || svc == stepsFixture || svc == numberingFixture || svc == orderedFixture || svc == revisionsFixture || svc == commentsFixture || svc == derivedProvenanceFixture || svc == commerceFixture || svc == calendarFixture || svc == paymentsFixture || svc == mergeFixture || svc == blueprintFixture || svc == aliasedFixture || svc == sqliteReferencesFixture {
 		reg = registry.New(naming.Default())
 		loadOpts = append(loadOpts, loader.WithRegistry(reg))
 	}
@@ -300,6 +304,10 @@ func TestWriteORMGolden(t *testing.T) {
 		// and Reference(), no repository of a shared table of counts, no
 		// upserts, and no queue.
 		{numberingFixture, []string{"repository_customer.go", "repository_invoice.go", "repository_ticket.go", "rules.go"}},
+		// Tables of Ordered (#1316): the moves under Rank(), arrange a
+		// method of the table as a whole that takes no key, no repository
+		// of a shared table of ends, and no queue.
+		{orderedFixture, []string{"repository_row.go", "repository_sheet.go", "repository_view.go", "rules.go"}},
 		// Tables of Revisions (D103's step 4): its operations under
 		// Revisions(), no repository of a sub-table, no upserts, and no
 		// queue.

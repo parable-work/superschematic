@@ -98,6 +98,7 @@ var coreNarrowers = map[string]narrower{
 	"Derived":      narrowDerived,
 	"Provenance":   narrowProvenance,
 	"Formulas":     narrowFormulas,
+	"Ordered":      narrowOrdered,
 	"Assignment":   narrowAssignment,
 	"Lease":        narrowLease,
 	"Presence":     narrowPresence,
@@ -728,6 +729,13 @@ func narrowNumbering(n *Narrowing, _ map[string]any, _ Target) error {
 		typedField{"seq", integer(), false},
 		typedField{"label", map[string]any{"type": "string"}, false},
 	)
+}
+
+// Ordered: the position is absent on a row made before its table composed
+// Ordered, until arrange places it. The config changes its type in
+// nothing, so a nil config narrows as any does.
+func narrowOrdered(n *Narrowing, _ map[string]any, _ Target) error {
+	return setFields(n, typedField{"position", map[string]any{"type": "string"}, false})
 }
 
 // timersOutcomes are what a fire's move meets, as a deadline's outcome

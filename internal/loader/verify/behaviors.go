@@ -331,6 +331,9 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 			if ref.Name == numberingBehavior && behavior.ValidateConfig(ref.Config) == nil {
 				checkNumberingConfig(schema, td, ref, r)
 			}
+			if ref.Name == orderedBehavior && behavior.ValidateConfig(ref.Config) == nil {
+				checkOrderedConfig(schema, td, ref, r)
+			}
 		} else {
 			where = fmt.Sprintf("type %s: implements %s", td.Name, ref.Name)
 			adder = "implements " + ref.Name + "'s"
