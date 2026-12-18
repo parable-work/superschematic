@@ -2001,6 +2001,10 @@
                           "minLength": 1,
                           "type": "string"
                         },
+                        "overridable": {
+                          "description": "Whether a caller may write the field over its function. The write then holds until recompute: the field is not stale and no settle writes it, and what reads it reads the value written.",
+                          "type": "boolean"
+                        },
                         "revision": {
                           "description": "A text the author moves when a named function's body changes, so that every row's value is stale again.",
                           "maxLength": 64,

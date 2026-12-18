@@ -514,6 +514,48 @@ impl Handler<'_> {
                     true,
                     call("list"),
                 ));
+                tools.push(tool(
+                    policy,
+                    format!("{snake}_aggregate"),
+                    format!("Aggregate {name}"),
+                    format!("Totals and groups of the {name} rows a filter keeps: a count, or the sum, min, max or avg of a field, for the rows as a whole or for each value of up to {} fields, a date's by day, week or month.", crate::aggregate::MAX_GROUP_BY),
+                    input(
+                        json!({
+                            "filter": {"type": "object"},
+                            "groupBy": {
+                                "type": "array",
+                                "maxItems": crate::aggregate::MAX_GROUP_BY,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "field": {"type": "string"},
+                                        "bucket": {"type": "string", "enum": ["day", "week", "month"]},
+                                    },
+                                    "required": ["field"],
+                                },
+                            },
+                            "measures": {
+                                "type": "array",
+                                "maxItems": crate::aggregate::MAX_MEASURES,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {"type": "string"},
+                                        "op": {"type": "string", "enum": ["count", "sum", "min", "max", "avg"]},
+                                        "field": {"type": "string"},
+                                    },
+                                    "required": ["name", "op"],
+                                },
+                            },
+                            "timeZone": {"type": "string"},
+                            "limit": {"type": "integer", "minimum": 1, "maximum": crate::handler::MAX_LIMIT},
+                            "cursor": {"type": "string"},
+                        }),
+                        &[],
+                    ),
+                    true,
+                    call("aggregate"),
+                ));
             }
             if self.may(context, Action::Write, name, None) {
                 tools.push(tool(
@@ -693,6 +735,45 @@ pub fn request_of(call: &Value, arguments: &Map<String, Value>) -> Result<Reques
                     Refusal::invalid_argument(format!("sort is a list of fields: {error}"))
                 })?,
                 None => Vec::new(),
+            },
+            limit: match argument(arguments, "limit") {
+                Some(limit) => Some(
+                    limit
+                        .as_u64()
+                        .and_then(|limit| usize::try_from(limit).ok())
+                        .ok_or_else(|| Refusal::invalid_argument("limit is a whole number"))?,
+                ),
+                None => None,
+            },
+            cursor: match argument(arguments, "cursor") {
+                Some(_) => Some(text_argument(arguments, "cursor")?),
+                None => None,
+            },
+        },
+        "aggregate" => Request::Aggregate {
+            type_name: type_of()?,
+            filter: argument(arguments, "filter")
+                .cloned()
+                .unwrap_or(Value::Null),
+            group_by: match argument(arguments, "groupBy") {
+                Some(group_by) => serde_json::from_value(group_by.clone()).map_err(|error| {
+                    Refusal::invalid_argument(format!(
+                        "groupBy is a list of fields, each with its bucket: {error}"
+                    ))
+                })?,
+                None => Vec::new(),
+            },
+            measures: match argument(arguments, "measures") {
+                Some(measures) => serde_json::from_value(measures.clone()).map_err(|error| {
+                    Refusal::invalid_argument(format!(
+                        "measures is a list, each a name, an op and its field: {error}"
+                    ))
+                })?,
+                None => Vec::new(),
+            },
+            time_zone: match argument(arguments, "timeZone") {
+                Some(_) => Some(text_argument(arguments, "timeZone")?),
+                None => None,
             },
             limit: match argument(arguments, "limit") {
                 Some(limit) => Some(

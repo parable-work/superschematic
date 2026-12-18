@@ -11,6 +11,7 @@
 //! table, or what a host's runner hands it: a due deadline and a write its
 //! change queue holds.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use superschematic_rules::{
 };
 
 use crate::access::{Action as AccessAction, Policy, ALLOW_ALL};
+use crate::aggregate::{self, GroupBy, Measure};
 use crate::bridge::{self, row_of, rows_of, Bridge, Ran};
 use crate::declarations::Declarations;
 use crate::document::{self, document_refusal, Kind, Model, OnDelete};
@@ -116,6 +118,27 @@ pub enum Request {
         filter: Value,
         #[serde(default)]
         sort: Vec<Sort>,
+        #[serde(default)]
+        limit: Option<usize>,
+        #[serde(default)]
+        cursor: Option<String>,
+    },
+    /// A page of the groups of a type's rows a filter keeps, each with its
+    /// measures (#1318): the rows folded by up to three fields, a
+    /// date-time's or a date's by its day, week or month, read in a time
+    /// zone. With no field it is one group, the totals.
+    #[serde(rename_all = "camelCase")]
+    Aggregate {
+        #[serde(rename = "type")]
+        type_name: String,
+        #[serde(default)]
+        filter: Value,
+        #[serde(default)]
+        group_by: Vec<GroupBy>,
+        #[serde(default)]
+        measures: Vec<Measure>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_zone: Option<String>,
         #[serde(default)]
         limit: Option<usize>,
         #[serde(default)]
@@ -812,6 +835,21 @@ impl<'a> Handler<'a> {
                 context,
                 &mut reads,
             ),
+            Request::Aggregate {
+                type_name,
+                filter,
+                group_by,
+                measures,
+                time_zone,
+                limit,
+                cursor,
+            } => self.aggregate(
+                type_name,
+                filter,
+                (group_by, measures, time_zone.as_deref()),
+                (*limit, cursor.as_deref()),
+                &mut reads,
+            ),
             Request::Operation {
                 type_name,
                 id,
@@ -1448,25 +1486,9 @@ impl<'a> Handler<'a> {
         }
         let mut kept: Vec<&StoredRow> = match self.reading {
             Reading::Rows => {
-                let mut targets = Vec::new();
-                filter::targets(&conds, &mut targets);
-                let rows = reads.rows(type_name);
-                for target in &targets {
-                    reads.rows(target);
-                }
-                let Some(rows) = rows.filter(|_| !reads.waiting()) else {
+                let Some(mut kept) = self.filtered(type_name, model, &conds, reads) else {
                     return Ok(take(reads).wait());
                 };
-                let reach: BTreeMap<String, &[StoredRow]> = targets
-                    .iter()
-                    .map(|target| {
-                        (
-                            target.clone(),
-                            rows_of(reads.answers, target).unwrap_or_default(),
-                        )
-                    })
-                    .collect();
-                let mut kept: Vec<&StoredRow> = self.filter_kept(model, &conds, rows, &reach);
                 order.sort(&mut kept);
                 if let Some(cursor) = cursor {
                     kept = order.after(kept, cursor, type_name)?;
@@ -1508,6 +1530,102 @@ impl<'a> Handler<'a> {
             .collect();
         Ok(done(
             json!({"items": items, "next": next.unwrap_or(Value::Null)}),
+            Vec::new(),
+        ))
+    }
+
+    /// The rows of a type a compiled filter keeps, read as every row of the
+    /// type and of each type a relation of the filter reaches; `None`
+    /// while a read of them is still to be answered.
+    fn filtered<'r>(
+        &self,
+        type_name: &str,
+        model: &Model,
+        conds: &[filter::Cond],
+        reads: &mut Reads<'r>,
+    ) -> Option<Vec<&'r StoredRow>> {
+        let mut targets = Vec::new();
+        filter::targets(conds, &mut targets);
+        let rows = reads.rows(type_name);
+        for target in &targets {
+            reads.rows(target);
+        }
+        let rows = rows.filter(|_| !reads.waiting())?;
+        let reach: BTreeMap<String, &[StoredRow]> = targets
+            .iter()
+            .map(|target| {
+                (
+                    target.clone(),
+                    rows_of(reads.answers, target).unwrap_or_default(),
+                )
+            })
+            .collect();
+        Some(self.filter_kept(model, conds, rows, &reach))
+    }
+
+    /// Answers a page of a type's groups (#1318): the rows a filter keeps,
+    /// folded by the fields named, in their keys' order.
+    fn aggregate(
+        &self,
+        type_name: &str,
+        filter_given: &Value,
+        (group_by, measures, time_zone): (&[GroupBy], &[Measure], Option<&str>),
+        (limit, cursor): (Option<usize>, Option<&str>),
+        reads: &mut Reads<'_>,
+    ) -> Result<HandlerStep, Refusal> {
+        let Some(live) = self.live(reads)? else {
+            return Ok(take(reads).wait());
+        };
+        let model = live.model(type_name)?;
+        let conds = filter::compile(model, &live.models, filter_given)?;
+        let plan = aggregate::compile(model, group_by, measures, time_zone)?;
+        let limit = limit.unwrap_or(DEFAULT_LIMIT);
+        if limit == 0 || limit > MAX_LIMIT {
+            return Err(aggregate::refused(
+                type_name,
+                format!("limit must be 1 to {MAX_LIMIT}"),
+            ));
+        }
+        let after = cursor.map(|cursor| plan.read_cursor(cursor)).transpose()?;
+        let mut groups: Vec<aggregate::Group> = match self.reading {
+            Reading::Rows => {
+                let Some(kept) = self.filtered(type_name, model, &conds, reads) else {
+                    return Ok(take(reads).wait());
+                };
+                let mut groups = plan.fold(&kept);
+                if let Some(after) = &after {
+                    groups.retain(|group| plan.compare(&group.key, after) == Ordering::Greater);
+                }
+                groups
+            }
+            // The store answers the page's groups itself, and one past it,
+            // which says whether more follow.
+            Reading::Queries => {
+                let read = StoreRead::Groups {
+                    type_name: type_name.to_owned(),
+                    filter: filter_given.clone(),
+                    group_by: group_by.to_vec(),
+                    measures: measures.to_vec(),
+                    time_zone: time_zone.map(str::to_owned),
+                    cursor: cursor.map(str::to_owned),
+                    limit: limit + 1,
+                };
+                match reads.ask(read) {
+                    Some(StoreAnswer::Groups(groups)) => groups.clone(),
+                    _ => return Ok(take(reads).wait()),
+                }
+            }
+        };
+        let more = groups.len() > limit;
+        groups.truncate(limit);
+        let next = if more {
+            groups.last().map(|group| Value::String(plan.cursor(group)))
+        } else {
+            None
+        };
+        let rendered: Vec<Value> = groups.iter().map(|group| plan.render(group)).collect();
+        Ok(done(
+            json!({"groups": rendered, "next": next.unwrap_or(Value::Null)}),
             Vec::new(),
         ))
     }

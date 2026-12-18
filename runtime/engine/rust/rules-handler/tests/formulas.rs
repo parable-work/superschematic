@@ -3,8 +3,9 @@
 //! fields a host settles through the handler; a row's stale fields and
 //! errors in its Get and List views; a list filtered and sorted on a
 //! formula's value and on the stale flag; a caller's write of a formula
-//! field refused; and the define refusals of a circle, a required formula
-//! field and a secret input.
+//! field refused, and one of an overridable field held until `recompute`
+//! (#1319); and the define refusals of a circle, a required formula field
+//! and a secret input.
 
 mod common;
 
@@ -207,6 +208,75 @@ fn a_callers_write_of_a_formula_field_is_refused_through_the_handler() {
         )
         .expect_err("refused");
     assert_eq!(created.code, Code::InvalidInstance, "{}", created.message);
+}
+
+/// A value typed over an overridable formula holds (#1319): the row reads
+/// who wrote it, a list filters on the value written, the host's settle
+/// leaves it and computes what reads it from it, and `recompute`, which
+/// needs no permission of the host's, gives it back.
+#[test]
+fn a_value_typed_over_an_overridable_formula_holds_until_recompute() {
+    let mut host = Host::new();
+    let mut fields = chain();
+    fields["subtotal"]["overridable"] = json!(true);
+    host.publish(line_doc(fields));
+    host.create(
+        "Line",
+        json!({"id": "l1", "label": "a", "quantity": 2, "unitPrice": 10}),
+    )
+    .expect("a line");
+    compute(&mut host);
+    let row = host.get("Line", "l1").expect("the row");
+    assert_eq!(
+        (&row["subtotal"], &row["total"], &row["formulasOverridden"]),
+        (&json!(20.0), &json!(30.0), &json!({}))
+    );
+
+    let written = host
+        .update("Line", "l1", json!({"subtotal": 100}))
+        .expect("an overridable field takes a caller's write");
+    assert_eq!(written["subtotal"], json!(100));
+    let row = host.get("Line", "l1").expect("the row");
+    assert_eq!(row["formulasOverridden"]["subtotal"]["by"], "admin");
+    assert_eq!(row["formulasStale"], json!(["total"]));
+    assert_eq!(compute(&mut host), 1);
+    let row = host.get("Line", "l1").expect("the row");
+    assert_eq!(
+        (&row["subtotal"], &row["total"], &row["formulasStale"]),
+        (&json!(100), &json!(150.0), &json!([]))
+    );
+    assert_eq!(kept(&mut host, json!({"subtotal": {"eq": 100}})), ["l1"]);
+    // Its inputs move and it does not.
+    host.update("Line", "l1", json!({"quantity": 7}))
+        .expect("an input");
+    assert_eq!(compute(&mut host), 0);
+    assert_eq!(host.get("Line", "l1").expect("the row")["subtotal"], 100);
+    // total is not marked, and is its function's.
+    let refusal = host
+        .update("Line", "l1", json!({"total": 1}))
+        .expect_err("refused");
+    assert_eq!(refusal.code, Code::InvalidInstance, "{}", refusal.message);
+
+    // recompute is the caller's who wrote it: it needs no lines.compute.
+    let given_back = host.ok(&Request::Operation {
+        type_name: "Line".into(),
+        id: "l1".into(),
+        use_id: "Formulas".into(),
+        operation: "recompute".into(),
+        params: json!({"fields": ["subtotal"]}),
+        preconditions: serde_json::Map::new(),
+        expected_version: None,
+    });
+    assert_eq!(given_back, json!({"recomputed": ["subtotal"]}));
+    let row = host.get("Line", "l1").expect("the row");
+    assert_eq!(row["formulasOverridden"], json!({}));
+    assert_eq!(row["formulasStale"], json!(["subtotal", "total"]));
+    assert_eq!(compute(&mut host), 1);
+    let row = host.get("Line", "l1").expect("the row");
+    assert_eq!(
+        (&row["subtotal"], &row["total"]),
+        (&json!(70.0), &json!(105.0))
+    );
 }
 
 #[test]

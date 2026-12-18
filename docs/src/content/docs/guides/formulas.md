@@ -65,12 +65,14 @@ The core hashes each formula field's function name, revision, output
 schema and inputs. A field is stale while that hash differs from the one
 it was last settled under, and while a formula field it reads is stale.
 Every write of the row updates two stored flags in the same command:
-`hasStale` and `hasError`. A read of the row adds two computed fields:
-`stale`, the names in dependency order, and `errors`, by field.
+`hasStale` and `hasError`. A read of the row adds three computed fields:
+`stale`, the names in dependency order, `errors`, by field, and
+`overridden`, by field.
 
 A caller cannot write a formula field. A create that gives one a value,
 and an update that would change one, is refused at the field with the
-rule `formula`.
+rule `formula`, unless the config marks the field `overridable`
+([Let a person type over a formula](#let-a-person-type-over-a-formula)).
 
 ## Compute and settle
 
@@ -201,6 +203,89 @@ A set with more rows than a formula reads gives no value either:
 `pending` lists it under the item's `failed`, and a settle fails the
 field with the class `input` and the set's name. See [Limits](#limits).
 
+## Let a person type over a formula
+
+A cell of a spreadsheet takes a value typed over its formula. A formula
+field does when its config marks it `overridable` (#1319):
+
+```ts
+subtotal: { from: ["quantity", "unitPrice"]; function: "lines.subtotal"; overridable: true };
+```
+
+A caller's create or update of that field is then written, not refused:
+
+- **The write holds.** The field is no longer stale, `pending` and
+  `staleFormulas` leave it out, and a settle that offers a value for it
+  skips it with the reason `overridden`. Its own inputs may move and it
+  does not follow them.
+- **What reads it reads the value written.** A field that reads it is
+  stale after the write and is computed from it, as from any input.
+- **The row says so.** The computed field `overridden` holds who wrote
+  each such field and when, by field: `{ "subtotal": { "by": "alice",
+  "at": 1772323220000 } }`. The stored `settled` record of the field is
+  that alone.
+- **A write of no value is an override too.** The cell is the person's,
+  and empty.
+- **A stale value is not settled over it.** The value written is in the
+  basis, so a host that read `pending` before the write is refused
+  `moved` after it.
+
+`recompute` gives the field back to its function:
+
+```json
+{ "fields": ["subtotal"] }
+```
+
+It answers `{ "recomputed": ["subtotal"] }`. The field is stale again,
+with what reads it, and holds the value written until a settle computes
+it anew. With no `fields` it gives back every overridden field of the
+row, and a field that is not overridden is left as it is. It is a write
+of the row and needs no permission of the formulas: who typed over a
+cell may clear what they typed.
+
+Mark the fields a person should be able to write, and no others. A
+field that is not marked still refuses the write, so a stray edit does
+not silently stop a column. An override outlasts a config that no
+longer marks its field: only `recompute` ends one.
+
+## Show errors and overrides in a view
+
+A read of the row computes `errors` and `overridden` for the use. A
+`@source` view of the table shows them as fields of its own with
+`@computed`
+([What a view holds](/superschematic/guides/api-routes/#what-a-view-holds)),
+typed by the config's formula fields:
+
+```ts
+abstract class FormulaError {
+  class?: string;
+  message: string;
+  input?: string;
+}
+
+abstract class LineErrors {
+  subtotal?: FormulaError;
+  total?: FormulaError;
+}
+
+@source("orders-db.Line")
+export abstract class LineView {
+  id: Identity.UUID;
+  subtotal?: number;
+  total?: number;
+  @computed("formulas.errors") errors: LineErrors;
+  @computed("formulas.overridden") overridden: Generic.JSON;
+}
+```
+
+A reader then tells an empty cell from a failed one (`errors.subtotal`)
+and a person's value from the function's (`overridden.subtotal`). The
+build holds each declared type to the record the config gives, a member
+per formula field and none required, and `Generic.JSON` holds either.
+To list the rows with a failed field, filter on the stored `hasError`.
+In development and runtime mode a row's read carries them as
+`formulasErrors` and `formulasOverridden`.
+
 ## Change a function
 
 The core compares function names and never sees their bodies. When a
@@ -303,7 +388,9 @@ operator. A set reads at most 10,000 rows, and one handed as `fields`
 hands at most 1,000 rows of up to 16 fields. Every write of a row
 reads its sets again, so a row with large sets costs more to write.
 A lookup of a row by a field's value and the row before in an order
-are not inputs yet. A named function runs in your host, outside the
+are not inputs yet. A formula is a column's: a row whose function
+differs is another column, or an input the function branches on, and a
+cell of any type is not a formula's to give. A named function runs in your host, outside the
 command that changed an input, so a row can be read while stale; check
 `stale` or filter on `hasStale`.
 

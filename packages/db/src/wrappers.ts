@@ -1179,11 +1179,13 @@ export interface DerivedOn<T> {
  */
 export type Derived<T, C extends DerivedOn<T>> = NonNullable<unknown>;
 
-/** One formula field of FormulasOn<T> (#1312, #1313, #1314, #1315): what its function reads, each an own field of the table, other formula fields among them and never itself, a path of to-one relations to a field of the row they reach ("customer.tier"), or a set the config declares; the function's name or its source, one and never both; and a text to move when a named function's body changes. */
+/** One formula field of FormulasOn<T> (#1312, #1313, #1314, #1315, #1319): what its function reads, each an own field of the table, other formula fields among them and never itself, a path of to-one relations to a field of the row they reach ("customer.tier"), or a set the config declares; the function's name or its source, one and never both; a text to move when a named function's body changes; and whether a caller may write the field over its function. */
 export type FormulaFieldOn<T, S extends string = never> = {
   readonly from: readonly (Extract<keyof T, string> | `${Extract<keyof T, string>}.${string}` | S)[];
   /** A text the author moves when a named function's body changes, so that every row's value is stale again. */
   readonly revision?: string;
+  /** Whether a caller may write the field over its function (#1319). The write then holds until formulas.recompute: the field is not stale and no settle writes it, and what reads it reads the value written. */
+  readonly overridable?: boolean;
 } & (
   | {
       /** The name of the function that computes the value, which the host maps to code and the core only compares: 1 to 200 characters. */
@@ -1242,7 +1244,10 @@ export type FormulaSetNames<C> = C extends { readonly sets: infer Sets } ? Extra
  * keeps the fields in dependency order and refuses a circle. A host reads
  * a row's stale fields with formulas.pending, or the table's with
  * formulas.staleFormulas, computes them, and writes them with
- * formulas.settle; a caller's write of a formula field is refused.
+ * formulas.settle; a caller's write of a formula field is refused, unless
+ * the field is `overridable: true` (#1319): the write then holds, read as
+ * formulas.overridden with who wrote it and when, until formulas.recompute
+ * gives the field back to its function.
  *
  * A function reads beyond the row what the config declares (#1315): a
  * field of a row a path of to-one relations reaches, and a set of the rows

@@ -1746,6 +1746,32 @@ impl Store for RuntimeStore {
                 }
                 None => StoreAnswer::Rows(Vec::new()),
             },
+            StoreRead::Groups {
+                type_name,
+                filter,
+                group_by,
+                measures,
+                time_zone,
+                cursor,
+                limit,
+            } => {
+                let served = types.get(type_name)?;
+                let plan = superschematic_rules_handler::aggregate::compile(
+                    &served.model,
+                    group_by,
+                    measures,
+                    time_zone.as_deref(),
+                )?;
+                let (sql, params) = query::groups(
+                    &types,
+                    served,
+                    self.dialect(),
+                    &plan,
+                    (filter, cursor.as_deref(), *limit),
+                )?;
+                let rows = self.db.query(&sql, &params)?;
+                StoreAnswer::Groups(query::grouped(&plan, self.dialect(), &rows)?)
+            }
         })
     }
 

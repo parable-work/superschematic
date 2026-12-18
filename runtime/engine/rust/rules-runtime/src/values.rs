@@ -201,7 +201,7 @@ pub(crate) fn own_from_column(
     }
 }
 
-fn element_from_column(
+pub(crate) fn element_from_column(
     kind: &Kind,
     value: &Value,
     dialect: Dialect,

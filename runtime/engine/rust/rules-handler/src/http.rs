@@ -15,6 +15,7 @@
 //! | GET | `/namespaces/{namespace}/schemas/{type}/describe` | describe |
 //! | POST | `/namespaces/{namespace}/schemas/{type}/publish` | publish (`?discard=true` deletes the rows it fails) |
 //! | GET | `/namespaces/{namespace}/schemas/{type}/instances` | list |
+//! | GET | `/namespaces/{namespace}/schemas/{type}/aggregate` | aggregate (`groupBy`, `measures`, `timeZone`, a list's filters) |
 //! | POST | `/namespaces/{namespace}/schemas/{type}/instances` | create (`{id?, data, behaviors?}`) |
 //! | GET, PATCH, DELETE | `/namespaces/{namespace}/schemas/{type}/instances/{id}` | get, update (a merge patch), delete |
 //! | POST | `/namespaces/{namespace}/schemas/{type}/instances/{id}/operations/{operation}` | a use's operation of a row |
@@ -42,6 +43,7 @@
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Caller, Code, Refusal};
 
+use crate::aggregate::{Bucket, GroupBy, Measure, Op};
 use crate::filter::{Sort, QUERY};
 use crate::handler::Request;
 
@@ -573,6 +575,119 @@ fn list_request(
     })
 }
 
+/// An aggregate's query string as its request: a list's filters, `groupBy`
+/// as fields separated by commas, a date-time's or a date's with its
+/// bucket (`due:month`), `measures` as `name:op` or `name:op:field`
+/// separated by commas (`n:count,total:sum:amount`), `timeZone`, `limit`
+/// and `cursor`.
+fn aggregate_request(
+    type_name: &str,
+    query: &[(String, String)],
+    request_id: &str,
+) -> Result<Request, HttpResponse> {
+    let mut filter = Map::new();
+    let mut brackets = Vec::new();
+    let mut group_by = Vec::new();
+    let mut measures = Vec::new();
+    let mut time_zone = None;
+    let mut limit = None;
+    let mut cursor = None;
+    let items = |value: &str| -> Vec<String> {
+        value
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    for (name, value) in query {
+        match name.as_str() {
+            "where" => match serde_json::from_str::<Value>(value) {
+                Ok(Value::Object(object)) => {
+                    filter.insert("allOf".into(), json!([Value::Object(object)]));
+                }
+                _ => {
+                    return Err(bad_request(
+                        "Invalid query parameter where: a JSON object",
+                        request_id,
+                    ))
+                }
+            },
+            "groupBy" => {
+                for item in items(value) {
+                    let (field, bucket) = match item.split_once(':') {
+                        None => (item.as_str(), None),
+                        Some((field, bucket)) => {
+                            let Some(bucket) = Bucket::named(bucket) else {
+                                return Err(bad_request(
+                                    format!("Invalid query parameter groupBy: {item} names no bucket (day, week, month)"),
+                                    request_id,
+                                ));
+                            };
+                            (field, Some(bucket))
+                        }
+                    };
+                    group_by.push(GroupBy {
+                        field: field.to_owned(),
+                        bucket,
+                    });
+                }
+            }
+            "measures" => {
+                for item in items(value) {
+                    let mut parts = item.splitn(3, ':');
+                    let measure = match (parts.next(), parts.next().and_then(Op::named)) {
+                        (Some(name), Some(op)) => Measure {
+                            name: name.to_owned(),
+                            op,
+                            field: parts.next().map(str::to_owned),
+                        },
+                        _ => {
+                            return Err(bad_request(
+                                format!("Invalid query parameter measures: {item} is not name:op or name:op:field, op being count, sum, min, max or avg"),
+                                request_id,
+                            ))
+                        }
+                    };
+                    measures.push(measure);
+                }
+            }
+            "timeZone" => time_zone = Some(value.clone()),
+            "limit" => {
+                limit = Some(value.parse::<usize>().map_err(|_| {
+                    bad_request("Invalid query parameter limit: a whole number", request_id)
+                })?);
+            }
+            "cursor" => cursor = Some(value.clone()),
+            other => {
+                let Some((field, op)) = bracket(other) else {
+                    return Err(bad_request(
+                        format!("Unknown query parameter {other}"),
+                        request_id,
+                    ));
+                };
+                brackets.push(json!([field, op, value]));
+            }
+        }
+    }
+    if !brackets.is_empty() {
+        filter.insert(QUERY.into(), Value::Array(brackets));
+    }
+    Ok(Request::Aggregate {
+        type_name: type_name.to_owned(),
+        filter: if filter.is_empty() {
+            Value::Null
+        } else {
+            Value::Object(filter)
+        },
+        group_by,
+        measures,
+        time_zone,
+        limit,
+        cursor,
+    })
+}
+
 /// Routes one request. `request_id` is the host's id for it, which a
 /// problem the router answers carries.
 pub fn route(request: &HttpRequest, request_id: &str) -> Routed {
@@ -668,6 +783,9 @@ fn route_inner(request: &HttpRequest, request_id: &str) -> Result<Routed, HttpRe
         }
         ("GET", ["schemas", name, "instances"]) => {
             handle(list_request(name, &query, request_id)?, Answer::Data)
+        }
+        ("GET", ["schemas", name, "aggregate"]) => {
+            handle(aggregate_request(name, &query, request_id)?, Answer::Data)
         }
         ("POST", ["schemas", name, "instances"]) => {
             let given = required_body(request, JSON, request_id)?;

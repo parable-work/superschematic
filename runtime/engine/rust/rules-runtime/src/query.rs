@@ -26,13 +26,14 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 use superschematic_rules::Refusal;
 use superschematic_rules_adapter::Convert;
+use superschematic_rules_handler::aggregate::{self, Bucket, Group, Op, Plan};
 use superschematic_rules_handler::document::{kind_of_ir, Kind, Model};
 use superschematic_rules_handler::filter::{self, Cond, Order, Place, Sort};
 use superschematic_rules_handler::values::{instant_of, iso_of, uuid_of};
 
 use crate::db::{placeholder, quote};
 use crate::record::{Served, Types};
-use crate::values::{hyphenate, internal, own_to_column, Dialect};
+use crate::values::{element_from_column, hyphenate, internal, own_to_column, Dialect};
 
 /// The SQLite function a filter's `ilike` calls: whether its first argument
 /// holds the second anywhere, as the handler's `ilike` reads the pattern.
@@ -41,6 +42,12 @@ pub(crate) const ILIKE: &str = "superschematic_ilike";
 /// The SQLite function a JSON field's equality calls: whether two JSON
 /// texts are one value as the handler compares them.
 pub(crate) const JSON_SAME: &str = "superschematic_json_same";
+
+/// The SQLite function an aggregate's bucket calls (#1318): the day, the
+/// week or the month (its second argument) a date-time, read in the zone
+/// its third argument names, or with no zone named a date, falls in, as
+/// the handler's `bucket_of` reads it.
+pub(crate) const BUCKET: &str = "superschematic_bucket";
 
 /// A statement being written: its text's parameters, in order.
 struct Statement {
@@ -820,6 +827,240 @@ pub(crate) fn reached(
         all(conditions)
     );
     Ok(Some((sql, statement.params)))
+}
+
+/// A key or a measure of a field the table holds no column of: no value,
+/// of the type its kind compares as.
+fn absent(dialect: Dialect, kind: &Kind) -> String {
+    match dialect {
+        Dialect::Sqlite => "NULL".to_owned(),
+        Dialect::Postgres => format!("CAST(NULL AS {})", pg_type(kind)),
+    }
+}
+
+/// The bucket a date-time's or a date's column falls in, as its text: the
+/// handler's own function on SQLite, and on Postgres the wall time in the
+/// zone, truncated and written as the handler writes it.
+fn bucketed(
+    statement: &mut Statement,
+    kind: &Kind,
+    bucket: Bucket,
+    column: &str,
+    zone: &str,
+) -> String {
+    let instant = *kind == Kind::DateTime;
+    match statement.dialect {
+        Dialect::Sqlite => {
+            let unit = statement.bind(&Kind::Text, Value::String(bucket.name().to_owned()));
+            let zone = if instant { zone } else { "" };
+            let zone = statement.bind(&Kind::Text, Value::String(zone.to_owned()));
+            format!("{BUCKET}({column}, {unit}, {zone})")
+        }
+        Dialect::Postgres => {
+            let wall = if instant {
+                let zone = statement.bind(&Kind::Text, Value::String(zone.to_owned()));
+                format!("(({column})::timestamptz AT TIME ZONE {zone})")
+            } else {
+                format!("(({column})::date)::timestamp")
+            };
+            let text = match bucket {
+                Bucket::Day => format!("to_char({wall}, 'YYYY-MM-DD')"),
+                Bucket::Week => format!("to_char(date_trunc('week', {wall}), 'YYYY-MM-DD')"),
+                Bucket::Month => format!("to_char({wall}, 'YYYY-MM')"),
+            };
+            format!("({text})::text COLLATE \"C\"")
+        }
+    }
+}
+
+/// The statement of an aggregate's page of groups (#1318): at most `limit`
+/// of the groups of the type's rows the filter keeps, in their keys'
+/// order, after the cursor. An inner query reads each row's keys (`k0`,
+/// ...) and the fields its measures fold (`v0`, ...), each as its kind
+/// compares it; the outer one groups by the keys and folds the measures
+/// (`m0`, ...). A sum and a mean are doubles, as the handler's are.
+pub(crate) fn groups(
+    types: &Types,
+    served: &Served,
+    dialect: Dialect,
+    plan: &Plan,
+    (filter_given, cursor, limit): (&Value, Option<&str>, usize),
+) -> Result<(String, Vec<Value>), Refusal> {
+    let model = types.models.get(&served.table.type_name).ok_or_else(|| {
+        internal(format!(
+            "{} has no model the store serves",
+            served.table.type_name
+        ))
+    })?;
+    let conds = filter::compile(model, &types.models, filter_given)?;
+    let mut statement = Statement::new(dialect);
+    let alias = statement.alias();
+    let mut conditions: Vec<String> = live(served, &alias).into_iter().collect();
+    conditions.push(Filtering { types }.conds(&mut statement, served, &alias, &conds)?);
+    let mut read: Vec<String> = Vec::new();
+    let mut keys: Vec<(String, Kind)> = Vec::new();
+    for (index, key) in plan.keys.iter().enumerate() {
+        let compared = key.compared();
+        let expr = match (
+            operand(served, &alias, &key.place, &key.kind).column,
+            key.bucket,
+        ) {
+            (None, _) => absent(dialect, &compared),
+            (Some(column), None) => statement.typed(&key.kind, &column),
+            (Some(column), Some(bucket)) => {
+                bucketed(&mut statement, &key.kind, bucket, &column, plan.zone.name())
+            }
+        };
+        read.push(format!("{expr} AS k{index}"));
+        keys.push((format!("k{index}"), compared));
+    }
+    let mut folded: Vec<String> = keys.iter().map(|(name, _)| name.clone()).collect();
+    for (index, fold) in plan.folds.iter().enumerate() {
+        let Some((place, kind)) = &fold.over else {
+            folded.push(format!("COUNT(*) AS m{index}"));
+            continue;
+        };
+        let expr = match (operand(served, &alias, place, kind).column, fold.op) {
+            (None, _) => absent(dialect, kind),
+            (Some(column), Op::Sum | Op::Avg) => match dialect {
+                Dialect::Sqlite => column,
+                Dialect::Postgres => format!("({column})::double precision"),
+            },
+            (Some(column), _) => statement.typed(kind, &column),
+        };
+        read.push(format!("{expr} AS v{index}"));
+        folded.push(match (fold.op, dialect) {
+            (Op::Count, _) => format!("COUNT(v{index}) AS m{index}"),
+            // SQLite's TOTAL is a double and 0 over no value, where its SUM
+            // is an integer that overflows.
+            (Op::Sum, Dialect::Sqlite) => format!("TOTAL(v{index}) AS m{index}"),
+            (Op::Sum, Dialect::Postgres) => format!("COALESCE(SUM(v{index}), 0) AS m{index}"),
+            (Op::Avg, _) => format!("AVG(v{index}) AS m{index}"),
+            (Op::Min, _) => format!("MIN(v{index}) AS m{index}"),
+            (Op::Max, _) => format!("MAX(v{index}) AS m{index}"),
+        });
+    }
+    if read.is_empty() {
+        read.push("1 AS one".to_owned());
+    }
+    let terms: Vec<(String, Kind)> = keys
+        .iter()
+        .map(|(name, kind)| (statement.typed(kind, name), kind.clone()))
+        .collect();
+    let after = match cursor {
+        Some(cursor) => Some(groups_after(&mut statement, plan, &terms, cursor)?),
+        None => None,
+    };
+    let mut sql = format!(
+        "SELECT {} FROM (SELECT {} FROM {} AS {alias} WHERE {}) AS g",
+        folded.join(", "),
+        read.join(", "),
+        quote(&served.table.table),
+        conditions.join(" AND ")
+    );
+    if let Some(after) = after {
+        sql.push_str(&format!(" WHERE {after}"));
+    }
+    if !keys.is_empty() {
+        let by: Vec<&str> = keys.iter().map(|(name, _)| name.as_str()).collect();
+        let orders: Vec<String> = terms
+            .iter()
+            .map(|(term, _)| format!("{term} ASC NULLS LAST"))
+            .collect();
+        sql.push_str(&format!(
+            " GROUP BY {} ORDER BY {}",
+            by.join(", "),
+            orders.join(", ")
+        ));
+    }
+    sql.push_str(&format!(" LIMIT {limit}"));
+    Ok((sql, statement.params))
+}
+
+/// The condition of the groups after a cursor, in their keys' order: past
+/// it in a key the keys before agree on. A key of no value sorts last, so
+/// nothing is past it.
+fn groups_after(
+    statement: &mut Statement,
+    plan: &Plan,
+    terms: &[(String, Kind)],
+    cursor: &str,
+) -> Result<String, Refusal> {
+    let values = plan.read_cursor(cursor)?;
+    let dialect = statement.dialect;
+    let mut any = Vec::new();
+    let mut agree: Vec<String> = Vec::new();
+    // The last key the cursor holds a value of: no key after it is past
+    // the cursor, so none reads that the keys before it agree, and a
+    // parameter bound for it would be one the statement does not use.
+    let last = values.iter().rposition(|value| !value.is_null());
+    for (index, ((term, kind), value)) in terms.iter().zip(&values).enumerate() {
+        if last.is_none_or(|last| index > last) {
+            break;
+        }
+        if value.is_null() {
+            agree.push(format!("{term} IS NULL"));
+            continue;
+        }
+        let held = comparable(kind, value, dialect).ok_or_else(|| {
+            Refusal::invalid_argument(format!(
+                "aggregate of {}: the cursor is not one this grouping returned",
+                plan.type_name
+            ))
+        })?;
+        let bound = statement.bind(kind, held.clone());
+        let mut here = agree.clone();
+        here.push(format!("({term} > {bound} OR {term} IS NULL)"));
+        any.push(all(here));
+        if Some(index) != last {
+            let bound = statement.bind(kind, held);
+            agree.push(format!("{term} = {bound}"));
+        }
+    }
+    if any.is_empty() {
+        return Ok(FALSE.to_owned());
+    }
+    Ok(format!("({})", any.join(" OR ")))
+}
+
+/// The groups a statement of [`groups`] read, as the handler holds them:
+/// each key and each least or greatest value as its row's answer gives it,
+/// and each sum and mean as the handler writes a number.
+pub(crate) fn grouped(
+    plan: &Plan,
+    dialect: Dialect,
+    rows: &[Map<String, Value>],
+) -> Result<Vec<Group>, Refusal> {
+    let what = format!("aggregate of {}", plan.type_name);
+    let column = |row: &Map<String, Value>, name: String| -> Value {
+        row.get(&name).cloned().unwrap_or(Value::Null)
+    };
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut key = Vec::with_capacity(plan.keys.len());
+        for (index, by) in plan.keys.iter().enumerate() {
+            let value = column(row, format!("k{index}"));
+            key.push(if value.is_null() || by.bucket.is_some() {
+                value
+            } else {
+                element_from_column(&by.kind, &value, dialect, &what)?
+            });
+        }
+        let mut measures = Vec::with_capacity(plan.folds.len());
+        for (index, fold) in plan.folds.iter().enumerate() {
+            let value = column(row, format!("m{index}"));
+            measures.push(match (fold.op, &fold.over) {
+                (Op::Count, _) => Value::from(value.as_i64().unwrap_or(0)),
+                (Op::Sum | Op::Avg, _) => value.as_f64().map_or(Value::Null, aggregate::number),
+                (_, Some((_, kind))) if !value.is_null() => {
+                    element_from_column(kind, &value, dialect, &what)?
+                }
+                _ => Value::Null,
+            });
+        }
+        out.push(Group { key, measures });
+    }
+    Ok(out)
 }
 
 /// The rows of a page in the sort's order, as the handler orders them,

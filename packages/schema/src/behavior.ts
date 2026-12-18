@@ -410,6 +410,8 @@ export interface FormulaField {
   readonly source?: string;
   /** A text the author moves when a named function's body changes, so that every row's value is stale again. */
   readonly revision?: string;
+  /** Whether a caller may write the field over its function (#1319). The write then holds until recompute: the field is not stale and no settle writes it, and what reads it reads the value written. */
+  readonly overridable?: boolean;
 }
 
 /** One set of a Formulas config: the instances of another type that point at the instance, folded to one number or handed as the fields named of each. */

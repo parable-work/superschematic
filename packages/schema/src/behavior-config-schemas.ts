@@ -327,6 +327,8 @@ export type FormulasConfigSchema = {
     readonly from: readonly string[];
     /** The name of the function that computes the value, which the host maps to code and the core only compares. A field names a function or gives its source, never both. */
     readonly function?: string;
+    /** Whether a caller may write the field over its function. The write then holds until recompute: the field is not stale and no settle writes it, and what reads it reads the value written. */
+    readonly overridable?: boolean;
     /** A text the author moves when a named function's body changes, so that every row's value is stale again. */
     readonly revision?: string;
     /** The function itself: one JavaScript or TypeScript function of an object of its inputs, which a host with an evaluator runs and the core only compares. An edit of it makes every row's value stale. */

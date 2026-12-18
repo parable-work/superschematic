@@ -13,6 +13,7 @@
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Caller, Refusal};
+use superschematic_rules_handler::aggregate::{Bucket, GroupBy, Measure, Op as Fold};
 use superschematic_rules_handler::filter::Sort;
 use superschematic_rules_handler::{
     serve, Context, Declarations, Handler, MemoryStore, Request, Store, StoreAnswer, StoreRead,
@@ -229,6 +230,38 @@ fn script() -> Vec<Request> {
         Request::Get {
             type_name: "Task".into(),
             id: "t3".into(),
+        },
+        // Groups and totals (#1318): the tasks counted and their points
+        // summed by the state a behavior keeps and the month they are due
+        // in, read in a time zone.
+        Request::Aggregate {
+            type_name: "Task".into(),
+            filter: json!({"points": {"gte": 1}}),
+            group_by: vec![
+                GroupBy {
+                    field: "status".into(),
+                    bucket: None,
+                },
+                GroupBy {
+                    field: "due".into(),
+                    bucket: Some(Bucket::Month),
+                },
+            ],
+            measures: vec![
+                Measure {
+                    name: "tasks".into(),
+                    op: Fold::Count,
+                    field: None,
+                },
+                Measure {
+                    name: "points".into(),
+                    op: Fold::Sum,
+                    field: Some("points".into()),
+                },
+            ],
+            time_zone: Some("America/New_York".into()),
+            limit: None,
+            cursor: None,
         },
     ]
 }

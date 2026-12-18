@@ -192,6 +192,7 @@ they stand. `describe` lists them under `computed`.
 | `operation` | A behavior's operation of a row. With no use named, the one use that declares the operation. |
 | `tableOperation` | A behavior's operation of the table as a whole, such as Pool's `pick`. |
 | `batch` | Several creates, updates, deletes and operations of rows, applied in order, all of them or none. See [Batches](#batches). |
+| `aggregate` | The rows a filter keeps, folded into groups by up to three fields, each with its measures. See [Groups and totals](#groups-and-totals). |
 | `types` | The live types the caller may read, each with its version. |
 | `tools` | The MCP tools the caller may call. See below. |
 
@@ -301,6 +302,7 @@ refused with `400 bad_request`.
 | `POST` | `/namespaces/{namespace}/schemas/{type}/instances/{id}/signals/{behavior}/{name}` | A caller's signal about a row, its data the body. `204`. |
 | `POST` | `/namespaces/{namespace}/behaviors/{behavior}/operations/{operation}` | A behavior's operation of the namespace as a whole. |
 | `POST` | `/namespaces/{namespace}/batch` | Several writes of rows as one request: `{ "items": [...] }`. See [Batches](#batches). |
+| `GET` | `/namespaces/{namespace}/schemas/{type}/aggregate` | Groups of rows and their measures. See [Groups and totals](#groups-and-totals). |
 | `GET` | `/namespaces/{namespace}/events` | The namespace's event queue, with signals beside it on `signals=1`. |
 | `POST` | `/namespaces/{namespace}/mcp` | The namespace's MCP endpoint. |
 
@@ -395,6 +397,67 @@ creates, or a second row of a type with a unique field or an `Ordered`
 field, is refused as `400 invalid_argument`, with the item named, and the
 batch writes nothing. Send such items in a batch of their own, after the
 one they read.
+
+## Groups and totals
+
+`GET /namespaces/{namespace}/schemas/{type}/aggregate` folds the rows a
+list's filter keeps into groups and answers each group's measures
+(#1318), which is what a sheet's totals row, its group headers and a
+pivot of it are:
+
+```text
+GET /namespaces/default/schemas/Expense/aggregate
+    ?groupBy=status,paidAt:month
+    &measures=n:count,total:sum:amount
+    &timeZone=America/New_York
+    &filter[amount][gt]=0
+```
+
+```json
+{ "groups": [
+    { "key": { "status": "draft", "paidAt": "2026-02" }, "measures": { "n": 2, "total": 15 } },
+    { "key": { "status": "draft", "paidAt": null }, "measures": { "n": 1, "total": 100 } },
+    { "key": { "status": "filed", "paidAt": "2026-03" }, "measures": { "n": 1, "total": 20.5 } }
+  ],
+  "next": null }
+```
+
+- **Keys.** `groupBy` names up to three fields, separated by commas: a
+  field of the type, its key, or a field a behavior keeps in the row
+  (`status`, `statusEnteredAt`). A row with no value of a field is in the
+  group whose key is `null`. With no field the answer is one group, the
+  totals, and it is one group over no row too.
+- **Buckets.** A date-time or a date takes `:day`, `:week` or `:month`,
+  and keys by the day (`2026-03-01`), the Monday of the week
+  (`2026-02-23`) or the month (`2026-03`) it falls in. A date-time is read
+  in `timeZone`, an IANA name, and in UTC when the request names none. A
+  date is read as it is.
+- **Measures.** `measures` names each as `name:op` or `name:op:field`.
+  `count` counts the rows, or with a field the rows that hold a value of
+  it. `sum` and `avg` take a number. `min` and `max` take a number, a
+  date-time, a date or text. Over no value `count` and `sum` are `0` and
+  the others `null`. A request takes at most 16, and with none it answers
+  `count`.
+- **Filter.** `filter[...]` and `where` are a list's, a relation's filter
+  among them.
+- **Order and pages.** The groups read in their keys' order, each key as
+  its field sorts and `null` last. `limit` and `cursor` page them as they
+  page a list, and `next` is the cursor of the page after.
+- **Refusals.** A field that is a list or JSON, a field a behavior
+  computes at a read (`timersDeadlines`), a bucket of a field that is no
+  date, a sum of text and a time zone that is none are `400
+  invalid_argument`.
+
+The access policy is asked what it is asked about a list: a caller who
+may not read the type's rows reads no total of them.
+
+A sum and a mean are added as double-precision numbers, so the last digit
+of a sum of many fractions may differ between two stores. A sum that is a
+whole number below 2<sup>53</sup> is exact.
+
+Development mode folds the rows it read, as it reads every row to answer
+a list. Runtime mode asks the type's table in one `GROUP BY`
+([runtime mode](/superschematic/guides/runtime-mode/#lists-unique-fields-and-relations-in-sql)).
 
 ## From TypeScript
 
@@ -649,6 +712,9 @@ the live types of that namespace, as the engine makes its own:
   `task_transition`;
 - `batch`, several of those writes as one call ([Batches](#batches)),
   listed for a caller who may write a live type;
+- `<type>_aggregate`, the type's groups and totals
+  ([Groups and totals](#groups-and-totals)), listed for a caller who may
+  read the type;
 - `list_schemas`, `describe_schema`, `define_schema` and
   `publish_schema`, so an agent can work a schema out with you.
 

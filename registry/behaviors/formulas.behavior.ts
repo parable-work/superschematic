@@ -33,6 +33,12 @@ interface FormulasConfig {
      * every row's value is stale again.
      */
     revision?: JsonSchema<string, { minLength: 1; maxLength: 64 }>;
+    /**
+     * Whether a caller may write the field over its function. The write
+     * then holds until recompute: the field is not stale and no settle
+     * writes it, and what reads it reads the value written.
+     */
+    overridable?: boolean;
   }>, { minProperties: 1; maxProperties: 64 }>;
   /**
    * The sets a formula reads, by name: the instances of another schema
@@ -121,13 +127,26 @@ interface SettleResult {
   failed: string[];
   skipped: {
     field: string;
-    /** fresh: nothing to settle. awaits: a field it reads is still stale. */
+    /**
+     * fresh: nothing to settle. awaits: a field it reads is still stale.
+     * overridden: a caller wrote the field, which holds until recompute.
+     */
     reason: string;
     /** For awaits, the fields it waits for. */
     awaits?: string[];
   }[];
   /** The fields still stale after it. */
   stale: string[];
+}
+
+interface RecomputeParams {
+  /** The overridden fields to give back; every one when absent. */
+  fields?: JsonSchema<Named[], { minItems: 1; maxItems: 64; uniqueItems: true }>;
+}
+
+interface RecomputeResult {
+  /** The fields given back to their functions, in dependency order. */
+  recomputed: string[];
 }
 
 interface StaleFormulasParams {
@@ -168,14 +187,18 @@ enum FormulasVeto {
  * awaits it, the fields are kept in dependency order, and a cycle refuses the
  * config. A value is written with the operation's update(), so the type's
  * validation and every guard judge it; a caller's write of a formula field,
- * and another behavior's, is refused. A function that fails settles its field
- * with no value and an error, and so does every field that reads it.
+ * and another behavior's, is refused, unless the field is overridable: the
+ * write then holds, recorded with who wrote it and when, until recompute
+ * gives the field back to its function. A function that fails settles its
+ * field with no value and an error, and so does every field that reads it.
  */
 @declaresBehavior({ vetoes: FormulasVeto })
 export abstract class Formulas<C extends FormulasConfig> {
   /**
    * What each formula field was last settled under, by field: { hash, at },
-   * and error: { class?, message, input? } when its function failed.
+   * and error: { class?, message, input? } when its function failed. A
+   * field a caller wrote over its function holds { overridden: { by, at } }
+   * instead.
    */
   settled: Generic.JSON;
   /**
@@ -185,6 +208,11 @@ export abstract class Formulas<C extends FormulasConfig> {
   @volatile stale: unknown;
   /** The error of each formula field whose function failed, by field. */
   @computed errors: unknown;
+  /**
+   * Who wrote each formula field that holds a caller's value and not its
+   * function's, and when, by field: { by, at }.
+   */
+  @computed overridden: unknown;
   /** Whether any formula field is stale. staleFormulas reads it by index. */
   hasStale: boolean;
   /** Whether any formula field holds an error. */
@@ -210,6 +238,14 @@ export abstract class Formulas<C extends FormulasConfig> {
    * @checks permission
    */
   abstract settle(params: SettleParams): SettleResult;
+
+  /**
+   * Gives overridden fields back to their functions: each is stale again,
+   * and holds the value written until a settle computes it anew. A field
+   * that is not overridden is left as it is.
+   * @writes
+   */
+  abstract recompute(params: RecomputeParams): RecomputeResult;
 
   /**
    * Lists the rows that hold a stale formula field, in key order, each as

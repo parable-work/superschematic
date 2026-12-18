@@ -1811,6 +1811,61 @@
           "_version": 3
         }
       }
+    },
+    {
+      "request": {
+        "kind": "aggregate",
+        "type": "Task",
+        "filter": {
+          "points": {
+            "gte": 1
+          }
+        },
+        "groupBy": [
+          {
+            "field": "status"
+          },
+          {
+            "field": "due",
+            "bucket": "month"
+          }
+        ],
+        "measures": [
+          {
+            "name": "tasks",
+            "op": "count"
+          },
+          {
+            "name": "points",
+            "op": "sum",
+            "field": "points"
+          }
+        ],
+        "timeZone": "America/New_York",
+        "limit": null,
+        "cursor": null
+      },
+      "context": {
+        "request": "r43",
+        "id": "00000000-0000-002c-0000-000000000000"
+      },
+      "answer": {
+        "ok": {
+          "groups": [
+            {
+              "key": {
+                "status": "todo",
+                "due": null
+              },
+              "measures": {
+                "tasks": 1,
+                "points": 13
+              }
+            }
+          ],
+          "next": null
+        }
+      }
     }
   ]
 }
