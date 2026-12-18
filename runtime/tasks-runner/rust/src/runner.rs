@@ -3069,19 +3069,25 @@ fn build_parallel_restore_script(remote_archives: &[String]) -> String {
             "set -e; WS=\"$PWD\"; tar -xzf \"$WS/\"{q} -C \"$WS/repo\" && rm -f \"$WS/\"{q}"
         );
     }
-    let mut script = String::from("set -e; WS=\"$PWD\"; rc=0\n");
-    for chunk in remote_archives.chunks(RESTORE_MAX_CONCURRENCY) {
-        script.push_str("pids=\"\"\n");
-        for rel in chunk {
-            let q = shell_quote(rel);
-            script.push_str(&format!(
-                "(tar -xzf \"$WS/\"{q} -C \"$WS/repo\" && rm -f \"$WS/\"{q}) & pids=\"$pids $!\"\n"
-            ));
-        }
-        script.push_str("for p in $pids; do wait \"$p\" || rc=1; done\n");
-        script.push_str("[ \"$rc\" -eq 0 ] || exit \"$rc\"\n");
+    // Extract each archive concurrently into an isolated per-archive staging
+    // directory so parallel `tar` workers never race on `mkdir` of shared
+    // parent paths (such as a shared `dist/...` tree under gVisor), then
+    // merge into `$WS/repo` via hardlinks (falling back to copy when needed).
+    // Uses a compact loop so tasks with 70+ upstream outputs stay well under
+    // the sandbox 16 KiB shell-command limit.
+    let mut args = String::new();
+    for rel in remote_archives {
+        args.push(' ');
+        args.push_str(&shell_quote(rel));
     }
-    script
+    format!(
+        "set -e; WS=\"$PWD\"; S=\"$WS/.restore-tmp\"; rm -rf \"$S\"; mkdir -p \"$S\"; i=0; p=\"\"\n\
+f(){{ mkdir -p \"$S/$1\" && tar -xzf \"$WS/$2\" -C \"$S/$1\" && rm -f \"$WS/$2\"; }}\n\
+m(){{ for d in \"$S\"/*; do [ -d \"$d\" ] || continue; cp -alf \"$d/.\" \"$WS/repo/\" 2>/dev/null || cp -af \"$d/.\" \"$WS/repo/\"; rm -rf \"$d\"; done; }}\n\
+w(){{ rc=0; for x in $p; do wait \"$x\" || rc=1; done; [ \"$rc\" -eq 0 ] || {{ rm -rf \"$S\"; exit \"$rc\"; }}; m; p=\"\"; }}\n\
+for a in{args}; do f \"$i\" \"$a\" & p=\"$p $!\"; i=$((i+1)); if [ $((i % {RESTORE_MAX_CONCURRENCY})) -eq 0 ]; then w; fi; done\n\
+w; rm -rf \"$S\"\n"
+    )
 }
 
 fn rounded_seconds(secs: f64) -> i64 {
@@ -3211,7 +3217,8 @@ mod restore_script_tests {
         fs::create_dir_all(src.join("dist/types/a")).unwrap();
         fs::create_dir_all(src.join("dist/types/b")).unwrap();
         fs::create_dir_all(src.join("dist/types/c")).unwrap();
-        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(repo.join("dist/types/a")).unwrap();
+        fs::write(repo.join("dist/types/a/f.txt"), "stale").unwrap();
         fs::write(src.join("dist/types/a/f.txt"), "alpha").unwrap();
         fs::write(src.join("dist/types/b/f.txt"), "beta").unwrap();
         fs::write(src.join("dist/types/c/f.txt"), "gamma").unwrap();
@@ -3261,5 +3268,12 @@ mod restore_script_tests {
         for name in &archives {
             assert!(!ws.join(name).exists());
         }
+        assert!(!ws.join(".restore-tmp").exists());
+
+        // 100 upstream archives must stay well under the 16 KiB sandbox shell cap.
+        let many: Vec<String> = (0..100)
+            .map(|i| format!(".task-outputs/archive-{i:03}.tar.gz"))
+            .collect();
+        assert!(build_parallel_restore_script(&many).len() < 8_192);
     }
 }
