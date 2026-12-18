@@ -81,6 +81,14 @@ mode. Its rows live in its table: a field is a column, a relation a
 foreign key, a behavior's fields columns of the table, and its
 collections sub-tables beside it.
 
+A publish whose documents hold a table that declares `@audience` is
+refused, and so is its plan, naming the table (`invalid_schema`, class
+`PlanError`). The handler serves a type's rows by
+[the access policy](/superschematic/guides/development-mode/#the-access-policy),
+which decides for a type, and holds no row to an audience. Take
+`@audience` off the table, or serve it from a compiled build, whose
+repositories hold every read and write to it.
+
 Development mode's General documents publish as they are, each an
 instance type and its behaviors. They publish as the tables `format
 --to=ts` writes them as: each instance type a table, keyed by `id` where
@@ -454,6 +462,9 @@ generated routes.
   The Go library (`runtime/rules-handler/go`) serves development mode's
   host loop and store alone so far; runtime mode in Go and the Python
   library are later steps.
+- A table with an audience: the handler's reads and writes of a runtime
+  type held to its `@audience`, which a publish refuses until then
+  ([#1325](https://github.com/parable-work/superschematic/issues/1325)).
 - A move of rows into a database that holds rows, or of a behavior's
   state; a row of a cycle of relations, which is refused; and rows a
   create makes again beside the ones it made in development mode.
