@@ -76,7 +76,9 @@ export interface RowChange {
  * `{ results }`, each item's answer in order, and the first item refused
  * refuses it, its refusal's details naming the item (`item`). `offset` and
  * `total` are the host loop's, for the one item it hands the handler at a
- * time.
+ * time. An aggregate (#1318) folds the rows a list's filter keeps into
+ * groups by up to three fields and answers each group's measures; with no
+ * field it answers one group, the totals.
  */
 export type HandlerRequest =
   | { kind: 'define'; document: Document }
@@ -87,6 +89,7 @@ export type HandlerRequest =
   | { kind: 'update'; type: string; id: string; patch: Fields; preconditions?: Fields; expectedVersion?: number }
   | { kind: 'delete'; type: string; id: string; preconditions?: Fields; expectedVersion?: number }
   | { kind: 'list'; type: string; filter?: unknown; sort?: Sort[]; limit?: number; cursor?: string }
+  | { kind: 'aggregate'; type: string; filter?: unknown; groupBy?: GroupBy[]; measures?: Measure[]; timeZone?: string; limit?: number; cursor?: string }
   | { kind: 'operation'; type: string; id: string; use: string; operation: string; params?: unknown; preconditions?: Fields; expectedVersion?: number }
   | { kind: 'tableOperation'; type: string; use: string; operation: string; params?: unknown }
   | { kind: 'deadline'; type: string; id: string; use: string; name: string; at: number; payload?: unknown }
@@ -94,6 +97,35 @@ export type HandlerRequest =
   | { kind: 'types' }
   | { kind: 'tools' }
   | { kind: 'batch'; items: BatchItem[]; offset?: number; total?: number };
+
+/**
+ * One field an aggregate's groups are keyed by (#1318), and for a
+ * date-time or a date the bucket its values fall in: the day, the week,
+ * named by its Monday, or the month, a date-time's in the request's
+ * `timeZone` (UTC when it names none).
+ */
+export interface GroupBy {
+  field: string;
+  bucket?: 'day' | 'week' | 'month';
+}
+
+/**
+ * One measure of an aggregate (#1318): the name its answer goes by, how
+ * it folds a group's rows, and the field it folds, which a count may
+ * leave out. `sum` and `avg` take a number; `min` and `max` a number, a
+ * date-time, a date or text.
+ */
+export interface Measure {
+  name: string;
+  op: 'count' | 'sum' | 'min' | 'max' | 'avg';
+  field?: string;
+}
+
+/** One group of an aggregate's answer: its key by field, null for a row with no value of it, and its measures by name. */
+export interface AggregateGroup {
+  key: Record<string, string | number | boolean | null>;
+  measures: Record<string, string | number | null>;
+}
 
 /**
  * One item of a batch (#1317): a create, an update, a delete or an

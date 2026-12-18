@@ -887,7 +887,8 @@ impl Handler<'_> {
             Request::Publish { type_name, .. } => (Some(Action::Publish), type_name.as_str()),
             Request::Describe { type_name }
             | Request::Get { type_name, .. }
-            | Request::List { type_name, .. } => (Some(Action::Read), type_name.as_str()),
+            | Request::List { type_name, .. }
+            | Request::Aggregate { type_name, .. } => (Some(Action::Read), type_name.as_str()),
             Request::Create { type_name, .. }
             | Request::Update { type_name, .. }
             | Request::Delete { type_name, .. } => (Some(Action::Write), type_name.as_str()),

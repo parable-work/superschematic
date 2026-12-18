@@ -111,6 +111,48 @@ test("a row is written, read, listed and deleted over the engine's paths", async
   expect((await call(host, alice, 'GET', '/schemas/Task/describe')).json.data.mode).toBe('development');
 });
 
+test("a table's rows are grouped and totalled, by the route and by the request", async () => {
+  const host = dev();
+  await published(host);
+  for (const [id, estimate, urgent] of [
+    ['t1', 3, false],
+    ['t2', 5, true],
+    ['t3', 8, true],
+    ['t4', 0.5, undefined],
+  ] as const) {
+    await call(host, alice, 'POST', '/schemas/Task/instances', [JSON_TYPE, { id, data: { title: id, estimate, ...(urgent === undefined ? {} : { urgent }) } }]);
+  }
+  await call(host, alice, 'POST', '/schemas/Task/instances/t3/operations/transition', [JSON_TYPE, { to: 'doing' }]);
+
+  // The totals row: a grouping by no field.
+  const totals = await call(host, alice, 'GET', '/schemas/Task/aggregate?measures=n:count,total:sum:estimate,most:max:estimate,mean:avg:estimate');
+  expect(totals.status).toBe(200);
+  expect(totals.json.data).toEqual({ groups: [{ key: {}, measures: { n: 4, total: 16.5, most: 8, mean: 4.125 } }], next: null });
+
+  // A pivot, over the rows a list's filter keeps, paged by its cursor.
+  const pivot = '/schemas/Task/aggregate?groupBy=status,urgent&measures=total:sum:estimate&filter[estimate][gte]=1&limit=2';
+  const first = await call(host, alice, 'GET', pivot);
+  expect(first.json.data.groups).toEqual([
+    { key: { status: 'doing', urgent: true }, measures: { total: 8 } },
+    { key: { status: 'todo', urgent: false }, measures: { total: 3 } },
+  ]);
+  const second = await call(host, alice, 'GET', `${pivot}&cursor=${encodeURIComponent(first.json.data.next)}`);
+  expect(second.json.data).toEqual({ groups: [{ key: { status: 'todo', urgent: true }, measures: { total: 5 } }], next: null });
+
+  // The same as a request, a behavior's instant keyed by its day.
+  const answer = await host.request(alice, { kind: 'aggregate', type: 'Task', groupBy: [{ field: 'statusEnteredAt', bucket: 'day' }], timeZone: 'Asia/Tokyo' });
+  expect(answer).toEqual({ groups: [{ key: { statusEnteredAt: '2026-01-01' }, measures: { count: 4 } }], next: null });
+
+  const refused = await call(host, alice, 'GET', '/schemas/Task/aggregate?groupBy=title:month');
+  expect(refused.status).toBe(400);
+  expect(refused.json.detail).toBe('aggregate of Task: title is no date-time and no date, and a bucket takes one');
+  expect((await call(host, alice, 'GET', '/schemas/Task/aggregate?measures=total:add:estimate')).status).toBe(400);
+
+  // The tool MCP lists makes the same request.
+  const tools = host.mcpTools(alice);
+  expect((await tools.list()).map(tool => tool.name)).toContain('task_aggregate');
+});
+
 test('a request with no caller is 401, the policy answers 403, another valid namespace routes, and an invalid namespace is 400', async () => {
   const host = dev({ policy: 'permission' });
   const unauthorized = await call(host, undefined, 'GET', '/schemas');

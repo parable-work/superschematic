@@ -1074,7 +1074,8 @@ impl Layout {
             | StoreRead::Reached { .. }
             | StoreRead::Linked { .. }
             | StoreRead::Holding { .. }
-            | StoreRead::Matching { .. } => {
+            | StoreRead::Matching { .. }
+            | StoreRead::Groups { .. } => {
                 return Err(superschematic_rules_handler::store::unqueried(read))
             }
         })

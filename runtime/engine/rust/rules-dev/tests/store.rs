@@ -10,6 +10,7 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Caller, Code, Refusal};
 use superschematic_rules_dev::{Dev, Drain, SqliteStore};
+use superschematic_rules_handler::aggregate::{Bucket, GroupBy, Measure, Op as Fold};
 use superschematic_rules_handler::filter::Sort;
 use superschematic_rules_handler::{
     serve, Context, Declarations, Handler, MemoryStore, Request, Store, StoreRead, StoreWrite, Unit,
@@ -258,6 +259,38 @@ fn script() -> Vec<Request> {
             type_name: "Task".into(),
             id: "t3".into(),
         },
+        // Groups and totals (#1318): the tasks counted and their points
+        // summed by the state a behavior keeps and the month they are due
+        // in, read in a time zone.
+        Request::Aggregate {
+            type_name: "Task".into(),
+            filter: json!({"points": {"gte": 1}}),
+            group_by: vec![
+                GroupBy {
+                    field: "status".into(),
+                    bucket: None,
+                },
+                GroupBy {
+                    field: "due".into(),
+                    bucket: Some(Bucket::Month),
+                },
+            ],
+            measures: vec![
+                Measure {
+                    name: "tasks".into(),
+                    op: Fold::Count,
+                    field: None,
+                },
+                Measure {
+                    name: "points".into(),
+                    op: Fold::Sum,
+                    field: Some("points".into()),
+                },
+            ],
+            time_zone: Some("America/New_York".into()),
+            limit: None,
+            cursor: None,
+        },
     ]
 }
 
@@ -327,6 +360,13 @@ fn the_same_requests_answer_alike_over_memory_and_over_sqlite() {
     assert_eq!(results[1]["points"], 13);
     assert_eq!(results[2]["number"], "INV-04");
     assert_eq!(over_memory[42]["ok"]["points"], 13);
+    // An aggregate of the one task left, which has no due date (#1318).
+    assert_eq!(
+        over_memory[43]["ok"],
+        json!({"groups": [
+            {"key": {"status": "todo", "due": null}, "measures": {"tasks": 1, "points": 13}}
+        ], "next": null})
+    );
     // Numbering's count is the table's: a delete leaves a gap.
     let numbers: Vec<&Value> = [28, 29, 31]
         .iter()

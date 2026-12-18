@@ -181,7 +181,7 @@ pub fn from_query(model: &Model, given: &Value) -> Result<Value, Refusal> {
 
 /// What a filter may name of a type: each own field, each owned field by
 /// the name a row's response gives it, and the key.
-fn place_of(model: &Model, name: &str) -> Option<(Place, Kind, bool)> {
+pub(crate) fn place_of(model: &Model, name: &str) -> Option<(Place, Kind, bool)> {
     if name == model.key.name {
         return Some((Place::Key, model.key.kind.clone(), false));
     }
@@ -405,7 +405,7 @@ fn operand(kind: &Kind, value: &Value) -> Operand {
     }
 }
 
-fn compare(kind: &Kind, held: &Value, value: &Value) -> Option<Ordering> {
+pub(crate) fn compare(kind: &Kind, held: &Value, value: &Value) -> Option<Ordering> {
     match (operand(kind, held), operand(kind, value)) {
         (Operand::Instant(a), Operand::Instant(b)) => Some(a.cmp(&b)),
         (Operand::Uuid(a), Operand::Uuid(b)) => Some(a.cmp(&b)),
@@ -593,7 +593,7 @@ impl Sort {
 /// Whether a value is one a sorted field of a kind holds, as a row holds
 /// it: an instant as its text or its epoch milliseconds, a UUID in either
 /// form, and a number, a boolean or a text as one.
-fn holds_kind(kind: &Kind, value: &Value) -> bool {
+pub(crate) fn holds_kind(kind: &Kind, value: &Value) -> bool {
     match kind {
         Kind::DateTime => instant_of(value).is_some(),
         Kind::Uuid => value.as_str().and_then(uuid_of).is_some(),

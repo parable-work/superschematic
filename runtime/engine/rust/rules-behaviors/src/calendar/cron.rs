@@ -105,6 +105,15 @@ impl Zone {
         &self.name
     }
 
+    /// The day an instant, in epoch milliseconds, falls on in the zone,
+    /// counted from 1970-01-01, day 0: its wall date there. `None` past
+    /// the range the database answers.
+    pub fn day_of(&self, ms: i64) -> Option<i64> {
+        let instant = Timestamp::from_millisecond(ms).ok()?;
+        let offset = i64::from(self.tz.to_offset(instant).seconds());
+        Some((ms + offset * 1_000).div_euclid(86_400_000))
+    }
+
     // instant is a civil time's instant in the zone: its one instant; in a
     // gap a change skips, the gap's first instant, the change itself; in a
     // fold a change repeats, its first occurrence. None past the range the

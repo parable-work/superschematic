@@ -58,6 +58,7 @@
 //! ```
 
 pub mod access;
+pub mod aggregate;
 mod batch;
 mod bridge;
 pub mod declarations;

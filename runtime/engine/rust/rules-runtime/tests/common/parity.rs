@@ -281,6 +281,165 @@ fn ask_every_list(both: &mut Both) {
     );
 }
 
+/// Every group of an aggregate, each page answered alike by both hosts,
+/// two groups a page, and the whole answered alike in one.
+fn groups_of(both: &mut Both, aggregate: &Value) -> Vec<Value> {
+    let mut request = aggregate.clone();
+    request["limit"] = json!(2);
+    let mut groups = Vec::new();
+    for _ in 1..=20 {
+        let answer = match both.same(&request) {
+            Ok(answer) => answer,
+            Err(code) => panic!("{request} was refused as {code:?}"),
+        };
+        groups.extend(answer["groups"].as_array().into_iter().flatten().cloned());
+        let Some(next) = answer["next"].as_str() else {
+            let whole = both.same(aggregate).expect("the whole");
+            assert_eq!(
+                whole["groups"],
+                json!(groups),
+                "{aggregate} paged otherwise"
+            );
+            return groups;
+        };
+        request["cursor"] = json!(next);
+    }
+    panic!("{aggregate} paged past 20 pages");
+}
+
+/// Asks aggregates of the cards of both hosts (#1318): the totals with
+/// every measure, a grouping by a field of every kind a key takes and by
+/// each bucket in more than one time zone, pivots of two and three fields,
+/// and each over the rows a filter keeps. Runtime mode answers each in one
+/// `GROUP BY`, development mode by folding every row.
+fn ask_every_aggregate(both: &mut Both) {
+    let measures = json!([
+        {"name": "n", "op": "count"},
+        {"name": "pointed", "op": "count", "field": "points"},
+        {"name": "points", "op": "sum", "field": "points"},
+        {"name": "ratio", "op": "sum", "field": "ratio"},
+        {"name": "meanPoints", "op": "avg", "field": "points"},
+        {"name": "meanRatio", "op": "avg", "field": "ratio"},
+        {"name": "fewest", "op": "min", "field": "points"},
+        {"name": "most", "op": "max", "field": "points"},
+        {"name": "highest", "op": "max", "field": "ratio"},
+        {"name": "soonest", "op": "min", "field": "due"},
+        {"name": "latest", "op": "max", "field": "due"},
+        {"name": "firstDay", "op": "min", "field": "day"},
+        {"name": "firstTitle", "op": "min", "field": "title"},
+        {"name": "lastTitle", "op": "max", "field": "title"},
+        {"name": "smallest", "op": "min", "field": "size"},
+        {"name": "entered", "op": "max", "field": "statusEnteredAt"}
+    ]);
+    let filters = [
+        json!(null),
+        json!({"points": {"gt": 2}}),
+        json!({"project": {"name": {"eq": "Desk"}}}),
+        json!({"anyOf": [{"done": {"eq": true}}, {"size": {"in": ["L"]}}]}),
+        json!({"points": {"gt": 1000}}),
+    ];
+    let by = |field: &str| json!({"field": field});
+    let bucketed = |field: &str, bucket: &str| json!({"field": field, "bucket": bucket});
+    let mut groupings: Vec<(Value, Option<&str>)> = vec![(json!([]), None)];
+    for field in [
+        "status",
+        "size",
+        "done",
+        "owner",
+        "projectId",
+        "labelId",
+        "points",
+        "ratio",
+        "day",
+        "due",
+        "title",
+        "id",
+        "statusEnteredAt",
+    ] {
+        groupings.push((json!([by(field)]), None));
+    }
+    for zone in [None, Some("America/New_York"), Some("Asia/Kolkata")] {
+        for bucket in ["day", "week", "month"] {
+            groupings.push((json!([bucketed("due", bucket)]), zone));
+            groupings.push((json!([bucketed("day", bucket)]), zone));
+            groupings.push((json!([bucketed("statusEnteredAt", bucket)]), zone));
+        }
+    }
+    groupings.push((json!([by("status"), by("size")]), None));
+    groupings.push((
+        json!([by("done"), by("projectId"), bucketed("due", "month")]),
+        Some("Europe/Berlin"),
+    ));
+    let (mut asked, mut seen) = (0, 0);
+    for (group_by, zone) in &groupings {
+        for filter in &filters {
+            let mut request = json!({"kind": "aggregate", "type": "Card", "groupBy": group_by, "measures": measures, "filter": filter});
+            if let Some(zone) = zone {
+                request["timeZone"] = json!(zone);
+            }
+            let groups = groups_of(both, &request);
+            asked += 1;
+            seen += groups.len();
+            if *group_by == json!([]) && filter.is_null() {
+                assert_eq!(groups.len(), 1);
+                let totals = &groups[0]["measures"];
+                assert_eq!(
+                    (&totals["n"], &totals["pointed"], &totals["points"]),
+                    (&json!(9), &json!(8), &json!(19))
+                );
+                assert_eq!(
+                    (&totals["ratio"], &totals["fewest"], &totals["highest"]),
+                    (&json!(3.625), &json!(-4), &json!(1.75))
+                );
+                assert_eq!(totals["soonest"], "2025-06-01T00:00:00.000Z");
+                assert_eq!(totals["firstTitle"], "Banana");
+            }
+            if *group_by == json!([by("status")]) && filter.is_null() {
+                let counted: Vec<Value> = groups
+                    .iter()
+                    .map(|group| json!([group["key"]["status"], group["measures"]["n"]]))
+                    .collect();
+                assert_eq!(
+                    counted,
+                    [json!(["doing", 2]), json!(["done", 1]), json!(["open", 6])]
+                );
+            }
+            if *group_by == json!([bucketed("due", "month")]) && filter.is_null() {
+                let months: Vec<&Value> = groups.iter().map(|group| &group["key"]["due"]).collect();
+                // Eleven at night on the last of February at -02:00 is the
+                // first of March in UTC and in Kolkata, and still February
+                // in New York.
+                let march = if *zone == Some("America/New_York") {
+                    json!(["2025-05", "2026-01", "2026-02", "2026-07", null])
+                } else {
+                    json!(["2025-06", "2026-01", "2026-03", "2026-07", null])
+                };
+                assert_eq!(json!(months), march, "{zone:?}");
+            }
+        }
+    }
+    assert!(
+        asked > 150 && seen > 400,
+        "{asked} aggregates, {seen} groups"
+    );
+
+    // What one refuses the other does: a field no grouping takes, a bucket
+    // of text, a sum of text, a zone that is none, and a cursor this
+    // grouping did not return.
+    for refused in [
+        json!({"kind": "aggregate", "type": "Card", "groupBy": [by("nothing")]}),
+        json!({"kind": "aggregate", "type": "Card", "groupBy": [by("meta")]}),
+        json!({"kind": "aggregate", "type": "Card", "groupBy": [bucketed("title", "day")]}),
+        json!({"kind": "aggregate", "type": "Card", "measures": [{"name": "t", "op": "sum", "field": "title"}]}),
+        json!({"kind": "aggregate", "type": "Card", "timeZone": "Mars/Olympus"}),
+        json!({"kind": "aggregate", "type": "Card", "groupBy": [by("points")], "cursor": "[\"x\"]"}),
+        json!({"kind": "aggregate", "type": "Card", "groupBy": [by("points")], "cursor": "[1, 2]"}),
+        json!({"kind": "aggregate", "type": "Card", "filter": {"nothing": {"eq": 1}}}),
+    ] {
+        assert_eq!(both.same(&refused), Err(Code::InvalidArgument), "{refused}");
+    }
+}
+
 /// The same lists answered alike by development mode and by runtime mode,
 /// page by page to the last: every filter a list takes, each sort with
 /// values of none last, the key breaking ties, and each cursor's next page.
@@ -336,6 +495,7 @@ pub fn lists_answer_as_development_mode(open: Open<'_>, binaries: &Binaries) {
     }
 
     ask_every_list(&mut both);
+    ask_every_aggregate(&mut both);
 
     // A cursor this sort did not return, and a filter a field does not
     // take, are refused alike.

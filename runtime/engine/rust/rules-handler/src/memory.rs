@@ -690,7 +690,8 @@ impl Store for MemoryStore {
             | StoreRead::Reached { .. }
             | StoreRead::Linked { .. }
             | StoreRead::Holding { .. }
-            | StoreRead::Matching { .. } => return Err(crate::store::unqueried(read)),
+            | StoreRead::Matching { .. }
+            | StoreRead::Groups { .. } => return Err(crate::store::unqueried(read)),
         })
     }
 

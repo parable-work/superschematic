@@ -225,6 +225,12 @@ for each, with the same answers:
   hold a value, a page of rows or whether any row matches (Dependencies'
   blockers, Pool's members), is a query of its own too (#590), not a read
   of every row of the type.
+- An [aggregate](/superschematic/guides/development-mode/#groups-and-totals)
+  is one `GROUP BY` over the rows the filter keeps (#1318): each key as
+  its column compares, a bucket as the day, the week or the month of the
+  wall time in the request's zone, the measures folded by the database,
+  and a page as the groups after the cursor's keys. The bucket is the
+  handler's own on SQLite, a function the connection registers.
 
 A value compares as its column does in either database: an instant by its
 time, a UUID by its value, a number by its value, and text by code point,

@@ -14,6 +14,7 @@
 // default caller, for a server only its developer reaches.
 
 import type {
+  AggregateGroup,
   Answer,
   Caller,
   EventsQuery,
@@ -110,6 +111,8 @@ export interface Responses {
   update: Row;
   delete: { deleted: { type: string; id: string }[] };
   list: { items: Row[]; next: string | null };
+  /** A page of groups in their keys' order (#1318). */
+  aggregate: { groups: AggregateGroup[]; next: string | null };
   operation: Json;
   tableOperation: Json;
   deadline: Json;

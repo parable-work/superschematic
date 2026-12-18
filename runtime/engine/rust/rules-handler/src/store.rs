@@ -195,6 +195,27 @@ pub enum StoreRead {
         after: Option<String>,
         limit: usize,
     },
+    /// One page of an aggregate's groups ([`StoreAnswer::Groups`]): at
+    /// most `limit` of the groups of the rows of a type a filter keeps,
+    /// in their keys' order, after a cursor, each with its measures, as
+    /// [`crate::aggregate`] folds them from every row (#1318). Asked by
+    /// [`Reading::Queries`] alone.
+    #[serde(rename_all = "camelCase")]
+    Groups {
+        #[serde(rename = "type")]
+        type_name: String,
+        #[serde(default)]
+        filter: Value,
+        #[serde(default)]
+        group_by: Vec<crate::aggregate::GroupBy>,
+        #[serde(default)]
+        measures: Vec<crate::aggregate::Measure>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_zone: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+        limit: usize,
+    },
 }
 
 /// A store's answer to one read, of the variant the read asks for.
@@ -209,6 +230,7 @@ pub enum StoreAnswer {
     TableSubRows(Vec<HeldSubRow>),
     SharedRow(Option<SharedRow>),
     Armed(Option<Armed>),
+    Groups(Vec<crate::aggregate::Group>),
 }
 
 /// A published version of a type: its number, from 1, and the schema

@@ -193,10 +193,11 @@ fn sqlite_value(value: ValueRef<'_>) -> Value {
     }
 }
 
-/// The functions a list's filter calls on SQLite ([`crate::query`]): the
-/// handler's own `ilike` of a text anywhere, and its equality of two JSON
-/// values, each deterministic, so the planner may use them in an index's
-/// expression too.
+/// The functions a list's filter and an aggregate's keys call on SQLite
+/// ([`crate::query`]): the handler's own `ilike` of a text anywhere, its
+/// equality of two JSON values and its bucket of a date, each
+/// deterministic, so the planner may use them in an index's expression
+/// too.
 fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
     use rusqlite::functions::FunctionFlags;
     let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
@@ -222,6 +223,26 @@ fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
                 i64::from(superschematic_rules_handler::values::same(&held, &given))
             }
             _ => 0,
+        })
+    })?;
+    // The bucket an aggregate keys a date-time or a date by (#1318): the
+    // handler's own, a date-time's read in the zone its third argument
+    // names and a date's, with no zone named, as it is.
+    conn.create_scalar_function(crate::query::BUCKET, 3, flags, |cx| {
+        use superschematic_rules_handler::aggregate::{bucket_of, Bucket, Zone};
+        use superschematic_rules_handler::document::Kind;
+        let held: Option<String> = cx.get(0)?;
+        let bucket: Option<String> = cx.get(1)?;
+        let zone: Option<String> = cx.get(2)?;
+        let (Some(held), Some(bucket)) = (held, bucket.as_deref().and_then(Bucket::named)) else {
+            return Ok(None::<String>);
+        };
+        let held = Value::String(held);
+        Ok(match zone.as_deref() {
+            None | Some("") => bucket_of(&Kind::Date, bucket, &held, &Zone::utc()),
+            Some(name) => Zone::named(name)
+                .ok()
+                .and_then(|zone| bucket_of(&Kind::DateTime, bucket, &held, &zone)),
         })
     })
 }
