@@ -786,6 +786,83 @@ pub fn ordered_rows_read_as_development_mode(open: Open<'_>, binaries: &Binaries
     assert_eq!(plan, ["c2", "p1", "p2", "p3", "p4"]);
 }
 
+/// A batch (#1317) answers in runtime mode as in development mode: its
+/// items apply in order in the request's transaction, so a row reads the
+/// sheet the batch made and stands after the rows before it, and a batch an
+/// item refuses leaves the tables as they were.
+pub fn a_batch_answers_as_development_mode(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let documents = vec![sheets()];
+    let mut runtime = host(open, binaries, &clock);
+    runtime
+        .publish(&Publish::of(documents.clone()))
+        .expect("sheets publish");
+    let dev_clock = clock.clone();
+    let mut dev = Dev::memory()
+        .expect("development mode in memory")
+        .with_clock(move || dev_clock.get());
+    for type_name in ["Sheet", "Row"] {
+        let document = type_document(&documents, type_name).expect("a type document");
+        dev.request(&caller(), &Request::Define { document })
+            .expect("defined");
+        dev.request(
+            &caller(),
+            &Request::Publish {
+                type_name: type_name.into(),
+                discard: false,
+                renames: Vec::new(),
+            },
+        )
+        .expect("published");
+    }
+    let mut both = Both { dev, runtime };
+    let row = |n: u32, title: &str, sheet: u32| json!({"kind": "create", "type": "Row", "data": {"id": uuid(n), "title": title, "sheetId": uuid(sheet)}});
+    let pasted = both.write(json!({"kind": "batch", "items": [
+        {"kind": "create", "type": "Sheet", "data": {"id": uuid(501), "name": "plan"}},
+        row(601, "a", 501),
+        row(602, "b", 501),
+        row(603, "c", 501),
+        {"kind": "update", "type": "Row", "id": wire(602), "patch": {"title": "B"}, "expectedVersion": 1},
+        {"kind": "operation", "type": "Row", "id": wire(603), "use": "rank", "operation": "moveToStart", "params": {}},
+    ]}));
+    let results = pasted["results"].as_array().expect("results");
+    assert_eq!(results.len(), 6, "{pasted}");
+    assert_eq!(results[4]["title"], "B");
+    let list = json!({"kind": "list", "type": "Row"});
+    let titles = |both: &mut Both| -> Vec<String> {
+        let page = both.same(&list).expect("a page");
+        page["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|item| item["title"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    assert_eq!(titles(&mut both), ["c", "a", "B"]);
+
+    // The third item names a sheet that is not there: both refuse the
+    // batch, and neither keeps the delete and the create before it.
+    let refused = json!({"kind": "batch", "items": [
+        {"kind": "delete", "type": "Row", "id": wire(601)},
+        row(604, "d", 501),
+        row(605, "e", 599),
+        row(606, "f", 501),
+    ]});
+    assert_eq!(both.same(&refused), Err(Code::InvalidInstance));
+    let refusal = both
+        .runtime
+        .answer(&caller(), &refused)
+        .expect_err("refused");
+    assert!(
+        refusal.message.starts_with("batch item 2 (create Row): "),
+        "{}",
+        refusal.message
+    );
+    let item = refusal.details.as_ref().and_then(|d| d.get("item"));
+    assert_eq!(item, Some(&json!(2)));
+    assert_eq!(titles(&mut both), ["c", "a", "B"]);
+}
+
 /// An account table with a partial unique index (`where: "active = TRUE"`) and
 /// audit actor columns (`createdBy`, `updatedBy`, `deletedAt`, `deletedBy`).
 pub fn accounts() -> Value {

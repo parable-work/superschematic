@@ -106,6 +106,13 @@ fn script() -> Vec<Request> {
         preconditions: Map::new(),
         expected_version: None,
     };
+    let points = |points: u64| Request::Update {
+        type_name: "Task".into(),
+        id: "t3".into(),
+        patch: object(json!({ "points": points })),
+        preconditions: Map::new(),
+        expected_version: None,
+    };
     vec![
         Request::Define { document: project },
         publish("Project", false),
@@ -200,6 +207,28 @@ fn script() -> Vec<Request> {
         Request::Get {
             type_name: "Policy".into(),
             id: "y1".into(),
+        },
+        // A batch (#1317): writes of three types as one request, none of
+        // which reads what one before it wrote, so a store that applies one
+        // unit a request answers it as one that holds a transaction open.
+        Request::Batch {
+            items: vec![
+                create("Project", json!({"id": "p3", "name": "Plan"})),
+                points(13),
+                create("Invoice", json!({"id": "i4", "title": "d"})),
+            ],
+            offset: 0,
+            total: None,
+        },
+        // One whose second item is refused writes nothing of its first.
+        Request::Batch {
+            items: vec![points(21), create("Project", json!({"id": "p4"}))],
+            offset: 0,
+            total: None,
+        },
+        Request::Get {
+            type_name: "Task".into(),
+            id: "t3".into(),
         },
     ]
 }
@@ -312,6 +341,7 @@ fn the_session_answers_alike_through_the_abi_and_as_recorded() {
             (22, "conflict"),
             (25, "not_found"),
             (38, "invalid_instance"),
+            (41, "invalid_instance"),
         ]
     );
     let session = json!({

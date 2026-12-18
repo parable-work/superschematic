@@ -432,6 +432,43 @@ impl Handler<'_> {
                 json!({"kind": "publish"}),
             ),
         ];
+        // A batch is offered to a caller who may write a row of some type.
+        if live
+            .models
+            .keys()
+            .any(|name| self.may(context, Action::Write, name, None))
+        {
+            tools.push(tool(
+                policy,
+                "batch".into(),
+                "Batch".into(),
+                format!("Several writes as one: creates, updates, deletes and operations of rows, of one type or several, applied in order in one transaction, all of them or none. Each item is checked as the request it would be alone, and the first one refused refuses the batch and names the item. At most {} items.", crate::batch::MAX_BATCH_ITEMS),
+                input(
+                    json!({"items": {
+                        "type": "array",
+                        "maxItems": crate::batch::MAX_BATCH_ITEMS,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "kind": {"type": "string", "enum": ["create", "update", "delete", "operation"]},
+                                "type": {"type": "string", "description": "The row's type"},
+                                "id": {"type": "string", "description": "The row's key: an update's, a delete's and an operation's, and a create's when its data names none"},
+                                "data": {"type": "object", "description": "A create's own fields"},
+                                "behaviors": {"type": "object", "description": "A create's parameters for each use, by its id"},
+                                "patch": {"type": "object", "description": "An update's merge patch of the row's own fields"},
+                                "operation": {"type": "string", "description": "An operation's name, or <use>.<operation> where two uses declare it"},
+                                "params": {"type": "object", "description": "An operation's parameters"},
+                                "expectedVersion": {"type": "integer", "description": "The version an update, a delete or an operation holds its row to"},
+                            },
+                            "required": ["kind", "type"],
+                        },
+                    }}),
+                    &["items"],
+                ),
+                false,
+                json!({"kind": "batch"}),
+            ));
+        }
         let id = json!({"type": "string", "description": "The row's key"});
         for (name, model) in &live.models {
             let snake = snake_case(name);
@@ -703,6 +740,10 @@ pub fn request_of(call: &Value, arguments: &Map<String, Value>) -> Result<Reques
                 .cloned()
                 .unwrap_or(Value::Null),
         },
+        "batch" => crate::batch::request_of(
+            argument(arguments, "items")
+                .ok_or_else(|| Refusal::invalid_argument("items is required"))?,
+        )?,
         other => {
             return Err(Refusal::internal(format!(
                 "a tool's call names no request of kind {other}"

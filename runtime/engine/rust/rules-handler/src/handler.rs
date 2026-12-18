@@ -202,6 +202,24 @@ pub enum Request {
         #[serde(default)]
         params: Value,
     },
+    /// Several writes as one act (#1317): creates, updates, deletes and
+    /// operations of rows, of one type or several, in order, all of them or
+    /// none ([`crate::batch`]). Each item is the request it would be alone.
+    /// A host whose store holds a transaction open runs the items one at a
+    /// time, each a batch of one that says where it stands (`offset`, of
+    /// `total`), so an item reads what the ones before it wrote.
+    Batch {
+        items: Vec<Request>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        offset: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total: Option<usize>,
+    },
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// What a request runs with beside itself: its caller, the time in epoch
@@ -529,7 +547,7 @@ pub(crate) fn names_row(held: &Value, id: &str) -> bool {
     matches!((uuid_of(held), uuid_of(id)), (Some(a), Some(b)) if a == b)
 }
 
-fn refused(refusal: Refusal) -> HandlerStep {
+pub(crate) fn refused(refusal: Refusal) -> HandlerStep {
     HandlerStep::Done(Done {
         response: Err(refusal),
         unit: Unit::default(),
@@ -712,6 +730,25 @@ impl<'a> Handler<'a> {
     /// inputs, so a host resumes a request by running it again with more
     /// answers.
     pub fn run(&self, request: &Request, context: &Context, answers: &StoreAnswers) -> HandlerStep {
+        if let Request::Batch {
+            items,
+            offset,
+            total,
+        } = request
+        {
+            return self.batch(items, *offset, *total, context, answers);
+        }
+        self.run_one(request, context, answers)
+    }
+
+    /// Runs one request that is no batch: a request alone, or a batch's
+    /// item.
+    pub(crate) fn run_one(
+        &self,
+        request: &Request,
+        context: &Context,
+        answers: &StoreAnswers,
+    ) -> HandlerStep {
         let mut reads = Reads {
             answers,
             need: Vec::new(),
@@ -843,6 +880,9 @@ impl<'a> Handler<'a> {
                 operation,
                 params,
             } => self.namespace_operation(behavior, operation, params, context, &mut reads),
+            Request::Batch { .. } => Err(Refusal::invalid_argument(
+                "a batch's item is a create, an update, a delete or an operation, not a batch",
+            )),
         };
         outcome.unwrap_or_else(refused)
     }
