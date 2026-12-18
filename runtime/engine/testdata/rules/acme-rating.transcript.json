@@ -38,6 +38,7 @@
     "Waitlist",
     "EffectiveDates",
     "ExternalAction",
+    "Formulas",
     "acme.Rating"
   ],
   "declarations": [

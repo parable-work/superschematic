@@ -28,6 +28,7 @@ import type {
   ConstantsConfig,
   DependenciesConfig,
   DerivedConfig,
+  FormulasConfig,
   HoldsConfig,
   LeaseConfig,
   NumberingConfig,
@@ -57,6 +58,7 @@ import type {
   ConstantsConfigSchema,
   DependenciesConfigSchema,
   DerivedConfigSchema,
+  FormulasConfigSchema,
   HoldsConfigSchema,
   LeaseConfigSchema,
   NumberingConfigSchema,
@@ -168,6 +170,7 @@ holds<Equal<NumberingConfig["reset"], NumberingConfigSchema["reset"]>>();
 // As Reactions' status.
 holds<Matches<TimersConfig, TimersConfigSchema, "status">>();
 holds<Matches<DerivedConfig, DerivedConfigSchema>>();
+holds<Matches<FormulasConfig, FormulasConfigSchema>>();
 holds<Matches<ProvenanceConfig, ProvenanceConfigSchema>>();
 holds<Matches<LeaseConfig, LeaseConfigSchema, "status">>();
 holds<Matches<AssignmentConfig, AssignmentConfigSchema>>();

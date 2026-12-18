@@ -1,0 +1,1350 @@
+{
+ "name": "core-formulas",
+ "description": "Formulas' computed fields on a type, #1312 and #1313: a new row stale down its chain, pending's items in dependency order with what each awaits and the basis, a settle that takes the chain in one call, a value for a field that awaits another skipped, a caller's write of a formula field refused, a basis that moved vetoed, a field whose input settled to the value it held left fresh, a failed function failing the field that reads it, staleFormulas a page at a time and with all, a list filtered on hasStale, the permission, and the define refusals. Cases written by hand in the recorded format, since no engine implements Formulas. Each answer holds what the replayer compares: a record's id, data and behaviors, an operation's result, and a refusal whole, in the core's words.",
+ "source": "written by hand (#1312): runtime/engine/testdata/rules/scenarios/core-formulas.json",
+ "shared": {},
+ "scenarios": [
+  {
+   "name": "Formulas > a new row's chain is listed in dependency order and settled by one call; a caller's write of a formula field is refused, a basis that moved is vetoed, and a field whose input settles to the value it held stays fresh",
+   "behaviors": [
+    "Formulas"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    },
+    "host": {
+     "subject": "host",
+     "permissions": [
+      "lines.compute"
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "now": 1772323200000,
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ]
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Line",
+       "types": {
+        "Line": {
+         "name": "Line",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "label",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "unitPrice",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "taxRate",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "subtotal",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "total",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "lines.compute",
+            "fields": {
+             "total": {
+              "from": [
+               "subtotal",
+               "taxRate"
+              ],
+              "function": "lines.total",
+              "revision": "1"
+             },
+             "subtotal": {
+              "from": [
+               "quantity",
+               "unitPrice"
+              ],
+              "function": "lines.subtotal"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Line",
+      "version": null,
+      "instanceType": "Line"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Line"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Line",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Line",
+      {
+       "label": "a",
+       "quantity": 2,
+       "unitPrice": 5,
+       "taxRate": 0.5
+      },
+      {
+       "id": "l1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "label": "a",
+       "quantity": 2,
+       "unitPrice": 5,
+       "taxRate": 0.5
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {},
+        "stale": [
+         "subtotal",
+         "total"
+        ],
+        "errors": {},
+        "hasStale": true,
+        "hasError": false
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1",
+      "pending",
+      {}
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "forbidden",
+      "message": "alice may not read the formulas of Line: it needs lines.compute"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "pending",
+      {}
+     ],
+     "expect": {
+      "basis": "eaf4c0fe144aa636aa42b66cf49cfaffdf50eb6a57d73554d5bbd84f105a24f6",
+      "items": [
+       {
+        "field": "subtotal",
+        "function": "lines.subtotal",
+        "inputs": {
+         "quantity": 2,
+         "unitPrice": 5
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       },
+       {
+        "field": "total",
+        "function": "lines.total",
+        "revision": "1",
+        "inputs": {
+         "taxRate": 0.5
+        },
+        "awaits": [
+         "subtotal"
+        ],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "settle",
+      {
+       "basis": "eaf4c0fe144aa636aa42b66cf49cfaffdf50eb6a57d73554d5bbd84f105a24f6",
+       "values": {
+        "total": 15
+       }
+      }
+     ],
+     "expect": {
+      "settled": [],
+      "failed": [],
+      "skipped": [
+       {
+        "field": "total",
+        "reason": "awaits",
+        "awaits": [
+         "subtotal"
+        ]
+       }
+      ],
+      "stale": [
+       "subtotal",
+       "total"
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "settle",
+      {
+       "basis": "eaf4c0fe144aa636aa42b66cf49cfaffdf50eb6a57d73554d5bbd84f105a24f6",
+       "values": {
+        "subtotal": 10,
+        "total": 15
+       }
+      }
+     ],
+     "expect": {
+      "settled": [
+       "subtotal",
+       "total"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     },
+     "now": 1772323260000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "label": "a",
+       "quantity": 2,
+       "unitPrice": 5,
+       "taxRate": 0.5,
+       "subtotal": 10,
+       "total": 15
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "subtotal": {
+          "hash": "4465e8e71b36e4dc0c0a2ac4489da1baf12e27e5bb366387c67793c0c2950e32",
+          "at": 1772323260000
+         },
+         "total": {
+          "hash": "c13166755b96a07da3b1d9edc0b9c8d2fb6b7e060773237d5179919d7046906a",
+          "at": 1772323260000
+         }
+        },
+        "stale": [],
+        "errors": {},
+        "hasStale": false,
+        "hasError": false
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1",
+      {
+       "total": 99
+      }
+     ],
+     "error": {
+      "class": "InstanceValidationError",
+      "code": "invalid_instance",
+      "message": "Line in namespace default (version 1): total: total is computed by the function lines.total: only Formulas' settle writes it",
+      "details": {
+       "issues": [
+        {
+         "path": "total",
+         "rule": "formula",
+         "message": "total is computed by the function lines.total: only Formulas' settle writes it"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1",
+      {
+       "quantity": 5,
+       "unitPrice": 2
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "label": "a",
+       "quantity": 5,
+       "unitPrice": 2,
+       "taxRate": 0.5,
+       "subtotal": 10,
+       "total": 15
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "subtotal": {
+          "hash": "4465e8e71b36e4dc0c0a2ac4489da1baf12e27e5bb366387c67793c0c2950e32",
+          "at": 1772323260000
+         },
+         "total": {
+          "hash": "c13166755b96a07da3b1d9edc0b9c8d2fb6b7e060773237d5179919d7046906a",
+          "at": 1772323260000
+         }
+        },
+        "stale": [
+         "subtotal",
+         "total"
+        ],
+        "errors": {},
+        "hasStale": true,
+        "hasError": false
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "settle",
+      {
+       "basis": "eaf4c0fe144aa636aa42b66cf49cfaffdf50eb6a57d73554d5bbd84f105a24f6",
+       "values": {
+        "subtotal": 10
+       }
+      }
+     ],
+     "error": {
+      "class": "BehaviorVetoError",
+      "code": "vetoed",
+      "message": "behavior Formulas vetoes settle of Line l1: what the formulas of Line l1 read moved since the basis was read: read what is pending again",
+      "details": {
+       "behavior": "Formulas",
+       "action": "settle",
+       "reason": "what the formulas of Line l1 read moved since the basis was read: read what is pending again",
+       "vetoCode": "moved"
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "settle",
+      {
+       "basis": "add5283fd48e97a0503326fda0ca9322b931a383af891ada3bea27fbe7faa32c",
+       "values": {
+        "subtotal": 10
+       }
+      }
+     ],
+     "expect": {
+      "settled": [
+       "subtotal"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     },
+     "now": 1772323320000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "label": "a",
+       "quantity": 5,
+       "unitPrice": 2,
+       "taxRate": 0.5,
+       "subtotal": 10,
+       "total": 15
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "subtotal": {
+          "hash": "e0a83d1f636cfa77d51cc748286e6f85229f5aa69cde183e45d763d4ad3d2e4a",
+          "at": 1772323320000
+         },
+         "total": {
+          "hash": "c13166755b96a07da3b1d9edc0b9c8d2fb6b7e060773237d5179919d7046906a",
+          "at": 1772323260000
+         }
+        },
+        "stale": [],
+        "errors": {},
+        "hasStale": false,
+        "hasError": false
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "Formulas > a failed function settles as an error that fails the field that reads it; the table's stale rows are listed a page at a time and filtered on the flag; with each define refusal",
+   "behaviors": [
+    "Formulas"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    },
+    "host": {
+     "subject": "host",
+     "permissions": [
+      "lines.compute"
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "now": 1772323200000,
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ]
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Line",
+       "types": {
+        "Line": {
+         "name": "Line",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "label",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "unitPrice",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "taxRate",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "subtotal",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "total",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "lines.compute",
+            "fields": {
+             "total": {
+              "from": [
+               "subtotal",
+               "taxRate"
+              ],
+              "function": "lines.total",
+              "revision": "1"
+             },
+             "subtotal": {
+              "from": [
+               "quantity",
+               "unitPrice"
+              ],
+              "function": "lines.subtotal"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Line",
+      "version": null,
+      "instanceType": "Line"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Line"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Line",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Line",
+      {
+       "label": "b",
+       "quantity": 0,
+       "unitPrice": 2,
+       "taxRate": 0.5
+      },
+      {
+       "id": "l2"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l2",
+      "data": {
+       "label": "b",
+       "quantity": 0,
+       "unitPrice": 2,
+       "taxRate": 0.5
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {},
+        "stale": [
+         "subtotal",
+         "total"
+        ],
+        "errors": {},
+        "hasStale": true,
+        "hasError": false
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Line",
+      {
+       "label": "c",
+       "quantity": 1,
+       "unitPrice": 3,
+       "taxRate": 0
+      },
+      {
+       "id": "l3"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l3",
+      "data": {
+       "label": "c",
+       "quantity": 1,
+       "unitPrice": 3,
+       "taxRate": 0
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {},
+        "stale": [
+         "subtotal",
+         "total"
+        ],
+        "errors": {},
+        "hasStale": true,
+        "hasError": false
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "staleFormulas",
+      {}
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "forbidden",
+      "message": "alice may not read the formulas of Line: it needs lines.compute"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "host",
+     "args": [
+      "Line",
+      "staleFormulas",
+      {
+       "limit": 1
+      }
+     ],
+     "expect": {
+      "items": [
+       {
+        "id": "l2",
+        "basis": "d9bc89767d4bbb34ef493f0229136287fa2d653abbcbdc85257662f3f3f9d68d",
+        "items": [
+         {
+          "field": "subtotal",
+          "function": "lines.subtotal",
+          "inputs": {
+           "quantity": 0,
+           "unitPrice": 2
+          },
+          "awaits": [],
+          "failed": [],
+          "output": {
+           "description": "A numeric value",
+           "type": [
+            "number",
+            "null"
+           ]
+          }
+         },
+         {
+          "field": "total",
+          "function": "lines.total",
+          "revision": "1",
+          "inputs": {
+           "taxRate": 0.5
+          },
+          "awaits": [
+           "subtotal"
+          ],
+          "failed": [],
+          "output": {
+           "description": "A numeric value",
+           "type": [
+            "number",
+            "null"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "next": "YWZ0ZXI6ImwyIg"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l2",
+      "settle",
+      {
+       "basis": "d9bc89767d4bbb34ef493f0229136287fa2d653abbcbdc85257662f3f3f9d68d",
+       "errors": {
+        "subtotal": {
+         "class": "RangeError",
+         "message": "quantity must be positive"
+        }
+       },
+       "values": {
+        "total": 9
+       }
+      }
+     ],
+     "expect": {
+      "settled": [],
+      "failed": [
+       "subtotal",
+       "total"
+      ],
+      "skipped": [],
+      "stale": []
+     },
+     "now": 1772323260000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l2"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l2",
+      "data": {
+       "label": "b",
+       "quantity": 0,
+       "unitPrice": 2,
+       "taxRate": 0.5
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "subtotal": {
+          "hash": "08372a2daa9e7cd4762051ae0c560565a6f8829d8543c96d6e786911b6e4b71d",
+          "at": 1772323260000,
+          "error": {
+           "class": "RangeError",
+           "message": "quantity must be positive"
+          }
+         },
+         "total": {
+          "hash": "d343f67e906b3003e0d09a7fab1c140494146106e20204c08a45d1744ac60f6a",
+          "at": 1772323260000,
+          "error": {
+           "class": "input",
+           "message": "subtotal, which it reads, failed",
+           "input": "subtotal"
+          }
+         }
+        },
+        "stale": [],
+        "errors": {
+         "subtotal": {
+          "class": "RangeError",
+          "message": "quantity must be positive"
+         },
+         "total": {
+          "class": "input",
+          "message": "subtotal, which it reads, failed",
+          "input": "subtotal"
+         }
+        },
+        "hasStale": false,
+        "hasError": true
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.list",
+     "principal": "alice",
+     "args": [
+      "Line",
+      {
+       "where": {
+        "Formulas.hasStale": true
+       }
+      }
+     ],
+     "expect": {
+      "items": [
+       {
+        "namespace": "default",
+        "schema": "Line",
+        "id": "l3",
+        "data": {
+         "label": "c",
+         "quantity": 1,
+         "unitPrice": 3,
+         "taxRate": 0
+        },
+        "behaviors": {
+         "Formulas": {
+          "settled": {},
+          "stale": [
+           "subtotal",
+           "total"
+          ],
+          "errors": {},
+          "hasStale": true,
+          "hasError": false
+         }
+        }
+       }
+      ],
+      "next": null
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "host",
+     "args": [
+      "Line",
+      "staleFormulas",
+      {
+       "all": true
+      }
+     ],
+     "expect": {
+      "items": [
+       {
+        "id": "l3",
+        "basis": "e1b0da22b7c80bb3c9037d24cd73862b1e29ed7b96ff054fa329194602a6903a",
+        "items": [
+         {
+          "field": "subtotal",
+          "function": "lines.subtotal",
+          "inputs": {
+           "quantity": 1,
+           "unitPrice": 3
+          },
+          "awaits": [],
+          "failed": [],
+          "output": {
+           "description": "A numeric value",
+           "type": [
+            "number",
+            "null"
+           ]
+          }
+         },
+         {
+          "field": "total",
+          "function": "lines.total",
+          "revision": "1",
+          "inputs": {
+           "taxRate": 0
+          },
+          "awaits": [
+           "subtotal"
+          ],
+          "failed": [],
+          "output": {
+           "description": "A numeric value",
+           "type": [
+            "number",
+            "null"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "next": null
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Line",
+       "types": {
+        "Line": {
+         "name": "Line",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "label",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "unitPrice",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "taxRate",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "subtotal",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "total",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "p",
+            "fields": {
+             "subtotal": {
+              "from": [
+               "total"
+              ],
+              "function": "a"
+             },
+             "total": {
+              "from": [
+               "subtotal"
+              ],
+              "function": "b"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Line/behaviors/0/config: type Line: behavior Formulas config: fields: subtotal reads total reads subtotal: formulas that read one another in a circle have no order to compute in",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Line/behaviors/0/config",
+         "message": "type Line: behavior Formulas config: fields: subtotal reads total reads subtotal: formulas that read one another in a circle have no order to compute in"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Line",
+       "types": {
+        "Line": {
+         "name": "Line",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "label",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "unitPrice",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "taxRate",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "subtotal",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "total",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "p",
+            "fields": {
+             "label": {
+              "from": [
+               "quantity"
+              ],
+              "function": "a"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Line/behaviors/0/config: type Line: behavior Formulas config: fields: label is required, and a formula's field holds no value until its function is settled",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Line/behaviors/0/config",
+         "message": "type Line: behavior Formulas config: fields: label is required, and a formula's field holds no value until its function is settled"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Line",
+       "types": {
+        "Line": {
+         "name": "Line",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "label",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "unitPrice",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "taxRate",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "subtotal",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "total",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "p",
+            "fields": {
+             "subtotal": {
+              "from": [
+               "weight"
+              ],
+              "function": "a"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Line/behaviors/0/config: type Line: behavior Formulas config: fields: subtotal reads weight, which Line does not have",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Line/behaviors/0/config",
+         "message": "type Line: behavior Formulas config: fields: subtotal reads weight, which Line does not have"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Line",
+       "types": {
+        "Line": {
+         "name": "Line",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "label",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "unitPrice",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "taxRate",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "subtotal",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "total",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "p",
+            "fields": {
+             "subtotal": {
+              "from": [
+               "subtotal"
+              ],
+              "function": "a"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Line/behaviors/0/config: type Line: behavior Formulas config: fields: subtotal reads itself",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Line/behaviors/0/config",
+         "message": "type Line: behavior Formulas config: fields: subtotal reads itself"
+        }
+       ]
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

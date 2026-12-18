@@ -106,6 +106,10 @@
 //! runs each from its registered declaration, whose `rules` hand the
 //! vocabulary's field rules ([`Constants`], [`StateRules`]) the use's
 //! config.
+//! [`Formulas`] (#1312, #1313): own fields a host's function computes from
+//! other own fields of the row, each stale while the hash of its function
+//! and inputs differs from the one it was settled under, kept in dependency
+//! order and settled a row at a time.
 //! The engine's behaviors, which these replace, went with the engine
 //! (D103, #587).
 //!
@@ -152,6 +156,7 @@ pub mod effective_dates;
 pub mod evidence;
 pub mod external_action;
 mod flow;
+pub mod formulas;
 pub mod holds;
 pub mod lease;
 pub mod moderation;
@@ -200,6 +205,7 @@ pub use derived::{Derived, DerivedConfig, DerivedField, DerivedInput};
 pub use effective_dates::{EffectiveDates, EffectiveDatesConfig};
 pub use evidence::{Evidence, EvidenceConfig};
 pub use external_action::{ExternalAction, ExternalActionConfig};
+pub use formulas::{FormulaField, Formulas, FormulasConfig};
 pub use holds::{Holds, HoldsConfig};
 pub use lease::{Lease, LeaseConfig, HOLD_TYPES};
 pub use moderation::{Moderation, ModerationConfig};
@@ -241,7 +247,7 @@ use superschematic_rules::Core;
 /// (`behaviors::NAMES`) of the ones ported so far, then the ones only the
 /// core implements (D104), then those D103's step 4 ports in its later
 /// waves, in the order they were ported.
-pub const NAMES: [&str; 36] = [
+pub const NAMES: [&str; 37] = [
     workflow::NAME,
     reactions::NAME,
     constants::NAME,
@@ -278,6 +284,7 @@ pub const NAMES: [&str; 36] = [
     waitlist::NAME,
     effective_dates::NAME,
     external_action::NAME,
+    formulas::NAME,
 ];
 
 /// The declaration file of each behavior [`core`] registers, in its order:
@@ -285,7 +292,7 @@ pub const NAMES: [&str; 36] = [
 /// a binding hands its host whole (D103), each field's column type, the
 /// value field, the sub-tables, whether it arms deadlines and whether it
 /// hears its row's writes with the rest.
-pub const DECLARATIONS: [&str; 36] = [
+pub const DECLARATIONS: [&str; 37] = [
     workflow::DECLARATION,
     reactions::DECLARATION,
     constants::DECLARATION,
@@ -322,6 +329,7 @@ pub const DECLARATIONS: [&str; 36] = [
     waitlist::DECLARATION,
     effective_dates::DECLARATION,
     external_action::DECLARATION,
+    formulas::DECLARATION,
 ];
 
 /// The contracts between behaviors the core defines (D104), each a name a
@@ -370,6 +378,7 @@ pub fn core() -> Core {
         .with(Waitlist)
         .with(EffectiveDates)
         .with(ExternalAction)
+        .with(Formulas)
 }
 
 #[cfg(all(

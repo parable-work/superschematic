@@ -15,7 +15,7 @@ import (
 )
 
 // coreBehaviorNames are the behaviors New registers, sorted.
-var coreBehaviorNames = []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Checklist", "Collaborative", "Comments", "Constants", "Dependencies", "Derived", "EffectiveDates", "Evidence", "ExternalAction", "Holds", "Lease", "Moderation", "Numbering",
+var coreBehaviorNames = []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Checklist", "Collaborative", "Comments", "Constants", "Dependencies", "Derived", "EffectiveDates", "Evidence", "ExternalAction", "Formulas", "Holds", "Lease", "Moderation", "Numbering",
 	"Payments", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "ServiceClock", "StateRules", "Stock", "Timers", "Waitlist", "Workflow"}
 
 // rulesOnlyBehaviorNames are the core behaviors the behaviors' core alone
@@ -90,7 +90,7 @@ func TestCoreBehaviors(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"Budget.meters", "Calendar.timeZone", "Calendar.hours", "Calendar.closures", "Comments.messages", "Comments.lastMessageAt", "Comments.threads", "Comments.composing", "Comments.unread", "Dependencies.blocked", "Derived.stale", "Lease.active", "Moderation.tombstone", "Rollups.values"}; !slices.Equal(volatile, want) {
+	if want := []string{"Budget.meters", "Calendar.timeZone", "Calendar.hours", "Calendar.closures", "Comments.messages", "Comments.lastMessageAt", "Comments.threads", "Comments.composing", "Comments.unread", "Dependencies.blocked", "Derived.stale", "Formulas.stale", "Lease.active", "Moderation.tombstone", "Rollups.values"}; !slices.Equal(volatile, want) {
 		t.Errorf("volatile fields = %v, want %v", volatile, want)
 	}
 	if names := fieldNames(workflow.Fields); !slices.Equal(names, []string{"status", "enteredAt"}) {

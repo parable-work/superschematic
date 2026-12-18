@@ -97,6 +97,7 @@ var coreNarrowers = map[string]narrower{
 	"Timers":       narrowTimers,
 	"Derived":      narrowDerived,
 	"Provenance":   narrowProvenance,
+	"Formulas":     narrowFormulas,
 	"Assignment":   narrowAssignment,
 	"Lease":        narrowLease,
 	"Presence":     narrowPresence,
@@ -1534,6 +1535,63 @@ func narrowDerived(n *Narrowing, config map[string]any, target Target) error {
 		}
 	}
 	return setField(n, "hasFailed", boolean(), true)
+}
+
+// Formulas: stale lists the config's formula fields, settled and errors
+// hold a record by formula field, so none is required, and settle takes
+// each field's value in the field's own type, or null for a function that
+// gives none, and answers with the config's field names (#1312).
+func narrowFormulas(n *Narrowing, config map[string]any, target Target) error {
+	fields, _ := config["fields"].(map[string]any)
+	names := SortedKeys(fields)
+	failure := map[string]any{
+		"type": "object", "additionalProperties": false, "required": []any{"message"},
+		"properties": map[string]any{
+			"class":   map[string]any{"type": "string"},
+			"message": map[string]any{"type": "string"},
+			"input":   EnumOf(names),
+		},
+	}
+	record := map[string]any{
+		"type": "object", "additionalProperties": false, "required": []any{"hash", "at"},
+		"properties": map[string]any{"hash": map[string]any{"type": "string"}, "at": integer(), "error": failure},
+	}
+	given := map[string]any{
+		"type": "object", "additionalProperties": false, "required": []any{"message"},
+		"properties": map[string]any{
+			"class":   map[string]any{"type": "string", "maxLength": 64},
+			"message": map[string]any{"type": "string", "minLength": 1, "maxLength": 2000},
+		},
+	}
+	settled, failures, values, failed := map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}
+	for _, name := range names {
+		settled[name] = record
+		failures[name] = failure
+		value := ownField(target, name)
+		value["nullable"] = true
+		values[name] = value
+		failed[name] = given
+	}
+	by := func(properties map[string]any) map[string]any {
+		return map[string]any{"type": "object", "additionalProperties": false, "properties": properties}
+	}
+	// A list apiece: setField writes the field's description on the one
+	// it is given.
+	listed := func() map[string]any { return map[string]any{"type": "array", "items": EnumOf(names)} }
+	for _, step := range []error{
+		setOperationProperty(n.Params, "settle", nil, "values", by(values)),
+		setOperationProperty(n.Params, "settle", nil, "errors", by(failed)),
+		setOperationProperty(n.Results, "settle", nil, "settled", listed()),
+		setOperationProperty(n.Results, "settle", nil, "failed", listed()),
+		setOperationProperty(n.Results, "settle", nil, "stale", listed()),
+		setField(n, "settled", by(settled), true),
+		setField(n, "stale", listed(), true),
+	} {
+		if step != nil {
+			return step
+		}
+	}
+	return setField(n, "errors", by(failures), true)
 }
 
 // provenanceReviews are the states a recorded field's review takes.

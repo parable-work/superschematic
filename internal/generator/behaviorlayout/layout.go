@@ -1509,12 +1509,14 @@ func AuditFields(schema *ir.Schema, td *ir.TypeDef) []Column {
 // primitive's type and words, an enum's values, a whole-number scalar an
 // integer and a decimal one a number, described by its name, and any other
 // type a string described by its name; a field that is not required admits
-// null. Its members are in key order, as the core hashes them. nil for a
-// field no Derived use derives.
+// null. Its members are in key order, as the core hashes them. A field a
+// Formulas use computes carries the same (#1312): what its function's value
+// is held to, and whether the field may hold none. nil for a field neither
+// derives nor computes.
 func DerivedOutput(schema *ir.Schema, td *ir.TypeDef, name string) json.RawMessage {
 	derived := false
 	for _, ref := range td.TableBehaviors() {
-		if ref.Name != "Derived" || ref.FieldAnchored() {
+		if (ref.Name != "Derived" && ref.Name != "Formulas") || ref.FieldAnchored() {
 			continue
 		}
 		var config struct {

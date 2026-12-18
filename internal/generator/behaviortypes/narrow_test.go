@@ -806,3 +806,54 @@ func TestNarrowLeaseExpireHolder(t *testing.T) {
 		t.Errorf("expireHolder's reasons = %v (%v)", node, err)
 	}
 }
+
+// Formulas' config narrows its fields and settle to the formula fields it
+// names (#1312): stale and settle's lists hold those names, settled and
+// errors a record by name, and settle's values each field's own type or
+// null, for a function that gives none.
+func TestFormulasNarrowsToTheConfigsFields(t *testing.T) {
+	reg := registry.New(naming.Default())
+	declaration, ok := reg.Behavior("Formulas")
+	if !ok {
+		t.Fatal("no Formulas declaration")
+	}
+	target := Target{Schema: "orders", Base: "Line", Document: ir.NewSchema("orders", ir.SchemaKindGeneral), Instance: &ir.TypeDef{Name: "Line"}}
+	config := json.RawMessage(`{"fields": {"total": {"from": ["subtotal"], "function": "total"}, "subtotal": {"from": ["quantity"], "function": "subtotal"}}, "permission": "orders.compute"}`)
+	n, err := Narrow(declaration, config, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := func(value any) string {
+		out, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	const names = `{"enum":["subtotal","total"],"type":"string"}`
+	stale, err := at(n.Fields["stale"].Schema)
+	if err != nil || text(stale["items"]) != names || stale["description"] == nil {
+		t.Errorf("stale = %s (%v), want a described list of %s", text(n.Fields["stale"].Schema), err, names)
+	}
+	for _, field := range []string{"settled", "errors"} {
+		properties, err := at(n.Fields[field].Schema, "properties")
+		if err != nil || len(properties) != 2 || properties["subtotal"] == nil || properties["total"] == nil {
+			t.Errorf("%s = %s (%v), want a record by formula field", field, text(n.Fields[field].Schema), err)
+		}
+	}
+	values, err := at(n.Params["settle"], "properties", "values", "properties")
+	if err != nil {
+		t.Fatal(err)
+	}
+	total, _ := values["total"].(map[string]any)
+	if total[RefKey] != `NonNullable<LineFields["total"]>` || total["nullable"] != true {
+		t.Errorf("settle's value of total = %s, want Line's own type of it, or null", text(values["total"]))
+	}
+	settled, err := at(n.Results["settle"], "properties", "settled")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text(settled["items"]) != names || settled["description"] == text(stale["description"]) {
+		t.Errorf("settle's settled = %s, want a list of %s under its own description", text(settled), names)
+	}
+}

@@ -1,0 +1,35 @@
+//! The hand-written scenarios of Formulas (`core-formulas.json`, #1312,
+//! #1313) replayed on the core: a new row stale down its chain, pending's
+//! items in dependency order and the basis, a chain settled by one call, a
+//! value for a field that awaits another skipped, a caller's write of a
+//! formula field refused, a basis that moved vetoed, a field whose input
+//! settled to the value it held left fresh, a failed function failing the
+//! field that reads it, staleFormulas a page at a time and with all, a
+//! list filtered on the stale flag, the permission, and the define
+//! refusals. Every step must answer as the file writes, and the steps the
+//! replayer maps must not drop below the floor.
+
+use superschematic_rules_testkit::{hand_written_path, ported, replay_path};
+
+/// The steps of `core-formulas.json` the replayer maps and compares: all
+/// 29 of its 2 scenarios', the 2 `open` steps among them, which count and
+/// compare nothing. None is left out.
+const FLOOR: usize = 29;
+
+#[test]
+fn formulas_scenarios_replay_on_the_core() {
+    let report = replay_path(&hand_written_path("core-formulas"), &ported)
+        .unwrap_or_else(|error| panic!("{error}"));
+    println!("{}", report.details());
+    assert!(
+        report.mismatches().is_empty(),
+        "the core answered otherwise than the file writes:\n{}",
+        report.details()
+    );
+    assert!(
+        report.checked() >= FLOOR,
+        "{} steps checked, under the floor of {FLOOR}:\n{}",
+        report.checked(),
+        report.details()
+    );
+}

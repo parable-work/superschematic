@@ -66,6 +66,7 @@ var coreBehaviors = []struct{ file, pkg string }{
 	{"calendar", ComposablePackage},
 	{"holds", ComposablePackage},
 	{"payments", ComposablePackage},
+	{"formulas", ComposablePackage},
 	{"seats", RulesPackage},
 	{"reconcile", RulesPackage},
 	{"schedules", RulesPackage},
@@ -179,6 +180,9 @@ var RulesBehaviors = []string{"Workflow", "Reactions", "Constants", "StateRules"
 	"Collaborative",
 	"ServiceClock", "Checklist", "Evidence",
 	"Waitlist", "EffectiveDates", "ExternalAction",
+	// #1312's Formulas: own fields a host's function computes, kept stale
+	// by their inputs' hash and in dependency order (#1313).
+	"Formulas",
 }
 
 // tableCreatesRows are the behaviors a table's create of a row runs that
@@ -276,6 +280,7 @@ var readComputes = map[string][]string{
 	"Blueprint":    {"children"},
 	"Revisions":    {"pendingProposals"},
 	"Derived":      {"fields", "stale"},
+	"Formulas":     {"stale", "errors"},
 	"Lease":        {"active"},
 	"Comments":     {"messages"},
 	"Budget":       {"meters"},

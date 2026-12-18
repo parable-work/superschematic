@@ -36,7 +36,7 @@ use superschematic_rules_testkit::{
 
 /// The transcripts and the floors `superschematic-rules-adapter`'s replay
 /// holds them to: each store replays every one.
-const TRANSCRIPTS: [(&str, usize); 45] = [
+const TRANSCRIPTS: [(&str, usize); 46] = [
     ("core-workflow", 96),
     ("core-timers", 138),
     ("core-reactions", 618),
@@ -57,6 +57,7 @@ const TRANSCRIPTS: [(&str, usize); 45] = [
     ("core-schedules", 161),
     ("core-service-clock", 10),
     ("core-fulfillment", 22),
+    ("core-formulas", 23),
     ("core-pool", 82),
     ("core-recurrence", 101),
     ("core-rollups", 180),

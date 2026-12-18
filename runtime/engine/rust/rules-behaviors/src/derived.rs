@@ -1935,7 +1935,18 @@ fn row_of<C>(view: &View<'_, C>) -> String {
 // table's validators word it: its enum, then its type. A null is a value
 // only a field whose schema admits null, or gives no type, takes.
 fn value_issues(field: &DerivedField, value: &Value) -> Vec<ValidationIssue> {
-    let schema = &field.output;
+    output_issues(&field.name, &field.type_name, &field.output, value)
+}
+
+// output_issues is value_issues for any field a behavior writes a computed
+// value to (Formulas' too, #1312): the field's name, its IR type's name and
+// its JSON Schema.
+pub(crate) fn output_issues(
+    name: &str,
+    type_name: &str,
+    schema: &Value,
+    value: &Value,
+) -> Vec<ValidationIssue> {
     let types: Vec<&str> = match schema.get("type") {
         Some(Value::String(one)) => vec![one.as_str()],
         Some(Value::Array(many)) => many.iter().filter_map(Value::as_str).collect(),
@@ -1946,17 +1957,17 @@ fn value_issues(field: &DerivedField, value: &Value) -> Vec<ValidationIssue> {
             return Vec::new();
         }
         return vec![ValidationIssue::new(
-            &field.name,
+            name,
             "required",
-            format!("{} is required.", field.type_name),
+            format!("{} is required.", type_name),
         )];
     }
     if let Some(allowed) = schema.get("enum").and_then(Value::as_array) {
         if !value.is_string() {
             return vec![ValidationIssue::new(
-                &field.name,
+                name,
                 "type",
-                format!("{} must be a string.", field.type_name),
+                format!("{} must be a string.", type_name),
             )];
         }
         if !allowed
@@ -1964,9 +1975,9 @@ fn value_issues(field: &DerivedField, value: &Value) -> Vec<ValidationIssue> {
             .any(|known| values::equal(Some(known), Some(value)))
         {
             return vec![ValidationIssue::new(
-                &field.name,
+                name,
                 "enum",
-                format!("{} must be one of the allowed values.", field.type_name),
+                format!("{} must be one of the allowed values.", type_name),
             )];
         }
         return Vec::new();
@@ -1978,6 +1989,9 @@ fn value_issues(field: &DerivedField, value: &Value) -> Vec<ValidationIssue> {
         "boolean" => value.is_boolean(),
         "object" => value.is_object(),
         "array" => value.is_array(),
+        // The value is not null here: a nullable field's null fits nothing
+        // else, or its type would hold any value.
+        "null" => false,
         _ => true,
     };
     match types.iter().find(|kind| **kind != "null") {
@@ -1987,7 +2001,7 @@ fn value_issues(field: &DerivedField, value: &Value) -> Vec<ValidationIssue> {
                 _ => format!("a {kind}"),
             };
             vec![ValidationIssue::new(
-                &field.name,
+                name,
                 "type",
                 format!("expected {expected}"),
             )]
@@ -1998,14 +2012,14 @@ fn value_issues(field: &DerivedField, value: &Value) -> Vec<ValidationIssue> {
 
 // output_of is the output a deriver asks for a field: its JSON Schema, as
 // the host gives it, or `{}`.
-fn output_of(spec: &FieldSpec) -> Value {
+pub(crate) fn output_of(spec: &FieldSpec) -> Value {
     spec.schema
         .clone()
         .unwrap_or_else(|| Value::Object(Map::new()))
 }
 
 // constants_of is the fields the type's Constants keeps.
-fn constants_of(target: &ConfigTarget<'_>) -> Vec<String> {
+pub(crate) fn constants_of(target: &ConfigTarget<'_>) -> Vec<String> {
     target
         .uses()
         .iter()
@@ -2059,7 +2073,7 @@ pub(crate) fn strings(value: Option<&Value>) -> Vec<String> {
 }
 
 // whole reads a whole number a schema let through: 2 or 2.0.
-fn whole(value: &Value) -> Option<i64> {
+pub(crate) fn whole(value: &Value) -> Option<i64> {
     let number = value.as_number()?;
     if let Some(whole) = number.as_i64() {
         return Some(whole);

@@ -486,15 +486,19 @@ fn waiting(reads: &mut Reads<'_>) -> HandlerStep {
 }
 
 fn derived_rule_refusal(model: &Model, used: &Use, reason: String) -> Refusal {
+    rule_refusal(model, used, "Derived", reason)
+}
+
+fn rule_refusal(model: &Model, used: &Use, behavior: &str, reason: String) -> Refusal {
     Refusal::invalid_config(
         &model.name,
         vec![ConfigIssue {
             use_id: used.id().to_owned(),
             index: used.index,
-            behavior: "Derived".to_owned(),
+            behavior: behavior.to_owned(),
             kind: ConfigIssueKind::Rule,
             path: "/config".to_owned(),
-            message: format!("type {}: behavior Derived config: {reason}", model.name),
+            message: format!("type {}: behavior {behavior} config: {reason}", model.name),
         }],
     )
 }
@@ -542,6 +546,44 @@ pub(crate) fn derived_own_secret_check(model: &Model) -> Result<(), Refusal> {
                         used,
                         format!(
                             "fields: {name} is derived from {input}, which is secret: a secret never goes to a model"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks that no input of a Formulas use is marked `secret` (#1312):
+/// `pending` answers a formula's inputs, and a secret is in no operation's
+/// result.
+pub(crate) fn formulas_secret_check(model: &Model) -> Result<(), Refusal> {
+    for used in &model.uses {
+        if used.spec.behavior != "Formulas" {
+            continue;
+        }
+        let Some(fields) = used
+            .spec
+            .config
+            .as_ref()
+            .and_then(|config| config.get("fields"))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        for (name, entry) in fields {
+            let Some(from) = entry.get("from").and_then(Value::as_array) else {
+                continue;
+            };
+            for input in from.iter().filter_map(Value::as_str) {
+                if model.field(input).is_some_and(|field| field.secret) {
+                    return Err(rule_refusal(
+                        model,
+                        used,
+                        "Formulas",
+                        format!(
+                            "fields: {name} reads {input}, which is secret: a secret is in no operation's result"
                         ),
                     ));
                 }

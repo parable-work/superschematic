@@ -319,6 +319,21 @@ export type DerivedConfigSchema = {
   readonly permission: string;
 };
 
+/** Formulas' configSchema. */
+export type FormulasConfigSchema = {
+  /** The formula fields, by own top-level field. */
+  readonly fields: { readonly [key: string]: {
+    /** The own top-level fields the function reads, other formula fields among them, never the field itself. */
+    readonly from: readonly string[];
+    /** The name of the function that computes the value, which the host maps to code and the core only compares. */
+    readonly function: string;
+    /** A text the author moves when the function's body changes, so that every row's value is stale again. */
+    readonly revision?: string;
+  } };
+  /** The permission a caller needs to read what is pending and to settle. */
+  readonly permission: string;
+};
+
 /** Holds' configSchema. */
 export type HoldsConfigSchema = {
   /** The states whose entry commits what is held; a move into one while an item is not held is refused. */
@@ -861,6 +876,7 @@ export interface BehaviorConfigSchemas {
   Constants: ConstantsConfigSchema;
   Dependencies: DependenciesConfigSchema;
   Derived: DerivedConfigSchema;
+  Formulas: FormulasConfigSchema;
   Holds: HoldsConfigSchema;
   Lease: LeaseConfigSchema;
   Numbering: NumberingConfigSchema;

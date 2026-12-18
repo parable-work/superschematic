@@ -50,6 +50,8 @@ export interface BehaviorConfigs {
   Timers: TimersConfig;
   /** Own fields a model outside the engine fills from other own fields, which a deriver pulls and settles by hash. */
   Derived: DerivedConfig;
+  /** Own fields a function computes from other own fields, formula fields among them, which a host reads in dependency order and settles. */
+  Formulas: FormulasConfig;
   /** Who set each own field last and through what, with an optional review that gates states of the type's Workflow. */
   Provenance: ProvenanceConfig;
   /** An exclusive, time-bounded lease on the instance, with a fencing token, heartbeats and directives to its holder. */
@@ -384,6 +386,24 @@ export interface DerivedField {
   readonly model: string;
   /** The states of the type's Workflow in which the field is derived; every state when absent. */
   readonly states?: readonly string[];
+}
+
+/** Formulas' config. */
+export interface FormulasConfig {
+  /** The formula fields, by own top-level field: 1 to 64. */
+  readonly fields: Readonly<Record<string, FormulaField>>;
+  /** The permission a host needs to read what is pending and to settle values. */
+  readonly permission: string;
+}
+
+/** One formula field of a Formulas config. */
+export interface FormulaField {
+  /** The own top-level fields the function reads, other formula fields among them, never the field itself: 1 to 16. */
+  readonly from: readonly string[];
+  /** The name of the function that computes the value, which the host maps to code and the core only compares: at most 200 characters. */
+  readonly function: string;
+  /** A text the author moves when the function's body changes, so that every row's value is stale again. */
+  readonly revision?: string;
 }
 
 /** Provenance's config. */
