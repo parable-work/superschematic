@@ -121,6 +121,11 @@ scenario!(
     common::config_only_publish
 );
 scenario!(
+    a_table_with_an_audience_is_refused,
+    "audience",
+    common::audience_refused
+);
+scenario!(
     a_list_answers_in_sql_as_development_mode_does_from_every_row,
     "parity",
     common::parity::lists_answer_as_development_mode

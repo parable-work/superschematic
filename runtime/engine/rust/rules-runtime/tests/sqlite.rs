@@ -69,6 +69,14 @@ fn a_publish_of_config_alone_migrates_nothing() {
 }
 
 #[test]
+fn a_table_with_an_audience_is_refused() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::audience_refused(&opener(file("audience")), &binaries);
+}
+
+#[test]
 fn a_list_answers_in_sql_as_development_mode_does_from_every_row() {
     let Some(binaries) = binaries() else {
         return skipped();

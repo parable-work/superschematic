@@ -370,6 +370,28 @@ func TestAnswerLayout(t *testing.T) {
 	assert.Contains(t, string(line), `"layout":{"types":`)
 }
 
+// TestAnswerLayoutRefusesAnAudience: a request with layout whose documents
+// hold a table that declares @audience is refused, naming the table (D156,
+// D117): a runtime handler holds no row to an audience. The same documents
+// plan without a layout, as a compiled build's do.
+func TestAnswerLayoutRefusesAnAudience(t *testing.T) {
+	const noteDocument = `{
+		"name": "shop-db", "kind": "DB",
+		"scalars": {"Identity.UUID": {"name": "Identity.UUID", "languagePrimitive": "string", "typeMappings": {"sql": "UUID"}}},
+		"types": {"Note": {"name": "Note", "role": "DBTable", "audience": {"owner": "owner"}, "fields": [
+			{"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
+			{"name": "owner", "typeRef": {"name": "Identity.UUID"}, "required": true}
+		]}}
+	}`
+	_, err := answer(t, request("null", orderDocument, noteDocument))
+	require.NoError(t, err)
+
+	body := strings.TrimSuffix(request("null", orderDocument, noteDocument), "}") + `, "layout": true}`
+	_, err = answer(t, body)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Note declares an audience (@audience), which runtime mode does not serve")
+}
+
 // TestResponseJSON: a response is one line of JSON, its plan's bytes as
 // they are, with no HTML escaping, and empty lists rather than none; an
 // error's response holds the error alone.

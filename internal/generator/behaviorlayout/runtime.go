@@ -26,10 +26,20 @@ import (
 // Audit is empty. The sub-tables, shared tables and queues the loader adds
 // for a table's behaviors are that table's, so none is a type of the
 // document.
+//
+// A table that declares @audience (D156) has no runtime layout yet, and
+// RuntimeOf refuses its schema: what holds a row to its audience is the
+// compiled repositories' condition on each read and write, and the handler
+// serves a type's rows by its access policy alone.
 func RuntimeOf(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
 	layout := &Layout{Types: map[string]*Table{}}
 	if schema == nil {
 		return layout, nil
+	}
+	for _, td := range sqlutil.TableTypes(schema) {
+		if td.Audience != nil {
+			return nil, fmt.Errorf("%s declares an audience (@audience), which runtime mode does not serve: the handler serves a type's rows by its access policy alone and holds none to an audience; take @audience off the table, or serve it from a compiled build", td.Name)
+		}
 	}
 	tables, err := sqlutil.TablesOf(schema, nil)
 	if err != nil {
