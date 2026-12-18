@@ -732,6 +732,87 @@ describe('an internal error (#1170)', () => {
     expect(lines).toEqual([]);
   });
 
+  // An events/stream and its log lines (#1270).
+  const changed = { name: 'ticket.changed', inputSchema: { type: 'object' }, payloadSchema: { type: 'object' }, deliveryModes: ['push' as const] };
+  const occurrence = { eventId: 'evt_1', name: 'ticket.changed', timestamp: '2026-07-28T00:00:00.000Z', data: { id: 't1' }, cursor: '1' };
+  /** An event set whose stream is iterator, and a 2026-07-28 events/stream of it. */
+  const streamOf = (iterator: () => AsyncIterator<typeof occurrence>, logger: ReturnType<typeof recording>['logger'], requestId: string) => {
+    const sent = rpc('events/stream', { _meta: meta, name: 'ticket.changed', cursor: '0' });
+    const events = {
+      deliveryModes: () => ['push' as const],
+      list: () => [changed],
+      poll: async () => ({ events: [], cursor: '0' }),
+      stream: () => ({ [Symbol.asyncIterator]: iterator }),
+    };
+    const response = serveMcp(new Request('http://api.test/api/mcp', { method: 'POST', headers: modern, body: JSON.stringify(sent) }), { list: () => [], call: async () => ({ result: null }) }, {
+      serverInfo: { name: 'items-api', version: '1.0.0' },
+      requestId,
+      logger,
+      events,
+    });
+    return { sent, response };
+  };
+
+  test("an events/stream its client ends logs nothing, and the store's iterator is returned (#1270)", async () => {
+    const { logger, lines } = recording();
+    let returned = 0;
+    let nexts = 0;
+    let end: (() => void) | undefined;
+    // One occurrence, then quiet until the stream is returned, as a
+    // store's stream waits for the next one.
+    const { response } = streamOf(
+      () => ({
+        next: () => {
+          if (nexts++ === 0) return Promise.resolve({ done: false as const, value: occurrence });
+          return new Promise<IteratorResult<typeof occurrence>>(resolve => {
+            end = () => resolve({ done: true, value: undefined });
+          });
+        },
+        return: async () => {
+          returned++;
+          end?.();
+          return { done: true as const, value: undefined };
+        },
+      }),
+      logger,
+      'req-4'
+    );
+    const answered = await response;
+    expect(answered.headers.get('content-type')).toBe('text/event-stream');
+    const reader = answered.body!.getReader();
+    const first = await reader.read();
+    expect(new TextDecoder().decode(first.value)).toContain('"method":"notifications/events/occurrence"');
+    // The store is waiting for the next occurrence when the client goes.
+    while (end === undefined) await new Promise(resolve => setTimeout(resolve, 1));
+    await reader.cancel();
+    // The stream's loop sees its iterator end, and takes its turns.
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(returned).toBe(1);
+    expect(nexts).toBe(2);
+    expect(lines).toEqual([]);
+  });
+
+  test("a store whose iterator throws while the stream is open is logged once, and the error is the stream's last message (#1270)", async () => {
+    const { logger, lines } = recording();
+    let nexts = 0;
+    const { sent, response } = streamOf(
+      () => ({
+        next: async () => {
+          if (nexts++ === 0) return { done: false as const, value: occurrence };
+          throw new Error('the log could not be read');
+        },
+      }),
+      logger,
+      'req-5'
+    );
+    const frames = await messages(await response);
+    expect(frames).toHaveLength(2);
+    expect(frames[0]).toMatchObject({ method: 'notifications/events/occurrence', params: { cursor: '1' } });
+    expect(frames[1]).toEqual({ ...internal, id: sent.id });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ level: 'error', msg: 'mcp internal error', fields: { requestId: 'req-5', mcpMethod: 'events/stream', error: 'the log could not be read' } });
+  });
+
   test("the router's endpoint logs through the router's logger, under the request's id", async () => {
     const { logger, lines } = recording();
     const app = new Hono();

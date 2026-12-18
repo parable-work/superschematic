@@ -960,6 +960,10 @@ class Server {
     const failed = (error: unknown) => this.rpcErrorOf(error, { method: 'events/stream' });
     const encoder = new TextEncoder();
     let keepalive: ReturnType<typeof setInterval> | undefined;
+    // Set once the client ends the stream (cancel): the controller takes
+    // nothing more, so start writes nothing and logs nothing for a stream
+    // that ended as it should (#1270).
+    let ended = false;
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         let lastCursor = cursor ?? '0';
@@ -976,6 +980,8 @@ class Server {
         try {
           while (true) {
             const step = await iter.next();
+            // The client went while the store was read: what came is dropped.
+            if (ended) return;
             if (step.done) break;
             const occ = step.value as Record<string, unknown>;
             if (typeof occ.cursor === 'string') lastCursor = occ.cursor;
@@ -988,14 +994,20 @@ class Server {
           );
           controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(doneMsg)}\n\n`));
         } catch (error) {
+          // An error of the store while the stream is open is logged once
+          // (failed) and sent as the stream's last message. One that comes
+          // as the client leaves has no one to be sent to.
+          if (ended) return;
           const errMsg = errorMessage(failed(error), id);
           controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(errMsg)}\n\n`));
         } finally {
           clearInterval(keepalive);
-          controller.close();
+          // A stream its client ended is closed already.
+          if (!ended) controller.close();
         }
       },
       async cancel() {
+        ended = true;
         clearInterval(keepalive);
         await iter.return?.();
       },
