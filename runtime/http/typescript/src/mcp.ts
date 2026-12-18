@@ -1890,9 +1890,11 @@ export function createRouterMcpToolSet<E extends Env = any>(
 
 /**
  * tools with served beside them, each called as ctx's principal: none of
- * them confirms or is checked before its call.
+ * them confirms, is checked before its call, or makes a task.
+ *
+ * @internal Exported for unit testing.
  */
-function withServedTools(tools: McpToolSet, served: ReadonlyMap<string, McpServedTool>, ctx: RequestContext): McpToolSet {
+export function withServedTools(tools: McpToolSet, served: ReadonlyMap<string, McpServedTool>, ctx: RequestContext): McpToolSet {
   if (served.size === 0) return tools;
   const visibleServed = new Map<string, McpServedTool>();
   const hiddenServed = new Map<string, McpServedTool>();
@@ -1900,9 +1902,13 @@ function withServedTools(tools: McpToolSet, served: ReadonlyMap<string, McpServe
     if (isHiddenLifecycleHookName(name)) hiddenServed.set(name, entry);
     else visibleServed.set(name, entry);
   }
-  return {
-    ...(tools.instructions !== undefined ? { instructions: tools.instructions } : {}),
-    ...(tools.openAPI !== undefined ? { openAPI: tools.openAPI } : {}),
+  // Every member of McpToolSet is written here, so one added to the
+  // interface and not passed through does not compile. taskConfig was
+  // optional and left out, and a task tool beside a served tool then ran as
+  // an ordinary call, a required one unrefused (#1268).
+  const members: { readonly [K in keyof Required<McpToolSet>]: McpToolSet[K] } = {
+    instructions: tools.instructions,
+    openAPI: tools.openAPI,
     list: async () => [
       ...(await tools.list()).filter(t => !isHiddenLifecycleHookName(t.name)),
       ...[...visibleServed.values()].map(extra => extra.tool),
@@ -1912,6 +1918,9 @@ function withServedTools(tools: McpToolSet, served: ReadonlyMap<string, McpServe
       ...[...hiddenServed.values()].map(extra => extra.tool),
     ],
     confirms: name => (visibleServed.has(name) || isHiddenLifecycleHookName(name) ? undefined : tools.confirms?.(name)),
+    // A route's tool keeps its task config; a served tool has none, and
+    // neither has a hidden lifecycle hook, which tools/call never runs.
+    taskConfig: name => (visibleServed.has(name) || isHiddenLifecycleHookName(name) ? undefined : tools.taskConfig?.(name)),
     check: (name, args) => {
       if (isHiddenLifecycleHookName(name)) throw new McpUnknownToolError(`Unknown tool: ${JSON.stringify(name)}`);
       return visibleServed.has(name) ? undefined : tools.check?.(name, args);
@@ -1936,6 +1945,13 @@ function withServedTools(tools: McpToolSet, served: ReadonlyMap<string, McpServe
       }
       return tools.callHook?.(name, args);
     },
+  };
+  // The two values are left out when the set has none, as before.
+  const { instructions, openAPI, ...rest } = members;
+  return {
+    ...(instructions !== undefined ? { instructions } : {}),
+    ...(openAPI !== undefined ? { openAPI } : {}),
+    ...rest,
   };
 }
 
