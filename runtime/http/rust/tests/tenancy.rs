@@ -1696,4 +1696,116 @@ mod identity_tenancy_tests {
 
         let _ = SystemTime::now();
     }
+
+    /// An MCP task of a tenant (#1269) is narrowed to the roles its user
+    /// holds in that tenant, as a request at the tenant's host is; a user
+    /// who is no longer the tenant's member, and a tenant that is gone,
+    /// are errors, so the worker fails the task and runs nothing.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    #[tokio::test]
+    async fn mcp_task_permissions_are_the_tasks_tenants() {
+        use superschematic_http_runtime::mcp::{IdentityTaskPermissions, McpTaskPermissions};
+        use superschematic_http_runtime::tenancy::{scope_tenant, TenantContext};
+
+        let now = UNIX_EPOCH + Duration::from_secs(1_791_460_800);
+        let conn = rusqlite::Connection::open_in_memory().expect("open sqlite");
+        conn.execute_batch(SCHEMA_DDL).expect("create schema");
+        let client: Arc<dyn Client> = Arc::new(Rusqlite::new(conn).expect("Rusqlite"));
+        for (id, host) in [
+            ("ws-alpha", "alpha.example.com"),
+            ("ws-beta", "beta.example.com"),
+        ] {
+            client
+                .execute(
+                    "INSERT INTO workspaces (id, host) VALUES (?, ?)",
+                    &[id.into(), host.into()],
+                )
+                .await
+                .unwrap();
+        }
+        let store: Arc<dyn Store> = Arc::new(
+            SqlStore::new(
+                Arc::clone(&client),
+                TENANT_IDENTITY_DESCRIPTOR,
+                Arc::new(SimpleScalars),
+            )
+            .expect("SqlStore"),
+        );
+        let alice = store
+            .create_user(NewUser {
+                login: "alice@example.com".to_owned(),
+                name: "Alice".to_owned(),
+                password_hash: "hash".to_owned(),
+                at: now,
+            })
+            .await
+            .expect("create alice");
+        let admin = store
+            .create_role(
+                "admin",
+                &["items.read".to_owned(), "items.write".to_owned()],
+            )
+            .await
+            .unwrap();
+        let viewer = store
+            .create_role("viewer", &["items.read".to_owned()])
+            .await
+            .unwrap();
+        let alice_key = parse_uuid(&alice.id).unwrap().hyphenated().to_string();
+        for (id, workspace) in [("m-a", "ws-alpha"), ("m-b", "ws-beta")] {
+            client
+                .execute(
+                    "INSERT INTO workspace_members (id, workspace_id, user_id, created_at, revoked_at) VALUES (?, ?, ?, '2026-10-08T12:00:00Z', NULL)",
+                    &[id.into(), workspace.into(), alice_key.as_str().into()],
+                )
+                .await
+                .unwrap();
+        }
+        store
+            .grant_role_in_tenant("ws-alpha", &alice.id, &admin.id, now)
+            .await
+            .unwrap();
+        store
+            .grant_role_in_tenant("ws-beta", &alice.id, &viewer.id, now)
+            .await
+            .unwrap();
+
+        let permissions = IdentityTaskPermissions::new(Arc::clone(&store));
+        let held = |tenant: &'static str| {
+            let permissions = &permissions;
+            let subject = alice.id.clone();
+            scope_tenant(TenantContext::for_test(tenant, None), async move {
+                permissions.current(&subject).await
+            })
+        };
+        let mut in_alpha = held("ws-alpha").await.unwrap().unwrap();
+        in_alpha.sort();
+        assert_eq!(in_alpha, ["items.read", "items.write"]);
+        assert_eq!(
+            held("ws-beta").await.unwrap().unwrap(),
+            ["items.read"],
+            "the roles she holds in the task's tenant alone"
+        );
+
+        client
+            .execute(
+                "UPDATE workspace_members SET revoked_at = '2026-10-08T12:05:00Z' WHERE id = 'm-a'",
+                &[],
+            )
+            .await
+            .unwrap();
+        let revoked = held("ws-alpha").await.unwrap_err().to_string();
+        assert!(
+            revoked.contains("is no longer a member of the task's tenant ws-alpha"),
+            "{revoked}"
+        );
+        assert!(held("ws-beta").await.is_ok());
+
+        client
+            .execute("DELETE FROM workspaces WHERE id = 'ws-beta'", &[])
+            .await
+            .unwrap();
+        let gone = held("ws-beta").await.unwrap_err().to_string();
+        assert!(gone.contains("the task's tenant ws-beta is gone"), "{gone}");
+    }
 }

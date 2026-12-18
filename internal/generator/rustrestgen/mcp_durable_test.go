@@ -269,3 +269,29 @@ func TestMcpEventTablesNameTheirTenant(t *testing.T) {
 		t.Errorf("@tenantGlobal tables: %q, %q, want no tenant", w.McpEventLogTenant, w.McpEventSubscriptionsTenant)
 	}
 }
+
+// TestMcpTaskTableNamesItsTenant: a @tenantScoped tasks table hands the
+// task set its tenant column, so its statements name the tenant, and a
+// @tenantGlobal one, or one of no tenancy, does not (#1269). The work
+// queue's descriptor says the queue is a tenant's, as any queue's does.
+func TestMcpTaskTableNamesItsTenant(t *testing.T) {
+	db := mustLoad(t, mcpDurableDB)
+	w := wiringOf(db, false)
+	if w.McpTaskTableExpr() != "&McpTaskTable::DEFAULT" {
+		t.Fatalf("no tenancy: %s", w.McpTaskTableExpr())
+	}
+	tasks := db.MCPTasksPart(ir.MCPTasksPartTasks)
+	tasks.TenantScoped = true
+	w = wiringOf(db, false)
+	if got, want := w.McpTaskTableExpr(), "&McpTaskTable {\n            tenant: Some(\"tenant_id\"),\n            ..McpTaskTable::DEFAULT\n        }"; got != want {
+		t.Errorf("a tenant's tasks:\n%s\nwant\n%s", got, want)
+	}
+	w.McpTasks = "agent_task"
+	if got, want := w.McpTaskTableExpr(), "&McpTaskTable {\n            table: \"agent_task\",\n            tenant: Some(\"tenant_id\"),\n            ..McpTaskTable::DEFAULT\n        }"; got != want {
+		t.Errorf("a tenant's tasks under another name:\n%s\nwant\n%s", got, want)
+	}
+	tasks.TenantGlobal = true
+	if w = wiringOf(db, false); w.McpTasksTenant != "" {
+		t.Errorf("a @tenantGlobal table: %q, want no tenant", w.McpTasksTenant)
+	}
+}
