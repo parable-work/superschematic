@@ -284,7 +284,7 @@ var readComputes = map[string][]string{
 	"Blueprint":    {"children"},
 	"Revisions":    {"pendingProposals"},
 	"Derived":      {"fields", "stale"},
-	"Formulas":     {"stale", "errors"},
+	"Formulas":     {"stale", "errors", "overridden"},
 	"Lease":        {"active"},
 	"Comments":     {"messages"},
 	"Budget":       {"meters"},

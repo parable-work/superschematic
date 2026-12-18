@@ -1549,7 +1549,10 @@ func narrowDerived(n *Narrowing, config map[string]any, target Target) error {
 // hold a record by formula field, so none is required, an error's input is
 // a formula field or a set, and settle takes
 // each field's value in the field's own type, or null for a function that
-// gives none, and answers with the config's field names (#1312).
+// gives none, and answers with the config's field names (#1312). A field a
+// caller wrote over its function holds who wrote it and when: settled's
+// record of it is that alone, overridden reads it by formula field, and
+// recompute names formula fields and answers with them (#1319).
 func narrowFormulas(n *Narrowing, config map[string]any, target Target) error {
 	fields, _ := config["fields"].(map[string]any)
 	names := SortedKeys(fields)
@@ -1564,9 +1567,15 @@ func narrowFormulas(n *Narrowing, config map[string]any, target Target) error {
 			"input":   EnumOf(append(slices.Clone(names), SortedKeys(sets)...)),
 		},
 	}
+	override := map[string]any{
+		"type": "object", "additionalProperties": false, "required": []any{"by", "at"},
+		"properties": map[string]any{"by": map[string]any{"type": "string"}, "at": integer()},
+	}
+	// A field's record is what it was settled under, or its override alone,
+	// so no member of it is required.
 	record := map[string]any{
-		"type": "object", "additionalProperties": false, "required": []any{"hash", "at"},
-		"properties": map[string]any{"hash": map[string]any{"type": "string"}, "at": integer(), "error": failure},
+		"type": "object", "additionalProperties": false,
+		"properties": map[string]any{"hash": map[string]any{"type": "string"}, "at": integer(), "error": failure, "overridden": override},
 	}
 	given := map[string]any{
 		"type": "object", "additionalProperties": false, "required": []any{"message"},
@@ -1576,9 +1585,11 @@ func narrowFormulas(n *Narrowing, config map[string]any, target Target) error {
 		},
 	}
 	settled, failures, values, failed := map[string]any{}, map[string]any{}, map[string]any{}, map[string]any{}
+	overrides := map[string]any{}
 	for _, name := range names {
 		settled[name] = record
 		failures[name] = failure
+		overrides[name] = override
 		value := ownField(target, name)
 		value["nullable"] = true
 		values[name] = value
@@ -1596,6 +1607,9 @@ func narrowFormulas(n *Narrowing, config map[string]any, target Target) error {
 		setOperationProperty(n.Results, "settle", nil, "settled", listed()),
 		setOperationProperty(n.Results, "settle", nil, "failed", listed()),
 		setOperationProperty(n.Results, "settle", nil, "stale", listed()),
+		setOperationProperty(n.Params, "recompute", nil, "fields", fieldNames(names)),
+		setOperationProperty(n.Results, "recompute", nil, "recomputed", listed()),
+		setField(n, "overridden", by(overrides), true),
 		setField(n, "settled", by(settled), true),
 		setField(n, "stale", listed(), true),
 	} {

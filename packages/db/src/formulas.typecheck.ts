@@ -46,6 +46,13 @@ const both: FormulasOn<Line> = { fields: { subtotal: { from: ["quantity"], funct
 const noFunction: FormulasOn<Line> = { fields: { subtotal: { from: ["quantity"] } }, permission: "p" };
 // @ts-expect-error a host needs a permission
 const noPermission: FormulasOn<Line> = { fields: {} };
+// A field a caller may write over its function (#1319).
+const overridable: FormulasOn<Line> = {
+  fields: { subtotal: { from: ["quantity", "unitPrice"], function: "lines.subtotal", overridable: true } },
+  permission: "lines.compute",
+};
+// @ts-expect-error overridable is true or false
+const overridableText: FormulasOn<Line> = { fields: { subtotal: { from: ["quantity"], function: "f", overridable: "yes" } }, permission: "p" };
 
 // Beyond the row (#1315): a path of to-one relations to a field, which
 // starts at a relation of the table, and a set the config declares, read

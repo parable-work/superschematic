@@ -98,7 +98,7 @@ test('a create and an update answer with the row their formulas were settled to'
   const labelled = await dev.request(alice, { kind: 'update', type: 'Line', id, patch: { label: 'desk' } });
   expect([labelled.subtotal, labelled.total, labelled._version]).toEqual([20, 30, Number(updated._version) + 1]);
   // A write that settled answers with the row as a get reads it, its computed fields among them.
-  expect(await dev.request(alice, { kind: 'get', type: 'Line', id })).toEqual({ ...labelled, formulasStale: [], formulasErrors: {} });
+  expect(await dev.request(alice, { kind: 'get', type: 'Line', id })).toEqual({ ...labelled, formulasStale: [], formulasErrors: {}, formulasOverridden: {} });
   expect(await dev.request(alice, { kind: 'get', type: 'Line', id })).toEqual({ ...updated, label: 'desk', _version: Number(labelled._version) });
   // A list filters and sorts on the formula's column.
   await dev.request(alice, { kind: 'create', type: 'Line', data: { quantity: 1, unitPrice: 1 } });
@@ -114,6 +114,30 @@ test('who writes a row needs no permission of the formulas, and may not settle t
   expect(refusal.code).toBe('forbidden');
   // A caller's own write of a formula field is still refused.
   expect((await refused(dev.request(alice, { kind: 'update', type: 'Line', id: String(created.id), patch: { subtotal: 1 } }))).code).toBe('invalid_instance');
+});
+
+test('a value typed over an overridable formula holds, and recompute gives the field back in the same write', async () => {
+  const dev = await host({ ...chain, subtotal: { ...chain.subtotal, overridable: true } });
+  const created = await dev.request(alice, { kind: 'create', type: 'Line', data: { quantity: 2, unitPrice: 5, taxRate: 0.5 } });
+  const id = String(created.id);
+  expect([created.subtotal, created.total, created.formulasOverridden]).toEqual([10, 15, {}]);
+  // The write holds, and total, which reads it, is settled from the value written.
+  const typed = await dev.request(alice, { kind: 'update', type: 'Line', id, patch: { subtotal: 100 } });
+  expect([typed.subtotal, typed.total, typed.formulasStale]).toEqual([100, 150, []]);
+  expect(typed.formulasOverridden).toEqual({ subtotal: { by: 'alice', at: 1_000_000 } });
+  // Its inputs move and it does not.
+  const moved = await dev.request(alice, { kind: 'update', type: 'Line', id, patch: { quantity: 9 } });
+  expect([moved.subtotal, moved.total]).toEqual([100, 150]);
+  // total is not marked: it is its function's.
+  expect((await refused(dev.request(alice, { kind: 'update', type: 'Line', id, patch: { total: 1 } }))).code).toBe('invalid_instance');
+  // recompute needs no permission of the formulas, and the host settles the field it left stale.
+  const back = await dev.request(alice, { kind: 'operation', type: 'Line', id, use: 'Formulas', operation: 'recompute', params: {} });
+  expect(back).toEqual({ recomputed: ['subtotal'] });
+  const row = await dev.request(alice, { kind: 'get', type: 'Line', id });
+  expect([row.subtotal, row.total, row.formulasOverridden, row.formulasStale]).toEqual([45, 67.5, {}, []]);
+  // A create may give the field its value.
+  const given = await dev.request(alice, { kind: 'create', type: 'Line', data: { quantity: 1, unitPrice: 1, subtotal: 8 } });
+  expect([given.subtotal, given.total]).toEqual([8, 8]);
 });
 
 test('the routes answer with the settled row', async () => {
