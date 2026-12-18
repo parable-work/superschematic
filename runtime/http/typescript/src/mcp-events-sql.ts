@@ -25,7 +25,10 @@ import {
   millisOf,
   newUuid,
   numberOf,
+  ownTenant,
   quote,
+  scopeOf,
+  tenantIdOf,
   timestampOf,
   uuidOfWireId,
   uuidText,
@@ -44,7 +47,7 @@ import type { QueueDefinition } from './queue-core.js';
 import type { QueueQueryable } from './queue-orm.js';
 import { SUBSCRIPTION_NOTIFY_CHANNEL, type SubscriptionHub } from './subscribe.js';
 import { hasTeamMembers, teamsOf } from './teams.js';
-import { NoTenantError, currentTenant, withTenant, type TenantContext } from './tenancy.js';
+import { currentTenant, withTenant, type TenantContext } from './tenancy.js';
 
 /*
 The durable MCP event set (SEP-3415, #1106): McpEventSet over the tables a
@@ -432,9 +435,7 @@ export class SqlMcpEventStore implements McpEventSet {
    * refused, as a repository refuses it.
    */
   private tenantOf(column: string | undefined, table: string, tenant: TenantContext | undefined): string | undefined {
-    if (column === undefined) return undefined;
-    if (tenant === undefined) throw new NoTenantError(`mcp: ${table} is tenant-scoped and requires an active TenantContext`);
-    return tenant.tenantId;
+    return tenantIdOf(column, table, tenant);
   }
 
   private async write(tx: McpSqlTx, name: string, data: unknown, options: McpEventPublishOptions, targets: readonly string[], tenant: TenantContext | undefined): Promise<McpEventOccurrence> {
@@ -790,23 +791,6 @@ export class SqlMcpEventStore implements McpEventSet {
     }
     return steps;
   }
-}
-
-/**
- * The parts of a statement that keep it to a tenant (#1166): with column,
- * a table's quoted tenant column, and tenantId, its condition (and), as a
- * WHERE (where), the column an INSERT names beside the others (column),
- * and the value each part takes, in order; nothing for a table of the
- * deployment, or a sweep of every tenant.
- */
-function ownTenant(column: string | undefined, tenantId: string | undefined): { readonly and: string; readonly where: string; readonly column: string; readonly values: SqlValue[] } {
-  if (column === undefined || tenantId === undefined) return { and: '', where: '', column: '', values: [] };
-  return { and: ` AND ${column} = ?`, where: ` WHERE ${column} = ?`, column: `, ${column}`, values: [tenantId] };
-}
-
-/** The scope a statement of tenantId's runs in on Postgres; none for no tenant. */
-function scopeOf(tenantId: string | undefined): McpTenantScope | undefined {
-  return tenantId === undefined ? undefined : { tenantId };
 }
 
 function quoted<T extends Readonly<Record<string, string>>>(columns: T): Record<keyof T, string> {

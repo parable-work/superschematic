@@ -1,0 +1,3 @@
+name: tenant-tasks-stack
+kind: Stack
+outputs: {}

@@ -21,7 +21,10 @@ import {
   millisOf,
   newUuid,
   numberOf,
+  ownTenant,
   quote,
+  scopeOf,
+  tenantIdOf,
   timestampOf,
   uuidOfWireId,
   uuidText,
@@ -29,7 +32,9 @@ import {
   type McpPgPool,
   type McpSql,
   type McpSqlStep,
+  type McpTenantScope,
 } from './mcp-sql.js';
+import { currentTenant } from './tenancy.js';
 
 /*
 The durable MCP task set (SEP-2663, #1106): McpTaskSet over the table a
@@ -53,11 +58,29 @@ replica claims it, and a task outlives the process that took the call.
 A state change the worker records (complete, fail, setProgress,
 setInputRequired) applies only to a task still working or waiting for
 input: a cancelled task keeps its cancellation.
+
+On a tenant-scoped database (tenancy.defaultScoped, #1269) the tasks
+table and the work queue are tenant-scoped as any other table and queue,
+and the table names its tenant column (McpTaskTable.tenant). Every
+statement on it then names a tenant, and on Postgres runs with
+app.tenant_id set, so row-level security admits it, as the event set's do
+(#1166, mcp-events-sql.ts). A task is kept in the tenant of the tools/call
+that made it, the request's. tasks/get, tasks/update and tasks/cancel read
+the caller's tenant alone, so a task of another tenant is unknown there,
+and a call's idempotency key is its tenant's. The work message is written
+under the same tenant, which the queue's row keeps and a worker restores
+before it hands the message over (runWorker), so the steps the worker
+records (load, complete, fail and the rest) name the tenant the task was
+made in. With no tenant, a call on a tenant-scoped table is refused with
+NoTenantError, as a repository refuses one. prune sweeps every tenant's
+expired tasks under the bypass.
 */
 
 /** The SQL names of the @mcpTasks("tasks") table and its columns, unquoted, as the build writes them. */
 export interface McpTaskTable {
   readonly table: string;
+  /** The tenant column of a tenant-scoped tasks table (tenancy.defaultScoped, #1269); absent for a table of the deployment. */
+  readonly tenant?: string;
   readonly columns: {
     readonly id: string;
     readonly callerSubject: string;
@@ -174,6 +197,8 @@ export class SqlMcpTaskStore implements McpTaskSet {
   private readonly names: McpTaskTable;
   private readonly t: string;
   private readonly c: Record<keyof McpTaskTable['columns'], string>;
+  /** The quoted tenant column of a tenant-scoped tasks table (#1269). */
+  private readonly tTenant?: string;
   private readonly work?: QueueDefinition<any, any>;
   private readonly tools: ReadonlyMap<string, McpTaskTool>;
   private readonly now: () => number;
@@ -185,6 +210,7 @@ export class SqlMcpTaskStore implements McpTaskSet {
     this.names = options.table ?? DEFAULT_MCP_TASK_TABLE;
     this.t = quote(this.names.table);
     this.c = Object.fromEntries(Object.entries(this.names.columns).map(([member, name]) => [member, quote(name)])) as Record<keyof McpTaskTable['columns'], string>;
+    if (this.names.tenant !== undefined) this.tTenant = quote(this.names.tenant);
     this.work = options.work;
     this.tools = new Map((options.tools ?? []).map(tool => [tool.name, tool]));
     this.now = options.now ?? (() => Date.now());
@@ -197,11 +223,34 @@ export class SqlMcpTaskStore implements McpTaskSet {
     return this.sql.dialect;
   }
 
+  /**
+   * The tenant the statements of one call name (#1269): the active
+   * tenant's id on a tenant-scoped tasks table, which refuses a call with
+   * none, and undefined for a table of the deployment.
+   */
+  private tenantId(): string | undefined {
+    return tenantIdOf(this.tTenant, this.names.table, currentTenant());
+  }
+
+  /**
+   * The scope a write of a task with its work message runs in on Postgres:
+   * the tenant's when the table is tenant-scoped (tenantId), or when the
+   * work queue alone is, whose row-level security checks its message.
+   */
+  private writeScope(tenantId: string | undefined): McpTenantScope | undefined {
+    if (tenantId !== undefined) return { tenantId };
+    const tenant = currentTenant();
+    return this.work?.tenantScoped && tenant !== undefined ? { tenantId: tenant.tenantId } : undefined;
+  }
+
   async create(req: McpTaskCreateRequest): Promise<McpCreateTaskResult> {
+    // The request's tenant (#1269), refused up front when the table is a tenant's.
+    const tenantId = this.tenantId();
+    const own = ownTenant(this.tTenant, tenantId);
     const nowMs = this.now();
     const argsCanonical = canonicalJson(req.args);
     if (req.idempotencyKey) {
-      const existing = await this.liveByKey(req.caller, req.tool, req.idempotencyKey, nowMs);
+      const existing = await this.liveByKey(req.caller, req.tool, req.idempotencyKey, nowMs, tenantId);
       if (existing) return this.replayed(existing, req, argsCanonical);
     }
     const key = newUuid();
@@ -260,31 +309,40 @@ export class SqlMcpTaskStore implements McpTaskSet {
       '?',
       cast('timestamptz'),
       cast('timestamptz'),
+      // The tenant's column, last, on a tenant-scoped table.
+      ...(own.column ? [cast('uuid')] : []),
     ].join(', ');
+    const into = `${columns.join(', ')}${own.column}`;
+    values.push(...own.values);
     const steps: McpSqlStep[] = [];
     let insert: string;
     if (req.idempotencyKey) {
       // Two calls with one key race to insert: on Postgres the key's lock
       // orders them, on SQLite the one writer does, and the second finds
       // the first's row and inserts none.
+      // A key is its tenant's: each tenant's calls take their own lock.
       if (this.sql.dialect === 'postgres') {
-        steps.push({ sql: 'SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', values: [`${this.names.table}\u001f${req.caller}\u001f${req.tool}\u001f${req.idempotencyKey}`] });
+        steps.push({
+          sql: 'SELECT pg_advisory_xact_lock(hashtextextended(?, 0))',
+          values: [`${this.names.table}\u001f${req.caller}\u001f${req.tool}\u001f${req.idempotencyKey}${tenantId !== undefined ? `\u001f${tenantId}` : ''}`],
+        });
       }
       insert =
-        `INSERT INTO ${this.t} (${columns.join(', ')}) SELECT ${placeholders} ` +
-        `WHERE NOT EXISTS (SELECT 1 FROM ${this.t} WHERE ${c.callerSubject} = ? AND ${c.toolName} = ? AND ${c.idempotencyKey} = ? AND ${c.expiresAt} > ${cast('timestamptz')})`;
-      values.push(req.caller, req.tool, req.idempotencyKey, timestampOf(nowMs));
+        `INSERT INTO ${this.t} (${into}) SELECT ${placeholders} ` +
+        `WHERE NOT EXISTS (SELECT 1 FROM ${this.t} WHERE ${c.callerSubject} = ? AND ${c.toolName} = ? AND ${c.idempotencyKey} = ? AND ${c.expiresAt} > ${cast('timestamptz')}${own.and})`;
+      values.push(req.caller, req.tool, req.idempotencyKey, timestampOf(nowMs), ...own.values);
     } else {
-      insert = `INSERT INTO ${this.t} (${columns.join(', ')}) VALUES (${placeholders})`;
+      insert = `INSERT INTO ${this.t} (${into}) VALUES (${placeholders})`;
     }
     const insertAt = steps.length;
     steps.push({ sql: insert, values });
     // A start message of a task another call inserted first finds no row
-    // of its key, and the worker drops it.
+    // of its key, and the worker drops it. A tenant-scoped queue writes the
+    // message under the request's tenant, which its worker restores.
     if (this.work) steps.push({ queue: this.work, message: { taskId: key, action: 'start' } satisfies McpTaskWorkMessage });
-    const results = await this.sql.atomic(steps);
+    const results = await this.sql.atomic(steps, this.writeScope(tenantId));
     if (results[insertAt]!.changes === 0 && req.idempotencyKey) {
-      const existing = await this.liveByKey(req.caller, req.tool, req.idempotencyKey, nowMs);
+      const existing = await this.liveByKey(req.caller, req.tool, req.idempotencyKey, nowMs, tenantId);
       if (existing) return this.replayed(existing, req, argsCanonical);
       throw new McpTaskError(-32603, 'the task could not be created: try the call again');
     }
@@ -327,14 +385,17 @@ export class SqlMcpTaskStore implements McpTaskSet {
       }
     }
     const c = this.c;
+    // The caller's tenant's task alone (#1269), as load found it.
+    const tenantId = this.tenantId();
+    const own = ownTenant(this.tTenant, tenantId);
     const steps: McpSqlStep[] = [
       {
-        sql: `UPDATE ${this.t} SET ${c.inputResponsesJson} = ?, ${c.inputRequestsJson} = NULL, ${c.status} = 'working', ${c.updatedAt} = ? WHERE ${c.id} = ? AND ${c.status} = 'input_required'`,
-        values: [jsonText({ ...inputResponses }), timestampOf(nowMs), task.key],
+        sql: `UPDATE ${this.t} SET ${c.inputResponsesJson} = ?, ${c.inputRequestsJson} = NULL, ${c.status} = 'working', ${c.updatedAt} = ? WHERE ${c.id} = ? AND ${c.status} = 'input_required'${own.and}`,
+        values: [jsonText({ ...inputResponses }), timestampOf(nowMs), task.key, ...own.values],
       },
     ];
     if (this.work) steps.push({ queue: this.work, message: { taskId: task.key, action: 'resume' } satisfies McpTaskWorkMessage });
-    const [updated] = await this.sql.atomic(steps);
+    const [updated] = await this.sql.atomic(steps, this.writeScope(tenantId));
     if (updated!.changes === 0) {
       const now = await this.load(taskId);
       throw new McpTaskError(INVALID_PARAMS, `Task ${JSON.stringify(taskId)} is not awaiting input (status: ${now?.status ?? 'unknown'})`);
@@ -358,14 +419,17 @@ export class SqlMcpTaskStore implements McpTaskSet {
       throw new McpTaskError(INVALID_PARAMS, `Task ${JSON.stringify(taskId)} is already in terminal state ${JSON.stringify(task.status)}`);
     }
     const c = this.c;
+    // The caller's tenant's task alone (#1269), as load found it.
+    const tenantId = this.tenantId();
+    const own = ownTenant(this.tTenant, tenantId);
     const steps: McpSqlStep[] = [
       {
-        sql: `UPDATE ${this.t} SET ${c.status} = 'cancelled', ${c.inputRequestsJson} = NULL, ${c.updatedAt} = ? WHERE ${c.id} = ? AND ${c.status} IN ('working', 'input_required')`,
-        values: [timestampOf(nowMs), task.key],
+        sql: `UPDATE ${this.t} SET ${c.status} = 'cancelled', ${c.inputRequestsJson} = NULL, ${c.updatedAt} = ? WHERE ${c.id} = ? AND ${c.status} IN ('working', 'input_required')${own.and}`,
+        values: [timestampOf(nowMs), task.key, ...own.values],
       },
     ];
     if (this.work) steps.push({ queue: this.work, message: { taskId: task.key, action: 'cancel' } satisfies McpTaskWorkMessage });
-    const [cancelled] = await this.sql.atomic(steps);
+    const [cancelled] = await this.sql.atomic(steps, this.writeScope(tenantId));
     const after = (await this.load(taskId))!;
     if (cancelled!.changes === 0 && after.status !== 'cancelled') {
       throw new McpTaskError(INVALID_PARAMS, `Task ${JSON.stringify(taskId)} is already in terminal state ${JSON.stringify(after.status)}`);
@@ -375,11 +439,17 @@ export class SqlMcpTaskStore implements McpTaskSet {
     return record;
   }
 
-  /** The task taskId names, its wire id or its row key, whoever's it is, expired or not; undefined for none. */
+  /**
+   * The task taskId names, its wire id or its row key, whoever's it is,
+   * expired or not; undefined for none. On a tenant-scoped table, a task
+   * of the active tenant alone (#1269): another tenant's is none.
+   */
   async load(taskId: string): Promise<McpStoredTask | undefined> {
+    const tenantId = this.tenantId();
+    const own = ownTenant(this.tTenant, tenantId);
     const key = uuidOfWireId(TASK_PREFIX, taskId);
     if (key === undefined) return undefined;
-    const found = await this.sql.query(`${this.select()} WHERE ${this.c.id} = ?`, [key]);
+    const found = await this.sql.query(`${this.select()} WHERE ${this.c.id} = ?${own.and}`, [key, ...own.values], scopeOf(tenantId));
     const row = found.rows[0];
     return row ? this.storedOf(row) : undefined;
   }
@@ -426,34 +496,43 @@ export class SqlMcpTaskStore implements McpTaskSet {
     );
   }
 
-  /** Deletes up to limit tasks past their expiresAt, the oldest first; how many it deleted. */
+  /** Deletes up to limit tasks past their expiresAt, the oldest first, of every tenant; how many it deleted. */
   async prune(limit: number): Promise<number> {
     const c = this.c;
+    // A tenant-scoped table is swept for every tenant under the bypass, as the event log is (#1166).
+    const scope: McpTenantScope | undefined = this.tTenant !== undefined ? { bypass: true } : undefined;
     const pruned = await this.sql.query(
       `DELETE FROM ${this.t} WHERE ${c.id} IN (SELECT ${c.id} FROM ${this.t} WHERE ${c.expiresAt} <= ? ORDER BY ${c.expiresAt} LIMIT ?)`,
-      [timestampOf(this.now()), limit]
+      [timestampOf(this.now()), limit],
+      scope
     );
     return pruned.changes;
   }
 
   private async change(taskId: string, set: string, values: readonly SqlValue[], from: readonly McpTaskStatus[]): Promise<McpTaskRecord | undefined> {
+    // The worker's tenant, its message's (#1269): the task is changed there alone.
+    const tenantId = this.tenantId();
+    const own = ownTenant(this.tTenant, tenantId);
     const key = uuidOfWireId(TASK_PREFIX, taskId);
     if (key === undefined) return undefined;
     const c = this.c;
     const changed = await this.sql.query(
-      `UPDATE ${this.t} SET ${set}, ${c.updatedAt} = ? WHERE ${c.id} = ? AND ${c.status} IN (${from.map(() => '?').join(', ')})`,
-      [...values, timestampOf(this.now()), key, ...from]
+      `UPDATE ${this.t} SET ${set}, ${c.updatedAt} = ? WHERE ${c.id} = ? AND ${c.status} IN (${from.map(() => '?').join(', ')})${own.and}`,
+      [...values, timestampOf(this.now()), key, ...from, ...own.values],
+      scopeOf(tenantId)
     );
     if (changed.changes === 0) return undefined;
     const task = await this.load(key);
     return task ? recordOf(task) : undefined;
   }
 
-  private async liveByKey(caller: string, tool: string, idempotencyKey: string, nowMs: number): Promise<McpStoredTask | undefined> {
+  private async liveByKey(caller: string, tool: string, idempotencyKey: string, nowMs: number, tenantId: string | undefined): Promise<McpStoredTask | undefined> {
     const c = this.c;
+    const own = ownTenant(this.tTenant, tenantId);
     const found = await this.sql.query(
-      `${this.select()} WHERE ${c.callerSubject} = ? AND ${c.toolName} = ? AND ${c.idempotencyKey} = ? AND ${c.expiresAt} > ? ORDER BY ${c.createdAt}, ${c.id} LIMIT 1`,
-      [caller, tool, idempotencyKey, timestampOf(nowMs)]
+      `${this.select()} WHERE ${c.callerSubject} = ? AND ${c.toolName} = ? AND ${c.idempotencyKey} = ? AND ${c.expiresAt} > ?${own.and} ORDER BY ${c.createdAt}, ${c.id} LIMIT 1`,
+      [caller, tool, idempotencyKey, timestampOf(nowMs), ...own.values],
+      scopeOf(tenantId)
     );
     const row = found.rows[0];
     return row ? this.storedOf(row) : undefined;

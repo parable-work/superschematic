@@ -60,8 +60,8 @@ type DepsMCPEvents struct {
 
 // MCPTable is an expanded table's names: its class, its SQL table, and
 // each column by the member the runtime's table interface names it.
-// Tenant is the tenant column of a tenant-scoped @mcpEvents table (#1166),
-// empty for one of the deployment.
+// Tenant is the tenant column of a tenant-scoped @mcpEvents table (#1166)
+// or @mcpTasks table (#1269), empty for one of the deployment.
 type MCPTable struct {
 	Type    string
 	Table   string

@@ -2393,6 +2393,10 @@ export class SqlIdentityStore implements IdentityStore {
     }, true);
   }
 
+  hasTenants(): boolean {
+    return this.t.tenantTable !== '';
+  }
+
   hasTenantMembers(): boolean {
     return this.t.memberTable !== '';
   }

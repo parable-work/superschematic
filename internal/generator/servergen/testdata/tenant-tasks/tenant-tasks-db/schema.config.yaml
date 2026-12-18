@@ -1,0 +1,14 @@
+# The database of the tenant tasks fixture (#1269): every table and queue
+# is a tenant's unless it says otherwise (tenancy.defaultScoped), the MCP
+# endpoint's task table and its work queue among them, which declare
+# nothing of their own about tenancy.
+name: tenant-tasks-db
+kind: DB
+tenancy:
+  table: Workspace
+  defaultScoped: true
+outputs:
+  types:
+    go: { enabled: true }
+    typescript: { enabled: true }
+  sql: { dialects: [postgres] }
