@@ -1,6 +1,6 @@
 {
   "name": "Formulas",
-  "description": "Own fields a function computes from other own fields of the row, formula fields among them. The core runs no function: it hashes each field's function name or source, revision, output and inputs, holds the field stale while that hash differs from the one it was settled under, and takes the values a host computed through settle. A field that reads another formula field awaits it, the fields are kept in dependency order, and a cycle refuses the config. A value is written with the operation's update(), so the type's validation and every guard judge it; a caller's write of a formula field, and another behavior's, is refused. A function that fails settles its field with no value and an error, and so does every field that reads it.",
+  "description": "Own fields a function computes from other own fields of the row, formula fields among them, from fields of the rows its to-one relations reach, and from sets of the rows that point at it. The core runs no function: it hashes each field's function name or source, revision, output and inputs, holds the field stale while that hash differs from the one it was settled under, and takes the values a host computed through settle. A field that reads another formula field awaits it, the fields are kept in dependency order, and a cycle refuses the config. A value is written with the operation's update(), so the type's validation and every guard judge it; a caller's write of a formula field, and another behavior's, is refused. A function that fails settles its field with no value and an error, and so does every field that reads it.",
   "configSchema": {
     "additionalProperties": false,
     "properties": {
@@ -9,7 +9,7 @@
           "additionalProperties": false,
           "properties": {
             "from": {
-              "description": "The own top-level fields the function reads, other formula fields among them, never the field itself.",
+              "description": "What the function reads, never the field itself: own top-level fields, other formula fields among them; a field of a row a path of to-one relations reaches (customer.tier); and a set of the config, by its name.",
               "items": {
                 "minLength": 1,
                 "type": "string"
@@ -56,6 +56,78 @@
         "description": "The permission a caller needs to read what is pending and to settle.",
         "minLength": 1,
         "type": "string"
+      },
+      "sets": {
+        "additionalProperties": {
+          "additionalProperties": false,
+          "properties": {
+            "field": {
+              "description": "For sum, min and max, the numeric field of the set's instances.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "fields": {
+              "description": "For a set with no fold, the own fields of each instance the function is handed, as a list of objects in key order.",
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "fold": {
+              "description": "What the set is folded to: how many instances it has, or the sum, the least or the greatest of field over those that hold a number. A set gives a fold or fields, never both.",
+              "enum": [
+                "count",
+                "sum",
+                "min",
+                "max"
+              ]
+            },
+            "link": {
+              "description": "That schema's to-one relation to this type, by its name.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "schema": {
+              "description": "The schema whose instances point at this type's.",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$",
+              "type": "string"
+            },
+            "where": {
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              },
+              "description": "The own fields an instance of the set holds, each with its value; every instance that points here when absent.",
+              "maxProperties": 8,
+              "minProperties": 1,
+              "type": "object"
+            }
+          },
+          "required": [
+            "schema",
+            "link"
+          ],
+          "type": "object"
+        },
+        "description": "The sets a formula reads, by name: the instances of another schema that point at the instance through a to-one relation, folded to one number or handed as the fields named of each.",
+        "maxProperties": 16,
+        "propertyNames": {
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+        },
+        "type": "object"
       }
     },
     "required": [
@@ -64,6 +136,12 @@
     ],
     "type": "object"
   },
+  "references": [
+    {
+      "path": "sets.*",
+      "kind": "listen"
+    }
+  ],
   "fields": [
     {
       "name": "settled",
@@ -118,7 +196,7 @@
                   "type": "array"
                 },
                 "failed": {
-                  "description": "The formula fields among its inputs whose function failed.",
+                  "description": "The inputs that give it no value: the formula fields whose function failed, and the sets with more instances than a formula reads.",
                   "items": {
                     "type": "string"
                   },
@@ -132,7 +210,7 @@
                   "type": "string"
                 },
                 "inputs": {
-                  "description": "The inputs that hold a value, by field name. An input named in awaits holds the value it had before; the caller replaces it with the one it computes.",
+                  "description": "The inputs that hold a value, by the name from gives each: a field's name, a path, a set's name. An input named in awaits holds the value it had before; the caller replaces it with the one it computes.",
                   "type": "object"
                 },
                 "output": {
@@ -286,7 +364,7 @@
     },
     {
       "name": "staleFormulas",
-      "description": "Lists the rows that hold a stale formula field, in key order, each as pending answers it. Needs the config's permission.",
+      "description": "Lists the rows that hold a stale formula field, in key order, each as pending answers it. A write of a row a path reaches flags no row, so with a path in the config it reads every row. Needs the config's permission.",
       "paramsSchema": {
         "additionalProperties": false,
         "properties": {
@@ -332,7 +410,7 @@
                         "type": "array"
                       },
                       "failed": {
-                        "description": "The formula fields among its inputs whose function failed.",
+                        "description": "The inputs that give it no value: the formula fields whose function failed, and the sets with more instances than a formula reads.",
                         "items": {
                           "type": "string"
                         },
@@ -346,7 +424,7 @@
                         "type": "string"
                       },
                       "inputs": {
-                        "description": "The inputs that hold a value, by field name. An input named in awaits holds the value it had before; the caller replaces it with the one it computes.",
+                        "description": "The inputs that hold a value, by the name from gives each: a field's name, a path, a set's name. An input named in awaits holds the value it had before; the caller replaces it with the one it computes.",
                         "type": "object"
                       },
                       "output": {

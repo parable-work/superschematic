@@ -304,7 +304,7 @@ impl DerivedConfig {
     }
 }
 
-fn relation_names(own: &[FieldSpec]) -> String {
+pub(crate) fn relation_names(own: &[FieldSpec]) -> String {
     let names: Vec<&str> = own
         .iter()
         .filter_map(|field| field.relation.as_ref().map(|rel| rel.name.as_str()))

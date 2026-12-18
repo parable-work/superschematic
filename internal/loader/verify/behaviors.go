@@ -493,9 +493,7 @@ func checkTableStorage(schema *ir.Schema, td *ir.TypeDef, uses map[string]regist
 			hearing = append(hearing, ref.Name)
 		}
 	}
-	for _, table := range behaviorfields.HeardBy(schema, reg)[td.Name] {
-		hearing = append(hearing, table+"'s Reactions")
-	}
+	hearing = append(hearing, behaviorfields.Listeners(schema, reg, td.Name)...)
 	if len(keeping) == 0 && len(arming) == 0 && len(emitting) == 0 && len(hearing) == 0 {
 		return
 	}

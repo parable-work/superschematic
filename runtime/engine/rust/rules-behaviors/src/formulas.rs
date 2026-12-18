@@ -1,7 +1,8 @@
 //! Formulas, own fields a function computes from other own fields of the
-//! row (#1312), other formula fields among them (#1313). The config names
-//! own fields, each with the fields its function reads, the function's name
-//! and optionally a revision. The core runs no function: a host holding the
+//! row (#1312), other formula fields among them (#1313), and from what lies
+//! beyond the row (#1315). The config names own fields, each with what its
+//! function reads, the function's name and optionally a revision. The core
+//! runs no function: a host holding the
 //! config's permission reads what is stale (`pending`, an operation of a
 //! row, or `staleFormulas`, one of the table as a whole), computes, and
 //! settles the values (`settle`) with the basis it read.
@@ -25,7 +26,8 @@
 //! write of the row keeps them in line, in the write's own command, so a
 //! list filters on them and `staleFormulas` reads `hasStale` by index
 //! ([`superschematic_rules::ReadRequest::Holding`]). `stale` and `errors`
-//! are computed at a read from the row alone.
+//! are computed at a read, from the row alone when every input is the
+//! row's.
 //!
 //! The fields are kept in dependency order, each after the fields it reads,
 //! ties in the config's order, and a config whose fields read one another in
@@ -44,6 +46,36 @@
 //! moved since is vetoed `moved`, so a value computed from old inputs is
 //! never written. Two hosts that settle one basis write the same values,
 //! functions being deterministic, and the second's are skipped as fresh.
+//!
+//! Beyond the row (#1315), an input is declared, never discovered, so the
+//! core knows what a write makes stale before any function runs. A path
+//! (`customer.tier`) reads a field of the row a chain of to-one relations
+//! reaches. A set, declared under `sets` and read by its name, is the rows
+//! of another table that point at the row through a to-one relation, those
+//! that hold what its `where` gives: folded to one number (`count`, or the
+//! `sum`, `min` or `max` of a field) or handed as the fields it names of
+//! each, in key order. Each is in the field's hash and the basis by the
+//! name `from` gives it, as an own field is. A set reads at most
+//! [`MAX_SET_READ`] rows and hands at most [`MAX_SET_ROWS`]: past that it
+//! holds no value, and a field that reads it settles with an error, as one
+//! that reads a failed field does.
+//!
+//! What lies beyond the row is read when the row is: at its write, at
+//! `pending`, `settle` and `staleFormulas`, and at a read of the row, where
+//! `stale` is judged against the linked rows and the sets as they are
+//! ([`Behavior::read_view`]). A write of a row of a set is heard
+//! ([`Behavior::listens`], [`Behavior::heard`]) by the row it points at,
+//! and pointed at before, whose `hasStale` is judged again, off the
+//! writer's command. A write of a row a path reaches flags no row, since
+//! the rows that read it are not found from it: `staleFormulas` reads every
+//! row of a table whose config has a path, as Derived's does (#650).
+//!
+//! A path whose relations stay on the type is held to it at define: its
+//! field is the type's, is not the field that reads it, and joins the
+//! circle check when it is a formula, though the row read is another. What
+//! another type holds (a path's later relations and its field, a set's
+//! table, link and fields) is the build's to check and the run's: a row, a
+//! type or a relation that is not there gives no value and no rows.
 //!
 //! Held to D103's test, Formulas passes: its state is its own (what each
 //! field was settled under), its rules say how that state changes (a moved
@@ -64,16 +96,18 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use superschematic_rules::{
-    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, GuardRequest, Hook,
-    Refusal, Row, SchemaIssue, SubRow, ValidationIssue, Veto, View,
+    key_of, Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec,
+    GuardRequest, Heard, Hook, Listen, ReadRequest, Refusal, Row, SchemaIssue, SubRow,
+    ValidationIssue, Veto, View,
 };
 
 use crate::declared;
 use crate::derived::{
-    constants_of, js_keys, list_issues, output_issues, output_of, params_closed, stringify,
-    strings, unknown_keys, whole,
+    constants_of, js_keys, list_issues, output_issues, output_of, params_closed, relation_names,
+    stringify, strings, unknown_keys, whole,
 };
 use crate::paging::{base64url_decode, base64url_encode, DEFAULT_PAGE_SIZE};
+use crate::rollups::{number_json, number_of, MAX_ROLLUP_READ};
 use crate::schema::{self, Issues};
 use crate::values;
 
@@ -117,18 +151,38 @@ const MAX_LIMIT: i64 = 100;
 const MAX_CLASS: usize = 64;
 const MAX_MESSAGE: usize = 2000;
 
-const CONFIG_KEYS: [&str; 2] = ["fields", "permission"];
+/// The most rows a set reads of the table that points at the row, as a
+/// rollup reads them: past it the set has no value, and a field that reads
+/// it settles with an error.
+pub const MAX_SET_READ: usize = MAX_ROLLUP_READ;
+/// The most rows a set with no fold hands a function.
+pub const MAX_SET_ROWS: usize = 1000;
+const MAX_SETS: usize = 16;
+const MAX_WHERE: usize = 8;
+const MAX_SET_FIELDS: usize = 16;
+const SET_NAME_PATTERN: &str = "^[A-Za-z_][A-Za-z0-9_]{0,63}$";
+const SET_SCHEMA_PATTERN: &str = "^[A-Za-z][A-Za-z0-9_-]{0,127}$";
+const FOLDS: [&str; 4] = ["count", "sum", "min", "max"];
+
+const CONFIG_KEYS: [&str; 3] = ["fields", "permission", "sets"];
 const FIELD_KEYS: [&str; 4] = ["from", "function", "source", "revision"];
+const SET_KEYS: [&str; 6] = ["field", "fields", "fold", "link", "schema", "where"];
 
 /// One formula field of a Formulas config.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FormulaField {
     /// The own field the value is written to.
     pub name: String,
-    /// The own fields the function reads, in the config's order.
+    /// What the function reads, in the config's order: an own field by its
+    /// name, a field of a row a to-one relation reaches by its path, a set
+    /// by its name.
     pub from: Vec<String>,
     /// The formula fields among `from`, in its order.
     pub reads: Vec<String>,
+    /// The paths among `from`, in its order.
+    pub linked: Vec<LinkedInput>,
+    /// The sets among `from`, in its order.
+    pub sets: Vec<String>,
     /// The function's name, which the core only compares; `None` for a
     /// field that gives its source.
     pub function: Option<String>,
@@ -144,17 +198,92 @@ pub struct FormulaField {
     pub type_name: String,
 }
 
+/// An input a path of to-one relations reaches (#1315): `customer.tier`,
+/// the tier of the row the customer relation holds the key of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkedInput {
+    /// The path as `from` gives it, which names the input.
+    pub path: String,
+    /// The own field that holds the first relation's key.
+    pub key_field: String,
+    /// The type the first relation points at.
+    pub target_type: String,
+    /// The relations after the first, each of the type the one before
+    /// reaches, by name.
+    pub hops: Vec<String>,
+    /// The field read of the last row reached.
+    pub field: String,
+}
+
+/// What a set's rows are folded to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fold {
+    Count,
+    Sum,
+    Min,
+    Max,
+}
+
+impl Fold {
+    fn parse(text: &str) -> Option<Fold> {
+        match text {
+            "count" => Some(Fold::Count),
+            "sum" => Some(Fold::Sum),
+            "min" => Some(Fold::Min),
+            "max" => Some(Fold::Max),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Fold::Count => "count",
+            Fold::Sum => "sum",
+            Fold::Min => "min",
+            Fold::Max => "max",
+        }
+    }
+}
+
+/// A set (#1315): the rows of another table that point at the row through
+/// a to-one relation, those that hold what `where` gives, folded to one
+/// number or handed as the fields it names of each.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FormulaSet {
+    /// The set's name, which `from` reads it by.
+    pub name: String,
+    /// The table whose rows point at the row.
+    pub schema: String,
+    /// That table's to-one relation to this one, by name.
+    pub link: String,
+    /// The own fields a row of the set holds, each with its value.
+    pub equal: Vec<(String, Value)>,
+    /// What the rows are folded to; `None` for a set handed as rows.
+    pub fold: Option<Fold>,
+    /// The field a sum, a min or a max is taken of.
+    pub field: Option<String>,
+    /// The fields a set handed as rows gives of each.
+    pub fields: Vec<String>,
+}
+
 /// Formulas' config.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FormulasConfig {
     /// The formula fields in dependency order: each after the fields it
     /// reads, ties in the config's order.
     pub fields: Vec<FormulaField>,
+    /// The sets the fields read, in the config's order.
+    pub sets: Vec<FormulaSet>,
     /// The permission a host needs to read what is pending and to settle.
     pub permission: String,
 }
 
 impl FormulaField {
+    // Whether the field reads beyond its row.
+    fn far(&self) -> bool {
+        !self.linked.is_empty() || !self.sets.is_empty()
+    }
+
     // computed_by is what a refusal of a caller's write says computes the
     // field.
     fn computed_by(&self) -> String {
@@ -171,11 +300,31 @@ impl FormulasConfig {
         self.fields.iter().find(|field| field.name == name)
     }
 
+    /// The set of a name; `None` when the config has none.
+    pub fn set(&self, name: &str) -> Option<&FormulaSet> {
+        self.sets.iter().find(|set| set.name == name)
+    }
+
+    /// Whether any field reads a row a relation reaches.
+    pub fn has_linked(&self) -> bool {
+        self.fields.iter().any(|field| !field.linked.is_empty())
+    }
+
+    /// Whether any field reads beyond its row: a linked row or a set.
+    pub fn has_far(&self) -> bool {
+        self.fields.iter().any(FormulaField::far)
+    }
+
     /// Reads a config held to the declaration's configSchema, in the schema
     /// loader's words, and to the type: every formula field an own field of
     /// the type that no behavior anchors, Constants does not keep and the
     /// type does not require, each input an own field other than the field
-    /// itself, and no fields that read one another in a circle.
+    /// itself, a path of to-one relations from the type, or a set the
+    /// config declares, each set folded or handed as fields and read by
+    /// some field, and no fields that read one another in a circle. What
+    /// another type holds (a path's later relations and its field, a set's
+    /// table, link and fields) is the build's to check and the run's: a
+    /// type's define check sees its own spec alone.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<FormulasConfig, ConfigError> {
         let issues = config_issues(raw);
         if !issues.is_empty() {
@@ -189,7 +338,12 @@ impl FormulasConfig {
         let own = target.fields();
         let kept = constants_of(target);
         let type_name = target.type_name();
+        let sets = sets_of(raw, type_name, own)?;
         let mut fields = Vec::new();
+        // The formula fields of the type a path reads on another of its
+        // rows, by the field that reads them: an edge of the circle check
+        // and of no order, since the row read is not the row computed.
+        let mut across: Vec<(String, String)> = Vec::new();
         for name in js_keys(given) {
             let entry = &given[name];
             let Some(spec) = own.iter().find(|field| field.name == name) else {
@@ -232,15 +386,23 @@ impl FormulasConfig {
                 _ => {}
             }
             let from = strings(entry.get("from"));
+            let mut linked = Vec::new();
+            let mut read_sets = Vec::new();
             for input in &from {
                 if input.contains('.') {
-                    return Err(format!(
-                        "fields: {name} reads {input}: a formula reads its row's own fields, and none through a relation"
-                    )
-                    .into());
+                    let (path, formula) = linked_input(type_name, own, given, name, input)?;
+                    if let Some(formula) = formula {
+                        across.push((name.to_owned(), formula));
+                    }
+                    linked.push(path);
+                    continue;
                 }
                 if input == name {
                     return Err(format!("fields: {name} reads itself").into());
+                }
+                if sets.iter().any(|set| &set.name == input) {
+                    read_sets.push(input.clone());
+                    continue;
                 }
                 if !own.iter().any(|field| &field.name == input) {
                     return Err(format!(
@@ -258,6 +420,8 @@ impl FormulasConfig {
                 name: name.to_owned(),
                 from,
                 reads,
+                linked,
+                sets: read_sets,
                 function,
                 source,
                 revision: named("revision"),
@@ -265,11 +429,193 @@ impl FormulasConfig {
                 type_name: spec.type_name.clone(),
             });
         }
+        if let Some(unread) = sets
+            .iter()
+            .find(|set| !fields.iter().any(|field| field.sets.contains(&set.name)))
+        {
+            return Err(format!("sets: {} is read by no formula", unread.name).into());
+        }
+        if !across.is_empty() {
+            // The circle check alone reads the fields with what they read
+            // on other rows of the type.
+            let mut with_across = fields.clone();
+            for (name, formula) in &across {
+                if let Some(field) = with_across.iter_mut().find(|field| &field.name == name) {
+                    if !field.reads.contains(formula) {
+                        field.reads.push(formula.clone());
+                    }
+                }
+            }
+            ordered(with_across)?;
+        }
         Ok(FormulasConfig {
             fields: ordered(fields)?,
+            sets,
             permission: text(raw, "permission"),
         })
     }
+}
+
+// linked_input reads one path of a field's from: relations of to-one rows,
+// then a field. The first relation is the type's own. While the relations
+// stay on the type, each is held to it, and so is the field: one that is
+// the reading field itself is refused, and one that is a formula of the
+// type is given back, for the circle check. What another type holds is not
+// seen here.
+fn linked_input(
+    type_name: &str,
+    own: &[FieldSpec],
+    given: &Map<String, Value>,
+    name: &str,
+    input: &str,
+) -> Result<(LinkedInput, Option<String>), ConfigError> {
+    let segments: Vec<&str> = input.split('.').collect();
+    if segments.iter().any(|segment| segment.is_empty()) {
+        return Err(format!(
+            "fields: {name} reads {input}, which is no path of to-one relations to a field"
+        )
+        .into());
+    }
+    let (leaf, relations) = segments.split_last().unwrap_or((&"", &[]));
+    let related = |hop: &str| {
+        own.iter().find(|field| {
+            field
+                .relation
+                .as_ref()
+                .is_some_and(|relation| relation.name == hop)
+        })
+    };
+    let no_relation = |hop: &str| -> ConfigError {
+        format!(
+            "fields: {name} reads {input}: {hop} is not a to-one relation of {type_name} (its relations: {})",
+            relation_names(own)
+        )
+        .into()
+    };
+    let first = related(relations[0]).ok_or_else(|| no_relation(relations[0]))?;
+    let target_of = |field: &FieldSpec| {
+        field
+            .relation
+            .as_ref()
+            .map(|relation| relation.type_name.clone())
+            .unwrap_or_default()
+    };
+    let target_type = target_of(first);
+    let mut at = target_type.clone();
+    for hop in &relations[1..] {
+        if at != type_name {
+            break;
+        }
+        at = target_of(related(hop).ok_or_else(|| no_relation(hop))?);
+    }
+    let mut formula = None;
+    if at == type_name {
+        if *leaf == name {
+            return Err(format!(
+                "fields: {name} reads {input}, which is the field itself on another {type_name}"
+            )
+            .into());
+        }
+        if !own.iter().any(|field| field.name == *leaf) {
+            return Err(
+                format!("fields: {name} reads {input}: {type_name} has no field {leaf}").into(),
+            );
+        }
+        if given.contains_key(*leaf) {
+            formula = Some((*leaf).to_owned());
+        }
+    }
+    Ok((
+        LinkedInput {
+            path: input.to_owned(),
+            key_field: first.name.clone(),
+            target_type,
+            hops: relations[1..].iter().map(|hop| (*hop).to_owned()).collect(),
+            field: (*leaf).to_owned(),
+        },
+        formula,
+    ))
+}
+
+// sets_of reads the config's sets, in its order, each held to what the
+// schema cannot say: a name no own field has, and a fold of a field or the
+// fields of its rows, never both and never neither.
+fn sets_of(
+    raw: &Value,
+    type_name: &str,
+    own: &[FieldSpec],
+) -> Result<Vec<FormulaSet>, ConfigError> {
+    let empty = Map::new();
+    let given = raw.get("sets").and_then(Value::as_object).unwrap_or(&empty);
+    let mut sets = Vec::new();
+    for name in js_keys(given) {
+        let entry = &given[name];
+        if own.iter().any(|field| field.name == name) {
+            return Err(format!(
+                "sets: {name} is a field of {type_name} too, and an input's name is one or the other"
+            )
+            .into());
+        }
+        let fold = entry
+            .get("fold")
+            .and_then(Value::as_str)
+            .and_then(Fold::parse);
+        let field = entry
+            .get("field")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let fields = strings(entry.get("fields"));
+        match (fold, &field, fields.is_empty()) {
+            (None, None, true) => {
+                return Err(format!(
+                    "sets: {name} gives no fold and no fields: a set is folded to one number or handed as the fields it names of each row"
+                )
+                .into());
+            }
+            (None, Some(field), _) => {
+                return Err(format!(
+                    "sets: {name} names the field {field} and no fold to take of it"
+                )
+                .into());
+            }
+            (Some(_), _, false) => {
+                return Err(format!(
+                    "sets: {name} gives a fold and fields: a set is folded to one number or handed as the fields it names of each row"
+                )
+                .into());
+            }
+            (Some(Fold::Count), Some(field), _) => {
+                return Err(format!(
+                    "sets: {name} counts its rows, and names the field {field}, which a count does not read"
+                )
+                .into());
+            }
+            (Some(fold), None, _) if fold != Fold::Count => {
+                return Err(format!("sets: {name} takes the {} of no field", fold.name()).into());
+            }
+            _ => {}
+        }
+        let equal = entry
+            .get("where")
+            .and_then(Value::as_object)
+            .map(|held| {
+                js_keys(held)
+                    .into_iter()
+                    .map(|field| (field.to_owned(), held[field].clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        sets.push(FormulaSet {
+            name: name.to_owned(),
+            schema: text(entry, "schema"),
+            link: text(entry, "link"),
+            equal,
+            fold,
+            field,
+            fields,
+        });
+    }
+    Ok(sets)
 }
 
 // admits_null says whether a field's JSON Schema lets it hold no value: one
@@ -424,6 +770,39 @@ impl Behavior for Formulas {
         Err(Refusal::invalid_instance(view.type_name(), issues).into())
     }
 
+    // Each set hears the writes of the rows that point here through its
+    // link, each table and link once, in the config's order.
+    fn listens(&self, config: &FormulasConfig) -> Vec<Listen> {
+        let mut listens: Vec<Listen> = Vec::new();
+        for set in &config.sets {
+            let listen = Listen::new(&set.schema, &set.link);
+            if !listens.contains(&listen) {
+                listens.push(listen);
+            }
+        }
+        listens
+    }
+
+    // A write of a row of a set's table that points here, or pointed here,
+    // may have moved what the set holds: hasStale is judged again.
+    fn heard(&self, cx: &Cx<'_, FormulasConfig>, heard: &Heard<'_>) -> Hook<()> {
+        let Heard::Linked {
+            type_name, link, ..
+        } = heard
+        else {
+            return Ok(());
+        };
+        let reads = cx
+            .config()
+            .sets
+            .iter()
+            .any(|set| set.schema == *type_name && set.link == *link);
+        if reads {
+            sync(cx)?;
+        }
+        Ok(())
+    }
+
     fn operation(&self, cx: &Cx<'_, FormulasConfig>, name: &str, params: &Value) -> Hook<Value> {
         match name {
             PENDING => pending(cx),
@@ -433,31 +812,18 @@ impl Behavior for Formulas {
         }
     }
 
-    // Every write of the row keeps hasStale and hasError in line with its
-    // own fields and what its formulas were settled under.
+    // Every write of the row keeps hasStale and hasError in line with what
+    // its formulas read and what they were settled under.
     fn after_change(&self, cx: &Cx<'_, FormulasConfig>, change: &Change<'_>) -> Hook<()> {
         if matches!(change, Change::Delete) {
             return Ok(());
         }
-        let config = cx.config();
-        let own = cx.own();
-        let settled = settled_of(cx.get(SETTLED).as_ref());
-        let has_stale = !plan(config, &own, &settled).is_empty();
-        let has_error = config
-            .fields
-            .iter()
-            .any(|field| error_in(&settled, &field.name).is_some());
-        if cx.get(HAS_STALE) != Some(Value::Bool(has_stale)) {
-            cx.set(HAS_STALE, has_stale)?;
-        }
-        if cx.get(HAS_ERROR) != Some(Value::Bool(has_error)) {
-            cx.set(HAS_ERROR, has_error)?;
-        }
-        Ok(())
+        sync(cx)
     }
 
-    // stale and errors, from the row alone. Formulas has no value field, so
-    // a use of it is on its type and its id is its name.
+    // stale and errors, from the row alone: a field that reads beyond its
+    // row is judged by read_view, which reads there. Formulas has no value
+    // field, so a use of it is on its type and its id is its name.
     fn read_fields(
         &self,
         config: &FormulasConfig,
@@ -465,15 +831,287 @@ impl Behavior for Formulas {
         _tables: &BTreeMap<String, Vec<SubRow>>,
     ) -> Map<String, Value> {
         let settled = settled_of(row.owned(NAME, SETTLED));
-        let stale: Vec<Value> = plan(config, &row.own, &settled)
-            .iter()
-            .map(|pending| Value::from(pending.field.name.as_str()))
-            .collect();
+        let seen = Seen::near(config, row.own.clone());
         let mut fields = Map::new();
-        fields.insert(STALE.into(), Value::Array(stale));
+        fields.insert(STALE.into(), stale_json(&plan(config, &seen, &settled)));
         fields.insert(ERRORS.into(), Value::Object(errors_of(config, &settled)));
         fields
     }
+
+    // stale again, for a config that reads beyond the row, against what the
+    // linked rows and the sets hold at the read.
+    fn read_view(&self, view: &View<'_, FormulasConfig>) -> Hook<Map<String, Value>> {
+        let config = view.config();
+        let mut fields = Map::new();
+        if !config.has_far() {
+            return Ok(fields);
+        }
+        let seen = seen(view, view.own(), view.key())?;
+        let settled = settled_of(view.get(SETTLED).as_ref());
+        fields.insert(STALE.into(), stale_json(&plan(config, &seen, &settled)));
+        Ok(fields)
+    }
+}
+
+// sync keeps a row's hasStale and hasError in line with what its formulas
+// read now and what they were settled under.
+fn sync(cx: &Cx<'_, FormulasConfig>) -> Hook<()> {
+    let config = cx.config();
+    let seen = seen(cx, cx.own(), cx.key())?;
+    let settled = settled_of(cx.get(SETTLED).as_ref());
+    let has_stale = !plan(config, &seen, &settled).is_empty();
+    let has_error = config
+        .fields
+        .iter()
+        .any(|field| error_in(&settled, &field.name).is_some());
+    if cx.get(HAS_STALE) != Some(Value::Bool(has_stale)) {
+        cx.set(HAS_STALE, has_stale)?;
+    }
+    if cx.get(HAS_ERROR) != Some(Value::Bool(has_error)) {
+        cx.set(HAS_ERROR, has_error)?;
+    }
+    Ok(())
+}
+
+fn stale_json(pending: &[Pending<'_>]) -> Value {
+    pending
+        .iter()
+        .map(|pending| Value::from(pending.field.name.as_str()))
+        .collect()
+}
+
+/// What a row's formulas read, by the name `from` gives each: its own
+/// fields, the fields its paths reach and its sets' values. It reads as the
+/// map of them.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Seen {
+    values: Map<String, Value>,
+    /// The sets past their bound, which hold no value.
+    over: Vec<String>,
+    /// Whether what lies beyond the row was read. While it was not, a field
+    /// that reads there is not judged.
+    far: bool,
+}
+
+impl Seen {
+    // near is a row's own fields alone, with nothing beyond the row read.
+    fn near(config: &FormulasConfig, own: Map<String, Value>) -> Seen {
+        Seen {
+            values: own,
+            over: Vec::new(),
+            far: !config.has_far(),
+        }
+    }
+}
+
+impl std::ops::Deref for Seen {
+    type Target = Map<String, Value>;
+
+    fn deref(&self) -> &Map<String, Value> {
+        &self.values
+    }
+}
+
+impl std::ops::DerefMut for Seen {
+    fn deref_mut(&mut self) -> &mut Map<String, Value> {
+        &mut self.values
+    }
+}
+
+// seen reads what the formulas of a row of the view's type read: its own
+// fields, as given, and for a config that reads beyond the row each path's
+// field and each set's value, by the row's key.
+fn seen(view: &View<'_, FormulasConfig>, own: Map<String, Value>, key: Option<&str>) -> Hook<Seen> {
+    let config = view.config();
+    let mut seen = Seen::near(config, own);
+    if seen.far {
+        return Ok(seen);
+    }
+    seen.far = true;
+    for linked in config.fields.iter().flat_map(|field| &field.linked) {
+        if seen.values.contains_key(&linked.path) {
+            continue;
+        }
+        if let Some(value) = linked_value(view, &seen.values, linked)? {
+            seen.values.insert(linked.path.clone(), value);
+        }
+    }
+    for set in &config.sets {
+        match set_value(view, set, key)? {
+            None => seen.over.push(set.name.clone()),
+            Some(Some(value)) => {
+                seen.values.insert(set.name.clone(), value);
+            }
+            Some(None) => {}
+        }
+    }
+    Ok(seen)
+}
+
+// linked_value follows a path from a row's own fields to the field of the
+// last row it reaches; None when a key along it is not held, a row or a
+// type is not there, or the field holds no value.
+fn linked_value(
+    view: &View<'_, FormulasConfig>,
+    own: &Map<String, Value>,
+    linked: &LinkedInput,
+) -> Hook<Option<Value>> {
+    let Some(mut key) = own.get(&linked.key_field).and_then(key_of) else {
+        return Ok(None);
+    };
+    let mut at = linked.target_type.clone();
+    let Some(mut row) = view.row_of(&at, &key)? else {
+        return Ok(None);
+    };
+    for hop in &linked.hops {
+        let Some(spec) = view.read_spec(&at)? else {
+            return Ok(None);
+        };
+        let Some(field) = spec.relation(hop) else {
+            return Ok(None);
+        };
+        let Some(relation) = &field.relation else {
+            return Ok(None);
+        };
+        let Some(next) = row.own.get(&field.name).and_then(key_of) else {
+            return Ok(None);
+        };
+        at = relation.type_name.clone();
+        key = next;
+        let Some(reached) = view.row_of(&at, &key)? else {
+            return Ok(None);
+        };
+        row = reached;
+    }
+    Ok(values::held(&row.own, &linked.field).then(|| row.own[linked.field.as_str()].clone()))
+}
+
+// set_value reads a set of the row of a key: the rows of its table that
+// point at the row through its link, a page at a time, those that hold what
+// its where gives, folded or as the fields it names of each, in key order.
+// None past the bound: more than MAX_SET_READ rows read, or more than
+// MAX_SET_ROWS handed as rows. Some(None) for a min or a max of no number.
+// A table no spec names, and a link that does not point at this type, hold
+// no row.
+fn set_value(
+    view: &View<'_, FormulasConfig>,
+    set: &FormulaSet,
+    key: Option<&str>,
+) -> Hook<Option<Option<Value>>> {
+    let mut numbers: Vec<f64> = Vec::new();
+    let mut rows: Vec<Value> = Vec::new();
+    let mut count = 0_usize;
+    let field = match view.read_spec(&set.schema)? {
+        Some(linking) => linking
+            .relation(&set.link)
+            .filter(|field| {
+                field
+                    .relation
+                    .as_ref()
+                    .is_some_and(|relation| relation.type_name == view.type_name())
+            })
+            .map(|field| field.name.clone()),
+        None => None,
+    };
+    if let (Some(field), Some(key)) = (field, key) {
+        let mut read = 0_usize;
+        let mut after: Option<String> = None;
+        loop {
+            let page = view.read_linked(&set.schema, &field, key, after.as_deref())?;
+            read += page.rows.len();
+            if read > MAX_SET_READ {
+                return Ok(None);
+            }
+            for keyed in &page.rows {
+                let own = &keyed.row.own;
+                if !set
+                    .equal
+                    .iter()
+                    .all(|(field, value)| values::equal(own.get(field), Some(value)))
+                {
+                    continue;
+                }
+                count += 1;
+                match (&set.fold, &set.field) {
+                    (Some(_), Some(field)) => numbers.extend(own.get(field).and_then(number_of)),
+                    (Some(_), None) => {}
+                    (None, _) => {
+                        if count > MAX_SET_ROWS {
+                            return Ok(None);
+                        }
+                        rows.push(Value::Object(
+                            set.fields
+                                .iter()
+                                .filter(|field| values::held(own, field))
+                                .map(|field| (field.clone(), own[field.as_str()].clone()))
+                                .collect(),
+                        ));
+                    }
+                }
+            }
+            match (page.more, page.rows.last()) {
+                (true, Some(last)) => after = Some(last.key.clone()),
+                _ => break,
+            }
+        }
+    }
+    Ok(Some(match set.fold {
+        None => Some(Value::Array(rows)),
+        Some(Fold::Count) => Some(Value::from(count)),
+        Some(Fold::Sum) => Some(number_json(numbers.iter().sum())),
+        Some(Fold::Min) => numbers.iter().copied().reduce(f64::min).map(number_json),
+        Some(Fold::Max) => numbers.iter().copied().reduce(f64::max).map(number_json),
+    }))
+}
+
+// prefetch asks the host at once for what the formulas of several rows of
+// the view's type read first beyond them: each path's first row, the specs
+// its later relations and the sets are read through, then each set's first
+// page. What a later relation reaches is read as it is followed.
+fn prefetch(view: &View<'_, FormulasConfig>, rows: &[(&str, &Map<String, Value>)]) -> Hook<()> {
+    let config = view.config();
+    if !config.has_far() || rows.is_empty() {
+        return Ok(());
+    }
+    let own_type = view.type_name();
+    let mut reads: Vec<ReadRequest> = Vec::new();
+    let mut push = |read: ReadRequest| {
+        if !reads.contains(&read) {
+            reads.push(read);
+        }
+    };
+    for linked in config.fields.iter().flat_map(|field| &field.linked) {
+        if !linked.hops.is_empty() && linked.target_type != own_type {
+            push(ReadRequest::spec(&linked.target_type));
+        }
+        for (_, own) in rows {
+            if let Some(key) = own.get(&linked.key_field).and_then(key_of) {
+                push(ReadRequest::row(&linked.target_type, &key));
+            }
+        }
+    }
+    for set in config.sets.iter().filter(|set| set.schema != own_type) {
+        push(ReadRequest::spec(&set.schema));
+    }
+    if !reads.is_empty() {
+        view.read_many(&reads)?;
+    }
+    let mut pages: Vec<ReadRequest> = Vec::new();
+    for set in &config.sets {
+        let Some(linking) = view.read_spec(&set.schema)? else {
+            continue;
+        };
+        let Some(field) = linking.relation(&set.link) else {
+            continue;
+        };
+        for (key, _) in rows {
+            pages.push(ReadRequest::linked(&set.schema, &field.name, *key, None));
+        }
+    }
+    if !pages.is_empty() {
+        view.read_many(&pages)?;
+    }
+    Ok(())
 }
 
 // settled_of is a row's settled field as an object by formula field; a row
@@ -515,31 +1153,42 @@ fn errors_of(config: &FormulasConfig, settled: &Map<String, Value>) -> Map<Strin
 }
 
 // inputs_of is the inputs of a field that hold a value, in its from's
-// order, and the formula fields among them whose function failed, which
-// hold none.
+// order, and the inputs that gave none: the formula fields among them whose
+// function failed, and the sets past their bound.
 fn inputs_of<'c>(
     field: &'c FormulaField,
-    own: &Map<String, Value>,
+    seen: &Seen,
     settled: &Map<String, Value>,
 ) -> (Map<String, Value>, Vec<&'c str>) {
     let mut inputs = Map::new();
     let mut failed = Vec::new();
     for name in &field.from {
-        if field.reads.contains(name) && error_in(settled, name).is_some() {
+        if gave_none(field, name, seen, settled) {
             failed.push(name.as_str());
-        } else if values::held(own, name) {
-            inputs.insert(name.clone(), own[name.as_str()].clone());
+        } else if values::held(seen, name) {
+            inputs.insert(name.clone(), seen[name.as_str()].clone());
         }
     }
     (inputs, failed)
 }
 
+// gave_none says whether an input of a field gave no value to compute
+// with: a formula field whose function failed, or a set past its bound.
+fn gave_none(
+    field: &FormulaField,
+    name: &String,
+    seen: &Seen,
+    settled: &Map<String, Value>,
+) -> bool {
+    (field.reads.contains(name) && error_in(settled, name).is_some()) || seen.over.contains(name)
+}
+
 // hash_of is the hash a field is settled under: the SHA-256 of its
 // function, its revision, its output, the inputs that hold a value, the
-// formula inputs that failed and its source when it gives one, as
+// inputs that gave none and its source when it gives one, as
 // JSON.stringify writes them.
-fn hash_of(field: &FormulaField, own: &Map<String, Value>, settled: &Map<String, Value>) -> String {
-    let (inputs, failed) = inputs_of(field, own, settled);
+fn hash_of(field: &FormulaField, seen: &Seen, settled: &Map<String, Value>) -> String {
+    let (inputs, failed) = inputs_of(field, seen, settled);
     let mut hashed = vec![
         json!(field.function),
         json!(field.revision),
@@ -561,10 +1210,10 @@ fn sha256(text: &str) -> String {
 }
 
 // basis is what a settle presents: the hash of every formula of the config
-// and of every own field one reads that is no formula. It moves when the
-// config or any such input moves, which is when a value computed before is
-// no longer the function's.
-fn basis(config: &FormulasConfig, own: &Map<String, Value>) -> String {
+// and of every input one reads that is no formula, with the sets past their
+// bound when there are any. It moves when the config or any such input
+// moves, which is when a value computed before is no longer the function's.
+fn basis(config: &FormulasConfig, seen: &Seen) -> String {
     let formulas: Vec<Value> = config
         .fields
         .iter()
@@ -585,12 +1234,18 @@ fn basis(config: &FormulasConfig, own: &Map<String, Value>) -> String {
     let mut read = Map::new();
     for field in &config.fields {
         for name in &field.from {
-            if config.field(name).is_none() && values::held(own, name) && !read.contains_key(name) {
-                read.insert(name.clone(), own[name.as_str()].clone());
+            if config.field(name).is_none() && values::held(seen, name) && !read.contains_key(name)
+            {
+                read.insert(name.clone(), seen[name.as_str()].clone());
             }
         }
     }
-    sha256(&stringify(&json!([formulas, Value::Object(read)])))
+    // A config with no set hashes as it did before a set could be read.
+    let mut hashed = vec![Value::Array(formulas), Value::Object(read)];
+    if !seen.over.is_empty() {
+        hashed.push(json!(seen.over));
+    }
+    sha256(&stringify(&Value::Array(hashed)))
 }
 
 /// One stale formula field of a row.
@@ -598,16 +1253,18 @@ struct Pending<'c> {
     field: &'c FormulaField,
     /// The formula fields it reads that are stale too.
     awaits: Vec<&'c str>,
-    /// The formula fields it reads that are settled with an error.
+    /// The inputs that gave it no value: the formula fields it reads that
+    /// are settled with an error, and the sets past their bound.
     failed: Vec<&'c str>,
 }
 
 // plan is the row's stale formula fields in dependency order: one whose
 // hash differs from the one it was settled under, and one that reads a
-// stale field.
+// stale field. While what lies beyond the row was not read, a field that
+// reads there is stale only by a field it awaits.
 fn plan<'c>(
     config: &'c FormulasConfig,
-    own: &Map<String, Value>,
+    seen: &Seen,
     settled: &Map<String, Value>,
 ) -> Vec<Pending<'c>> {
     let mut out: Vec<Pending<'c>> = Vec::new();
@@ -618,15 +1275,19 @@ fn plan<'c>(
             .map(String::as_str)
             .filter(|input| out.iter().any(|pending| pending.field.name == *input))
             .collect();
-        let moved = hash_in(settled, &field.name) != Some(hash_of(field, own, settled).as_str());
+        let judged = seen.far || !field.far();
+        let moved =
+            judged && hash_in(settled, &field.name) != Some(hash_of(field, seen, settled).as_str());
         if !moved && awaits.is_empty() {
             continue;
         }
         let failed = field
-            .reads
+            .from
             .iter()
+            .filter(|input| {
+                !awaits.contains(&input.as_str()) && gave_none(field, input, seen, settled)
+            })
             .map(String::as_str)
-            .filter(|input| !awaits.contains(input) && error_in(settled, input).is_some())
             .collect();
         out.push(Pending {
             field,
@@ -638,13 +1299,13 @@ fn plan<'c>(
 }
 
 // item_json is one stale field as pending and staleFormulas list it.
-fn item_json(pending: &Pending<'_>, own: &Map<String, Value>) -> Value {
+fn item_json(pending: &Pending<'_>, seen: &Seen) -> Value {
     let field = pending.field;
     let inputs: Map<String, Value> = field
         .from
         .iter()
-        .filter(|name| !pending.failed.contains(&name.as_str()) && values::held(own, name))
-        .map(|name| (name.clone(), own[name.as_str()].clone()))
+        .filter(|name| !pending.failed.contains(&name.as_str()) && values::held(seen, name))
+        .map(|name| (name.clone(), seen[name.as_str()].clone()))
         .collect();
     let mut item = Map::new();
     item.insert("field".into(), Value::from(field.name.as_str()));
@@ -664,8 +1325,8 @@ fn item_json(pending: &Pending<'_>, own: &Map<String, Value>) -> Value {
     Value::Object(item)
 }
 
-fn items_json(pending: &[Pending<'_>], own: &Map<String, Value>) -> Value {
-    Value::Array(pending.iter().map(|one| item_json(one, own)).collect())
+fn items_json(pending: &[Pending<'_>], seen: &Seen) -> Value {
+    Value::Array(pending.iter().map(|one| item_json(one, seen)).collect())
 }
 
 // require refuses a caller without the config's permission.
@@ -693,12 +1354,12 @@ fn row_of<C>(view: &View<'_, C>) -> String {
 fn pending(cx: &Cx<'_, FormulasConfig>) -> Hook<Value> {
     require(cx, "read")?;
     let config = cx.config();
-    let own = cx.own();
+    let seen = seen(cx, cx.own(), cx.key())?;
     let settled = settled_of(cx.get(SETTLED).as_ref());
-    let stale = plan(config, &own, &settled);
+    let stale = plan(config, &seen, &settled);
     Ok(json!({
-        "basis": basis(config, &own),
-        "items": items_json(&stale, &own),
+        "basis": basis(config, &seen),
+        "items": items_json(&stale, &seen),
     }))
 }
 
@@ -742,7 +1403,7 @@ fn settle(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
         )
         .into());
     }
-    let mut own = cx.own();
+    let mut own = seen(cx, cx.own(), cx.key())?;
     let presented = params
         .get("basis")
         .and_then(Value::as_str)
@@ -787,16 +1448,21 @@ fn settle(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
             }
             continue;
         }
-        // The field's function failed, a field it reads did, or its type
-        // refuses the value: it settles with the error and no value.
+        // The field's function failed, an input gave it no value, or its
+        // type refuses the value: it settles with the error and no value.
         let error = if let Some(input) = field
-            .reads
+            .from
             .iter()
-            .find(|input| error_in(&settled, input).is_some())
+            .find(|input| gave_none(field, input, &own, &settled))
         {
+            let message = if own.over.contains(input) {
+                format!("{input}, which it reads, has more rows than a formula reads")
+            } else {
+                format!("{input}, which it reads, failed")
+            };
             Some(json!({
                 "class": INPUT_CLASS,
-                "message": format!("{input}, which it reads, failed"),
+                "message": message,
                 "input": input,
             }))
         } else if let Some(error) = errors.get(name) {
@@ -879,7 +1545,9 @@ fn stale_formulas(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
         .and_then(whole)
         .unwrap_or(DEFAULT_PAGE_SIZE);
     let limit = usize::try_from(limit).unwrap_or(0);
-    let every = params.get("all") == Some(&Value::Bool(true));
+    // A write of a row a path reaches flags no row that reads it, so a
+    // config with a path reads every row, as Derived's does.
+    let every = params.get("all") == Some(&Value::Bool(true)) || config.has_linked();
     let mut after = match params.get("cursor").and_then(Value::as_str) {
         None => None,
         Some(cursor) => match cursor_key(cursor) {
@@ -907,9 +1575,16 @@ fn stale_formulas(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
         } else {
             cx.read_holding(type_name, use_id, HAS_STALE, &truth, after.as_deref())?
         };
+        let rows: Vec<(&str, &Map<String, Value>)> = page
+            .rows
+            .iter()
+            .map(|keyed| (keyed.key.as_str(), &keyed.row.own))
+            .collect();
+        prefetch(cx, &rows)?;
         for keyed in &page.rows {
             let settled = settled_of(keyed.row.owned(use_id, SETTLED));
-            let stale = plan(config, &keyed.row.own, &settled);
+            let seen = seen(cx, keyed.row.own.clone(), Some(&keyed.key))?;
+            let stale = plan(config, &seen, &settled);
             if stale.is_empty() {
                 continue;
             }
@@ -917,8 +1592,8 @@ fn stale_formulas(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
                 keyed.key.clone(),
                 json!({
                     "id": keyed.key,
-                    "basis": basis(config, &keyed.row.own),
-                    "items": items_json(&stale, &keyed.row.own),
+                    "basis": basis(config, &seen),
+                    "items": items_json(&stale, &seen),
                 }),
             ));
         }
@@ -954,7 +1629,7 @@ fn config_issues(raw: &Value) -> Issues {
         return issues;
     };
     unknown_keys("", config, &CONFIG_KEYS, &mut issues);
-    for key in CONFIG_KEYS {
+    for key in ["fields", "permission"] {
         if !config.contains_key(key) {
             issues.push(
                 "",
@@ -969,7 +1644,141 @@ fn config_issues(raw: &Value) -> Issues {
     if let Some(fields) = config.get("fields") {
         fields_issues(fields, &mut issues);
     }
+    if let Some(sets) = config.get("sets") {
+        sets_issues(sets, &mut issues);
+    }
     issues
+}
+
+fn sets_issues(sets: &Value, issues: &mut Issues) {
+    let at = "/sets";
+    let Some(named) = sets.as_object() else {
+        issues.push(at, "type", "must be object");
+        return;
+    };
+    if named.len() > MAX_SETS {
+        issues.push(
+            at,
+            "maxProperties",
+            format!("must NOT have more than {MAX_SETS} properties"),
+        );
+    }
+    for (name, entry) in named {
+        if !is_set_name(name) {
+            issues.push(
+                at,
+                "pattern",
+                format!("must match pattern \"{SET_NAME_PATTERN}\""),
+            );
+            issues.push(at, "propertyNames", "property name must be valid");
+        }
+        set_issues(&schema::member(at, name), entry, issues);
+    }
+}
+
+// A set's name: a letter or an underscore, then letters, digits and
+// underscores, 64 characters at most, so it is no path.
+fn is_set_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && name.len() <= 64
+}
+
+// A table's name, as Reactions' and Rollups' schema is.
+fn is_schema_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && name.len() <= 128
+}
+
+fn set_issues(at: &str, entry: &Value, issues: &mut Issues) {
+    let Some(members) = entry.as_object() else {
+        issues.push(at, "type", "must be object");
+        return;
+    };
+    unknown_keys(at, members, &SET_KEYS, issues);
+    for key in ["schema", "link"] {
+        if !members.contains_key(key) {
+            issues.push(
+                at,
+                "required",
+                format!("must have required property '{key}'"),
+            );
+        }
+    }
+    if let Some(field) = members.get("field") {
+        schema::text_issues(&schema::member(at, "field"), field, issues);
+    }
+    if let Some(fields) = members.get("fields") {
+        list_issues(
+            &schema::member(at, "fields"),
+            fields,
+            Some(MAX_SET_FIELDS),
+            issues,
+        );
+    }
+    if let Some(fold) = members.get("fold") {
+        if !fold.as_str().is_some_and(|fold| FOLDS.contains(&fold)) {
+            issues.push(
+                schema::member(at, "fold"),
+                "enum",
+                "must be equal to one of the allowed values",
+            );
+        }
+    }
+    if let Some(link) = members.get("link") {
+        schema::text_issues(&schema::member(at, "link"), link, issues);
+    }
+    if let Some(table) = members.get("schema") {
+        let at = schema::member(at, "schema");
+        match table.as_str() {
+            None => issues.push(at, "type", "must be string"),
+            Some(table) if !is_schema_name(table) => issues.push(
+                at,
+                "pattern",
+                format!("must match pattern \"{SET_SCHEMA_PATTERN}\""),
+            ),
+            Some(_) => {}
+        }
+    }
+    if let Some(held) = members.get("where") {
+        let at = schema::member(at, "where");
+        let Some(held) = held.as_object() else {
+            issues.push(at, "type", "must be object");
+            return;
+        };
+        if held.is_empty() {
+            issues.push(
+                at.as_str(),
+                "minProperties",
+                "must NOT have fewer than 1 properties",
+            );
+        }
+        if held.len() > MAX_WHERE {
+            issues.push(
+                at.as_str(),
+                "maxProperties",
+                format!("must NOT have more than {MAX_WHERE} properties"),
+            );
+        }
+        // oneOf of a string, a number and a boolean: a value that is none
+        // fails each branch, then the oneOf.
+        for (field, value) in held {
+            if !(value.is_string() || value.is_number() || value.is_boolean()) {
+                let at = schema::member(&at, field);
+                for kind in ["string", "number", "boolean"] {
+                    issues.push(at.as_str(), "type", format!("must be {kind}"));
+                }
+                issues.push(at, "oneOf", "must match exactly one schema in oneOf");
+            }
+        }
+    }
 }
 
 fn fields_issues(fields: &Value, issues: &mut Issues) {
@@ -1166,8 +1975,12 @@ mod tests {
         })
     }
 
-    fn own(value: Value) -> Map<String, Value> {
-        value.as_object().cloned().unwrap_or_default()
+    fn own(value: Value) -> Seen {
+        Seen {
+            values: value.as_object().cloned().unwrap_or_default(),
+            over: Vec::new(),
+            far: true,
+        }
     }
 
     fn names(pending: &[Pending<'_>]) -> Vec<String> {
@@ -1257,7 +2070,7 @@ mod tests {
         );
         assert_eq!(
             reason(parse(&with(json!({ "from": ["order.rate"], "function": "a" }))).unwrap_err()),
-            "fields: subtotal reads order.rate: a formula reads its row's own fields, and none through a relation"
+            "fields: subtotal reads order.rate: order is not a to-one relation of Line (its relations: none)"
         );
         assert_eq!(
             reason(
@@ -1305,6 +2118,166 @@ mod tests {
         );
     }
 
+    // A task with a parent task, whose fields read up the tree.
+    fn task(config: &Value) -> Result<FormulasConfig, ConfigError> {
+        let mut spec = TypeSpec::new("Task").with(UseSpec::on_type(NAME, config.clone()));
+        spec.fields = vec![
+            FieldSpec::relation("parentId", "string", "parent", "Task"),
+            FieldSpec::new("weight", "number"),
+            FieldSpec::new("depth", "number").with_schema(json!({"type": ["number", "null"]})),
+            FieldSpec::new("load", "number").with_schema(json!({"type": ["number", "null"]})),
+        ];
+        FormulasConfig::parse(config, &ConfigTarget::new(&spec, 0))
+    }
+
+    #[test]
+    fn a_path_on_the_type_itself_is_held_to_it_and_joins_the_circle_check() {
+        let with = |fields: Value| json!({ "permission": "p", "fields": fields });
+        let read = task(&with(json!({
+            "load": { "from": ["weight", "parent.parent.depth"], "function": "a" },
+            "depth": { "from": ["parent.weight"], "function": "b" },
+        })))
+        .expect("the config parses");
+        // The row a path reads is another row: its formula is awaited by
+        // no field of this one, and the config's order stands.
+        let load = read.field("load").expect("declared");
+        assert!(load.reads.is_empty());
+        assert_eq!(
+            load.linked,
+            [LinkedInput {
+                path: "parent.parent.depth".into(),
+                key_field: "parentId".into(),
+                target_type: "Task".into(),
+                hops: vec!["parent".into()],
+                field: "depth".into(),
+            }]
+        );
+        assert_eq!(read.fields[0].name, "load");
+        assert!(read.has_linked() && read.has_far() && read.sets.is_empty());
+        assert_eq!(
+            reason(
+                task(&with(
+                    json!({ "depth": { "from": ["parent.depth"], "function": "a" } })
+                ))
+                .unwrap_err()
+            ),
+            "fields: depth reads parent.depth, which is the field itself on another Task"
+        );
+        assert_eq!(
+            reason(
+                task(&with(
+                    json!({ "depth": { "from": ["parent.height"], "function": "a" } })
+                ))
+                .unwrap_err()
+            ),
+            "fields: depth reads parent.height: Task has no field height"
+        );
+        assert_eq!(
+            reason(task(&with(json!({ "depth": { "from": ["parent.owner.weight"], "function": "a" } }))).unwrap_err()),
+            "fields: depth reads parent.owner.weight: owner is not a to-one relation of Task (its relations: parent)"
+        );
+        assert_eq!(
+            reason(
+                task(&with(json!({
+                    "depth": { "from": ["parent.load"], "function": "a" },
+                    "load": { "from": ["depth"], "function": "b" },
+                })))
+                .unwrap_err()
+            ),
+            "fields: depth reads load reads depth: formulas that read one another in a circle have no order to compute in"
+        );
+    }
+
+    #[test]
+    fn a_set_is_held_to_its_schema() {
+        let issues = match parse(&json!({
+            "permission": "p",
+            "fields": { "subtotal": { "from": ["quantity"], "function": "a" } },
+            "sets": {
+                "a.b": { "schema": "Line", "link": "order", "fold": "count" },
+                "lines": { "schema": "1x", "fold": "mean", "where": { "kind": ["goods"] }, "fields": [], "rows": 1 },
+            },
+        })) {
+            Err(ConfigError::Schema(issues)) => issues,
+            other => panic!("expected schema issues, got {other:?}"),
+        };
+        let found: Vec<(String, String)> = issues
+            .into_iter()
+            .map(|issue| (issue.path, issue.message))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "/sets".to_owned(),
+                    format!("must match pattern \"{SET_NAME_PATTERN}\"")
+                ),
+                ("/sets".to_owned(), "property name must be valid".to_owned()),
+                ("/sets/lines".to_owned(), "unknown key \"rows\"".to_owned()),
+                (
+                    "/sets/lines".to_owned(),
+                    "must have required property 'link'".to_owned()
+                ),
+                (
+                    "/sets/lines/fields".to_owned(),
+                    "must NOT have fewer than 1 items".to_owned()
+                ),
+                (
+                    "/sets/lines/fold".to_owned(),
+                    "must be equal to one of the allowed values".to_owned()
+                ),
+                (
+                    "/sets/lines/schema".to_owned(),
+                    format!("must match pattern \"{SET_SCHEMA_PATTERN}\"")
+                ),
+                (
+                    "/sets/lines/where/kind".to_owned(),
+                    "must match exactly one schema in oneOf".to_owned()
+                ),
+                (
+                    "/sets/lines/where/kind".to_owned(),
+                    "must be boolean".to_owned()
+                ),
+                (
+                    "/sets/lines/where/kind".to_owned(),
+                    "must be number".to_owned()
+                ),
+                (
+                    "/sets/lines/where/kind".to_owned(),
+                    "must be string".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_set_past_its_bound_is_named_in_the_hash_the_basis_and_what_failed() {
+        let config = parse(&json!({
+            "permission": "p",
+            "fields": { "subtotal": { "from": ["quantity", "lines"], "function": "a" } },
+            "sets": { "lines": { "schema": "Part", "link": "line", "fold": "count" } },
+        }))
+        .expect("the config parses");
+        let field = config.field("subtotal").expect("declared");
+        assert_eq!(field.sets, ["lines"]);
+        let none = Map::new();
+        let held = own(json!({ "quantity": 2, "lines": 3 }));
+        let mut over = own(json!({ "quantity": 2 }));
+        over.over.push("lines".into());
+        assert_ne!(hash_of(field, &held, &none), hash_of(field, &over, &none));
+        assert_ne!(basis(&config, &held), basis(&config, &over));
+        let stale = plan(&config, &over, &none);
+        assert_eq!(stale[0].failed, ["lines"]);
+        assert_eq!(
+            item_json(&stale[0], &over)["inputs"],
+            json!({ "quantity": 2 })
+        );
+        // While what lies beyond the row was not read, the field is not
+        // judged.
+        let near = Seen::near(&config, held.values.clone());
+        assert!(!near.far && plan(&config, &near, &none).is_empty());
+    }
+
     #[test]
     fn a_new_row_is_stale_down_its_chain_and_each_field_names_what_it_awaits() {
         let config = parse(&chain()).expect("the config parses");
@@ -1331,7 +2304,7 @@ mod tests {
     // field takes the value `compute` gives, in order.
     fn settle_all(
         config: &FormulasConfig,
-        own: &mut Map<String, Value>,
+        own: &mut Seen,
         settled: &mut Map<String, Value>,
         compute: impl Fn(&str, &Map<String, Value>) -> Value,
     ) {

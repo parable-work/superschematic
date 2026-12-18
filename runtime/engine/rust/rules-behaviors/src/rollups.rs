@@ -546,7 +546,7 @@ pub(crate) fn number_json(value: f64) -> Value {
 }
 
 // A number a row holds, as JavaScript reads it.
-fn number_of(value: &Value) -> Option<f64> {
+pub(crate) fn number_of(value: &Value) -> Option<f64> {
     match value {
         Value::Number(number) => number
             .as_f64()
