@@ -185,8 +185,22 @@ fn the_config_and_parameter_checks_are_the_declarations_schemas() {
                 "source": {"maxLength": 8192, "minLength": 1, "type": "string"}},
                 "required": ["from"], "type": "object"},
                 "maxProperties": 64, "minProperties": 1, "propertyNames": {"maxLength": 64, "minLength": 1}, "type": "object"},
-            "permission": {"minLength": 1, "type": "string"}},
+            "permission": {"minLength": 1, "type": "string"},
+            "sets": {"additionalProperties": {"additionalProperties": false, "properties": {
+                "field": {"minLength": 1, "type": "string"},
+                "fields": {"items": {"minLength": 1, "type": "string"}, "maxItems": 16, "minItems": 1, "type": "array", "uniqueItems": true},
+                "fold": {"enum": ["count", "sum", "min", "max"]},
+                "link": {"minLength": 1, "type": "string"},
+                "schema": {"pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "type": "string"},
+                "where": {"additionalProperties": {"oneOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"}]},
+                    "maxProperties": 8, "minProperties": 1, "type": "object"}},
+                "required": ["schema", "link"], "type": "object"},
+                "maxProperties": 16, "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"}, "type": "object"}},
             "required": ["fields", "permission"], "type": "object"})
+    );
+    assert_eq!(
+        file["references"],
+        json!([{"path": "sets.*", "kind": "listen"}])
     );
     let params = |name: &str| -> Value {
         file["operations"]

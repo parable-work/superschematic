@@ -463,7 +463,8 @@ type BehaviorListen struct {
 // declaration's listen references reach (ReferenceListen), each one's
 // schema and link, which D103's step 5 derives from the declaration where
 // per-behavior code read Reactions' config before. Reactions' are its
-// allTerminal and anyTerminal rules ({ schema, link }), rule by rule. None
+// allTerminal and anyTerminal rules ({ schema, link }), rule by rule, and
+// Formulas' its sets (#1315), by name. None
 // for a behavior that is not registered or names no listen, or a config
 // that does not read.
 func (r *Registry) BehaviorListens(name string, config json.RawMessage) []BehaviorListen {

@@ -103,6 +103,8 @@ export type {
   Encrypted,
   FieldOf,
   FormulaFieldOn,
+  FormulaSetNames,
+  FormulaSetOn,
   Formulas,
   FormulasOn,
   HasMany,

@@ -243,4 +243,72 @@ test('compute feeds each value forward and leaves a failed field\'s readers to s
   ];
   expect(compute(evaluator, items)).toEqual({ values: { subtotal: 10, total: 20 }, errors: { broken: { class: 'threw', message: 'Error: no' } } });
   expect(compute(evaluator, [{ field: 'named', function: 'f', inputs: {}, awaits: [], failed: [] }])).toBeUndefined();
+  // A field whose input gave no value is the core's to fail: the row is settled for it, with nothing given.
+  expect(compute(evaluator, [{ field: 'downstream', source: '() => 1', inputs: {}, awaits: [], failed: ['earlier'] }])).toEqual({ values: {}, errors: {} });
+});
+
+// Beyond the row (#1315): an order's total reads the sum of its lines, a
+// set of them handed as rows, and its customer's tier.
+const orders = [
+  { name: 'Customer', fields: [{ name: 'tier', typeRef: { name: 'string' } }] },
+  {
+    name: 'Order',
+    fields: [
+      { name: 'customer', typeRef: { name: 'Customer' }, relation: { type: 'Customer' } },
+      { name: 'shipping', typeRef: { name: 'number' } },
+      { name: 'total', typeRef: { name: 'number' } },
+      { name: 'goods', typeRef: { name: 'number' } },
+    ],
+    behaviors: [{
+      name: 'Formulas',
+      config: {
+        permission: 'orders.compute',
+        sets: {
+          amounts: { schema: 'Line', link: 'order', fold: 'sum', field: 'amount' },
+          wares: { schema: 'Line', link: 'order', where: { kind: 'goods' }, fields: ['amount'] },
+        },
+        fields: {
+          total: { from: ['amounts', 'shipping', 'customer.tier'], source: '(row) => (row.amounts ?? 0) + (row["customer.tier"] === "gold" ? 0 : row.shipping ?? 0)' },
+          goods: { from: ['wares'], source: '({ wares }) => wares.reduce((sum, line) => sum + line.amount, 0)' },
+        },
+      },
+    }],
+  },
+  {
+    name: 'Line',
+    fields: [
+      { name: 'order', typeRef: { name: 'Order' }, relation: { type: 'Order' } },
+      { name: 'kind', typeRef: { name: 'string' } },
+      { name: 'amount', typeRef: { name: 'number' } },
+    ],
+  },
+];
+
+test('a write of a line settles its order, and a write of its customer shows at the next read', async () => {
+  const dev = await openDev(':memory:', { clock: () => 1_000_000, formulas: evaluator });
+  for (const document of orders) {
+    await dev.request(alice, { kind: 'define', document });
+    await dev.request(alice, { kind: 'publish', type: document.name });
+  }
+  const customer = await dev.request(alice, { kind: 'create', type: 'Customer', data: { tier: 'basic' } });
+  const created = await dev.request(alice, { kind: 'create', type: 'Order', data: { customerId: customer.id, shipping: 5 } });
+  const id = String(created.id);
+  expect([created.total, created.goods, created.formulasHasStale]).toEqual([5, 0, false]);
+  // The order hears each line's write when the host runs its queue, after
+  // the request, and is settled in the transaction that made it stale.
+  const line = await dev.request(alice, { kind: 'create', type: 'Line', data: { orderId: id, kind: 'goods', amount: 10 } });
+  await dev.request(alice, { kind: 'create', type: 'Line', data: { orderId: id, kind: 'fee', amount: 3 } });
+  const read = async () => {
+    const order = await dev.request(alice, { kind: 'get', type: 'Order', id });
+    return [order.total, order.goods, order.formulasHasStale, order.formulasStale];
+  };
+  expect(await read()).toEqual([18, 10, false, []]);
+  await dev.request(alice, { kind: 'update', type: 'Line', id: String(line.id), patch: { amount: 20 } });
+  expect(await read()).toEqual([28, 20, false, []]);
+  // No order hears its customer: the read shows total stale, and a
+  // recalculation of the table settles it.
+  await dev.request(alice, { kind: 'update', type: 'Customer', id: String(customer.id), patch: { tier: 'gold' } });
+  expect(await read()).toEqual([28, 20, false, ['total']]);
+  expect(await dev.recalculate('Order')).toEqual({ rows: 1, settled: 1, failed: 0 });
+  expect(await read()).toEqual([23, 20, false, []]);
 });

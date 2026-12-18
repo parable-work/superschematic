@@ -394,13 +394,15 @@ export interface DerivedField {
 export interface FormulasConfig {
   /** The formula fields, by own top-level field: 1 to 64. */
   readonly fields: Readonly<Record<string, FormulaField>>;
+  /** The sets of rows that point at the instance, by the name a field's from reads them under, which no field of the type has: at most 16, each read by a field. */
+  readonly sets?: Readonly<Record<string, FormulaSet>>;
   /** The permission a host needs to read what is pending and to settle values. */
   readonly permission: string;
 }
 
 /** One formula field of a Formulas config. */
 export interface FormulaField {
-  /** The own top-level fields the function reads, other formula fields among them, never the field itself: 1 to 16. */
+  /** What the function reads, 1 to 16: own top-level fields, other formula fields among them and never the field itself; paths of to-one relations to a field of the instance they reach ("customer.tier"); and sets the config declares, by name. */
   readonly from: readonly string[];
   /** The name of the function that computes the value, which the host maps to code and the core only compares: at most 200 characters. A field names a function or gives its source, never both. */
   readonly function?: string;
@@ -408,6 +410,22 @@ export interface FormulaField {
   readonly source?: string;
   /** A text the author moves when a named function's body changes, so that every row's value is stale again. */
   readonly revision?: string;
+}
+
+/** One set of a Formulas config: the instances of another type that point at the instance, folded to one number or handed as the fields named of each. */
+export interface FormulaSet {
+  /** The type whose instances point at this one. */
+  readonly schema: string;
+  /** Its to-one relation to this type. */
+  readonly link: string;
+  /** What an instance holds to be in the set, by own field: 1 to 8, each a string, a number or a boolean the field equals. */
+  readonly where?: Readonly<Record<string, string | number | boolean>>;
+  /** The fold that gives the set one number: the count of its instances, or the sum, min or max of field. A set gives a fold or fields, never both. */
+  readonly fold?: "count" | "sum" | "min" | "max";
+  /** The number field sum, min and max read; count reads none. */
+  readonly field?: string;
+  /** The own fields of each instance the function is handed, in key order: 1 to 16. */
+  readonly fields?: readonly string[];
 }
 
 /** Provenance's config. */

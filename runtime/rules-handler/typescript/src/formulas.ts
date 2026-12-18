@@ -1,4 +1,4 @@
-// What a host with a formula evaluator does for Formulas (#1314). The
+// What a host with a formula evaluator does for Formulas (#1314, #1315). The
 // behaviors' core runs no function: a row's pending lists its stale formula
 // fields with their inputs, and settle takes the values back. A field that
 // gives its source, one JavaScript or TypeScript function of an object of
@@ -45,11 +45,11 @@ export interface PendingFormula {
   readonly function?: string;
   /** The function's source, for a field that gives it. */
   readonly source?: string;
-  /** The inputs that hold a value, by field. An input named in awaits holds the value it had before. */
+  /** The inputs that hold a value, by the name the field's from gives them: an own field, a path to a field of a linked row ("customer.tier"), or a set, a number when it is folded and a list of rows otherwise (#1315). An input named in awaits holds the value it had before. */
   readonly inputs: Readonly<Record<string, unknown>>;
   /** The formula fields among its inputs that are stale too, and listed before it. */
   readonly awaits: readonly string[];
-  /** The formula fields among its inputs whose function failed. */
+  /** The inputs that gave no value to compute with: the formula fields among them whose function failed, and the sets with more rows than a formula reads. */
   readonly failed: readonly string[];
 }
 
@@ -107,15 +107,22 @@ export function staleRows(unit: Unit): { type: string; id: string }[] {
  * is dependency order: each source is called with its inputs, and a value
  * computed here is what a later field that awaits it reads. A field whose
  * function is named and not given is left to the host's own code, and so
- * is every field that awaits it. A field that reads a failed one is left
- * to settle, which fails it with the field it read. Undefined when there
- * is nothing to settle.
+ * is every field that awaits it. A field with an input that gave no value
+ * (a failed field, a set past its bound) is left to settle, which fails it
+ * with the input it read: the row is settled for it alone, with no value
+ * and no error given. Undefined when there is nothing to settle.
  */
 export function compute(evaluator: FormulaRunner, items: readonly PendingFormula[]): Computed | undefined {
   const values: Record<string, unknown> = {};
   const errors: Record<string, { class?: string; message: string }> = {};
+  // Whether a settle is owed for a field the core fails itself.
+  let owed = false;
   for (const item of items) {
-    if (item.source === undefined || item.failed.length > 0) continue;
+    if (item.failed.length > 0) {
+      owed ||= item.awaits.length === 0;
+      continue;
+    }
+    if (item.source === undefined) continue;
     if (item.awaits.some(awaited => !(awaited in values))) continue;
     const inputs: Record<string, unknown> = { ...item.inputs };
     for (const awaited of item.awaits) {
@@ -130,7 +137,7 @@ export function compute(evaluator: FormulaRunner, items: readonly PendingFormula
       errors[item.field] = { ...(result.error.class === undefined ? {} : { class: result.error.class }), message: result.error.message };
     }
   }
-  return Object.keys(values).length === 0 && Object.keys(errors).length === 0 ? undefined : { values, errors };
+  return !owed && Object.keys(values).length === 0 && Object.keys(errors).length === 0 ? undefined : { values, errors };
 }
 
 /**
