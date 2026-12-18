@@ -188,6 +188,29 @@ fn review_and_service_time_examples_pass() {
     }
 }
 
+/// A line's formulas (#1312, #1313): a caller's write of a formula field
+/// refused, the chain settled in dependency order by one call, a basis
+/// that moved vetoed, a field whose input settled to the value it held
+/// left fresh, and a failed function failing the field that reads it.
+#[test]
+fn the_formulas_example_settles_a_chain_and_stops_where_a_value_did_not_move() {
+    let formulas = report(&["examples/formulas.json", "--explain"], 0);
+    assert_eq!(formulas["passed"], true);
+    let own = |step: usize| formulas["steps"][step]["outcome"]["row"]["own"].clone();
+    assert_eq!(own(4)["subtotal"], 10);
+    assert_eq!(own(4)["total"], 15);
+    // 5 x 2 is the subtotal 2 x 5 was: total, which awaited it, is fresh
+    // without a value given for it.
+    assert_eq!(
+        formulas["steps"][7]["outcome"]["row"]["owned"]["Formulas"]["hasStale"],
+        false
+    );
+    assert_eq!(own(7)["total"], 15);
+    let failed = &formulas["steps"][9]["outcome"]["row"]["owned"]["Formulas"];
+    assert_eq!(failed["hasError"], true);
+    assert_eq!(failed["settled"]["total"]["error"]["class"], "input");
+}
+
 #[test]
 fn fulfillment_examples_cover_expiry_price_corrections_and_lost_responses() {
     let waitlist = report(&["examples/waitlist.json", "--explain"], 0);

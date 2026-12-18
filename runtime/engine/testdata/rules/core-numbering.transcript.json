@@ -37,7 +37,8 @@
     "Evidence",
     "Waitlist",
     "EffectiveDates",
-    "ExternalAction"
+    "ExternalAction",
+    "Formulas"
   ],
   "scenarios": [
     {

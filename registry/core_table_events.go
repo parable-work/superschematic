@@ -84,13 +84,15 @@ func SubTableIndexes(name, table string) []SubTableIndex {
 // ownedFieldIndexes are the indexes a table's use of a behavior keeps on
 // its owned columns on the table itself, by behavior and declared field
 // name: Derived's hasStale and hasFailed, which staleDerivations and
-// failedDerivations read by Holding (#597). Plain single-column indexes,
+// failedDerivations read by Holding (#597), and Formulas' hasStale, which
+// staleFormulas reads so (#1312). Plain single-column indexes,
 // portable across Postgres and SQLite. Per-behavior code, as
 // subTableIndexes is, until step 5 derives it from the behavior's class
 // (D103).
 var ownedFieldIndexes = map[string][]string{
-	"Derived": {"hasStale", "hasFailed"},
-	"Stock":   {"low"},
+	"Derived":  {"hasStale", "hasFailed"},
+	"Formulas": {"hasStale"},
+	"Stock":    {"low"},
 }
 
 // OwnedFieldIndexes are the declared owned fields of the behavior name

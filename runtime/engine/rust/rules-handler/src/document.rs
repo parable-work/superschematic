@@ -223,7 +223,8 @@ impl Model {
 
     /// The type as the core runs it: its uses in order and its own fields,
     /// an instant's marked, a relation's naming it, and a field a Derived
-    /// use derives carrying its JSON Schema (D73, [`derived_output`]).
+    /// use derives or a Formulas use computes carrying its JSON Schema (D73,
+    /// #1312, [`derived_output`]).
     pub fn spec(&self) -> TypeSpec {
         let mut spec = TypeSpec::new(&self.name);
         for used in &self.uses {
@@ -232,7 +233,10 @@ impl Model {
         let derived: Vec<&str> = self
             .uses
             .iter()
-            .filter(|used| used.spec.behavior == "Derived" && used.spec.field().is_none())
+            .filter(|used| {
+                matches!(used.spec.behavior.as_str(), "Derived" | "Formulas")
+                    && used.spec.field().is_none()
+            })
             .filter_map(|used| used.spec.config.as_ref()?.get("fields")?.as_object())
             .flat_map(|fields| fields.keys().map(String::as_str))
             .collect();

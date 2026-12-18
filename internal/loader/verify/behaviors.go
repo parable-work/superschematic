@@ -379,6 +379,10 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 				if behavior.ValidateConfig(ref.Config) == nil {
 					checkDerivedConfig(schema, td, ref, r)
 				}
+			case formulasBehavior:
+				if behavior.ValidateConfig(ref.Config) == nil {
+					checkFormulasConfig(schema, td, ref, r)
+				}
 			case collaborativeBehavior:
 				if behavior.ValidateConfig(ref.Config) == nil {
 					checkCollaborativeConfig(schema, td, ref, r)

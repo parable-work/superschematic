@@ -116,7 +116,8 @@ Constants, StateRules, Approvals, Timers, Lease, Presence, Budget, Retries,
 Seats, Reconcile, Schedules, Pool, Rollups, Dependencies, Numbering,
 Revisions, Comments, Derived and Provenance, commerce's Stock, Holds,
 Calendar and Payments
-([Selling and booking](/superschematic/guides/commerce/)), and Blueprint.
+([Selling and booking](/superschematic/guides/commerce/)), Blueprint, and
+[Formulas](/superschematic/guides/formulas/).
 `examples/engine-notes` and `examples/engine-jobs` run on development mode
 alone. `test/notes.dev.test.ts` serves the notes schema with
 `@superschematic/rules-handler` over a SQLite file, and
@@ -159,6 +160,10 @@ they stand. `describe` lists them under `computed`.
 - Derived's pulls and settles run on the type as a whole. A derived
   field's output, the JSON Schema its value is held to, comes from the
   type's fields: an enum's values and a primitive's type.
+- Formulas' `hasStale` and `hasError` are owned fields of each row, which
+  a list filters on as `formulasHasStale` and `formulasHasError`. A formula
+  field's output comes from the type's fields, as a derived field's does,
+  and a formula field that is `required` is refused at define.
 - Provenance's `inReview` is an owned field of each row, which a list
   filters on as `Provenance.inReview`.
 - Blueprint's create stamps a row of the child type per step of its

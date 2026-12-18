@@ -1971,6 +1971,80 @@
           "if": {
             "properties": {
               "name": {
+                "const": "Formulas"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "additionalProperties": false,
+                "properties": {
+                  "fields": {
+                    "additionalProperties": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "from": {
+                          "description": "The own top-level fields the function reads, other formula fields among them, never the field itself.",
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "maxItems": 16,
+                          "minItems": 1,
+                          "type": "array",
+                          "uniqueItems": true
+                        },
+                        "function": {
+                          "description": "The name of the function that computes the value, which the host maps to code and the core only compares.",
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "revision": {
+                          "description": "A text the author moves when the function's body changes, so that every row's value is stale again.",
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "from",
+                        "function"
+                      ],
+                      "type": "object"
+                    },
+                    "description": "The formula fields, by own top-level field.",
+                    "maxProperties": 64,
+                    "minProperties": 1,
+                    "propertyNames": {
+                      "maxLength": 64,
+                      "minLength": 1
+                    },
+                    "type": "object"
+                  },
+                  "permission": {
+                    "description": "The permission a caller needs to read what is pending and to settle.",
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "fields",
+                  "permission"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "config"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
                 "const": "Holds"
               }
             }
@@ -5096,6 +5170,7 @@
             "EffectiveDates",
             "Evidence",
             "ExternalAction",
+            "Formulas",
             "Holds",
             "Lease",
             "Moderation",

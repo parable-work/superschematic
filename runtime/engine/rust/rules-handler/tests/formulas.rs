@@ -1,0 +1,242 @@
+//! Development-mode integration tests for Formulas (#1312, #1313): a type
+//! defined as a JSON document, with no generated code, whose formula
+//! fields a host settles through the handler; a row's stale fields and
+//! errors in its Get and List views; a list filtered and sorted on a
+//! formula's value and on the stale flag; a caller's write of a formula
+//! field refused; and the define refusals of a circle, a required formula
+//! field and a secret input.
+
+mod common;
+
+use common::Host;
+use serde_json::{json, Value};
+use superschematic_rules::{Caller, Code};
+use superschematic_rules_handler::Request;
+
+fn computer() -> Caller {
+    Caller::new("computer", ["lines.compute"])
+}
+
+fn line_doc(fields: Value) -> Value {
+    json!({
+        "name": "Line",
+        "fields": [
+            {"name": "quantity", "typeRef": {"name": "number"}},
+            {"name": "unitPrice", "typeRef": {"name": "number"}},
+            {"name": "label", "typeRef": {"name": "string"}, "required": true},
+            {"name": "apiKey", "typeRef": {"name": "string"}, "secret": true},
+            {"name": "subtotal", "typeRef": {"name": "number"}},
+            {"name": "total", "typeRef": {"name": "number"}}
+        ],
+        "behaviors": [
+            {"name": "Formulas", "config": {"permission": "lines.compute", "fields": fields}}
+        ]
+    })
+}
+
+fn chain() -> Value {
+    json!({
+        "total": {"from": ["subtotal"], "function": "withTax"},
+        "subtotal": {"from": ["quantity", "unitPrice"], "function": "multiply"}
+    })
+}
+
+fn operation(host: &mut Host, id: &str, name: &str, params: Value) -> Value {
+    host.as_(
+        &computer(),
+        &Request::Operation {
+            type_name: "Line".into(),
+            id: id.into(),
+            use_id: "Formulas".into(),
+            operation: name.into(),
+            params,
+            preconditions: serde_json::Map::new(),
+            expected_version: None,
+        },
+    )
+    .unwrap_or_else(|refusal| panic!("{name}: {}", refusal.message))
+}
+
+fn stale_rows(host: &mut Host, params: Value) -> Value {
+    host.as_(
+        &computer(),
+        &Request::TableOperation {
+            type_name: "Line".into(),
+            use_id: "Formulas".into(),
+            operation: "staleFormulas".into(),
+            params,
+        },
+    )
+    .unwrap_or_else(|refusal| panic!("staleFormulas: {}", refusal.message))
+}
+
+// The ids of the rows a filter keeps, in the list's order.
+fn kept(host: &mut Host, filter: Value) -> Vec<String> {
+    let page = host.ok(&Request::List {
+        type_name: "Line".into(),
+        filter,
+        sort: Vec::new(),
+        limit: None,
+        cursor: None,
+    });
+    page["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["id"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+// What a host does with the table: it pulls the stale rows, runs each
+// function, and settles each row with the basis it read.
+fn compute(host: &mut Host) -> usize {
+    let pulled = stale_rows(host, json!({}));
+    let rows = pulled["items"].as_array().cloned().unwrap_or_default();
+    for row in &rows {
+        let mut values = serde_json::Map::new();
+        for item in row["items"].as_array().expect("items") {
+            let read = |name: &str| -> f64 {
+                values
+                    .get(name)
+                    .or_else(|| item["inputs"].get(name))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+            };
+            let value = match item["function"].as_str().expect("a function") {
+                "multiply" => read("quantity") * read("unitPrice"),
+                _ => read("subtotal") * 1.5,
+            };
+            values.insert(
+                item["field"].as_str().expect("a field").to_owned(),
+                json!(value),
+            );
+        }
+        let id = row["id"].as_str().expect("an id").to_owned();
+        operation(
+            host,
+            &id,
+            "settle",
+            json!({"basis": row["basis"], "values": values}),
+        );
+    }
+    rows.len()
+}
+
+#[test]
+fn a_documents_formulas_are_settled_through_the_handler_and_listed_by_value() {
+    let mut host = Host::new();
+    host.publish(line_doc(chain()));
+    for (id, quantity) in [("l1", 2), ("l2", 7), ("l3", 4)] {
+        host.create(
+            "Line",
+            json!({"id": id, "label": id, "quantity": quantity, "unitPrice": 10}),
+        )
+        .expect("a line");
+    }
+    let fresh = host.get("Line", "l1").expect("get");
+    assert_eq!(fresh["formulasStale"], json!(["subtotal", "total"]));
+    assert_eq!(fresh["formulasErrors"], json!({}));
+    assert_eq!(
+        kept(&mut host, json!({"formulasHasStale": {"eq": true}})),
+        ["l1", "l2", "l3"]
+    );
+
+    assert_eq!(compute(&mut host), 3);
+    let settled = host.get("Line", "l2").expect("get");
+    assert_eq!(settled["subtotal"], json!(70.0));
+    assert_eq!(settled["total"], json!(105.0));
+    assert_eq!(settled["formulasStale"], json!([]));
+    assert_eq!(compute(&mut host), 0, "nothing is stale");
+
+    // A formula's value is a column: a list filters and sorts on it.
+    assert_eq!(kept(&mut host, json!({"total": {"gt": 50}})), ["l2", "l3"]);
+    let sorted = host.ok(&Request::List {
+        type_name: "Line".into(),
+        filter: Value::Null,
+        sort: serde_json::from_value(json!([{"field": "total", "desc": true}])).expect("a sort"),
+        limit: None,
+        cursor: None,
+    });
+    let ids: Vec<&str> = sorted["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter_map(|row| row["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["l2", "l3", "l1"]);
+
+    // A moved input flags its row in the write's own command.
+    host.update("Line", "l3", json!({"quantity": 1}))
+        .expect("an update");
+    assert_eq!(
+        kept(&mut host, json!({"formulasHasStale": {"eq": true}})),
+        ["l3"]
+    );
+    assert_eq!(
+        host.get("Line", "l3").expect("get")["formulasStale"],
+        json!(["subtotal", "total"])
+    );
+    assert_eq!(compute(&mut host), 1);
+    assert_eq!(host.get("Line", "l3").expect("get")["total"], json!(15.0));
+}
+
+#[test]
+fn a_callers_write_of_a_formula_field_is_refused_through_the_handler() {
+    let mut host = Host::new();
+    host.publish(line_doc(chain()));
+    host.create(
+        "Line",
+        json!({"id": "l1", "label": "a", "quantity": 2, "unitPrice": 10}),
+    )
+    .expect("a line");
+    let refusal = host
+        .update("Line", "l1", json!({"total": 1}))
+        .expect_err("refused");
+    assert_eq!(refusal.code, Code::InvalidInstance, "{}", refusal.message);
+    assert!(
+        refusal
+            .message
+            .contains("total is computed by the function withTax"),
+        "{}",
+        refusal.message
+    );
+    let created = host
+        .create(
+            "Line",
+            json!({"id": "l2", "label": "b", "quantity": 1, "unitPrice": 1, "subtotal": 1}),
+        )
+        .expect_err("refused");
+    assert_eq!(created.code, Code::InvalidInstance, "{}", created.message);
+}
+
+#[test]
+fn a_circle_a_required_field_and_a_secret_input_are_refused_at_define() {
+    let mut host = Host::new();
+    for (fields, expected) in [
+        (
+            json!({
+                "subtotal": {"from": ["total"], "function": "a"},
+                "total": {"from": ["subtotal"], "function": "b"}
+            }),
+            "fields: subtotal reads total reads subtotal: formulas that read one another in a circle have no order to compute in",
+        ),
+        (
+            json!({"label": {"from": ["quantity"], "function": "a"}}),
+            "fields: label is required, and a formula's field holds no value until its function is settled",
+        ),
+        (
+            json!({"subtotal": {"from": ["apiKey"], "function": "a"}}),
+            "fields: subtotal reads apiKey, which is secret: a secret is in no operation's result",
+        ),
+    ] {
+        let refusal = host.refused(&Request::Define {
+            document: line_doc(fields),
+        });
+        assert_eq!(refusal.code, Code::InvalidSchema, "{expected}");
+        assert!(
+            refusal.message.contains(expected),
+            "expected {expected:?} in {:?}",
+            refusal.message
+        );
+    }
+}

@@ -192,6 +192,15 @@ writes them, and `test/corpus.test.ts` does not list them.
   write's time; Timers' own snooze and reset keeping theirs; and a
   message of Comments, a write beside the row, starting nothing. The
   engine had no write start.
+- `core-formulas.json` (#1312, #1313): Formulas' computed fields: a new
+  row stale down its chain, `pending`'s items in dependency order with what
+  each awaits and the basis, a `settle` that takes the chain in one call, a
+  value for a field that awaits another skipped, a caller's write of a
+  formula field refused, a basis that moved vetoed, a field whose input
+  settled to the value it held left fresh, a failed function failing the
+  field that reads it, `staleFormulas`, an operation of the type as a
+  whole, a page at a time and with `all`, a list filtered on `hasStale`,
+  the permission, and each define refusal. No engine implements Formulas.
 
 Constants and StateRules are declarative behaviors of the core itself
 (step 5's question): their registered declarations state rules that read

@@ -56,6 +56,7 @@ includes the expected results, so a change in behavior fails the run.
 | [`reminders.json`](/superschematic/reference/declarative-behaviors/#typed-events-and-deadlines) | A command can replace a reminder or cancel delivery. |
 | [`waitlist.json`](/superschematic/guides/waitlist/) | The first offer expires and the second customer accepts the released unit. |
 | [`effective-dates.json`](/superschematic/guides/effective-dates/) | A correction changes the current price while the original version stays readable. |
+| [`formulas.json`](/superschematic/guides/formulas/) | A chain of formulas settles in one call and stops where a value did not move. |
 | [`external-action.json`](/superschematic/guides/external-action/) | A worker confirms a lost acknowledgment by checking the provider. |
 
 ## Write a scenario

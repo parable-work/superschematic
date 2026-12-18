@@ -153,7 +153,8 @@ pub fn read_document(document: &Value) -> Result<Defined, String> {
         })
         .collect();
     // A field a Derived use derives carries its JSON Schema, the output a
-    // deriver asks for (D73), as the engine's describe wrote it.
+    // deriver asks for (D73), as the engine's describe wrote it, and so
+    // does one a Formulas use computes (#1312).
     let derived = derived_fields(&spec);
     for field in &fields {
         let mut own = FieldSpec::new(&field.name, &field.type_name);
@@ -183,11 +184,12 @@ pub fn read_document(document: &Value) -> Result<Defined, String> {
     })
 }
 
-// derived_fields is the own fields a type's Derived uses derive, by name.
+// derived_fields is the own fields a type's Derived uses derive and its
+// Formulas uses compute, by name.
 fn derived_fields(spec: &TypeSpec) -> Vec<String> {
     spec.uses
         .iter()
-        .filter(|entry| entry.behavior == "Derived")
+        .filter(|entry| matches!(entry.behavior.as_str(), "Derived" | "Formulas"))
         .filter_map(|entry| entry.config.as_ref()?.get("fields")?.as_object())
         .flat_map(|fields| fields.keys().cloned())
         .collect()

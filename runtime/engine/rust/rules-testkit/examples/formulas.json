@@ -1,0 +1,109 @@
+{
+  "types": [
+    {
+      "name": "Line",
+      "fields": [
+        {"name": "quantity", "type": "number"},
+        {"name": "unitPrice", "type": "number"},
+        {"name": "taxRate", "type": "number"},
+        {"name": "subtotal", "type": "number", "schema": {"type": ["number", "null"]}},
+        {"name": "total", "type": "number", "schema": {"type": ["number", "null"]}}
+      ],
+      "uses": [
+        {
+          "behavior": "Formulas",
+          "config": {
+            "permission": "lines.compute",
+            "fields": {
+              "total": {"from": ["subtotal", "taxRate"], "function": "lines.total"},
+              "subtotal": {"from": ["quantity", "unitPrice"], "function": "lines.subtotal"}
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "callers": {
+    "clerk": {"subject": "alice"},
+    "host": {"subject": "formulas-host", "permissions": ["lines.compute"]}
+  },
+  "steps": [
+    {
+      "type": "Line",
+      "caller": "clerk",
+      "now": 1,
+      "action": {"kind": "create", "id": "l1", "own": {"quantity": 2, "unitPrice": 5, "taxRate": 0.5}}
+    },
+    {
+      "type": "Line",
+      "caller": "clerk",
+      "now": 2,
+      "action": {"kind": "update", "key": "l1", "patch": {"total": 99}},
+      "expect": {"refusal": {"code": "invalid_instance"}, "rows": []}
+    },
+    {
+      "type": "Line",
+      "caller": "clerk",
+      "now": 3,
+      "action": {"kind": "operation", "key": "l1", "useId": "Formulas", "operation": "pending", "params": {}},
+      "expect": {"refusal": {"code": "forbidden"}}
+    },
+    {
+      "type": "Line",
+      "caller": "host",
+      "now": 4,
+      "action": {"kind": "operation", "key": "l1", "useId": "Formulas", "operation": "pending", "params": {}},
+      "expect": {"result": {"basis": "d572ef5c403d9dedacf9b5015b657e0f7b73847b16f10e38361c80b7106513fc", "items": [
+        {"field": "subtotal", "function": "lines.subtotal", "inputs": {"quantity": 2, "unitPrice": 5}, "awaits": []},
+        {"field": "total", "function": "lines.total", "inputs": {"taxRate": 0.5}, "awaits": ["subtotal"]}
+      ]}}
+    },
+    {
+      "type": "Line",
+      "caller": "host",
+      "now": 5,
+      "action": {"kind": "operation", "key": "l1", "useId": "Formulas", "operation": "settle", "params": {"basis": "d572ef5c403d9dedacf9b5015b657e0f7b73847b16f10e38361c80b7106513fc", "values": {"subtotal": 10, "total": 15}}},
+      "expect": {"result": {"settled": ["subtotal", "total"], "failed": [], "skipped": [], "stale": []}}
+    },
+    {
+      "type": "Line",
+      "caller": "clerk",
+      "now": 6,
+      "action": {"kind": "update", "key": "l1", "patch": {"quantity": 5, "unitPrice": 2}}
+    },
+    {
+      "type": "Line",
+      "caller": "host",
+      "now": 7,
+      "action": {"kind": "operation", "key": "l1", "useId": "Formulas", "operation": "settle", "params": {"basis": "d572ef5c403d9dedacf9b5015b657e0f7b73847b16f10e38361c80b7106513fc", "values": {"subtotal": 10}}},
+      "expect": {"refusal": {"details": {"vetoCode": "moved"}}, "rows": []}
+    },
+    {
+      "type": "Line",
+      "caller": "host",
+      "now": 8,
+      "action": {"kind": "operation", "key": "l1", "useId": "Formulas", "operation": "settle", "params": {"basis": "0403067883adb3e972812a02c394cd4e08f27a35a22961faa4ecf7d4d2c8ac21", "values": {"subtotal": 10}}},
+      "expect": {"result": {"settled": ["subtotal"], "failed": [], "skipped": [], "stale": []}}
+    },
+    {
+      "type": "Line",
+      "caller": "clerk",
+      "now": 9,
+      "action": {"kind": "update", "key": "l1", "patch": {"quantity": 0}}
+    },
+    {
+      "type": "Line",
+      "caller": "host",
+      "now": 10,
+      "action": {"kind": "operation", "key": "l1", "useId": "Formulas", "operation": "settle", "params": {"basis": "79af60dbde7f35b20ddb3ba3736315b108654d7171e14b1e7f57be13b3a12af9", "errors": {"subtotal": {"class": "RangeError", "message": "quantity must be positive"}}}},
+      "expect": {"result": {"settled": [], "failed": ["subtotal", "total"], "skipped": [], "stale": []}}
+    },
+    {
+      "type": "Line",
+      "caller": "host",
+      "now": 11,
+      "action": {"kind": "operation", "key": "l1", "useId": "Formulas", "operation": "pending", "params": {}},
+      "expect": {"result": {"items": []}}
+    }
+  ]
+}

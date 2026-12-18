@@ -1152,6 +1152,39 @@ export interface DerivedOn<T> {
  */
 export type Derived<T, C extends DerivedOn<T>> = NonNullable<unknown>;
 
+/** One formula field of FormulasOn<T> (#1312, #1313): the table's own fields its function reads, other formula fields among them and never itself; the function's name; and a text to move when the function's body changes. */
+export interface FormulaFieldOn<T> {
+  readonly from: readonly Extract<keyof T, string>[];
+  /** The name of the function that computes the value, which the host maps to code and the core only compares: 1 to 200 characters. */
+  readonly function: string;
+  /** A text the author moves when the function's body changes, so that every row's value is stale again. */
+  readonly revision?: string;
+}
+
+/** Formulas' config on a table (#1312): the formula fields, by the table's own field, and the permission a host needs to read what is pending and to settle. */
+export interface FormulasOn<T> {
+  readonly fields: { readonly [F in Extract<keyof T, string>]?: FormulaFieldOn<T> };
+  /** The permission a host needs to read what is pending and to settle values. */
+  readonly permission: string;
+}
+
+/**
+ * Own fields a function computes from other own fields of the row (#1312,
+ * #1313):
+ * `export abstract class Line implements Formulas<Line, { fields: { subtotal: { from: ["quantity", "unitPrice"]; function: "lines.subtotal" }; total: { from: ["subtotal", "taxRate"]; function: "lines.total" } }; permission: "lines.compute" }>`.
+ * The type stays a table, and a formula field is an own field of it, typed
+ * by the table and optional, so a list filters and sorts on its column.
+ * The core runs no function: it holds a field stale while the hash of its
+ * function, revision and inputs differs from the one it was settled under,
+ * keeps the fields in dependency order and refuses a circle. A host reads
+ * a row's stale fields with formulas.pending, or the table's with
+ * formulas.staleFormulas, computes them, and writes them with
+ * formulas.settle; a caller's write of a formula field is refused. Like
+ * Timers, it resolves to the empty object type; the first type argument is
+ * the table itself.
+ */
+export type Formulas<T, C extends FormulasOn<T>> = NonNullable<unknown>;
+
 /** Provenance's config on a table (D73, D103's step 4): the fields it records, which writes enter review, and the states of the table's Workflow a move into which requires fields out of review. */
 export interface ProvenanceOn<T> {
   /** The table's own fields it records; every one when absent. */
