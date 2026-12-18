@@ -1,6 +1,6 @@
 {
   "name": "Formulas",
-  "description": "Own fields a function computes from other own fields of the row, formula fields among them, from fields of the rows its to-one relations reach, and from sets of the rows that point at it. The core runs no function: it hashes each field's function name or source, revision, output and inputs, holds the field stale while that hash differs from the one it was settled under, and takes the values a host computed through settle. A field that reads another formula field awaits it, the fields are kept in dependency order, and a cycle refuses the config. A value is written with the operation's update(), so the type's validation and every guard judge it; a caller's write of a formula field, and another behavior's, is refused. A function that fails settles its field with no value and an error, and so does every field that reads it.",
+  "description": "Own fields a function computes from other own fields of the row, formula fields among them, from fields of the rows its to-one relations reach, and from sets of the rows that point at it. The core runs no function: it hashes each field's function name or source, revision, output and inputs, holds the field stale while that hash differs from the one it was settled under, and takes the values a host computed through settle. A field that reads another formula field awaits it, the fields are kept in dependency order, and a cycle refuses the config. A value is written with the operation's update(), so the type's validation and every guard judge it; a caller's write of a formula field, and another behavior's, is refused, unless the field is overridable: the write then holds, recorded with who wrote it and when, until recompute gives the field back to its function. A function that fails settles its field with no value and an error, and so does every field that reads it.",
   "configSchema": {
     "additionalProperties": false,
     "properties": {
@@ -24,6 +24,10 @@
               "maxLength": 200,
               "minLength": 1,
               "type": "string"
+            },
+            "overridable": {
+              "description": "Whether a caller may write the field over its function. The write then holds until recompute: the field is not stale and no settle writes it, and what reads it reads the value written.",
+              "type": "boolean"
             },
             "revision": {
               "description": "A text the author moves when a named function's body changes, so that every row's value is stale again.",
@@ -145,7 +149,7 @@
   "fields": [
     {
       "name": "settled",
-      "description": "What each formula field was last settled under, by field: { hash, at }, and error: { class?, message, input? } when its function failed.",
+      "description": "What each formula field was last settled under, by field: { hash, at }, and error: { class?, message, input? } when its function failed. A field a caller wrote over its function holds { overridden: { by, at } } instead.",
       "type": "Generic.JSON"
     },
     {
@@ -156,6 +160,10 @@
     {
       "name": "errors",
       "description": "The error of each formula field whose function failed, by field."
+    },
+    {
+      "name": "overridden",
+      "description": "Who wrote each formula field that holds a caller's value and not its function's, and when, by field: { by, at }."
     },
     {
       "name": "hasStale",
@@ -329,7 +337,7 @@
                   "type": "string"
                 },
                 "reason": {
-                  "description": "fresh: nothing to settle. awaits: a field it reads is still stale.",
+                  "description": "fresh: nothing to settle. awaits: a field it reads is still stale. overridden: a caller wrote the field, which holds until recompute.",
                   "type": "string"
                 }
               },
@@ -361,6 +369,44 @@
       "permissions": [
         "permission"
       ]
+    },
+    {
+      "name": "recompute",
+      "description": "Gives overridden fields back to their functions: each is stale again, and holds the value written until a settle computes it anew. A field that is not overridden is left as it is.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "description": "The overridden fields to give back; every one when absent.",
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "recomputed": {
+            "description": "The fields given back to their functions, in dependency order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "recomputed"
+        ],
+        "type": "object"
+      },
+      "writes": true
     },
     {
       "name": "staleFormulas",

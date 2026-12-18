@@ -810,7 +810,8 @@ func TestNarrowLeaseExpireHolder(t *testing.T) {
 // Formulas' config narrows its fields and settle to the formula fields it
 // names (#1312): stale and settle's lists hold those names, settled and
 // errors a record by name, and settle's values each field's own type or
-// null, for a function that gives none.
+// null, for a function that gives none. overridden is a record by name too,
+// and recompute names the formula fields (#1319).
 func TestFormulasNarrowsToTheConfigsFields(t *testing.T) {
 	reg := registry.New(naming.Default())
 	declaration, ok := reg.Behavior("Formulas")
@@ -835,7 +836,7 @@ func TestFormulasNarrowsToTheConfigsFields(t *testing.T) {
 	if err != nil || text(stale["items"]) != names || stale["description"] == nil {
 		t.Errorf("stale = %s (%v), want a described list of %s", text(n.Fields["stale"].Schema), err, names)
 	}
-	for _, field := range []string{"settled", "errors"} {
+	for _, field := range []string{"settled", "errors", "overridden"} {
 		properties, err := at(n.Fields[field].Schema, "properties")
 		if err != nil || len(properties) != 2 || properties["subtotal"] == nil || properties["total"] == nil {
 			t.Errorf("%s = %s (%v), want a record by formula field", field, text(n.Fields[field].Schema), err)
@@ -855,5 +856,17 @@ func TestFormulasNarrowsToTheConfigsFields(t *testing.T) {
 	}
 	if text(settled["items"]) != names || settled["description"] == text(stale["description"]) {
 		t.Errorf("settle's settled = %s, want a list of %s under its own description", text(settled), names)
+	}
+	override, err := at(n.Fields["overridden"].Schema, "properties", "total")
+	if err != nil || text(override["required"]) != `["by","at"]` {
+		t.Errorf("overridden's total = %s (%v), want who wrote it and when", text(override), err)
+	}
+	asked, err := at(n.Params["recompute"], "properties", "fields")
+	if err != nil || text(asked["items"]) != names {
+		t.Errorf("recompute's fields = %s (%v), want a list of %s", text(asked), err, names)
+	}
+	given, err := at(n.Results["recompute"], "properties", "recomputed")
+	if err != nil || text(given["items"]) != names {
+		t.Errorf("recompute's recomputed = %s (%v), want a list of %s", text(given), err, names)
 	}
 }

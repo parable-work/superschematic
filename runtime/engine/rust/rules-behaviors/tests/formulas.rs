@@ -7,7 +7,8 @@
 //! it held left fresh; a value for a field that still awaits another
 //! skipped; a basis that moved vetoed; a function that fails, and a value
 //! the field's type refuses, settled as errors that fail what reads them; a
-//! caller's write of a formula field refused; the permission; the table's
+//! caller's write of a formula field refused, and one of an overridable
+//! field held until recompute (#1319); the permission; the table's
 //! stale rows a page at a time, and every row after a revision moved; and
 //! the config change.
 
@@ -154,13 +155,18 @@ fn the_declaration_owns_its_state_computes_stale_and_errors_and_names_its_operat
     let declaration = registered.declaration(formulas::NAME).expect("registered");
     assert!(declaration.is_computed(formulas::STALE));
     assert!(declaration.is_computed(formulas::ERRORS));
+    assert!(declaration.is_computed(formulas::OVERRIDDEN));
     for owned in [formulas::SETTLED, formulas::HAS_STALE, formulas::HAS_ERROR] {
         assert!(declaration.has_field(owned), "{owned}");
         assert!(!declaration.is_computed(owned), "{owned}");
     }
     assert_eq!(declaration.operation_names(true), ["staleFormulas"]);
-    assert_eq!(declaration.operation_names(false), ["pending", "settle"]);
+    assert_eq!(
+        declaration.operation_names(false),
+        ["pending", "settle", "recompute"]
+    );
     assert!(declaration.find_operation("settle").expect("it").writes);
+    assert!(declaration.find_operation("recompute").expect("it").writes);
     assert!(!declaration.find_operation("pending").expect("it").writes);
     assert!(
         !declaration
@@ -181,6 +187,7 @@ fn the_config_and_parameter_checks_are_the_declarations_schemas() {
             "fields": {"additionalProperties": {"additionalProperties": false, "properties": {
                 "from": {"items": {"minLength": 1, "type": "string"}, "maxItems": 16, "minItems": 1, "type": "array", "uniqueItems": true},
                 "function": {"maxLength": 200, "minLength": 1, "type": "string"},
+                "overridable": {"type": "boolean"},
                 "revision": {"maxLength": 64, "minLength": 1, "type": "string"},
                 "source": {"maxLength": 8192, "minLength": 1, "type": "string"}},
                 "required": ["from"], "type": "object"},
@@ -326,7 +333,7 @@ fn a_new_rows_chain_is_listed_in_dependency_order_and_settled_by_one_call() {
     assert_eq!(host.owned("Line", "l1", USE, "hasError"), json!(false));
     assert_eq!(
         read(&host, "l1"),
-        json!({"stale": ["subtotal", "total", "margin"], "errors": {}})
+        json!({"stale": ["subtotal", "total", "margin"], "errors": {}, "overridden": {}})
     );
     let listed = pending(&mut host, "l1");
     assert_eq!(
@@ -352,7 +359,10 @@ fn a_new_rows_chain_is_listed_in_dependency_order_and_settled_by_one_call() {
     assert_eq!(row.own["total"], json!(15.0));
     assert_eq!(row.own["margin"], json!(11.0));
     assert_eq!(host.owned("Line", "l1", USE, "hasStale"), json!(false));
-    assert_eq!(read(&host, "l1"), json!({"stale": [], "errors": {}}));
+    assert_eq!(
+        read(&host, "l1"),
+        json!({"stale": [], "errors": {}, "overridden": {}})
+    );
     assert_eq!(
         host.owned("Line", "l1", USE, "settled")["total"]["at"],
         json!(T0 + 10)
@@ -522,7 +532,7 @@ fn a_failed_function_settles_as_an_error_that_fails_what_reads_it() {
         json!({"stale": [], "errors": {
             "subtotal": {"class": "TypeError", "message": "quantity must be positive"},
             "total": {"class": "input", "message": "subtotal, which it reads, failed", "input": "subtotal"},
-            "margin": {"class": "input", "message": "total, which it reads, failed", "input": "total"}}})
+            "margin": {"class": "input", "message": "total, which it reads, failed", "input": "total"}}, "overridden": {}})
     );
 
     changed(host.update("Line", &alice(), T0 + 30, "l1", json!({"quantity": 4})));
@@ -532,7 +542,10 @@ fn a_failed_function_settles_as_an_error_that_fails_what_reads_it() {
         compute(&mut host, "l1")["settled"],
         json!(["subtotal", "total", "margin"])
     );
-    assert_eq!(read(&host, "l1"), json!({"stale": [], "errors": {}}));
+    assert_eq!(
+        read(&host, "l1"),
+        json!({"stale": [], "errors": {}, "overridden": {}})
+    );
     assert_eq!(host.owned("Line", "l1", USE, "hasError"), json!(false));
     assert_eq!(host.row("Line", "l1").own["subtotal"], json!(20.0));
 }
@@ -718,4 +731,216 @@ fn the_config_may_change_and_formulas_may_join_and_leave_a_table_with_rows() {
     assert!(publish(formulas_on(config()), formulas_on(other)).is_ok());
     assert!(publish(line(Vec::new()), formulas_on(config())).is_ok());
     assert!(publish(formulas_on(config()), line(Vec::new())).is_ok());
+}
+
+// The config with total a field a caller may write over its function.
+fn overridable() -> Value {
+    let mut config = config();
+    config["fields"]["total"]["overridable"] = json!(true);
+    config
+}
+
+fn recompute(host: &mut Host, key: &str, params: Value) -> Value {
+    result(invoke(host, &alice(), key, "recompute", params))
+}
+
+/// A value written over an overridable formula holds (#1319): the field
+/// records who wrote it and when, is stale no more and is no settle's to
+/// write, and the field that reads it is computed from the value written.
+#[test]
+fn a_value_written_over_an_overridable_formula_holds_and_is_read_as_an_input() {
+    let mut host = opened(formulas_on(overridable()));
+    compute(&mut host, "l1");
+    assert_eq!(read(&host, "l1")["overridden"], json!({}));
+    changed(host.update("Line", &alice(), T0 + 20, "l1", json!({"total": 20})));
+    let row = read(&host, "l1");
+    assert_eq!(
+        row["overridden"],
+        json!({"total": {"by": "alice", "at": T0 + 20}})
+    );
+    // margin read total, which moved: it is stale, and awaits nothing.
+    assert_eq!(row["stale"], json!(["margin"]));
+    let listed = pending(&mut host, "l1");
+    assert_eq!(fields_of(&listed), ["margin"]);
+    assert_eq!(listed["items"][0]["inputs"]["total"], json!(20));
+    assert_eq!(listed["items"][0]["awaits"], json!([]));
+    assert_eq!(compute(&mut host, "l1")["settled"], json!(["margin"]));
+    assert_eq!(host.row("Line", "l1").own["margin"], json!(16.0));
+
+    // An input of the overridden field moves: the field does not follow
+    // it, and neither does what reads the field.
+    changed(host.update("Line", &alice(), T0 + 30, "l1", json!({"taxRate": 0.25})));
+    assert_eq!(read(&host, "l1")["stale"], json!([]));
+    changed(host.update("Line", &alice(), T0 + 31, "l1", json!({"quantity": 3})));
+    assert_eq!(fields_of(&pending(&mut host, "l1")), ["subtotal"]);
+    compute(&mut host, "l1");
+    let own = host.row("Line", "l1").own.clone();
+    assert_eq!(
+        (&own["subtotal"], &own["total"], &own["margin"]),
+        (&json!(15.0), &json!(20), &json!(16.0))
+    );
+
+    // A value a host offers for it is skipped, and the row keeps the
+    // person's.
+    let basis = pending(&mut host, "l1")["basis"].clone();
+    let outcome = invoke(
+        &mut host,
+        &computer(),
+        "l1",
+        "settle",
+        json!({"basis": basis, "values": {"total": 99}}),
+    );
+    assert_eq!(
+        result(outcome)["skipped"],
+        json!([{"field": "total", "reason": "overridden"}])
+    );
+    assert_eq!(host.row("Line", "l1").own["total"], json!(20));
+
+    // A second write of it is the override's new writer and time.
+    let bob = Caller::new("bob", Vec::<String>::new());
+    changed(host.update("Line", &bob, T0 + 40, "l1", json!({"total": 21})));
+    assert_eq!(
+        read(&host, "l1")["overridden"]["total"],
+        json!({"by": "bob", "at": T0 + 40})
+    );
+    // A field the config does not mark is its function's still.
+    let update = refused(host.update("Line", &alice(), T0 + 41, "l1", json!({"subtotal": 1})));
+    assert_eq!(update["details"]["issues"][0]["rule"], json!("formula"));
+}
+
+/// The value written, and that it is a person's, are in the basis: a value
+/// computed before the write is not settled after it.
+#[test]
+fn an_override_moves_the_basis() {
+    let mut host = opened(formulas_on(overridable()));
+    compute(&mut host, "l1");
+    changed(host.update("Line", &alice(), T0 + 20, "l1", json!({"cost": 5})));
+    let listed = pending(&mut host, "l1");
+    assert_eq!(fields_of(&listed), ["margin"]);
+    changed(host.update("Line", &alice(), T0 + 21, "l1", json!({"total": 30})));
+    let stale = json!({"basis": listed["basis"], "values": {"margin": 10}});
+    let (code, _) = veto_of(invoke(&mut host, &computer(), "l1", "settle", stale));
+    assert_eq!(code, "moved");
+    // And so is a second value written to it.
+    let listed = pending(&mut host, "l1");
+    changed(host.update("Line", &alice(), T0 + 22, "l1", json!({"total": 31})));
+    let stale = json!({"basis": listed["basis"], "values": {"margin": 25}});
+    let (code, _) = veto_of(invoke(&mut host, &computer(), "l1", "settle", stale));
+    assert_eq!(code, "moved");
+    assert_eq!(compute(&mut host, "l1")["settled"], json!(["margin"]));
+    assert_eq!(host.row("Line", "l1").own["margin"], json!(26.0));
+}
+
+/// recompute gives the field back to its function: it is stale again, with
+/// what reads it, holds the value written until a settle, and is then its
+/// function's value.
+#[test]
+fn recompute_gives_an_overridden_field_back_to_its_function() {
+    let mut host = opened(formulas_on(overridable()));
+    compute(&mut host, "l1");
+    changed(host.update("Line", &alice(), T0 + 20, "l1", json!({"total": 20})));
+    compute(&mut host, "l1");
+    // A field that is not overridden is left as it is, and a name that is
+    // no formula is refused.
+    assert_eq!(
+        recompute(&mut host, "l1", json!({"fields": ["margin"]})),
+        json!({"recomputed": []})
+    );
+    let outcome = invoke(
+        &mut host,
+        &alice(),
+        "l1",
+        "recompute",
+        json!({"fields": ["cost"]}),
+    );
+    let wrong = refused(outcome);
+    assert_eq!(wrong["code"], json!("invalid_argument"), "{wrong}");
+    assert_eq!(
+        recompute(&mut host, "l1", json!({"fields": ["total"]})),
+        json!({"recomputed": ["total"]})
+    );
+    let row = read(&host, "l1");
+    assert_eq!(row["overridden"], json!({}));
+    assert_eq!(row["stale"], json!(["total", "margin"]));
+    assert_eq!(host.row("Line", "l1").own["total"], json!(20));
+    assert_eq!(
+        compute(&mut host, "l1")["settled"],
+        json!(["total", "margin"])
+    );
+    let own = host.row("Line", "l1").own.clone();
+    assert_eq!(
+        (&own["total"], &own["margin"]),
+        (&json!(15.0), &json!(11.0))
+    );
+    // With no field named it gives back every one, and with none
+    // overridden it changes nothing.
+    assert_eq!(
+        recompute(&mut host, "l1", json!({})),
+        json!({"recomputed": []})
+    );
+    changed(host.update("Line", &alice(), T0 + 50, "l1", json!({"total": 1})));
+    assert_eq!(
+        recompute(&mut host, "l1", json!({})),
+        json!({"recomputed": ["total"]})
+    );
+}
+
+/// A create may give an overridable field its value, and a write of no
+/// value over one is an override too: the cell is a person's and empty.
+#[test]
+fn a_create_and_a_cleared_value_override_too() {
+    let mut host = opened(formulas_on(overridable()));
+    changed(host.create(
+        "Line",
+        &alice(),
+        T0 + 1,
+        "l2",
+        json!({"quantity": 1, "unitPrice": 2, "cost": 1, "total": 7}),
+    ));
+    assert_eq!(
+        read(&host, "l2")["overridden"],
+        json!({"total": {"by": "alice", "at": T0 + 1}})
+    );
+    assert_eq!(fields_of(&pending(&mut host, "l2")), ["subtotal", "margin"]);
+    compute(&mut host, "l2");
+    assert_eq!(host.row("Line", "l2").own["margin"], json!(6.0));
+    // A row created with no value of it is its function's.
+    assert_eq!(read(&host, "l1")["overridden"], json!({}));
+    compute(&mut host, "l1");
+    changed(host.update("Line", &alice(), T0 + 20, "l1", json!({"total": null})));
+    assert_eq!(
+        read(&host, "l1")["overridden"]["total"]["by"],
+        json!("alice")
+    );
+    assert!(host
+        .row("Line", "l1")
+        .own
+        .get("total")
+        .is_none_or(Value::is_null));
+    assert_eq!(fields_of(&pending(&mut host, "l1")), ["margin"]);
+}
+
+/// An override outlasts a config that no longer marks its field: the value
+/// stays the person's until recompute, and a new write of the field is
+/// refused.
+#[test]
+fn an_override_outlasts_a_config_that_no_longer_marks_its_field() {
+    let mut host = opened(formulas_on(overridable()));
+    compute(&mut host, "l1");
+    changed(host.update("Line", &alice(), T0 + 20, "l1", json!({"total": 20})));
+    compute(&mut host, "l1");
+    let mut plain = Host::new(core(), [formulas_on(config())]);
+    plain.tables.rows = host.tables.rows.clone();
+    assert_eq!(
+        read(&plain, "l1")["overridden"]["total"]["by"],
+        json!("alice")
+    );
+    assert_eq!(read(&plain, "l1")["stale"], json!([]));
+    let update = refused(plain.update("Line", &alice(), T0 + 30, "l1", json!({"total": 21})));
+    assert_eq!(update["details"]["issues"][0]["rule"], json!("formula"));
+    assert_eq!(
+        recompute(&mut plain, "l1", json!({})),
+        json!({"recomputed": ["total"]})
+    );
+    assert_eq!(read(&plain, "l1")["stale"], json!(["total", "margin"]));
 }

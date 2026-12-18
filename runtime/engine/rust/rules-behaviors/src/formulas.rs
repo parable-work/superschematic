@@ -14,6 +14,20 @@
 //! behavior's write of one, is refused at the field (`invalid_instance`,
 //! rule `formula`).
 //!
+//! A field the config marks `overridable` (#1319) takes such a write: a
+//! value typed over a formula, as a cell of a spreadsheet takes one. The
+//! write holds. The field's `settled` record is then who wrote it and
+//! when (`{ overridden: { by, at } }`) and no hash: the field is not
+//! stale, `pending` leaves it out, a settle skips it, and a field that
+//! reads it reads the value written, as it reads any input. The value and
+//! the fact that it is a person's are in the basis, so a value computed
+//! before the write is not settled after it. `recompute` gives the field
+//! back to its function: the record is dropped, the field is stale, and it
+//! holds the value written until a settle computes it anew. The computed
+//! `overridden` reads who wrote each such field, by field. An override
+//! outlasts a config that no longer marks its field: only `recompute`
+//! ends one.
+//!
 //! The state is three owned fields. `settled` holds, by formula field, the
 //! hash it was last settled under and when, and the error when its function
 //! failed. A field's hash is over its function's name, its revision, its
@@ -129,8 +143,12 @@ pub const HAS_STALE: &str = "hasStale";
 /// The owned field recording whether any formula field holds an error.
 pub const HAS_ERROR: &str = "hasError";
 
+/// The computed field of who wrote each overridden formula field.
+pub const OVERRIDDEN: &str = "overridden";
+
 const PENDING: &str = "pending";
 const SETTLE: &str = "settle";
+const RECOMPUTE: &str = "recompute";
 const STALE_FORMULAS: &str = "staleFormulas";
 
 /// The class of the error the core settles a field with when a formula
@@ -165,7 +183,7 @@ const SET_SCHEMA_PATTERN: &str = "^[A-Za-z][A-Za-z0-9_-]{0,127}$";
 const FOLDS: [&str; 4] = ["count", "sum", "min", "max"];
 
 const CONFIG_KEYS: [&str; 3] = ["fields", "permission", "sets"];
-const FIELD_KEYS: [&str; 4] = ["from", "function", "source", "revision"];
+const FIELD_KEYS: [&str; 5] = ["from", "function", "overridable", "revision", "source"];
 const SET_KEYS: [&str; 6] = ["field", "fields", "fold", "link", "schema", "where"];
 
 /// One formula field of a Formulas config.
@@ -191,6 +209,8 @@ pub struct FormulaField {
     pub source: Option<String>,
     /// The text the author moves when a named function's body changes.
     pub revision: Option<String>,
+    /// Whether a caller may write the field over its function (#1319).
+    pub overridable: bool,
     /// The field's JSON Schema, as the host gives it: what a value is held
     /// to; `{}` when the host gives none.
     pub output: Value,
@@ -425,6 +445,7 @@ impl FormulasConfig {
                 function,
                 source,
                 revision: named("revision"),
+                overridable: entry.get("overridable") == Some(&Value::Bool(true)),
                 output,
                 type_name: spec.type_name.clone(),
             });
@@ -723,7 +744,8 @@ impl Behavior for Formulas {
 
     // A formula field is its function's: a create that gives one a value,
     // and an update that would change one, is refused at the field unless
-    // the use's own settle wrote it.
+    // the use's own settle wrote it or the config marks the field
+    // overridable, whose write after_change records.
     fn guard(
         &self,
         view: &View<'_, FormulasConfig>,
@@ -734,7 +756,7 @@ impl Behavior for Formulas {
             GuardRequest::Create { own, .. } => config
                 .fields
                 .iter()
-                .filter(|field| values::held(own, &field.name))
+                .filter(|field| !field.overridable && values::held(own, &field.name))
                 .collect(),
             GuardRequest::Update { patch, writer, .. } if *writer != Some(view.use_id()) => {
                 let before = view.own();
@@ -742,9 +764,10 @@ impl Behavior for Formulas {
                     .fields
                     .iter()
                     .filter(|field| {
-                        patch.get(&field.name).is_some_and(|value| {
-                            !values::equal(before.get(&field.name), Some(value))
-                        })
+                        !field.overridable
+                            && patch.get(&field.name).is_some_and(|value| {
+                                !values::equal(before.get(&field.name), Some(value))
+                            })
                     })
                     .collect()
             }
@@ -807,17 +830,20 @@ impl Behavior for Formulas {
         match name {
             PENDING => pending(cx),
             SETTLE => settle(cx, params),
+            RECOMPUTE => recompute(cx, params),
             STALE_FORMULAS => stale_formulas(cx, params),
             _ => Err(cx.defect(format!("{name} is not an operation of {NAME}"))),
         }
     }
 
     // Every write of the row keeps hasStale and hasError in line with what
-    // its formulas read and what they were settled under.
+    // its formulas read and what they were settled under, and records the
+    // override of an overridable field a caller or another behavior wrote.
     fn after_change(&self, cx: &Cx<'_, FormulasConfig>, change: &Change<'_>) -> Hook<()> {
         if matches!(change, Change::Delete) {
             return Ok(());
         }
+        record_overrides(cx, change)?;
         sync(cx)
     }
 
@@ -835,6 +861,10 @@ impl Behavior for Formulas {
         let mut fields = Map::new();
         fields.insert(STALE.into(), stale_json(&plan(config, &seen, &settled)));
         fields.insert(ERRORS.into(), Value::Object(errors_of(config, &settled)));
+        fields.insert(
+            OVERRIDDEN.into(),
+            Value::Object(overridden_of(config, &settled)),
+        );
         fields
     }
 
@@ -851,6 +881,68 @@ impl Behavior for Formulas {
         fields.insert(STALE.into(), stale_json(&plan(config, &seen, &settled)));
         Ok(fields)
     }
+}
+
+// record_overrides records, for each overridable field a write changed
+// that was not the use's own, who wrote it and when: the field's settled
+// record is then the override alone. A create that gives a field no value
+// overrides nothing.
+fn record_overrides(cx: &Cx<'_, FormulasConfig>, change: &Change<'_>) -> Hook<()> {
+    let config = cx.config();
+    if !config.fields.iter().any(|field| field.overridable) {
+        return Ok(());
+    }
+    let empty = Map::new();
+    let (before, create): (&Map<String, Value>, bool) = match change {
+        Change::Create => (&empty, true),
+        Change::Update { before, .. } => (before, false),
+        Change::Operation {
+            before: Some(before),
+            ..
+        } => (before, false),
+        _ => return Ok(()),
+    };
+    let subject = cx.caller().subject.clone();
+    // Who wrote a field: the caller, or for an operation the behavior
+    // whose handler wrote it last, the operation's use when none is named.
+    let writer = |field: &str| -> String {
+        match change {
+            Change::Operation {
+                use_id,
+                attribution,
+                ..
+            } => attribution
+                .and_then(|attribution| attribution.get(field))
+                .and_then(|entry| entry.get("behavior"))
+                .and_then(Value::as_str)
+                .map_or_else(|| (*use_id).to_owned(), str::to_owned),
+            _ => subject.clone(),
+        }
+    };
+    let own = cx.own();
+    let mut settled = settled_of(cx.get(SETTLED).as_ref());
+    let mut moved = false;
+    for field in config.fields.iter().filter(|field| field.overridable) {
+        let name = field.name.as_str();
+        let written = !values::equal(before.get(name), own.get(name))
+            && !(create && !values::held(&own, name));
+        if !written {
+            continue;
+        }
+        let by = writer(name);
+        if by == NAME || by == cx.use_id() {
+            continue;
+        }
+        settled.insert(
+            name.to_owned(),
+            json!({"overridden": {"by": by, "at": cx.now()}}),
+        );
+        moved = true;
+    }
+    if moved {
+        cx.set(SETTLED, Value::Object(settled))?;
+    }
+    Ok(())
 }
 
 // sync keeps a row's hasStale and hasError in line with what its formulas
@@ -1141,6 +1233,27 @@ fn error_in<'s>(settled: &'s Map<String, Value>, name: &str) -> Option<&'s Value
         .filter(|error| !error.is_null())
 }
 
+// override_in is who wrote a field over its function, and when; None for a
+// field its function computes.
+fn override_in<'s>(settled: &'s Map<String, Value>, name: &str) -> Option<&'s Value> {
+    settled
+        .get(name)
+        .and_then(|entry| entry.get("overridden"))
+        .filter(|overridden| overridden.is_object())
+}
+
+// overridden_of is each overridden formula field's override, in dependency
+// order.
+fn overridden_of(config: &FormulasConfig, settled: &Map<String, Value>) -> Map<String, Value> {
+    config
+        .fields
+        .iter()
+        .filter_map(|field| {
+            override_in(settled, &field.name).map(|by| (field.name.clone(), by.clone()))
+        })
+        .collect()
+}
+
 // errors_of is each failed formula field's error, in dependency order.
 fn errors_of(config: &FormulasConfig, settled: &Map<String, Value>) -> Map<String, Value> {
     config
@@ -1211,9 +1324,11 @@ fn sha256(text: &str) -> String {
 
 // basis is what a settle presents: the hash of every formula of the config
 // and of every input one reads that is no formula, with the sets past their
-// bound when there are any. It moves when the config or any such input
-// moves, which is when a value computed before is no longer the function's.
-fn basis(config: &FormulasConfig, seen: &Seen) -> String {
+// bound when there are any, and with the overridden fields and the values
+// written to them when there are any, which are inputs a person gave. It
+// moves when the config or any such input moves, which is when a value
+// computed before is no longer the function's.
+fn basis(config: &FormulasConfig, seen: &Seen, settled: &Map<String, Value>) -> String {
     let formulas: Vec<Value> = config
         .fields
         .iter()
@@ -1245,6 +1360,20 @@ fn basis(config: &FormulasConfig, seen: &Seen) -> String {
     if !seen.over.is_empty() {
         hashed.push(json!(seen.over));
     }
+    // A row with no override hashes as it did before a field could be
+    // overridden.
+    let written: Map<String, Value> = config
+        .fields
+        .iter()
+        .filter(|field| override_in(settled, &field.name).is_some())
+        .map(|field| {
+            let value = seen.get(&field.name).cloned().unwrap_or(Value::Null);
+            (field.name.clone(), value)
+        })
+        .collect();
+    if !written.is_empty() {
+        hashed.push(json!({ "overridden": written }));
+    }
     sha256(&stringify(&Value::Array(hashed)))
 }
 
@@ -1269,6 +1398,11 @@ fn plan<'c>(
 ) -> Vec<Pending<'c>> {
     let mut out: Vec<Pending<'c>> = Vec::new();
     for field in &config.fields {
+        // A field a caller wrote over its function is that caller's: it is
+        // never stale, and what reads it awaits nothing of it.
+        if override_in(settled, &field.name).is_some() {
+            continue;
+        }
         let awaits: Vec<&str> = field
             .reads
             .iter()
@@ -1358,7 +1492,7 @@ fn pending(cx: &Cx<'_, FormulasConfig>) -> Hook<Value> {
     let settled = settled_of(cx.get(SETTLED).as_ref());
     let stale = plan(config, &seen, &settled);
     Ok(json!({
-        "basis": basis(config, &seen),
+        "basis": basis(config, &seen, &settled),
         "items": items_json(&stale, &seen),
     }))
 }
@@ -1404,11 +1538,12 @@ fn settle(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
         .into());
     }
     let mut own = seen(cx, cx.own(), cx.key())?;
+    let before = settled_of(cx.get(SETTLED).as_ref());
     let presented = params
         .get("basis")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if presented != basis(config, &own) {
+    if presented != basis(config, &own, &before) {
         return Err(cx.veto(
             Veto::new(format!(
                 "what the formulas of {} read moved since the basis was read: read what is pending again",
@@ -1417,7 +1552,6 @@ fn settle(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
             .with_code("moved"),
         ));
     }
-    let before = settled_of(cx.get(SETTLED).as_ref());
     let mut settled = before.clone();
     let now = cx.now();
     let mut patch = Map::new();
@@ -1428,6 +1562,13 @@ fn settle(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
     for field in &config.fields {
         let name = field.name.as_str();
         let offered = given.contains_key(name) || errors.contains_key(name);
+        // A caller wrote the field over its function: no settle writes it.
+        if override_in(&settled, name).is_some() {
+            if offered {
+                skipped.push(json!({"field": name, "reason": "overridden"}));
+            }
+            continue;
+        }
         let awaits: Vec<&str> = field
             .reads
             .iter()
@@ -1517,6 +1658,54 @@ fn settle(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
     Ok(result)
 }
 
+// recompute gives overridden fields back to their functions: each one's
+// settled record is dropped, so the field is stale and a settle computes
+// it anew. The value written stays until then. A field named that is not
+// overridden is left as it is.
+fn recompute(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
+    let config = cx.config();
+    let named: Option<Vec<&str>> = params
+        .get("fields")
+        .and_then(Value::as_array)
+        .map(|names| names.iter().filter_map(Value::as_str).collect());
+    let mut issues = Issues::default();
+    for (index, name) in named.iter().flatten().enumerate() {
+        if config.field(name).is_none() {
+            issues.push(
+                format!("/fields/{index}"),
+                "formula",
+                format!("{name} is no formula field of {}", cx.type_name()),
+            );
+        }
+    }
+    if !issues.is_empty() {
+        return Err(Refusal::operation_params(
+            cx.behavior(),
+            cx.use_id(),
+            RECOMPUTE,
+            issues.into_issues(),
+        )
+        .into());
+    }
+    let mut settled = settled_of(cx.get(SETTLED).as_ref());
+    let mut given_back: Vec<&str> = Vec::new();
+    for field in &config.fields {
+        let name = field.name.as_str();
+        let asked = named.as_ref().is_none_or(|names| names.contains(&name));
+        if asked && override_in(&settled, name).is_some() {
+            settled.remove(name);
+            given_back.push(name);
+        }
+    }
+    let result = json!({ "recomputed": given_back });
+    if given_back.is_empty() {
+        cx.unchanged()?;
+        return Ok(result);
+    }
+    cx.set(SETTLED, Value::Object(settled))?;
+    Ok(result)
+}
+
 fn cursor_of(key: &str) -> String {
     base64url_encode(format!("after:{}", json!(key)).as_bytes())
 }
@@ -1592,7 +1781,7 @@ fn stale_formulas(cx: &Cx<'_, FormulasConfig>, params: &Value) -> Hook<Value> {
                 keyed.key.clone(),
                 json!({
                     "id": keyed.key,
-                    "basis": basis(config, &seen),
+                    "basis": basis(config, &seen, &settled),
                     "items": items_json(&stale, &seen),
                 }),
             ));
@@ -1838,6 +2027,9 @@ fn field_issues(at: &str, entry: &Value, issues: &mut Issues) {
             bounded_text(&schema::member(at, key), value, 1, max, issues);
         }
     }
+    if let Some(overridable) = members.get("overridable") {
+        schema::boolean_issues(&schema::member(at, "overridable"), overridable, issues);
+    }
 }
 
 // bounded_text lists what a value breaks of `{ type: string, minLength,
@@ -1873,6 +2065,12 @@ fn params_issues(operation: &str, params: &Value) -> Issues {
     };
     match operation {
         PENDING => params_closed("", given, &[], &mut issues),
+        RECOMPUTE => {
+            params_closed("", given, &["fields"], &mut issues);
+            if let Some(fields) = given.get("fields") {
+                list_issues("/fields", fields, Some(MAX_FIELDS), &mut issues);
+            }
+        }
         STALE_FORMULAS => {
             params_closed("", given, &["all", "cursor", "limit"], &mut issues);
             if let Some(limit) = given.get("limit") {
@@ -2265,7 +2463,10 @@ mod tests {
         let mut over = own(json!({ "quantity": 2 }));
         over.over.push("lines".into());
         assert_ne!(hash_of(field, &held, &none), hash_of(field, &over, &none));
-        assert_ne!(basis(&config, &held), basis(&config, &over));
+        assert_ne!(
+            basis(&config, &held, &Map::new()),
+            basis(&config, &over, &Map::new())
+        );
         let stale = plan(&config, &over, &none);
         assert_eq!(stale[0].failed, ["lines"]);
         assert_eq!(
@@ -2415,7 +2616,10 @@ mod tests {
             edited.field("subtotal").expect("declared"),
         );
         assert_ne!(hash_of(before, &own, &none), hash_of(after, &own, &none));
-        assert_ne!(basis(&first, &own), basis(&edited, &own));
+        assert_ne!(
+            basis(&first, &own, &Map::new()),
+            basis(&edited, &own, &Map::new())
+        );
         let pending = plan(&first, &own, &none);
         let items = items_json(&pending, &own);
         assert_eq!(
@@ -2438,18 +2642,21 @@ mod tests {
             revised.field("subtotal").expect("declared"),
         );
         assert_ne!(hash_of(before, &own, &none), hash_of(after, &own, &none));
-        assert_ne!(basis(&config, &own), basis(&revised, &own));
+        assert_ne!(
+            basis(&config, &own, &Map::new()),
+            basis(&revised, &own, &Map::new())
+        );
     }
 
     #[test]
     fn the_basis_moves_with_an_input_no_formula_computes_and_not_with_a_formulas_value() {
         let config = parse(&chain()).expect("the config parses");
         let mut own = own(json!({ "quantity": 2, "unitPrice": 5 }));
-        let first = basis(&config, &own);
+        let first = basis(&config, &own, &Map::new());
         own.insert("subtotal".into(), json!(10));
-        assert_eq!(basis(&config, &own), first);
+        assert_eq!(basis(&config, &own, &Map::new()), first);
         own.insert("quantity".into(), json!(3));
-        assert_ne!(basis(&config, &own), first);
+        assert_ne!(basis(&config, &own, &Map::new()), first);
     }
 
     #[test]
