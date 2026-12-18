@@ -100,73 +100,200 @@ func toMapValue(value any) (map[string]any, error) {
 // []byte is skipped so nil and empty stay distinct for RawMessage-style payloads.
 // Optional list fields preserve nil as absent and explicit [] as present.
 // Validate gates optional list constraints (listMin) on nil-ness.
+//
+// It reads a type's fields and their tags once, at the first value of the
+// type (nilSliceWalkOf), and does not walk a value whose type holds no list.
 func normalizeNilSlices(v any) {
 	rv := reflect.ValueOf(v)
 	if rv.Kind() != reflect.Pointer || rv.IsNil() {
 		return
 	}
-	normalizeNilSlicesRec(rv.Elem())
+	rv = rv.Elem()
+	if walk := nilSliceWalkOf(rv.Type()); walk.holdsList {
+		normalizeNilSlicesRec(rv, walk)
+	}
 }
 
-func jsonTagHasOption(sf reflect.StructField, name string) bool {
-	_, opts, _ := strings.Cut(sf.Tag.Get("json"), ",")
-	for opts != "" {
-		var opt string
-		opt, opts, _ = strings.Cut(opts, ",")
-		if opt == name {
-			return true
+// nilSliceWalk is what normalizeNilSlices needs to know about one type.
+type nilSliceWalk struct {
+	// holdsList reports that a value of the type can hold a list to fill.
+	// A list does, unless it is a list of bytes. An interface does, since
+	// the type of its value is known only at the walk. Any other type does
+	// when a wire field of it, its elements or what it points at does.
+	holdsList bool
+	// fields are the fields of a struct that are on the wire and hold a
+	// list, in field order.
+	fields []nilSliceField
+	// elem is the walk of what a pointer points at, and of the elements of
+	// a list, an array and a map.
+	elem *nilSliceWalk
+}
+
+// nilSliceField is one field of a struct that normalizeNilSlices visits.
+type nilSliceField struct {
+	index int
+	walk  *nilSliceWalk
+	// omitZero is the omitzero option of the field's json tag: a zero
+	// value is absent and stays as it is.
+	omitZero bool
+	// omitEmptyList is the omitempty option on a list: nil is absent and
+	// stays nil.
+	omitEmptyList bool
+}
+
+var (
+	// nilSliceWalks holds the walk of each type normalizeNilSlices has met
+	// and of each type such a type reaches.
+	nilSliceWalks sync.Map // reflect.Type -> *nilSliceWalk
+	// nilSliceWalksMu is held while walks are built.
+	nilSliceWalksMu sync.Mutex
+)
+
+// nilSliceWalkOf returns the walk of t. The first call for a type builds
+// its walk and the walk of each type it reaches, since a type's fields and
+// tags never change. It stores them only when all of them are complete, so
+// a walk that a caller holds is never written again and callers on several
+// goroutines share it.
+func nilSliceWalkOf(t reflect.Type) *nilSliceWalk {
+	if walk, ok := nilSliceWalks.Load(t); ok {
+		return walk.(*nilSliceWalk)
+	}
+	nilSliceWalksMu.Lock()
+	defer nilSliceWalksMu.Unlock()
+	built := map[reflect.Type]*nilSliceWalk{}
+	walk := buildNilSliceWalk(t, built)
+	// A type holds a list when a type it reaches does. Types that reach
+	// each other need more than one pass.
+	for changed := true; changed; {
+		changed = false
+		for _, w := range built {
+			if w.holdsList {
+				continue
+			}
+			reaches := w.elem != nil && w.elem.holdsList
+			for _, field := range w.fields {
+				reaches = reaches || field.walk.holdsList
+			}
+			if reaches {
+				w.holdsList, changed = true, true
+			}
 		}
 	}
-	return false
+	for _, w := range built {
+		fields := w.fields[:0]
+		for _, field := range w.fields {
+			if field.walk.holdsList {
+				fields = append(fields, field)
+			}
+		}
+		w.fields = fields
+	}
+	for typ, w := range built {
+		nilSliceWalks.Store(typ, w)
+	}
+	return walk
 }
 
-func normalizeNilSlicesRec(rv reflect.Value) {
+// buildNilSliceWalk returns the walk of t: the stored one, the one this
+// build already started, which is how a type that reaches itself ends, or a
+// new one, which it adds to built. holdsList of a new walk is final only
+// for a list and an interface; nilSliceWalkOf settles the others.
+func buildNilSliceWalk(t reflect.Type, built map[reflect.Type]*nilSliceWalk) *nilSliceWalk {
+	if walk, ok := nilSliceWalks.Load(t); ok {
+		return walk.(*nilSliceWalk)
+	}
+	if walk, ok := built[t]; ok {
+		return walk
+	}
+	walk := &nilSliceWalk{}
+	built[t] = walk
+	switch t.Kind() {
+	case reflect.Interface:
+		walk.holdsList = true
+	case reflect.Slice:
+		if t.Elem().Kind() != reflect.Uint8 {
+			walk.holdsList = true
+			walk.elem = buildNilSliceWalk(t.Elem(), built)
+		}
+	case reflect.Pointer, reflect.Array, reflect.Map:
+		walk.elem = buildNilSliceWalk(t.Elem(), built)
+	case reflect.Struct:
+		for i := 0; i < t.NumField(); i++ {
+			sf := t.Field(i)
+			tag := sf.Tag.Get("json")
+			// Internal scalar/runtime metadata is not part of the wire contract.
+			if !sf.IsExported() || tag == "-" {
+				continue
+			}
+			field := nilSliceField{index: i, walk: buildNilSliceWalk(sf.Type, built)}
+			_, options, _ := strings.Cut(tag, ",")
+			for options != "" {
+				var option string
+				option, options, _ = strings.Cut(options, ",")
+				switch option {
+				case "omitzero":
+					field.omitZero = true
+				case "omitempty":
+					field.omitEmptyList = sf.Type.Kind() == reflect.Slice
+				}
+			}
+			walk.fields = append(walk.fields, field)
+		}
+	}
+	return walk
+}
+
+// normalizeNilSlicesRec fills the nil lists of rv. walk is the walk of rv's
+// type, and that type holds a list.
+func normalizeNilSlicesRec(rv reflect.Value, walk *nilSliceWalk) {
 	switch rv.Kind() {
 	case reflect.Pointer:
-		if !rv.IsNil() {
-			normalizeNilSlicesRec(rv.Elem())
+		if walk.elem.holdsList && !rv.IsNil() {
+			normalizeNilSlicesRec(rv.Elem(), walk.elem)
 		}
 	case reflect.Interface:
 		if !rv.IsNil() {
-			normalizeNilSlicesRec(rv.Elem())
+			rv = rv.Elem()
+			if held := nilSliceWalkOf(rv.Type()); held.holdsList {
+				normalizeNilSlicesRec(rv, held)
+			}
 		}
 	case reflect.Struct:
-		for i := 0; i < rv.NumField(); i++ {
-			sf := rv.Type().Field(i)
-			// Internal scalar/runtime metadata is not part of the wire contract.
-			if !sf.IsExported() || sf.Tag.Get("json") == "-" {
-				continue
-			}
-			field := rv.Field(i)
+		for i := range walk.fields {
+			f := &walk.fields[i]
+			field := rv.Field(f.index)
 			// Preserve absence for both nullable input fields and optional slices.
-			if jsonTagHasOption(sf, "omitzero") && field.IsZero() {
+			if f.omitZero && field.IsZero() {
 				continue
 			}
-			if field.Kind() == reflect.Slice && field.IsNil() && jsonTagHasOption(sf, "omitempty") {
+			if f.omitEmptyList && field.IsNil() {
 				continue
 			}
-			normalizeNilSlicesRec(field)
+			normalizeNilSlicesRec(field, f.walk)
 		}
 	case reflect.Slice:
-		if rv.Type().Elem().Kind() == reflect.Uint8 {
-			return
-		}
 		if rv.IsNil() {
 			if rv.CanSet() {
 				rv.Set(reflect.MakeSlice(rv.Type(), 0, 0))
 			}
 			return
 		}
-		for i := 0; i < rv.Len(); i++ {
-			normalizeNilSlicesRec(rv.Index(i))
+		if walk.elem.holdsList {
+			for i := 0; i < rv.Len(); i++ {
+				normalizeNilSlicesRec(rv.Index(i), walk.elem)
+			}
 		}
 	case reflect.Array:
-		for i := 0; i < rv.Len(); i++ {
-			normalizeNilSlicesRec(rv.Index(i))
+		if walk.elem.holdsList {
+			for i := 0; i < rv.Len(); i++ {
+				normalizeNilSlicesRec(rv.Index(i), walk.elem)
+			}
 		}
 	case reflect.Map:
-		for _, k := range rv.MapKeys() {
-			normalizeNilSlicesRec(rv.MapIndex(k))
+		if walk.elem.holdsList {
+			for _, k := range rv.MapKeys() {
+				normalizeNilSlicesRec(rv.MapIndex(k), walk.elem)
+			}
 		}
 	}
 }
