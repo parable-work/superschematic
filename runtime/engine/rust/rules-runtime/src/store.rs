@@ -102,6 +102,8 @@ pub(crate) fn record_table(dialect: Dialect) -> String {
 struct State {
     service: String,
     recorded: String,
+    /// The record's versions, as its column holds them.
+    versions: String,
     model_hash: Option<String>,
     plan_hash: Option<String>,
 }
@@ -256,7 +258,7 @@ impl RuntimeStore {
             return Ok(None);
         }
         let rows = self.db.query(
-            &format!("SELECT service, model_hash FROM {RECORD_TABLE} ORDER BY service"),
+            &format!("SELECT service, model_hash, versions FROM {RECORD_TABLE} ORDER BY service"),
             &[],
         )?;
         let Some(row) = rows.into_iter().next() else {
@@ -267,9 +269,11 @@ impl RuntimeStore {
         };
         let service = text(&row, "service").unwrap_or_default();
         let recorded = text(&row, "model_hash").unwrap_or_default();
+        let versions = text(&row, "versions").unwrap_or_default();
         let mut state = State {
             service,
             recorded,
+            versions,
             model_hash: None,
             plan_hash: None,
         };
@@ -319,7 +323,13 @@ impl RuntimeStore {
                 ),
             ));
         }
-        if self.types.model_hash == at && !at.is_empty() {
+        // A publish that changes only what a behavior is configured with
+        // moves no model (#1320): the record's versions say it happened.
+        let versions = serde_json::from_str::<BTreeMap<String, i64>>(&state.versions).ok();
+        if self.types.model_hash == at
+            && !at.is_empty()
+            && versions.is_none_or(|versions| versions == self.types.versions)
+        {
             return Ok(());
         }
         let record = self
@@ -335,6 +345,77 @@ impl RuntimeStore {
     /// the recorded model has moved since last read.
     pub(crate) fn refresh(&mut self) -> Result<(), Refusal> {
         self.follow()
+    }
+
+    /// Records a publish whose plan has no step, with no runner (#1320):
+    /// the documents, the layout and the versions replace the record's in
+    /// one transaction of the serving connection, where the record is at
+    /// the publish's model. `false` when the database is not there to take
+    /// it this way, and the runner applies the plan as it does any other:
+    /// a plan is in progress, the runner's state or the record is at
+    /// another model, or this server's role may not write the record.
+    pub(crate) fn record_alone(&mut self, record: &Record) -> Result<bool, Refusal> {
+        let Some(state) = self.state()? else {
+            return Ok(false);
+        };
+        if state.plan_hash.is_some()
+            || state.recorded != record.model_hash
+            || state.model_hash.as_deref() != Some(record.model_hash.as_str())
+        {
+            return Ok(false);
+        }
+        let dialect = self.dialect();
+        let now = match dialect {
+            Dialect::Sqlite => "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+            Dialect::Postgres => "now()",
+        };
+        let sql = format!(
+            "UPDATE {RECORD_TABLE} SET documents = {}, layout = {}, versions = {}, published_at = {now} WHERE service = {} AND model_hash = {}",
+            placeholder(dialect, 1),
+            placeholder(dialect, 2),
+            placeholder(dialect, 3),
+            placeholder(dialect, 4),
+            placeholder(dialect, 5),
+        );
+        let params = [
+            Value::String(json_text(&record.documents)?),
+            Value::String(json_text(&record.layout)?),
+            Value::String(json_text(&record.versions)?),
+            Value::String(record.service.clone()),
+            Value::String(record.model_hash.clone()),
+        ];
+        self.db.begin()?;
+        match self.db.execute(&sql, &params) {
+            Ok(1) => {
+                self.db.commit()?;
+                Ok(true)
+            }
+            Ok(_) => {
+                self.db.rollback()?;
+                Ok(false)
+            }
+            Err(refusal) => {
+                let _ = self.db.rollback();
+                if refusal.class == crate::conn::PRIVILEGE_CLASS {
+                    Ok(false)
+                } else {
+                    Err(refusal)
+                }
+            }
+        }
+    }
+
+    /// How many rows a recorded type's table holds, for a plan's account
+    /// of the rows a config change makes stale.
+    pub(crate) fn count_rows(&mut self, table: &str) -> Result<i64, Refusal> {
+        let rows = self
+            .db
+            .query(&format!("SELECT COUNT(*) AS n FROM {}", quote(table)), &[])?;
+        Ok(rows
+            .first()
+            .and_then(|row| row.get("n"))
+            .and_then(|n| n.as_i64().or_else(|| n.as_str()?.parse().ok()))
+            .unwrap_or_default())
     }
 
     /// Serves the types of a record from now, as a publish that recorded it

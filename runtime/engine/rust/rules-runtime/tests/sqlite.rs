@@ -61,6 +61,14 @@ fn a_plan_is_answered_without_being_applied() {
 }
 
 #[test]
+fn a_publish_of_config_alone_migrates_nothing() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::config_only_publish(&opener(file("config")), &binaries);
+}
+
+#[test]
 fn a_list_answers_in_sql_as_development_mode_does_from_every_row() {
     let Some(binaries) = binaries() else {
         return skipped();

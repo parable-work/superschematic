@@ -116,6 +116,11 @@ scenario!(
     common::plan_without_applying
 );
 scenario!(
+    a_publish_of_config_alone_migrates_nothing,
+    "config",
+    common::config_only_publish
+);
+scenario!(
     a_list_answers_in_sql_as_development_mode_does_from_every_row,
     "parity",
     common::parity::lists_answer_as_development_mode

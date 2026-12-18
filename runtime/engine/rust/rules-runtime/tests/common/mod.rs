@@ -531,6 +531,102 @@ pub fn plan_without_applying(open: Open<'_>, binaries: &Binaries) {
     assert_eq!(answered["applies"], true);
 }
 
+/// A Line whose subtotal a named function computes, at a revision, and
+/// whether it holds a note.
+fn lines(revision: &str, note: bool) -> Value {
+    let mut fields = vec![
+        key(),
+        json!({"name": "quantity", "typeRef": {"name": "number"}, "required": true}),
+        json!({"name": "subtotal", "typeRef": {"name": "number"}}),
+    ];
+    if note {
+        fields.push(json!({"name": "note", "typeRef": {"name": "string"}}));
+    }
+    document(json!({
+        "Project": project(),
+        "Line": {"name": "Line", "role": "DBTable", "fields": fields, "behaviors": [{
+            "name": "Formulas",
+            "implements": true,
+            "config": {"permission": "lines.compute", "fields": {
+                "subtotal": {"from": ["quantity"], "function": "lines.subtotal", "revision": revision}
+            }}
+        }]}
+    }))
+}
+
+/// A publish that changes only what a behavior is configured with migrates
+/// nothing (#1320): its plan has no step, says which types move on and
+/// which formula fields go stale on how many rows, and the publish records
+/// the documents with no runner; another server of the database serves the
+/// new config at its next request; the same documents again move nothing;
+/// and a publish that adds a column is a migration as before.
+pub fn config_only_publish(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock);
+    let first = runtime
+        .publish(&Publish::of(vec![lines("1", false)]))
+        .expect("the first publish");
+    assert_eq!(first["migrated"], true, "{first}");
+    assert_eq!(first["changed"], json!(["Line", "Project"]), "{first}");
+    assert_eq!(first["stale"], json!([]), "{first}");
+    for quantity in [2, 3] {
+        create(&mut runtime, "Line", json!({"quantity": quantity}));
+    }
+    let revision = |runtime: &mut Runtime| {
+        let described = ok(runtime, json!({"kind": "describe", "type": "Line"}));
+        (
+            described["version"].clone(),
+            described["uses"][0]["config"]["fields"]["subtotal"]["revision"].clone(),
+        )
+    };
+    // Another server of the database, which has read the types.
+    let mut other = host(open, binaries, &clock);
+    assert_eq!(revision(&mut other), (json!(1), json!("1")));
+
+    let moved = Publish::of(vec![lines("2", false)]);
+    let plan = runtime.plan(&moved).expect("the plan of the revision");
+    assert_eq!(plan["steps"], json!([]), "{plan}");
+    assert_eq!(plan["from"], plan["to"], "{plan}");
+    assert_eq!(plan["applies"], true, "{plan}");
+    assert_eq!(plan["changed"], json!(["Line"]), "{plan}");
+    assert_eq!(
+        plan["stale"],
+        json!([{"type": "Line", "use": "Formulas", "fields": ["subtotal"], "rows": 2}]),
+        "{plan}"
+    );
+    assert_eq!(revision(&mut runtime), (json!(1), json!("1")));
+
+    let published = runtime.publish(&moved).expect("the revision publishes");
+    assert_eq!(published["applied"], true, "{published}");
+    assert_eq!(published["migrated"], false, "{published}");
+    assert_eq!(published["versions"], json!({"Line": 2, "Project": 1}));
+    assert_eq!(revision(&mut runtime), (json!(2), json!("2")));
+    // The other server follows a publish that moved no model.
+    assert_eq!(revision(&mut other), (json!(2), json!("2")));
+    let listed = ok(&mut other, json!({"kind": "list", "type": "Line"}));
+    assert_eq!(
+        listed["items"].as_array().map(Vec::len),
+        Some(2),
+        "{listed}"
+    );
+
+    // The same documents again change nothing.
+    let again = runtime.publish(&moved).expect("the same documents");
+    assert_eq!(again["migrated"], false, "{again}");
+    assert_eq!(again["changed"], json!([]), "{again}");
+    assert_eq!(again["stale"], json!([]), "{again}");
+    assert_eq!(again["versions"], json!({"Line": 2, "Project": 1}));
+
+    // A column is the runner's, and a revision that moves with it is still
+    // counted.
+    let column = runtime
+        .publish(&Publish::of(vec![lines("3", true)]))
+        .expect("the column publishes");
+    assert_eq!(column["migrated"], true, "{column}");
+    assert_eq!(column["stale"][0]["rows"], 2, "{column}");
+    assert_eq!(revision(&mut other), (json!(3), json!("3")));
+}
+
 /// The plan and the layout the CLI answers for documents from a model:
 /// what a platform with no process to spawn sends with its schemas.
 pub fn planned(binaries: &Binaries, dialect: &str, documents: &[Value], from: Value) -> Planned {
