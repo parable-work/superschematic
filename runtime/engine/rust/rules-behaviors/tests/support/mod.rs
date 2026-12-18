@@ -33,6 +33,10 @@ pub struct Memory {
     /// Rows of other types, by type and key, and their specs, which a
     /// rule that reads another type's rows reads (Revisions' evidence).
     pub others: BTreeMap<(String, String), Row>,
+    /// The type `rows` are of, for a rule that reads its own table's rows
+    /// (Ordered's neighbors, #1316): a read of that type's rows answers
+    /// them. Without it such a read answers `others` alone.
+    pub own_type: Option<String>,
     pub specs: BTreeMap<String, TypeSpec>,
     /// The rows a read as the command's caller answers none of
     /// ([`ReadRequest::row_as_caller`]), by type and key: those a host's
@@ -116,17 +120,29 @@ impl Source for Memory {
                 limit,
                 ..
             } => {
-                let rows: Vec<KeyedRow> = self
+                // A null holds for a field with no value, as a host
+                // answers it.
+                let holds = |row: &Row| {
+                    equal.iter().all(|(field, value)| match row.own.get(field) {
+                        None => value.is_null(),
+                        Some(held) => held == value,
+                    })
+                };
+                let own = self
+                    .rows
+                    .iter()
+                    .filter(|_| self.own_type.as_deref() == Some(type_name.as_str()));
+                let others = self
                     .others
                     .iter()
-                    .filter(|((named, key), row)| {
-                        named == type_name
-                            && after.as_ref().is_none_or(|after| key > after)
-                            && equal
-                                .iter()
-                                .all(|(field, value)| row.own.get(field) == Some(value))
+                    .filter(|((named, _), _)| named == type_name)
+                    .map(|((_, key), row)| (key, row));
+                let rows: Vec<KeyedRow> = own
+                    .chain(others)
+                    .filter(|(key, row)| {
+                        after.as_ref().is_none_or(|after| *key > after) && holds(row)
                     })
-                    .map(|((_, key), row)| KeyedRow::new(key.clone(), row.clone()))
+                    .map(|(key, row)| KeyedRow::new(key.clone(), row.clone()))
                     .collect();
                 let more = rows.len() > *limit;
                 Ok(Answer::Linked(LinkedRows {

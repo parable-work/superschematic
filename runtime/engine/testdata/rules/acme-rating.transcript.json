@@ -39,6 +39,7 @@
     "EffectiveDates",
     "ExternalAction",
     "Formulas",
+    "Ordered",
     "acme.Rating"
   ],
   "declarations": [

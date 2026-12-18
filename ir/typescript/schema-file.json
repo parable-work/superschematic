@@ -1985,7 +1985,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "from": {
-                          "description": "The own top-level fields the function reads, other formula fields among them, never the field itself.",
+                          "description": "What the function reads, never the field itself: own top-level fields, other formula fields among them; a field of a row a path of to-one relations reaches (customer.tier); and a set of the config, by its name.",
                           "items": {
                             "minLength": 1,
                             "type": "string"
@@ -2032,6 +2032,78 @@
                     "description": "The permission a caller needs to read what is pending and to settle.",
                     "minLength": 1,
                     "type": "string"
+                  },
+                  "sets": {
+                    "additionalProperties": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "field": {
+                          "description": "For sum, min and max, the numeric field of the set's instances.",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "fields": {
+                          "description": "For a set with no fold, the own fields of each instance the function is handed, as a list of objects in key order.",
+                          "items": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "maxItems": 16,
+                          "minItems": 1,
+                          "type": "array",
+                          "uniqueItems": true
+                        },
+                        "fold": {
+                          "description": "What the set is folded to: how many instances it has, or the sum, the least or the greatest of field over those that hold a number. A set gives a fold or fields, never both.",
+                          "enum": [
+                            "count",
+                            "sum",
+                            "min",
+                            "max"
+                          ]
+                        },
+                        "link": {
+                          "description": "That schema's to-one relation to this type, by its name.",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "schema": {
+                          "description": "The schema whose instances point at this type's.",
+                          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$",
+                          "type": "string"
+                        },
+                        "where": {
+                          "additionalProperties": {
+                            "oneOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "boolean"
+                              }
+                            ]
+                          },
+                          "description": "The own fields an instance of the set holds, each with its value; every instance that points here when absent.",
+                          "maxProperties": 8,
+                          "minProperties": 1,
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "schema",
+                        "link"
+                      ],
+                      "type": "object"
+                    },
+                    "description": "The sets a formula reads, by name: the instances of another schema that point at the instance through a to-one relation, folded to one number or handed as the fields named of each.",
+                    "maxProperties": 16,
+                    "propertyNames": {
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+                    },
+                    "type": "object"
                   }
                 },
                 "required": [
@@ -2546,6 +2618,30 @@
             "required": [
               "config"
             ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
+                "const": "Ordered"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "additionalProperties": false,
+                "properties": {
+                  "within": {
+                    "description": "What the rows are ordered within: an own field or a to-one relation of the table, a sheet's rows among themselves. One order for the whole table when absent. It stays while the table has rows.",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
           }
         },
         {
@@ -5131,6 +5227,7 @@
             "Lease",
             "Moderation",
             "Numbering",
+            "Ordered",
             "Payments",
             "Pool",
             "Presence",

@@ -432,6 +432,22 @@ fn a_runtime_file_exports_to_compiled() {
 }
 
 #[test]
+fn ordered_rows_read_as_development_mode() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::parity::ordered_rows_read_as_development_mode(&opener(file("ordered")), &binaries);
+}
+
+#[test]
+fn a_batch_answers_as_development_mode() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::parity::a_batch_answers_as_development_mode(&opener(file("batch")), &binaries);
+}
+
+#[test]
 fn targeted_behavior_reads_answer_as_development_mode() {
     let Some(binaries) = binaries() else {
         return skipped();

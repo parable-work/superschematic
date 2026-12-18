@@ -42,6 +42,7 @@ test('the session is the one rules-dev runs', () => {
     [22, 'conflict'],
     [25, 'not_found'],
     [38, 'invalid_instance'],
+    [41, 'invalid_instance'],
   ]);
 });
 

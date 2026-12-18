@@ -372,7 +372,8 @@ func expandStorage(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry) ([
 
 // HeardBy are, for each DB table of schema whose writes another table's
 // behaviors hear through a relation of it (registry.BehaviorListens: a
-// Reactions use's allTerminal and anyTerminal), the tables that hear them,
+// Reactions use's allTerminal and anyTerminal, a Formulas use's sets), the
+// tables that hear them,
 // sorted by name, each once (D103): Task's are [Project] when Project's
 // Reactions reads task.project. A use of a table that composes behaviors as
 // a table alone listens; a listen that names no table of schema is left
@@ -400,6 +401,31 @@ func HeardBy(schema *ir.Schema, reg *registry.Registry) map[string][]string {
 	}
 	for name := range out {
 		sort.Strings(out[name])
+	}
+	return out
+}
+
+// Listeners are the uses of schema's tables that hear the writes of the
+// table heard through a relation of it, each as "<Table>'s <Behavior>" and
+// once, by table then by behavior: Task's are [Project's Reactions] when
+// Project's Reactions reads task.project, and Line's [Order's Formulas]
+// when a set of Order's Formulas reads line.order (#1315). What a problem
+// with the table's change queue names.
+func Listeners(schema *ir.Schema, reg *registry.Registry, heard string) []string {
+	var out []string
+	for _, table := range HeardBy(schema, reg)[heard] {
+		var behaviors []string
+		for _, use := range schema.Types[table].TableBehaviors() {
+			for _, listen := range reg.BehaviorListens(use.Name, use.Config) {
+				if listen.Type == heard && !slices.Contains(behaviors, use.Name) {
+					behaviors = append(behaviors, use.Name)
+				}
+			}
+		}
+		sort.Strings(behaviors)
+		for _, behavior := range behaviors {
+			out = append(out, table+"'s "+behavior)
+		}
 	}
 	return out
 }
@@ -499,10 +525,7 @@ func expandChanges(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, he
 	if len(hearing) == 0 && len(heardBy) == 0 {
 		return nil, nil
 	}
-	who := slices.Clone(hearing)
-	for _, table := range heardBy {
-		who = append(who, table+"'s Reactions")
-	}
+	who := append(slices.Clone(hearing), Listeners(schema, reg, td.Name)...)
 	key := keyField(td)
 	if key == nil {
 		return nil, fmt.Errorf("type %s: its writes are heard (%s), and it has no single key field", td.Name, strings.Join(who, ", "))

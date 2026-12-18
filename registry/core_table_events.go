@@ -92,6 +92,7 @@ func SubTableIndexes(name, table string) []SubTableIndex {
 var ownedFieldIndexes = map[string][]string{
 	"Derived":  {"hasStale", "hasFailed"},
 	"Formulas": {"hasStale"},
+	"Ordered":  {"position"},
 	"Stock":    {"low"},
 }
 

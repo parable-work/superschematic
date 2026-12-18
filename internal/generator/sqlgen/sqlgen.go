@@ -1914,8 +1914,12 @@ const OrderKeyCollation = `COLLATE "C"`
 
 // OrderKeyColumn reports whether field is a graph member's string or
 // integer order field, or its copy in the member's released table (D137,
-// D139).
+// D139), or the position of an Ordered use (#1316), whose order keys the
+// behaviors' core makes and compares the same way.
 func OrderKeyColumn(schema *ir.Schema, typeDef *ir.TypeDef, field *ir.FieldDef) bool {
+	if owner := field.Behavior; owner != nil && owner.Behavior == "Ordered" && owner.Value {
+		return true
+	}
 	member := typeDef
 	if typeDef.ReleasedOf != "" {
 		member = schema.Types[typeDef.ReleasedOf]

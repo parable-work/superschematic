@@ -331,6 +331,9 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 			if ref.Name == numberingBehavior && behavior.ValidateConfig(ref.Config) == nil {
 				checkNumberingConfig(schema, td, ref, r)
 			}
+			if ref.Name == orderedBehavior && behavior.ValidateConfig(ref.Config) == nil {
+				checkOrderedConfig(schema, td, ref, r)
+			}
 		} else {
 			where = fmt.Sprintf("type %s: implements %s", td.Name, ref.Name)
 			adder = "implements " + ref.Name + "'s"
@@ -490,9 +493,7 @@ func checkTableStorage(schema *ir.Schema, td *ir.TypeDef, uses map[string]regist
 			hearing = append(hearing, ref.Name)
 		}
 	}
-	for _, table := range behaviorfields.HeardBy(schema, reg)[td.Name] {
-		hearing = append(hearing, table+"'s Reactions")
-	}
+	hearing = append(hearing, behaviorfields.Listeners(schema, reg, td.Name)...)
 	if len(keeping) == 0 && len(arming) == 0 && len(emitting) == 0 && len(hearing) == 0 {
 		return
 	}

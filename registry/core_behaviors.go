@@ -67,6 +67,7 @@ var coreBehaviors = []struct{ file, pkg string }{
 	{"holds", ComposablePackage},
 	{"payments", ComposablePackage},
 	{"formulas", ComposablePackage},
+	{"ordered", ComposablePackage},
 	{"seats", RulesPackage},
 	{"reconcile", RulesPackage},
 	{"schedules", RulesPackage},
@@ -183,6 +184,9 @@ var RulesBehaviors = []string{"Workflow", "Reactions", "Constants", "StateRules"
 	// #1312's Formulas: own fields a host's function computes, kept stale
 	// by their inputs' hash and in dependency order (#1313).
 	"Formulas",
+	// #1316's Ordered: a table's rows in an order a person sets, a
+	// position each on a field.
+	"Ordered",
 }
 
 // tableCreatesRows are the behaviors a table's create of a row runs that
@@ -459,7 +463,8 @@ type BehaviorListen struct {
 // declaration's listen references reach (ReferenceListen), each one's
 // schema and link, which D103's step 5 derives from the declaration where
 // per-behavior code read Reactions' config before. Reactions' are its
-// allTerminal and anyTerminal rules ({ schema, link }), rule by rule. None
+// allTerminal and anyTerminal rules ({ schema, link }), rule by rule, and
+// Formulas' its sets (#1315), by name. None
 // for a behavior that is not registered or names no listen, or a config
 // that does not read.
 func (r *Registry) BehaviorListens(name string, config json.RawMessage) []BehaviorListen {

@@ -364,6 +364,18 @@ fn a_development_store_moves_with_its_rows() {
 }
 
 scenario!(
+    ordered_rows_read_as_development_mode,
+    "ordered_rows",
+    common::parity::ordered_rows_read_as_development_mode
+);
+
+scenario!(
+    a_batch_answers_as_development_mode,
+    "batch",
+    common::parity::a_batch_answers_as_development_mode
+);
+
+scenario!(
     targeted_behavior_reads_answer_as_development_mode,
     "targeted_reads",
     common::parity::targeted_behavior_reads_answer_as_development_mode

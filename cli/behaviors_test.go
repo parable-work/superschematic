@@ -62,7 +62,7 @@ func TestBehaviorsThroughTheCommands(t *testing.T) {
 	assert.Contains(t, string(behaviorsTS), "export interface ItemBehaviors {")
 
 	_, err = runCommandWith(t, nil, "build", service, "--emit-ir", "--out", t.TempDir())
-	require.ErrorContains(t, err, `behavior "acme.Stock" on type "Item" is not a registered behavior (registered: Aliased, Approvals, Assignment, Blueprint, Budget, Calendar, Checklist, Collaborative, Comments, Constants, Dependencies, Derived, EffectiveDates, Evidence, ExternalAction, Formulas, Holds, Lease, Moderation, Numbering, Payments, Pool, Presence, Provenance, Reactions, Reconcile, Recurrence, Retries, Revisions, Rollups, Schedules, Seats, ServiceClock, StateRules, Stock, Timers, Waitlist, Workflow)`)
+	require.ErrorContains(t, err, `behavior "acme.Stock" on type "Item" is not a registered behavior (registered: Aliased, Approvals, Assignment, Blueprint, Budget, Calendar, Checklist, Collaborative, Comments, Constants, Dependencies, Derived, EffectiveDates, Evidence, ExternalAction, Formulas, Holds, Lease, Moderation, Numbering, Ordered, Payments, Pool, Presence, Provenance, Reactions, Reconcile, Recurrence, Retries, Revisions, Rollups, Schedules, Seats, ServiceClock, StateRules, Stock, Timers, Waitlist, Workflow)`)
 
 	yamlOut, err := runCommandWith(t, acme, "format", "--to=yaml", "--stdout", filepath.Join(service, "src/item.schema.json"))
 	require.NoError(t, err)
@@ -82,7 +82,7 @@ func TestBehaviorsThroughTheCommands(t *testing.T) {
 		} `json:"$defs"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(schemaOut), &def))
-	assert.Equal(t, []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Checklist", "Collaborative", "Comments", "Constants", "Dependencies", "Derived", "EffectiveDates", "Evidence", "ExternalAction", "Formulas", "Holds", "Lease", "Moderation", "Numbering", "Payments", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "ServiceClock", "StateRules", "Stock", "Timers", "Waitlist", "Workflow", "acme.Audited", "acme.Stock"}, def.Defs.BehaviorRef.Properties.Name.Enum)
+	assert.Equal(t, []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Checklist", "Collaborative", "Comments", "Constants", "Dependencies", "Derived", "EffectiveDates", "Evidence", "ExternalAction", "Formulas", "Holds", "Lease", "Moderation", "Numbering", "Ordered", "Payments", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "ServiceClock", "StateRules", "Stock", "Timers", "Waitlist", "Workflow", "acme.Audited", "acme.Stock"}, def.Defs.BehaviorRef.Properties.Name.Enum)
 	compileSchema(t, []byte(schemaOut), "superschematic://schema-file.json")
 }
 
@@ -177,7 +177,7 @@ func TestBehaviorsCommand_Extension(t *testing.T) {
 	assert.Len(t, files, 2)
 
 	_, err = runCommandWith(t, acme, "behaviors", "--out", out, "--extension", "shop", "--check")
-	require.EqualError(t, err, `behaviors: extension "shop" registers no behavior in this binary (registered: Aliased (core), Approvals (core), Assignment (core), Blueprint (core), Budget (core), Calendar (core), Checklist (core), Collaborative (core), Comments (core), Constants (core), Dependencies (core), Derived (core), EffectiveDates (core), Evidence (core), ExternalAction (core), Formulas (core), Holds (core), Lease (core), Moderation (core), Numbering (core), Payments (core), Pool (core), Presence (core), Provenance (core), Reactions (core), Reconcile (core), Recurrence (core), Retries (core), Revisions (core), Rollups (core), Schedules (core), Seats (core), ServiceClock (core), StateRules (core), Stock (core), Timers (core), Waitlist (core), Workflow (core), acme.Audited (extension acme), acme.Stock (extension acme))`)
+	require.EqualError(t, err, `behaviors: extension "shop" registers no behavior in this binary (registered: Aliased (core), Approvals (core), Assignment (core), Blueprint (core), Budget (core), Calendar (core), Checklist (core), Collaborative (core), Comments (core), Constants (core), Dependencies (core), Derived (core), EffectiveDates (core), Evidence (core), ExternalAction (core), Formulas (core), Holds (core), Lease (core), Moderation (core), Numbering (core), Ordered (core), Payments (core), Pool (core), Presence (core), Provenance (core), Reactions (core), Reconcile (core), Recurrence (core), Retries (core), Revisions (core), Rollups (core), Schedules (core), Seats (core), ServiceClock (core), StateRules (core), Stock (core), Timers (core), Waitlist (core), Workflow (core), acme.Audited (extension acme), acme.Stock (extension acme))`)
 
 	_, err = runCommandWith(t, acme, "behaviors", "--out", out, "--extension", "acme", "--check")
 	require.NoError(t, err)
@@ -185,11 +185,11 @@ func TestBehaviorsCommand_Extension(t *testing.T) {
 	core := filepath.Join(t.TempDir(), "core")
 	log, err := runCommandWith(t, nil, "behaviors", "--out", core)
 	require.NoError(t, err)
-	assert.Equal(t, "behaviors: 38 declaration(s) in "+core+"\n", log)
+	assert.Equal(t, "behaviors: 39 declaration(s) in "+core+"\n", log)
 	written, err := behaviorFiles(core)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"Aliased.behavior.json", "Approvals.behavior.json", "Assignment.behavior.json", "Blueprint.behavior.json", "Budget.behavior.json", "Calendar.behavior.json", "Checklist.behavior.json", "Collaborative.behavior.json", "Comments.behavior.json", "Constants.behavior.json", "Dependencies.behavior.json", "Derived.behavior.json", "EffectiveDates.behavior.json", "Evidence.behavior.json", "ExternalAction.behavior.json", "Formulas.behavior.json", "Holds.behavior.json", "Lease.behavior.json", "Moderation.behavior.json",
-		"Numbering.behavior.json", "Payments.behavior.json", "Pool.behavior.json", "Presence.behavior.json", "Provenance.behavior.json", "Reactions.behavior.json", "Reconcile.behavior.json", "Recurrence.behavior.json", "Retries.behavior.json", "Revisions.behavior.json", "Rollups.behavior.json",
+		"Numbering.behavior.json", "Ordered.behavior.json", "Payments.behavior.json", "Pool.behavior.json", "Presence.behavior.json", "Provenance.behavior.json", "Reactions.behavior.json", "Reconcile.behavior.json", "Recurrence.behavior.json", "Retries.behavior.json", "Revisions.behavior.json", "Rollups.behavior.json",
 		"Schedules.behavior.json", "Seats.behavior.json", "ServiceClock.behavior.json", "StateRules.behavior.json", "Stock.behavior.json", "Timers.behavior.json", "Waitlist.behavior.json", "Workflow.behavior.json"}, slices.Sorted(maps.Keys(written)))
 	_, err = runCommandWith(t, nil, "behaviors", "--out", out, "--check")
 	require.ErrorContains(t, err, "acme.Audited.behavior.json is no registered behavior's declaration")
@@ -210,11 +210,11 @@ func TestBehaviorsCommand_Package(t *testing.T) {
 	engine := filepath.Join(t.TempDir(), "engine")
 	log, err := runCommandWith(t, nil, "behaviors", "--package", "@superschematic/engine", "--out", engine)
 	require.NoError(t, err)
-	assert.Equal(t, "behaviors: 24 declaration(s) in "+engine+"\n", log)
+	assert.Equal(t, "behaviors: 25 declaration(s) in "+engine+"\n", log)
 	files, err := behaviorFiles(engine)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"Approvals.behavior.json", "Assignment.behavior.json", "Blueprint.behavior.json", "Budget.behavior.json", "Calendar.behavior.json", "Comments.behavior.json",
-		"Constants.behavior.json", "Dependencies.behavior.json", "Derived.behavior.json", "Formulas.behavior.json", "Holds.behavior.json", "Lease.behavior.json", "Numbering.behavior.json", "Payments.behavior.json",
+		"Constants.behavior.json", "Dependencies.behavior.json", "Derived.behavior.json", "Formulas.behavior.json", "Holds.behavior.json", "Lease.behavior.json", "Numbering.behavior.json", "Ordered.behavior.json", "Payments.behavior.json",
 		"Presence.behavior.json", "Provenance.behavior.json", "Reactions.behavior.json", "Retries.behavior.json", "Revisions.behavior.json", "Rollups.behavior.json", "StateRules.behavior.json",
 		"Stock.behavior.json", "Timers.behavior.json", "Workflow.behavior.json"}, slices.Sorted(maps.Keys(files)))
 	_, err = runCommandWith(t, nil, "behaviors", "--package", "@superschematic/engine", "--out", engine, "--check")
@@ -236,7 +236,7 @@ func TestBehaviorsCommand_Package(t *testing.T) {
 	_, err = runCommandWith(t, nil, "behaviors", "--package", "@superschematic/engine", "--out", rules, "--check")
 	require.EqualError(t, err, "behaviors: "+rules+": Approvals.behavior.json is missing; Assignment.behavior.json is missing; Blueprint.behavior.json is missing; Budget.behavior.json is missing; "+
 		"Calendar.behavior.json is missing; Comments.behavior.json is missing; Constants.behavior.json is missing; Dependencies.behavior.json is missing; Derived.behavior.json is missing; "+
-		"Formulas.behavior.json is missing; Holds.behavior.json is missing; Lease.behavior.json is missing; Numbering.behavior.json is missing; Payments.behavior.json is missing; Presence.behavior.json is missing; "+
+		"Formulas.behavior.json is missing; Holds.behavior.json is missing; Lease.behavior.json is missing; Numbering.behavior.json is missing; Ordered.behavior.json is missing; Payments.behavior.json is missing; Presence.behavior.json is missing; "+
 		"Provenance.behavior.json is missing; Reactions.behavior.json is missing; Retries.behavior.json is missing; Revisions.behavior.json is missing; Rollups.behavior.json is missing; "+
 		"StateRules.behavior.json is missing; Stock.behavior.json is missing; Timers.behavior.json is missing; Workflow.behavior.json is missing; "+
 		"Aliased.behavior.json is no registered behavior's declaration; Checklist.behavior.json is no registered behavior's declaration; Collaborative.behavior.json is no registered behavior's declaration; EffectiveDates.behavior.json is no registered behavior's declaration; Evidence.behavior.json is no registered behavior's declaration; ExternalAction.behavior.json is no registered behavior's declaration; Moderation.behavior.json is no registered behavior's declaration; Pool.behavior.json is no registered behavior's declaration; Reconcile.behavior.json is no registered behavior's declaration; "+
@@ -305,7 +305,7 @@ func TestCoreBehaviorsWithNoExtension(t *testing.T) {
 		} `json:"$defs"`
 	}
 	require.NoError(t, json.Unmarshal([]byte(schemaOut), &def))
-	assert.Equal(t, []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Checklist", "Collaborative", "Comments", "Constants", "Dependencies", "Derived", "EffectiveDates", "Evidence", "ExternalAction", "Formulas", "Holds", "Lease", "Moderation", "Numbering", "Payments", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "ServiceClock", "StateRules", "Stock", "Timers", "Waitlist", "Workflow"}, def.Defs.BehaviorRef.Properties.Name.Enum)
+	assert.Equal(t, []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Checklist", "Collaborative", "Comments", "Constants", "Dependencies", "Derived", "EffectiveDates", "Evidence", "ExternalAction", "Formulas", "Holds", "Lease", "Moderation", "Numbering", "Ordered", "Payments", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "ServiceClock", "StateRules", "Stock", "Timers", "Waitlist", "Workflow"}, def.Defs.BehaviorRef.Properties.Name.Enum)
 
 	// Dependencies, whose config names other schemas, loads in both forms to
 	// the same IR; the loader resolves none of those names.

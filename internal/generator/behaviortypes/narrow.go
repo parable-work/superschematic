@@ -98,6 +98,7 @@ var coreNarrowers = map[string]narrower{
 	"Derived":      narrowDerived,
 	"Provenance":   narrowProvenance,
 	"Formulas":     narrowFormulas,
+	"Ordered":      narrowOrdered,
 	"Assignment":   narrowAssignment,
 	"Lease":        narrowLease,
 	"Presence":     narrowPresence,
@@ -728,6 +729,13 @@ func narrowNumbering(n *Narrowing, _ map[string]any, _ Target) error {
 		typedField{"seq", integer(), false},
 		typedField{"label", map[string]any{"type": "string"}, false},
 	)
+}
+
+// Ordered: the position is absent on a row made before its table composed
+// Ordered, until arrange places it. The config changes its type in
+// nothing, so a nil config narrows as any does.
+func narrowOrdered(n *Narrowing, _ map[string]any, _ Target) error {
+	return setFields(n, typedField{"position", map[string]any{"type": "string"}, false})
 }
 
 // timersOutcomes are what a fire's move meets, as a deadline's outcome
@@ -1538,18 +1546,22 @@ func narrowDerived(n *Narrowing, config map[string]any, target Target) error {
 }
 
 // Formulas: stale lists the config's formula fields, settled and errors
-// hold a record by formula field, so none is required, and settle takes
+// hold a record by formula field, so none is required, an error's input is
+// a formula field or a set, and settle takes
 // each field's value in the field's own type, or null for a function that
 // gives none, and answers with the config's field names (#1312).
 func narrowFormulas(n *Narrowing, config map[string]any, target Target) error {
 	fields, _ := config["fields"].(map[string]any)
 	names := SortedKeys(fields)
+	// The input a field failed for: a formula field whose function failed,
+	// or a set with more rows than a formula reads (#1315).
+	sets, _ := config["sets"].(map[string]any)
 	failure := map[string]any{
 		"type": "object", "additionalProperties": false, "required": []any{"message"},
 		"properties": map[string]any{
 			"class":   map[string]any{"type": "string"},
 			"message": map[string]any{"type": "string"},
-			"input":   EnumOf(names),
+			"input":   EnumOf(append(slices.Clone(names), SortedKeys(sets)...)),
 		},
 	}
 	record := map[string]any{

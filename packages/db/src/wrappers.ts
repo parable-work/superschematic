@@ -759,6 +759,33 @@ export interface NumberingConfig {
  */
 export type Numbering<C extends NumberingConfig> = string | null;
 
+/** Ordered's config on a field (#1316). */
+export interface OrderedConfig {
+  /** What the rows are ordered within: an own field or a to-one relation of the table, by its name, a sheet's rows among themselves. One order for the whole table when absent. It stays while the table has rows. */
+  readonly within?: string;
+}
+
+/**
+ * A table's rows in an order a person sets (#1316): `rank: Ordered` for
+ * one order of the whole table, `rank: Ordered<{ within: "sheet" }>` for
+ * each sheet's rows among themselves. The type stays a table: the field's
+ * column holds the row's position, an order key that sorts as text, with a
+ * key between any two, so a move writes one row. A create puts its row at
+ * the end of its group, and so does a write that moves the row's within.
+ * Only the use's operations change a position: rank.moveBefore and
+ * rank.moveAfter put the row beside another of its group, rank.moveToStart
+ * and rank.moveToEnd at an end, and the table's rank.arrange takes every
+ * row of a group in the order wanted and writes the fewest. The use's ends
+ * are a table of its own, kept for the table as a whole
+ * (row_rank_ends), which every placement writes held to the version it
+ * read, so two placements in one group never take one position. The
+ * position is null on a row made before the table composed Ordered, until
+ * arrange places it. A list with no sort, in development and runtime
+ * mode, reads the rows in this order. A repository's row types the field
+ * string | null.
+ */
+export type Ordered<C extends OrderedConfig = {}> = string | null;
+
 /** Aliased's config on a field (D147). */
 export interface AliasedConfig {
   /** How two names read as one: lower, the default, ignores their case and their runs of white space; slug keeps only their letters and digits, in lower case. */
@@ -1152,9 +1179,9 @@ export interface DerivedOn<T> {
  */
 export type Derived<T, C extends DerivedOn<T>> = NonNullable<unknown>;
 
-/** One formula field of FormulasOn<T> (#1312, #1313, #1314): the table's own fields its function reads, other formula fields among them and never itself; the function's name or its source, one and never both; and a text to move when a named function's body changes. */
-export type FormulaFieldOn<T> = {
-  readonly from: readonly Extract<keyof T, string>[];
+/** One formula field of FormulasOn<T> (#1312, #1313, #1314, #1315): what its function reads, each an own field of the table, other formula fields among them and never itself, a path of to-one relations to a field of the row they reach ("customer.tier"), or a set the config declares; the function's name or its source, one and never both; and a text to move when a named function's body changes. */
+export type FormulaFieldOn<T, S extends string = never> = {
+  readonly from: readonly (Extract<keyof T, string> | `${Extract<keyof T, string>}.${string}` | S)[];
   /** A text the author moves when a named function's body changes, so that every row's value is stale again. */
   readonly revision?: string;
 } & (
@@ -1170,12 +1197,39 @@ export type FormulaFieldOn<T> = {
     }
 );
 
-/** Formulas' config on a table (#1312): the formula fields, by the table's own field, and the permission a host needs to read what is pending and to settle. */
-export interface FormulasOn<T> {
-  readonly fields: { readonly [F in Extract<keyof T, string>]?: FormulaFieldOn<T> };
+/** The rows of a set of FormulasOn<T> (#1315): the table whose rows point at this one, the to-one relation they point through, and what a row holds to be among them. */
+interface FormulaSetSourceOn {
+  /** The table whose rows point at this one, which composes a behavior. */
+  readonly schema: string;
+  /** Its to-one relation to this table. */
+  readonly link: string;
+  /** What a row holds to be in the set, by own field of that table: 1 to 8, each a string, a number or a boolean the field equals. */
+  readonly where?: Readonly<Record<string, string | number | boolean>>;
+}
+
+/**
+ * One set of FormulasOn<T> (#1315): the rows of another table that point
+ * at the row, folded to one number (their count, or the sum, min or max of
+ * a number field) or handed to the function as the fields named of each,
+ * 1 to 16, in key order. A set reads at most 10,000 rows and hands at most
+ * 1,000: past that the fields that read it settle with an error.
+ */
+export type FormulaSetOn =
+  | (FormulaSetSourceOn & { readonly fold: "count"; readonly field?: never; readonly fields?: never })
+  | (FormulaSetSourceOn & { readonly fold: "sum" | "min" | "max"; readonly field: string; readonly fields?: never })
+  | (FormulaSetSourceOn & { readonly fields: readonly string[]; readonly fold?: never; readonly field?: never });
+
+/** Formulas' config on a table (#1312, #1315): the formula fields, by the table's own field, the sets they read, by a name no field of the table has, and the permission a host needs to read what is pending and to settle. S is the sets' names, which Formulas<T, C> reads from the config. */
+export interface FormulasOn<T, S extends string = never> {
+  readonly fields: { readonly [F in Extract<keyof T, string>]?: FormulaFieldOn<T, S> };
+  /** The sets of rows that point at the row, by the name a field's from reads them under: at most 16, each read by a field. */
+  readonly sets?: { readonly [N in S]: FormulaSetOn };
   /** The permission a host needs to read what is pending and to settle values. */
   readonly permission: string;
 }
+
+/** The names of the sets a Formulas config declares. */
+export type FormulaSetNames<C> = C extends { readonly sets: infer Sets } ? Extract<keyof Sets, string> : never;
 
 /**
  * Own fields a function computes from other own fields of the row (#1312,
@@ -1188,11 +1242,19 @@ export interface FormulasOn<T> {
  * keeps the fields in dependency order and refuses a circle. A host reads
  * a row's stale fields with formulas.pending, or the table's with
  * formulas.staleFormulas, computes them, and writes them with
- * formulas.settle; a caller's write of a formula field is refused. Like
- * Timers, it resolves to the empty object type; the first type argument is
- * the table itself.
+ * formulas.settle; a caller's write of a formula field is refused.
+ *
+ * A function reads beyond the row what the config declares (#1315): a
+ * field of a row a path of to-one relations reaches, and a set of the rows
+ * that point at the row:
+ * `Formulas<Order, { sets: { amounts: { schema: "Line"; link: "order"; fold: "sum"; field: "amount" } }; fields: { total: { from: ["amounts", "shipping", "customer.tier"]; function: "orders.total" } }; permission: "orders.compute" }>`.
+ * A write of a row of a set makes the fields that read it stale on the row
+ * it points at; a write of a row a path reaches shows at the next read.
+ *
+ * Like Timers, it resolves to the empty object type; the first type
+ * argument is the table itself.
  */
-export type Formulas<T, C extends FormulasOn<T>> = NonNullable<unknown>;
+export type Formulas<T, C extends FormulasOn<T, FormulaSetNames<C>>> = NonNullable<unknown>;
 
 /** Provenance's config on a table (D73, D103's step 4): the fields it records, which writes enter review, and the states of the table's Workflow a move into which requires fields out of review. */
 export interface ProvenanceOn<T> {

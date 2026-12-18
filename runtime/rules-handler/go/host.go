@@ -7,7 +7,9 @@ package ruleshandler
 // transaction, its reads answered, its unit applied whole, run again from
 // fresh state when a fence did not hold, up to the layout's MaxAttempts
 // times, then refused as busy. The runner runs what the change queue holds
-// and the deadlines due, each a request of its own.
+// and the deadlines due, each a request of its own. A batch (#1317) runs an
+// item at a time in the one transaction, each item's unit applied before
+// the next reads, and an item refused rolls back the ones before it.
 
 import (
 	"context"
@@ -166,8 +168,18 @@ func Serve(ctx context.Context, store Store, request any, rc Context, options Se
 		head += `,"respond":` + string(respondText)
 	}
 	kind := kindOf(requestText)
+	items := batchItems(requestText)
 	for attempt := 0; attempt < layout.MaxAttempts; attempt++ {
-		outcome, err := attemptOnce(ctx, store, kind, head, layout.MaxReadRounds)
+		var outcome Outcome
+		var err error
+		if items != nil {
+			itemHead := func(offset int) string {
+				return fmt.Sprintf(`{"request":{"kind":"batch","items":[%s],"offset":%d,"total":%d},"context":%s,"policy":%s`, items[offset], offset, len(items), contextText, policyText)
+			}
+			outcome, err = attemptBatch(ctx, store, len(items), itemHead, layout.MaxReadRounds, options.Respond)
+		} else {
+			outcome, err = attemptOnce(ctx, store, kind, head, layout.MaxReadRounds)
+		}
 		if errors.Is(err, errMoved) {
 			continue
 		}
@@ -181,6 +193,107 @@ func Serve(ctx context.Context, store Store, request any, rc Context, options Se
 	}
 	busy := RefusalOf("busy", fmt.Sprintf("%s: the rows kept moving while the request ran; it ran %d times and nothing was written, so it may be tried again", kind, layout.MaxAttempts))
 	return Outcome{Refused: &busy}, nil
+}
+
+// batchItems is the items of a batch (#1317) a host runs one at a time: a
+// batch of two items or more that is not itself one item of another's run.
+// Nil for any other request.
+func batchItems(request []byte) []json.RawMessage {
+	var head struct {
+		Kind   string            `json:"kind"`
+		Items  []json.RawMessage `json:"items"`
+		Offset int               `json:"offset"`
+		Total  *int              `json:"total"`
+	}
+	if err := json.Unmarshal(request, &head); err != nil || head.Kind != "batch" || len(head.Items) < 2 || head.Offset != 0 || head.Total != nil {
+		return nil
+	}
+	return head.Items
+}
+
+// errUndone is a batch an item refused: what the items before it wrote goes
+// with the rollback, and the refusal is the batch's.
+var errUndone = errors.New("undone")
+
+// attemptBatch runs a batch's items once in the store's own transaction,
+// one at a time, each a batch of one that says where it stands (itemHead),
+// its unit applied before the next item reads, so an item reads what the
+// ones before it wrote: each item's result in order, committed, when every
+// item's unit applied; the first refusal, rolled back; errMoved, rolled
+// back, when a fence did not hold.
+func attemptBatch(ctx context.Context, store Store, items int, itemHead func(offset int) string, maxReadRounds int, respond *Respond) (outcome Outcome, err error) {
+	if err := store.Begin(ctx); err != nil {
+		return Outcome{}, err
+	}
+	defer func() {
+		if errors.Is(err, errUndone) {
+			if err = store.Rollback(ctx); err == nil {
+				outcome, err = written(outcome, respond)
+			}
+			return
+		}
+		if err != nil {
+			if undo := store.Rollback(ctx); undo != nil && !errors.Is(err, errMoved) {
+				err = errors.Join(err, undo)
+			} else if undo != nil {
+				err = undo
+			}
+			return
+		}
+		if err = store.Commit(ctx); err == nil {
+			outcome, err = written(outcome, respond)
+		}
+	}()
+	results := make([]json.RawMessage, 0, items)
+	for offset := 0; offset < items; offset++ {
+		one, err := runOnce(ctx, store, "batch", itemHead(offset), maxReadRounds)
+		if err != nil {
+			return Outcome{}, err
+		}
+		if one.Refused != nil {
+			return Outcome{Refused: one.Refused}, errUndone
+		}
+		var answered struct {
+			Results []json.RawMessage `json:"results"`
+		}
+		if err := json.Unmarshal(one.Response, &answered); err != nil {
+			return Outcome{}, fmt.Errorf("rules-handler: decode a batch item's answer: %w", err)
+		}
+		results = append(results, answered.Results...)
+	}
+	response, err := json.Marshal(map[string][]json.RawMessage{"results": results})
+	if err != nil {
+		return Outcome{}, err
+	}
+	return Outcome{Response: response}, nil
+}
+
+// written is an outcome with the HTTP response the handler writes it as,
+// when one is asked for.
+func written(outcome Outcome, respond *Respond) (Outcome, error) {
+	if respond == nil {
+		return outcome, nil
+	}
+	input := map[string]any{"answer": respond.Answer, "requestId": respond.RequestID}
+	if outcome.Refused != nil {
+		input["refused"] = outcome.Refused
+	} else {
+		input["response"] = outcome.Response
+	}
+	text, err := encode(input)
+	if err != nil {
+		return Outcome{}, err
+	}
+	out, err := Call(OpRespond, text)
+	if err != nil {
+		return Outcome{}, err
+	}
+	var http HTTPResponse
+	if err := json.Unmarshal(out, &http); err != nil {
+		return Outcome{}, fmt.Errorf("rules-handler: decode the handler's response: %w", err)
+	}
+	outcome.HTTP = &http
+	return outcome, nil
 }
 
 // attemptOnce runs a request once in the store's own transaction: its
@@ -201,6 +314,12 @@ func attemptOnce(ctx context.Context, store Store, kind, head string, maxReadRou
 		}
 		err = store.Commit(ctx)
 	}()
+	return runOnce(ctx, store, kind, head, maxReadRounds)
+}
+
+// runOnce runs a request once in the transaction the store has open: its
+// outcome when its unit applied, errMoved when a fence did not hold.
+func runOnce(ctx context.Context, store Store, kind, head string, maxReadRounds int) (Outcome, error) {
 	var answers []string
 	for round := 0; round < maxReadRounds; round++ {
 		out, err := Call(OpRun, []byte(head+`,"answers":{"reads":[`+strings.Join(answers, ",")+`]}}`))

@@ -57,6 +57,7 @@ includes the expected results, so a change in behavior fails the run.
 | [`waitlist.json`](/superschematic/guides/waitlist/) | The first offer expires and the second customer accepts the released unit. |
 | [`effective-dates.json`](/superschematic/guides/effective-dates/) | A correction changes the current price while the original version stays readable. |
 | [`formulas.json`](/superschematic/guides/formulas/) | A chain of formulas settles in one call and stops where a value did not move. |
+| [`ordered.json`](/superschematic/guides/ordered/) | A move writes one row, and an arrange writes the fewest. |
 | [`external-action.json`](/superschematic/guides/external-action/) | A worker confirms a lost acknowledgment by checking the provider. |
 
 ## Write a scenario
