@@ -3069,18 +3069,34 @@ fn build_parallel_restore_script(remote_archives: &[String]) -> String {
             "set -e; WS=\"$PWD\"; tar -xzf \"$WS/\"{q} -C \"$WS/repo\" && rm -f \"$WS/\"{q}"
         );
     }
-    let mut script = String::from("set -e; WS=\"$PWD\"; rc=0\n");
+    // Extract each archive concurrently into an isolated per-archive staging
+    // directory so parallel `tar` workers never race on `mkdir` of shared
+    // parent paths (such as `platform-schemas/dist/...` under gVisor), then
+    // merge into `$WS/repo` via hardlinks (falling back to copy when needed).
+    let mut script = String::from(
+        "set -e; WS=\"$PWD\"; STAGE=\"$WS/.restore-tmp\"; rm -rf \"$STAGE\"; mkdir -p \"$STAGE\"; rc=0\n",
+    );
+    let mut idx = 0usize;
     for chunk in remote_archives.chunks(RESTORE_MAX_CONCURRENCY) {
         script.push_str("pids=\"\"\n");
+        let start = idx;
         for rel in chunk {
             let q = shell_quote(rel);
+            let slot = idx;
+            idx += 1;
             script.push_str(&format!(
-                "(tar -xzf \"$WS/\"{q} -C \"$WS/repo\" && rm -f \"$WS/\"{q}) & pids=\"$pids $!\"\n"
+                "(mkdir -p \"$STAGE/{slot}\" && tar -xzf \"$WS/\"{q} -C \"$STAGE/{slot}\" && rm -f \"$WS/\"{q}) & pids=\"$pids $!\"\n"
             ));
         }
         script.push_str("for p in $pids; do wait \"$p\" || rc=1; done\n");
-        script.push_str("[ \"$rc\" -eq 0 ] || exit \"$rc\"\n");
+        script.push_str("[ \"$rc\" -eq 0 ] || { rm -rf \"$STAGE\"; exit \"$rc\"; }\n");
+        for slot in start..idx {
+            script.push_str(&format!(
+                "(cp -alf \"$STAGE/{slot}/.\" \"$WS/repo/\" 2>/dev/null || cp -af \"$STAGE/{slot}/.\" \"$WS/repo/\") && rm -rf \"$STAGE/{slot}\"\n"
+            ));
+        }
     }
+    script.push_str("rm -rf \"$STAGE\"\n");
     script
 }
 
@@ -3211,7 +3227,8 @@ mod restore_script_tests {
         fs::create_dir_all(src.join("dist/types/a")).unwrap();
         fs::create_dir_all(src.join("dist/types/b")).unwrap();
         fs::create_dir_all(src.join("dist/types/c")).unwrap();
-        fs::create_dir_all(&repo).unwrap();
+        fs::create_dir_all(repo.join("dist/types/a")).unwrap();
+        fs::write(repo.join("dist/types/a/f.txt"), "stale").unwrap();
         fs::write(src.join("dist/types/a/f.txt"), "alpha").unwrap();
         fs::write(src.join("dist/types/b/f.txt"), "beta").unwrap();
         fs::write(src.join("dist/types/c/f.txt"), "gamma").unwrap();
@@ -3261,5 +3278,6 @@ mod restore_script_tests {
         for name in &archives {
             assert!(!ws.join(name).exists());
         }
+        assert!(!ws.join(".restore-tmp").exists());
     }
 }
