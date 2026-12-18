@@ -1164,6 +1164,15 @@ jobs:
           bun run typecheck
           bun run test
 
+      - name: runtime/formulas/typescript typecheck + build + test (Bun, Node.js and a workerd bundle)
+        # The formula evaluator (#1314), which the rules-handler's tests
+        # below load from its dist/.
+        working-directory: runtime/formulas/typescript
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun run test
+
       - name: runtime/rules-handler/typescript typecheck + build + test (wasm32 build, Bun and Node.js)
         # Development mode's handler built for wasm32 (D117): every rules
         # transcript and rules-dev's store session replayed over bun:sqlite,

@@ -1,0 +1,42 @@
+{
+  "name": "@superschematic/formulas",
+  "version": "0.0.0",
+  "description": "Runs a Formulas field's source (#1314): one JavaScript or TypeScript function of an object of its inputs, in a QuickJS WebAssembly sandbox with no clock, no randomness, no network and no file, a step limit and a heap limit per call. The rules handler (@superschematic/rules-handler) takes its evaluator as an option. Runs in Bun, Node and Workers.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js"
+    }
+  },
+  "files": [
+    "dist/*.js",
+    "dist/*.d.ts"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun run build && tsc --noEmit -p tsconfig.test.json && bun test test && node test/node.mjs"
+  },
+  "dependencies": {
+    "quickjs-wasi": "3.6.2"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.0",
+    "@types/node": "22.19.9",
+    "typescript": "7.0.2"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/parable-work/superschematic",
+    "directory": "runtime/formulas/typescript"
+  }
+}

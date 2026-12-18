@@ -30,7 +30,10 @@
 //!   `namespace` defaults to `"default"`.
 //!   The request, the reads, the answers and the unit are the handler's
 //!   serde forms ([`Request`], [`StoreRead`], [`StoreAnswer`], [`Unit`]),
-//!   and the policy is D58's JSON (`"allowAll"` when absent).
+//!   and the policy is D58's JSON (`"allowAll"` when absent). `"sources"`,
+//!   from a host that runs a Formulas field's source (#1314), holds the
+//!   sources its evaluator refused, each with why; a host without it has
+//!   no evaluator, and a define refuses a field that gives a source.
 //! - `route`: `{"request": {"method", "path", "query"?, "headers"?:
 //!   [[name, value]], "body"?: text}, "requestId"}` to what the request
 //!   routes to: `{"handle": {"namespace", "request": Request, "answer": {"kind": "data" |
@@ -317,6 +320,10 @@ struct RunInput {
     answers: StoreAnswers,
     #[serde(default)]
     policy: Policy,
+    /// The Formulas sources the host's evaluator refused, each with why
+    /// (#1314); absent when the host has no evaluator.
+    #[serde(default)]
+    sources: Option<BTreeMap<String, String>>,
     /// How a routed request's answer is written, when the host wants its
     /// HTTP response with the answer.
     #[serde(default)]
@@ -353,6 +360,10 @@ fn run(op: Op, input: RunInput) -> Result<Value, Failure> {
     let context = Context::new(caller, now, request, id).with_namespace(namespace);
     let state = current();
     let handler = Handler::new(&state.core, &state.declarations).with_policy(&input.policy);
+    let handler = match &input.sources {
+        Some(refused) => handler.with_formula_sources(refused),
+        None => handler,
+    };
     let (response, unit) = match handler.run(&input.request, &context, &input.answers) {
         HandlerStep::Read(reads) => return Ok(json!({ "read": to_json(&reads)? })),
         HandlerStep::Done(Done { response, unit }) => (response, unit),

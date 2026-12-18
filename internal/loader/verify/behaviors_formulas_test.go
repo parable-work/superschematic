@@ -133,3 +133,36 @@ func TestFormulasConfigRefusals(t *testing.T) {
 		})
 	}
 }
+
+// A formula field names a function or gives its source (#1314), never
+// both and never neither; one that gives a source loads.
+func TestFormulasFunctionOrSource(t *testing.T) {
+	const prefix = "type Line: behavior Formulas config: "
+	with := func(subtotal map[string]any) map[string]any {
+		doc := formulasDoc(nil)
+		line := doc["types"].(map[string]any)["Line"].(map[string]any)
+		config := line["behaviors"].([]any)[1].(map[string]any)["config"].(map[string]any)
+		config["fields"] = map[string]any{"subtotal": subtotal}
+		return doc
+	}
+	from := []string{"quantity", "unitPrice"}
+	source := "({ quantity, unitPrice }) => quantity * unitPrice"
+	if _, err := loader.LoadService(writeDerivedService(t, with(map[string]any{"from": from, "source": source}), "DB")); err != nil {
+		t.Fatalf("LoadService failed for a formula that gives its source: %v", err)
+	}
+	for _, tc := range []struct {
+		name     string
+		subtotal map[string]any
+		want     string
+	}{
+		{"neither", map[string]any{"from": from}, "fields: subtotal names no function and gives no source"},
+		{"both", map[string]any{"from": from, "function": "lines.subtotal", "source": source}, "fields: subtotal names a function and gives a source: a formula has one or the other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := loader.LoadService(writeDerivedService(t, with(tc.subtotal), "DB"))
+			if err == nil || !strings.Contains(err.Error(), prefix+tc.want) {
+				t.Fatalf("LoadService = %v, want error containing %q", err, prefix+tc.want)
+			}
+		})
+	}
+}

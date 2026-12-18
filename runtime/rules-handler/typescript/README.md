@@ -52,6 +52,26 @@ setInterval(() => dev.runDue(), 1000);
   so a number wider than a double reaches the handler unrounded. A unit's
   values come back through `JSON.parse`; pass `codec` for a lossless one.
 
+## Formulas that give their source
+
+A Formulas field may give its JavaScript or TypeScript `source` in place
+of a function's name (#1314). A host runs one only with an evaluator,
+which `@superschematic/formulas` makes:
+
+```ts
+import { openFormulaEvaluator } from '@superschematic/formulas/node';
+import { openDev } from '@superschematic/rules-handler/sqlite';
+
+const dev = await openDev('dev.db', { formulas: await openFormulaEvaluator() });
+```
+
+A define then checks each source, a write that leaves a row stale settles
+the row's sources in its own transaction (a second batch on D1), as the
+host's runner holding the permission the config names, and a publish
+computes the type's rows again; `recalculate: 'whenAsked'` leaves that to
+`dev.recalculate(type)`. Without `formulas` the host refuses a define of
+such a field.
+
 ## Building and testing
 
 ```

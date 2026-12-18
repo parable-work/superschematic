@@ -485,6 +485,46 @@ fn waiting(reads: &mut Reads<'_>) -> HandlerStep {
     HandlerStep::Read(std::mem::take(&mut reads.need))
 }
 
+/// formulas_source_check refuses a Formulas field that gives its source
+/// (#1314) on a host with no evaluator to run one (`sources` is `None`),
+/// and a source the host's evaluator refused, with its reason. The core
+/// only compares a source; what runs it is the host's.
+pub(crate) fn formulas_source_check(
+    model: &Model,
+    sources: Option<&BTreeMap<String, String>>,
+) -> Result<(), Refusal> {
+    for used in &model.uses {
+        if used.spec.behavior != "Formulas" {
+            continue;
+        }
+        let Some(fields) = used
+            .spec
+            .config
+            .as_ref()
+            .and_then(|config| config.get("fields"))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        for (name, entry) in fields {
+            let Some(source) = entry.get("source").and_then(Value::as_str) else {
+                continue;
+            };
+            let reason = match sources {
+                None => format!(
+                    "fields: {name} gives its source, and this host has no evaluator to run one"
+                ),
+                Some(refused) => match refused.get(source) {
+                    Some(why) => format!("fields: {name}'s source is refused: {why}"),
+                    None => continue,
+                },
+            };
+            return Err(rule_refusal(model, used, "Formulas", reason));
+        }
+    }
+    Ok(())
+}
+
 fn derived_rule_refusal(model: &Model, used: &Use, reason: String) -> Refusal {
     rule_refusal(model, used, "Derived", reason)
 }

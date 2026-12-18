@@ -1,6 +1,6 @@
 {
   "name": "Formulas",
-  "description": "Own fields a function computes from other own fields of the row, formula fields among them. The core runs no function: it hashes each field's function name, revision, output and inputs, holds the field stale while that hash differs from the one it was settled under, and takes the values a host computed through settle. A field that reads another formula field awaits it, the fields are kept in dependency order, and a cycle refuses the config. A value is written with the operation's update(), so the type's validation and every guard judge it; a caller's write of a formula field, and another behavior's, is refused. A function that fails settles its field with no value and an error, and so does every field that reads it.",
+  "description": "Own fields a function computes from other own fields of the row, formula fields among them. The core runs no function: it hashes each field's function name or source, revision, output and inputs, holds the field stale while that hash differs from the one it was settled under, and takes the values a host computed through settle. A field that reads another formula field awaits it, the fields are kept in dependency order, and a cycle refuses the config. A value is written with the operation's update(), so the type's validation and every guard judge it; a caller's write of a formula field, and another behavior's, is refused. A function that fails settles its field with no value and an error, and so does every field that reads it.",
   "configSchema": {
     "additionalProperties": false,
     "properties": {
@@ -20,21 +20,26 @@
               "uniqueItems": true
             },
             "function": {
-              "description": "The name of the function that computes the value, which the host maps to code and the core only compares.",
+              "description": "The name of the function that computes the value, which the host maps to code and the core only compares. A field names a function or gives its source, never both.",
               "maxLength": 200,
               "minLength": 1,
               "type": "string"
             },
             "revision": {
-              "description": "A text the author moves when the function's body changes, so that every row's value is stale again.",
+              "description": "A text the author moves when a named function's body changes, so that every row's value is stale again.",
               "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "source": {
+              "description": "The function itself: one JavaScript or TypeScript function of an object of its inputs, which a host with an evaluator runs and the core only compares. An edit of it makes every row's value stale.",
+              "maxLength": 8192,
               "minLength": 1,
               "type": "string"
             }
           },
           "required": [
-            "from",
-            "function"
+            "from"
           ],
           "type": "object"
         },
@@ -123,6 +128,7 @@
                   "type": "string"
                 },
                 "function": {
+                  "description": "The function's name, for a field that names one.",
                   "type": "string"
                 },
                 "inputs": {
@@ -138,11 +144,14 @@
                 },
                 "revision": {
                   "type": "string"
+                },
+                "source": {
+                  "description": "The function's source, for a field that gives it.",
+                  "type": "string"
                 }
               },
               "required": [
                 "field",
-                "function",
                 "inputs",
                 "awaits",
                 "failed",
@@ -333,6 +342,7 @@
                         "type": "string"
                       },
                       "function": {
+                        "description": "The function's name, for a field that names one.",
                         "type": "string"
                       },
                       "inputs": {
@@ -348,11 +358,14 @@
                       },
                       "revision": {
                         "type": "string"
+                      },
+                      "source": {
+                        "description": "The function's source, for a field that gives it.",
+                        "type": "string"
                       }
                     },
                     "required": [
                       "field",
-                      "function",
                       "inputs",
                       "awaits",
                       "failed",

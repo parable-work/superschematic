@@ -325,10 +325,12 @@ export type FormulasConfigSchema = {
   readonly fields: { readonly [key: string]: {
     /** The own top-level fields the function reads, other formula fields among them, never the field itself. */
     readonly from: readonly string[];
-    /** The name of the function that computes the value, which the host maps to code and the core only compares. */
-    readonly function: string;
-    /** A text the author moves when the function's body changes, so that every row's value is stale again. */
+    /** The name of the function that computes the value, which the host maps to code and the core only compares. A field names a function or gives its source, never both. */
+    readonly function?: string;
+    /** A text the author moves when a named function's body changes, so that every row's value is stale again. */
     readonly revision?: string;
+    /** The function itself: one JavaScript or TypeScript function of an object of its inputs, which a host with an evaluator runs and the core only compares. An edit of it makes every row's value stale. */
+    readonly source?: string;
   } };
   /** The permission a caller needs to read what is pending and to settle. */
   readonly permission: string;

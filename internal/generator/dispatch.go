@@ -702,6 +702,10 @@ func (r run) generateAPI() error {
 			return err
 		}
 	}
+	// A Go or a Rust server runs no formula's source (#1314).
+	if err := r.checkFormulaSources(); err != nil {
+		return fmt.Errorf("generator: %w", err)
+	}
 	switch lang := r.Outputs.API.Language; lang {
 	case APILanguageGo:
 		if err := r.warnGoTableOperationsUnserved(); err != nil {

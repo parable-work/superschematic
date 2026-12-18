@@ -35,7 +35,14 @@ const formulas: FormulasOn<Line> = {
 const unknownField: FormulasOn<Line> = { fields: { weight: { from: ["quantity"], function: "f" } }, permission: "p" };
 // @ts-expect-error discount is no field of Line
 const unknownInput: FormulasOn<Line> = { fields: { subtotal: { from: ["discount"], function: "f" } }, permission: "p" };
-// @ts-expect-error a formula names its function
+// A field that gives its source names no function (#1314).
+const sourced: FormulasOn<Line> = {
+  fields: { subtotal: { from: ["quantity", "unitPrice"], source: "({ quantity, unitPrice }) => quantity * unitPrice" } },
+  permission: "lines.compute",
+};
+// @ts-expect-error a formula names a function or gives its source, never both
+const both: FormulasOn<Line> = { fields: { subtotal: { from: ["quantity"], function: "f", source: "() => 1" } }, permission: "p" };
+// @ts-expect-error a formula names its function or gives its source
 const noFunction: FormulasOn<Line> = { fields: { subtotal: { from: ["quantity"] } }, permission: "p" };
 // @ts-expect-error a host needs a permission
 const noPermission: FormulasOn<Line> = { fields: {} };

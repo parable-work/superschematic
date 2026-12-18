@@ -12,6 +12,7 @@
 
 import type { Answer, Caller, Context, DueDeadline, HttpResponseJson, Policy, QueuedChange, QueuedEvent, Refusal, HandlerRequest, Step, StoreAnswer, StoreRead, Unit } from './contract.js';
 import { encode, JSON_CODEC, RawJson, type Codec } from './json.js';
+import { compute, FORMULAS_USE, pendingOf, refusedSources, settlingCaller, staleRows, type FormulaSettling } from './formulas.js';
 import type { HandlerModule } from './wasm.js';
 
 /** The HTTP status each refusal code answers with, the engine's. */
@@ -126,10 +127,132 @@ export interface ServeOptions {
   readonly codec?: Codec;
   /** A routed request's answer and id, for the HTTP response the handler writes. */
   readonly respond?: { readonly answer: Answer; readonly requestId: string };
+  /**
+   * The host's formula evaluator (#1314). With it a define takes a
+   * Formulas field that gives its source, and a request that leaves a row
+   * with a stale formula settles the row's sources in its own transaction.
+   * Without it the handler refuses such a define.
+   */
+  readonly formulas?: FormulaSettling;
 }
 
 // A run whose unit's fence did not hold.
 const MOVED = Symbol('moved');
+
+// A run whose unit applied: what it came to, and the unit.
+interface Attempt {
+  readonly outcome: Outcome;
+  readonly unit: Unit;
+}
+
+// headOf is the module's input for a request, up to its answers. A host
+// with an evaluator says so with "sources": the sources of a define's
+// document its evaluator refuses, and none for any other request.
+function headOf(request: HandlerRequest, context: Context, options: ServeOptions, codec: Codec, respond: ServeOptions['respond']): string {
+  const sources = options.formulas === undefined ? undefined : request.kind === 'define' ? refusedSources(options.formulas.evaluator, request.document) : {};
+  return (
+    `{"request":${encode(request, codec)},"context":${encode(context, codec)},"policy":${encode(options.policy ?? 'allowAll', codec)}` +
+    (sources === undefined ? '' : `,"sources":${encode(sources, codec)}`) +
+    (respond === undefined ? '' : `,"respond":${encode(respond, codec)}`)
+  );
+}
+
+// The requests that settle a row's formulas: its pending, as the caller
+// that settles, and the settle of what was computed.
+function pendingRequest(row: { type: string; id: string }): HandlerRequest {
+  return { kind: 'operation', type: row.type, id: row.id, use: FORMULAS_USE, operation: 'pending', params: {} };
+}
+
+function settleRequest(row: { type: string; id: string }, basis: string, computed: { values: unknown; errors: unknown }): HandlerRequest {
+  return { kind: 'operation', type: row.type, id: row.id, use: FORMULAS_USE, operation: 'settle', params: { basis, values: computed.values, errors: computed.errors } };
+}
+
+// rowOf is the row a create or an update answers with: the one of the
+// request's type its unit wrote. None for any other request.
+function rowOf(request: HandlerRequest, unit: Unit): { type: string; id: string } | undefined {
+  if (request.kind === 'update') return { type: request.type, id: request.id };
+  if (request.kind !== 'create') return undefined;
+  const written = unit.writes.find(write => write.write === 'insert' && write.type === request.type);
+  return written === undefined || written.write !== 'insert' ? undefined : { type: written.type, id: written.id };
+}
+
+// settleFormulas settles, in the store's transaction, the sources of each
+// row the attempt's unit left with a stale formula (#1314): the row's
+// pending, read as the settling caller, its sources computed by the
+// evaluator, and the settle of them. A create or an update then answers
+// with the row as the settle left it. A pending or a settle the handler
+// refuses leaves the row stale, as a host with no evaluator would: the
+// write stands, and a later settle computes it. MOVED when a fence did not
+// hold, which runs the request again.
+function settleFormulas(handler: HandlerModule, store: Store, attempt: Attempt, request: HandlerRequest, context: Context, options: ServeOptions, maxReadRounds: number, codec: Codec): Outcome | typeof MOVED {
+  const formulas = options.formulas;
+  const rows = formulas === undefined || !attempt.outcome.ok ? [] : staleRows(attempt.unit);
+  if (formulas === undefined || rows.length === 0) return attempt.outcome;
+  const as = (caller: Caller): Context => ({ caller, now: context.now, ...(context.namespace === undefined ? {} : { namespace: context.namespace }), ...formulas.fresh() });
+  const run = (asked: HandlerRequest, asContext: Context, respond: ServeOptions['respond']): Attempt | typeof MOVED =>
+    attemptOnce(handler, store, asked, headOf(asked, asContext, options, codec, respond), maxReadRounds, codec);
+  // Who settles each type's rows: the settling caller with the permission
+  // the type's config names, read from its describe once a request.
+  const callers = new Map<string, Caller | undefined>();
+  let settled = false;
+  for (const row of rows) {
+    if (!callers.has(row.type)) {
+      const described = run({ kind: 'describe', type: row.type }, as(formulas.caller), undefined);
+      if (described === MOVED) return MOVED;
+      callers.set(row.type, described.outcome.ok ? settlingCaller(formulas.caller, described.outcome.response) : undefined);
+    }
+    const caller = callers.get(row.type);
+    if (caller === undefined) continue;
+    const pending = run(pendingRequest(row), as(caller), undefined);
+    if (pending === MOVED) return MOVED;
+    const listed = pending.outcome.ok ? pendingOf(pending.outcome.response) : undefined;
+    const computed = listed === undefined ? undefined : compute(formulas.evaluator, listed.items);
+    if (listed === undefined || computed === undefined) continue;
+    const settle = run(settleRequest(row, listed.basis, computed), as(caller), undefined);
+    if (settle === MOVED) return MOVED;
+    settled ||= settle.outcome.ok;
+  }
+  const answered = settled ? rowOf(request, attempt.unit) : undefined;
+  if (answered === undefined) return attempt.outcome;
+  const again = run({ kind: 'get', type: answered.type, id: answered.id }, context, options.respond);
+  if (again === MOVED) return MOVED;
+  return again.outcome.ok ? again.outcome : attempt.outcome;
+}
+
+async function settleFormulasAsync(handler: HandlerModule, store: AsyncStore, attempt: Attempt, request: HandlerRequest, context: Context, options: ServeOptions, maxReadRounds: number, codec: Codec): Promise<Outcome | typeof MOVED> {
+  const formulas = options.formulas;
+  const rows = formulas === undefined || !attempt.outcome.ok ? [] : staleRows(attempt.unit);
+  if (formulas === undefined || rows.length === 0) return attempt.outcome;
+  const as = (caller: Caller): Context => ({ caller, now: context.now, ...(context.namespace === undefined ? {} : { namespace: context.namespace }), ...formulas.fresh() });
+  const run = (asked: HandlerRequest, asContext: Context, respond: ServeOptions['respond']): Promise<Attempt | typeof MOVED> =>
+    attemptOnceAsync(handler, store, asked, headOf(asked, asContext, options, codec, respond), maxReadRounds, codec);
+  // Who settles each type's rows: the settling caller with the permission
+  // the type's config names, read from its describe once a request.
+  const callers = new Map<string, Caller | undefined>();
+  let settled = false;
+  for (const row of rows) {
+    if (!callers.has(row.type)) {
+      const described = await run({ kind: 'describe', type: row.type }, as(formulas.caller), undefined);
+      if (described === MOVED) return MOVED;
+      callers.set(row.type, described.outcome.ok ? settlingCaller(formulas.caller, described.outcome.response) : undefined);
+    }
+    const caller = callers.get(row.type);
+    if (caller === undefined) continue;
+    const pending = await run(pendingRequest(row), as(caller), undefined);
+    if (pending === MOVED) return MOVED;
+    const listed = pending.outcome.ok ? pendingOf(pending.outcome.response) : undefined;
+    const computed = listed === undefined ? undefined : compute(formulas.evaluator, listed.items);
+    if (listed === undefined || computed === undefined) continue;
+    const settle = await run(settleRequest(row, listed.basis, computed), as(caller), undefined);
+    if (settle === MOVED) return MOVED;
+    settled ||= settle.outcome.ok;
+  }
+  const answered = settled ? rowOf(request, attempt.unit) : undefined;
+  if (answered === undefined) return attempt.outcome;
+  const again = await run({ kind: 'get', type: answered.type, id: answered.id }, context, options.respond);
+  if (again === MOVED) return MOVED;
+  return again.outcome.ok ? again.outcome : attempt.outcome;
+}
 
 /**
  * Runs one request to its outcome over a store, in a transaction of its
@@ -140,15 +263,14 @@ export function serve(handler: HandlerModule, store: Store, request: HandlerRequ
   const codec = options.codec ?? JSON_CODEC;
   const { maxAttempts, maxReadRounds } = handler.layout();
   store.setNamespace?.(context.namespace ?? 'default');
-  const head =
-    `{"request":${encode(request, codec)},"context":${encode(context, codec)},"policy":${encode(options.policy ?? 'allowAll', codec)}` +
-    (options.respond === undefined ? '' : `,"respond":${encode(options.respond, codec)}`);
+  const head = headOf(request, context, options, codec, options.respond);
   try {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       store.begin();
       let outcome: Outcome | typeof MOVED;
       try {
-        outcome = attemptOnce(handler, store, request, head, maxReadRounds, codec);
+        const attempt = attemptOnce(handler, store, request, head, maxReadRounds, codec);
+        outcome = attempt === MOVED ? MOVED : settleFormulas(handler, store, attempt, request, context, options, maxReadRounds, codec);
       } catch (error) {
         store.rollback();
         throw error;
@@ -175,8 +297,8 @@ export function serve(handler: HandlerModule, store: Store, request: HandlerRequ
 }
 
 // attemptOnce runs a request once in the store's transaction: its outcome
-// when its unit applied, MOVED when a fence did not hold.
-function attemptOnce(handler: HandlerModule, store: Store, request: HandlerRequest, head: string, maxReadRounds: number, codec: Codec): Outcome | typeof MOVED {
+// and its unit when the unit applied, MOVED when a fence did not hold.
+function attemptOnce(handler: HandlerModule, store: Store, request: HandlerRequest, head: string, maxReadRounds: number, codec: Codec): Attempt | typeof MOVED {
   const answers: string[] = [];
   for (let round = 0; round < maxReadRounds; round++) {
     const step = codec.parse(handler.call('run', `${head},"answers":{"reads":[${answers.join(',')}]}}`)) as Step;
@@ -191,7 +313,7 @@ function attemptOnce(handler: HandlerModule, store: Store, request: HandlerReque
       return MOVED;
     }
     const http = done.http === undefined ? {} : { http: done.http };
-    return 'refused' in done ? { ok: false, refusal: done.refused, ...http } : { ok: true, response: done.response, ...http };
+    return { outcome: 'refused' in done ? { ok: false, refusal: done.refused, ...http } : { ok: true, response: done.response, ...http }, unit: done.unit };
   }
   throw new RefusalError(refusalOf('internal', `${request.kind}: the request still asked for reads after ${maxReadRounds} rounds`));
 }
@@ -258,15 +380,14 @@ export async function serveAsync(
   const codec = options.codec ?? JSON_CODEC;
   const { maxAttempts, maxReadRounds } = handler.layout();
   await store.setNamespace?.(context.namespace ?? 'default');
-  const head =
-    `{"request":${encode(request, codec)},"context":${encode(context, codec)},"policy":${encode(options.policy ?? 'allowAll', codec)}` +
-    (options.respond === undefined ? '' : `,"respond":${encode(options.respond, codec)}`);
+  const head = headOf(request, context, options, codec, options.respond);
   try {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       await store.begin();
       let outcome: Outcome | typeof MOVED;
       try {
-        outcome = await attemptOnceAsync(handler, store, request, head, maxReadRounds, codec);
+        const attempt = await attemptOnceAsync(handler, store, request, head, maxReadRounds, codec);
+        outcome = attempt === MOVED ? MOVED : await settleFormulasAsync(handler, store, attempt, request, context, options, maxReadRounds, codec);
       } catch (error) {
         await store.rollback();
         throw error;
@@ -297,7 +418,7 @@ async function attemptOnceAsync(
   head: string,
   maxReadRounds: number,
   codec: Codec,
-): Promise<Outcome | typeof MOVED> {
+): Promise<Attempt | typeof MOVED> {
   const answers: string[] = [];
   for (let round = 0; round < maxReadRounds; round++) {
     const step = codec.parse(handler.call('run', `${head},"answers":{"reads":[${answers.join(',')}]}}`)) as Step;
@@ -313,7 +434,7 @@ async function attemptOnceAsync(
       return MOVED;
     }
     const http = done.http === undefined ? {} : { http: done.http };
-    return 'refused' in done ? { ok: false, refusal: done.refused, ...http } : { ok: true, response: done.response, ...http };
+    return { outcome: 'refused' in done ? { ok: false, refusal: done.refused, ...http } : { ok: true, response: done.response, ...http }, unit: done.unit };
   }
   throw new RefusalError(refusalOf('internal', `${request.kind}: the request still asked for reads after ${maxReadRounds} rounds`));
 }

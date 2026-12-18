@@ -163,7 +163,11 @@ they stand. `describe` lists them under `computed`.
 - Formulas' `hasStale` and `hasError` are owned fields of each row, which
   a list filters on as `formulasHasStale` and `formulasHasError`. A formula
   field's output comes from the type's fields, as a derived field's does,
-  and a formula field that is `required` is refused at define.
+  and a formula field that is `required` is refused at define. A formula
+  that [gives its source](/superschematic/guides/formulas/#give-a-formula-its-source)
+  is defined only on a host with an evaluator: the TypeScript host given
+  `formulas`, which settles such fields in the write's transaction. The
+  Rust server refuses one.
 - Provenance's `inReview` is an owned field of each row, which a list
   filters on as `Provenance.inReview`.
 - Blueprint's create stamps a row of the child type per step of its

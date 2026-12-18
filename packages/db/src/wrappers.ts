@@ -1152,14 +1152,23 @@ export interface DerivedOn<T> {
  */
 export type Derived<T, C extends DerivedOn<T>> = NonNullable<unknown>;
 
-/** One formula field of FormulasOn<T> (#1312, #1313): the table's own fields its function reads, other formula fields among them and never itself; the function's name; and a text to move when the function's body changes. */
-export interface FormulaFieldOn<T> {
+/** One formula field of FormulasOn<T> (#1312, #1313, #1314): the table's own fields its function reads, other formula fields among them and never itself; the function's name or its source, one and never both; and a text to move when a named function's body changes. */
+export type FormulaFieldOn<T> = {
   readonly from: readonly Extract<keyof T, string>[];
-  /** The name of the function that computes the value, which the host maps to code and the core only compares: 1 to 200 characters. */
-  readonly function: string;
-  /** A text the author moves when the function's body changes, so that every row's value is stale again. */
+  /** A text the author moves when a named function's body changes, so that every row's value is stale again. */
   readonly revision?: string;
-}
+} & (
+  | {
+      /** The name of the function that computes the value, which the host maps to code and the core only compares: 1 to 200 characters. */
+      readonly function: string;
+      readonly source?: never;
+    }
+  | {
+      /** The function itself: one JavaScript or TypeScript function of an object of its inputs, which a host with an evaluator runs: 1 to 8192 characters. An edit of it makes every row's value stale. */
+      readonly source: string;
+      readonly function?: never;
+    }
+);
 
 /** Formulas' config on a table (#1312): the formula fields, by the table's own field, and the permission a host needs to read what is pending and to settle. */
 export interface FormulasOn<T> {

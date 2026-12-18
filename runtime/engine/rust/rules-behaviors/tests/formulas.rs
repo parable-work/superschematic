@@ -181,8 +181,9 @@ fn the_config_and_parameter_checks_are_the_declarations_schemas() {
             "fields": {"additionalProperties": {"additionalProperties": false, "properties": {
                 "from": {"items": {"minLength": 1, "type": "string"}, "maxItems": 16, "minItems": 1, "type": "array", "uniqueItems": true},
                 "function": {"maxLength": 200, "minLength": 1, "type": "string"},
-                "revision": {"maxLength": 64, "minLength": 1, "type": "string"}},
-                "required": ["from", "function"], "type": "object"},
+                "revision": {"maxLength": 64, "minLength": 1, "type": "string"},
+                "source": {"maxLength": 8192, "minLength": 1, "type": "string"}},
+                "required": ["from"], "type": "object"},
                 "maxProperties": 64, "minProperties": 1, "propertyNames": {"maxLength": 64, "minLength": 1}, "type": "object"},
             "permission": {"minLength": 1, "type": "string"}},
             "required": ["fields", "permission"], "type": "object"})

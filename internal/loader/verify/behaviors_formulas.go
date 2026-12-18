@@ -20,7 +20,8 @@ const formulasBehavior = "Formulas"
 // field, in the config's order, an own field of the table that no behavior
 // anchors, Constants does not keep and the table does not require, each
 // input an own field of the table other than the field itself, and no
-// fields that read one another in a circle. What only the IR shows is the
+// fields that read one another in a circle, and each field with a
+// function's name or its source (#1314), never both. What only the IR shows is the
 // build's: an input that is Secret<T>, which pending would answer, and a
 // secret is in no operation's result. A config the configSchema refuses is
 // reported by checkTypeBehaviors and left alone here.
@@ -35,17 +36,28 @@ func checkFormulasConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, 
 	if err != nil {
 		return
 	}
+	var given map[string]formulaGiven
+	if json.Unmarshal(config.Fields, &given) != nil {
+		return
+	}
 	from := make([][]string, len(fields))
 	for i, field := range fields {
 		from[i] = field.From
 	}
-	if why := formulasProblem(schema, td, names, from); why != "" {
+	if why := formulasProblem(schema, td, names, from, given); why != "" {
 		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
 
+// formulaGiven is what a formula field gives of its function: its name, or
+// its source (#1314).
+type formulaGiven struct {
+	Function *string `json:"function"`
+	Source   *string `json:"source"`
+}
+
 // formulasProblem is the first problem of a table's Formulas config, or "".
-func formulasProblem(schema *ir.Schema, td *ir.TypeDef, names []string, from [][]string) string {
+func formulasProblem(schema *ir.Schema, td *ir.TypeDef, names []string, from [][]string, given map[string]formulaGiven) string {
 	own := specFieldNames(schema, td)
 	kept := constantsFields(td)
 	for i, name := range names {
@@ -64,6 +76,12 @@ func formulasProblem(schema *ir.Schema, td *ir.TypeDef, names []string, from [][
 			if fd != nil && !fd.Owned() && fd.Name == name && fd.Required {
 				return fmt.Sprintf("fields: %s is required, and a formula's field holds no value until its function is settled", name)
 			}
+		}
+		switch one := given[name]; {
+		case one.Function == nil && one.Source == nil:
+			return fmt.Sprintf("fields: %s names no function and gives no source", name)
+		case one.Function != nil && one.Source != nil:
+			return fmt.Sprintf("fields: %s names a function and gives a source: a formula has one or the other", name)
 		}
 		for _, input := range from[i] {
 			switch {

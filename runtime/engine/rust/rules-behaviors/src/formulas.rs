@@ -111,13 +111,14 @@ const MAX_FIELDS: usize = 64;
 const MAX_FROM: usize = 16;
 const MAX_NAME: usize = 64;
 const MAX_FUNCTION: usize = 200;
+const MAX_SOURCE: usize = 8192;
 const MAX_REVISION: usize = 64;
 const MAX_LIMIT: i64 = 100;
 const MAX_CLASS: usize = 64;
 const MAX_MESSAGE: usize = 2000;
 
 const CONFIG_KEYS: [&str; 2] = ["fields", "permission"];
-const FIELD_KEYS: [&str; 3] = ["from", "function", "revision"];
+const FIELD_KEYS: [&str; 4] = ["from", "function", "source", "revision"];
 
 /// One formula field of a Formulas config.
 #[derive(Clone, Debug, PartialEq)]
@@ -128,9 +129,13 @@ pub struct FormulaField {
     pub from: Vec<String>,
     /// The formula fields among `from`, in its order.
     pub reads: Vec<String>,
-    /// The function's name, which the core only compares.
-    pub function: String,
-    /// The text the author moves when the function's body changes.
+    /// The function's name, which the core only compares; `None` for a
+    /// field that gives its source.
+    pub function: Option<String>,
+    /// The function itself, as JavaScript or TypeScript a host runs (#1314),
+    /// which the core only compares; `None` for a field that names one.
+    pub source: Option<String>,
+    /// The text the author moves when a named function's body changes.
     pub revision: Option<String>,
     /// The field's JSON Schema, as the host gives it: what a value is held
     /// to; `{}` when the host gives none.
@@ -147,6 +152,17 @@ pub struct FormulasConfig {
     pub fields: Vec<FormulaField>,
     /// The permission a host needs to read what is pending and to settle.
     pub permission: String,
+}
+
+impl FormulaField {
+    // computed_by is what a refusal of a caller's write says computes the
+    // field.
+    fn computed_by(&self) -> String {
+        match &self.function {
+            Some(function) => format!("the function {function}"),
+            None => "its formula's source".to_owned(),
+        }
+    }
 }
 
 impl FormulasConfig {
@@ -199,6 +215,22 @@ impl FormulasConfig {
                 )
                 .into());
             }
+            let named = |member: &str| entry.get(member).and_then(Value::as_str).map(str::to_owned);
+            let (function, source) = (named("function"), named("source"));
+            match (&function, &source) {
+                (None, None) => {
+                    return Err(
+                        format!("fields: {name} names no function and gives no source").into(),
+                    );
+                }
+                (Some(_), Some(_)) => {
+                    return Err(format!(
+                        "fields: {name} names a function and gives a source: a formula has one or the other"
+                    )
+                    .into());
+                }
+                _ => {}
+            }
             let from = strings(entry.get("from"));
             for input in &from {
                 if input.contains('.') {
@@ -226,11 +258,9 @@ impl FormulasConfig {
                 name: name.to_owned(),
                 from,
                 reads,
-                function: text(entry, "function"),
-                revision: entry
-                    .get("revision")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
+                function,
+                source,
+                revision: named("revision"),
                 output,
                 type_name: spec.type_name.clone(),
             });
@@ -384,8 +414,9 @@ impl Behavior for Formulas {
                     &field.name,
                     "formula",
                     format!(
-                        "{} is computed by the function {}: only {NAME}' {SETTLE} writes it",
-                        field.name, field.function
+                        "{} is computed by {}: only {NAME}' {SETTLE} writes it",
+                        field.name,
+                        field.computed_by()
                     ),
                 )
             })
@@ -504,17 +535,24 @@ fn inputs_of<'c>(
 }
 
 // hash_of is the hash a field is settled under: the SHA-256 of its
-// function, its revision, its output, the inputs that hold a value and the
-// formula inputs that failed, as JSON.stringify writes them.
+// function, its revision, its output, the inputs that hold a value, the
+// formula inputs that failed and its source when it gives one, as
+// JSON.stringify writes them.
 fn hash_of(field: &FormulaField, own: &Map<String, Value>, settled: &Map<String, Value>) -> String {
     let (inputs, failed) = inputs_of(field, own, settled);
-    sha256(&stringify(&json!([
-        field.function,
-        field.revision,
-        field.output,
+    let mut hashed = vec![
+        json!(field.function),
+        json!(field.revision),
+        field.output.clone(),
         Value::Object(inputs),
-        failed,
-    ])))
+        json!(failed),
+    ];
+    // A source is the hash's last member, so a field that names a function
+    // hashes as it did before a source could be given.
+    if let Some(source) = &field.source {
+        hashed.push(Value::from(source.as_str()));
+    }
+    sha256(&stringify(&Value::Array(hashed)))
 }
 
 fn sha256(text: &str) -> String {
@@ -531,13 +569,17 @@ fn basis(config: &FormulasConfig, own: &Map<String, Value>) -> String {
         .fields
         .iter()
         .map(|field| {
-            json!([
-                field.name,
-                field.function,
-                field.revision,
-                field.output,
-                field.from
-            ])
+            let mut formula = vec![
+                json!(field.name),
+                json!(field.function),
+                json!(field.revision),
+                field.output.clone(),
+                json!(field.from),
+            ];
+            if let Some(source) = &field.source {
+                formula.push(Value::from(source.as_str()));
+            }
+            Value::Array(formula)
         })
         .collect();
     let mut read = Map::new();
@@ -606,7 +648,12 @@ fn item_json(pending: &Pending<'_>, own: &Map<String, Value>) -> Value {
         .collect();
     let mut item = Map::new();
     item.insert("field".into(), Value::from(field.name.as_str()));
-    item.insert("function".into(), Value::from(field.function.as_str()));
+    if let Some(function) = &field.function {
+        item.insert("function".into(), Value::from(function.as_str()));
+    }
+    if let Some(source) = &field.source {
+        item.insert("source".into(), Value::from(source.as_str()));
+    }
     if let Some(revision) = &field.revision {
         item.insert("revision".into(), Value::from(revision.as_str()));
     }
@@ -967,19 +1014,17 @@ fn field_issues(at: &str, entry: &Value, issues: &mut Issues) {
         return;
     };
     unknown_keys(at, members, &FIELD_KEYS, issues);
-    for key in ["from", "function"] {
-        if !members.contains_key(key) {
-            issues.push(
-                at,
-                "required",
-                format!("must have required property '{key}'"),
-            );
-        }
+    if !members.contains_key("from") {
+        issues.push(at, "required", "must have required property 'from'");
     }
     if let Some(from) = members.get("from") {
         list_issues(&schema::member(at, "from"), from, Some(MAX_FROM), issues);
     }
-    for (key, max) in [("function", MAX_FUNCTION), ("revision", MAX_REVISION)] {
+    for (key, max) in [
+        ("function", MAX_FUNCTION),
+        ("source", MAX_SOURCE),
+        ("revision", MAX_REVISION),
+    ] {
         if let Some(value) = members.get(key) {
             bounded_text(&schema::member(at, key), value, 1, max, issues);
         }
@@ -1253,10 +1298,6 @@ mod tests {
                     "unknown key \"mode\"".to_owned()
                 ),
                 (
-                    "/fields/subtotal".to_owned(),
-                    "must have required property 'function'".to_owned()
-                ),
-                (
                     "/fields/subtotal/from".to_owned(),
                     "must NOT have fewer than 1 items".to_owned()
                 ),
@@ -1351,6 +1392,64 @@ mod tests {
         let hash = hash_of(subtotal, &own, &settled);
         settled.insert("subtotal".into(), json!({ "hash": hash, "at": 2 }));
         assert!(plan(&config, &own, &settled).is_empty());
+    }
+
+    #[test]
+    fn a_field_names_a_function_or_gives_its_source_and_never_both() {
+        let config = |subtotal: Value| json!({ "permission": "lines.compute", "fields": { "subtotal": subtotal } });
+        assert_eq!(
+            reason(parse(&config(json!({ "from": ["quantity"] }))).unwrap_err()),
+            "fields: subtotal names no function and gives no source"
+        );
+        assert_eq!(
+            reason(
+                parse(&config(
+                    json!({ "from": ["quantity"], "function": "a", "source": "() => 1" })
+                ))
+                .unwrap_err()
+            ),
+            "fields: subtotal names a function and gives a source: a formula has one or the other"
+        );
+        let given = parse(&config(
+            json!({ "from": ["quantity"], "source": "({ quantity }) => quantity * 2" }),
+        ))
+        .expect("the config parses");
+        let field = given.field("subtotal").expect("declared");
+        assert_eq!(field.function, None);
+        assert_eq!(
+            field.source.as_deref(),
+            Some("({ quantity }) => quantity * 2")
+        );
+    }
+
+    #[test]
+    fn an_edit_of_a_source_moves_the_hash_and_the_basis_and_pending_gives_it() {
+        let config = |source: &str| {
+            parse(&json!({
+                "permission": "lines.compute",
+                "fields": { "subtotal": { "from": ["quantity", "unitPrice"], "source": source } },
+            }))
+            .expect("the config parses")
+        };
+        let (first, edited) = (
+            config("({ quantity, unitPrice }) => quantity * unitPrice"),
+            config("({ quantity, unitPrice }) => unitPrice * quantity"),
+        );
+        let own = own(json!({ "quantity": 2, "unitPrice": 5 }));
+        let none = Map::new();
+        let (before, after) = (
+            first.field("subtotal").expect("declared"),
+            edited.field("subtotal").expect("declared"),
+        );
+        assert_ne!(hash_of(before, &own, &none), hash_of(after, &own, &none));
+        assert_ne!(basis(&first, &own), basis(&edited, &own));
+        let pending = plan(&first, &own, &none);
+        let items = items_json(&pending, &own);
+        assert_eq!(
+            items[0]["source"],
+            json!("({ quantity, unitPrice }) => quantity * unitPrice")
+        );
+        assert_eq!(items[0].get("function"), None);
     }
 
     #[test]

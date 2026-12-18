@@ -278,6 +278,7 @@ pub struct Handler<'a> {
     declarations: &'a Declarations,
     policy: &'a Policy,
     reading: Reading,
+    sources: Option<&'a BTreeMap<String, String>>,
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
     jit: Option<Arc<crate::jit::JitCache>>,
 }
@@ -570,6 +571,7 @@ impl<'a> Handler<'a> {
             declarations,
             policy: &ALLOW_ALL,
             reading: Reading::default(),
+            sources: None,
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
             jit: None,
         }
@@ -633,6 +635,18 @@ impl<'a> Handler<'a> {
     #[must_use]
     pub fn with_reading(mut self, reading: Reading) -> Self {
         self.reading = reading;
+        self
+    }
+
+    /// The handler of a host that runs a Formulas field's source (#1314),
+    /// with the sources it refuses, each with why (one that does not
+    /// compile, one that is no function). A define takes a field that
+    /// gives a source only from such a host, and none of the sources
+    /// listed. Without it the host has no evaluator, and a define refuses
+    /// every field that gives a source.
+    #[must_use]
+    pub fn with_formula_sources(mut self, refused: &'a BTreeMap<String, String>) -> Self {
+        self.sources = Some(refused);
         self
     }
 
@@ -867,7 +881,8 @@ impl<'a> Handler<'a> {
         ) {
             Step::Done(Outcome::Refused(refusal)) => Err(refusal),
             Step::Done(Outcome::Changed(_)) => crate::publish::derived_own_secret_check(model)
-                .and_then(|()| crate::publish::formulas_secret_check(model)),
+                .and_then(|()| crate::publish::formulas_secret_check(model))
+                .and_then(|()| crate::publish::formulas_source_check(model, self.sources)),
             other => Err(Refusal::internal(format!(
                 "the define check of {} asked for {other:?}",
                 model.name

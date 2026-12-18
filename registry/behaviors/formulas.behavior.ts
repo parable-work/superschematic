@@ -16,11 +16,18 @@ interface FormulasConfig {
     from: JsonSchema<Named[], { minItems: 1; maxItems: 16; uniqueItems: true }>;
     /**
      * The name of the function that computes the value, which the host maps
-     * to code and the core only compares.
+     * to code and the core only compares. A field names a function or gives
+     * its source, never both.
      */
-    function: JsonSchema<string, { minLength: 1; maxLength: 200 }>;
+    function?: JsonSchema<string, { minLength: 1; maxLength: 200 }>;
     /**
-     * A text the author moves when the function's body changes, so that
+     * The function itself: one JavaScript or TypeScript function of an
+     * object of its inputs, which a host with an evaluator runs and the
+     * core only compares. An edit of it makes every row's value stale.
+     */
+    source?: JsonSchema<string, { minLength: 1; maxLength: 8192 }>;
+    /**
+     * A text the author moves when a named function's body changes, so that
      * every row's value is stale again.
      */
     revision?: JsonSchema<string, { minLength: 1; maxLength: 64 }>;
@@ -32,7 +39,10 @@ interface FormulasConfig {
 /** One stale formula field of a row. */
 interface PendingItem {
   field: string;
-  function: string;
+  /** The function's name, for a field that names one. */
+  function?: string;
+  /** The function's source, for a field that gives it. */
+  source?: string;
   revision?: string;
   /**
    * The inputs that hold a value, by field name. An input named in awaits
@@ -117,7 +127,7 @@ enum FormulasVeto {
 /**
  * Own fields a function computes from other own fields of the row, formula
  * fields among them. The core runs no function: it hashes each field's
- * function name, revision, output and inputs, holds the field stale while
+ * function name or source, revision, output and inputs, holds the field stale while
  * that hash differs from the one it was settled under, and takes the values
  * a host computed through settle. A field that reads another formula field
  * awaits it, the fields are kept in dependency order, and a cycle refuses the

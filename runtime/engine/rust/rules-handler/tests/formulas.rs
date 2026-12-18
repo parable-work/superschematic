@@ -240,3 +240,77 @@ fn a_circle_a_required_field_and_a_secret_input_are_refused_at_define() {
         );
     }
 }
+
+/// A field that gives its source (#1314) is defined only on a host that
+/// says it runs sources: a host with no evaluator refuses it, and a host
+/// with one refuses the sources its evaluator did.
+#[test]
+fn a_source_is_defined_only_on_a_host_with_an_evaluator() {
+    use std::collections::BTreeMap;
+    use superschematic_rules_handler::{serve, Context, Handler};
+
+    let mut host = Host::new();
+    let mut requests = 0u128;
+    let mut next = |now: i64| {
+        requests += 1;
+        Context::new(
+            common::admin(),
+            now,
+            format!("s{requests}"),
+            (0x51 + requests) << 64 | 0x4000_8000_0000_0000,
+        )
+    };
+    let source = "({ quantity, unitPrice }) => quantity * unitPrice";
+    let define = Request::Define {
+        document: line_doc(json!({
+            "subtotal": {"from": ["quantity", "unitPrice"], "source": source}
+        })),
+    };
+    let refusal = host.refused(&define);
+    assert_eq!(refusal.code, Code::InvalidSchema);
+    assert!(
+        refusal.message.contains(
+            "type Line: behavior Formulas config: fields: subtotal gives its source, and this host has no evaluator to run one"
+        ),
+        "{:?}",
+        refusal.message
+    );
+
+    let context = next(host.now);
+    let refused = BTreeMap::from([(
+        source.to_owned(),
+        "SyntaxError: unexpected token".to_owned(),
+    )]);
+    let handler = Handler::new(&host.core, &host.declarations).with_formula_sources(&refused);
+    let refusal = serve(&handler, &mut host.store, &define, &context).expect_err("refused");
+    assert_eq!(refusal.code, Code::InvalidSchema);
+    assert!(
+        refusal
+            .message
+            .contains("fields: subtotal's source is refused: SyntaxError: unexpected token"),
+        "{:?}",
+        refusal.message
+    );
+
+    let none = BTreeMap::new();
+    let handler = Handler::new(&host.core, &host.declarations).with_formula_sources(&none);
+    let context = next(host.now);
+    serve(&handler, &mut host.store, &define, &context).expect("defined");
+    // The row's pending gives the source to whoever computes it.
+    let publish = Request::Publish {
+        type_name: "Line".into(),
+        discard: false,
+        renames: Vec::new(),
+    };
+    let context = next(host.now);
+    serve(&handler, &mut host.store, &publish, &context).expect("published");
+    let created = host.ok(&Request::Create {
+        type_name: "Line".into(),
+        data: common::object(json!({"quantity": 2, "unitPrice": 5, "label": "desk"})),
+        params: serde_json::Map::new(),
+    });
+    let id = created["id"].as_str().expect("an id").to_owned();
+    let pending = operation(&mut host, &id, "pending", json!({}));
+    assert_eq!(pending["items"][0]["source"], json!(source));
+    assert_eq!(pending["items"][0].get("function"), None);
+}

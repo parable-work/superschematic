@@ -14,7 +14,10 @@ fields depend on one another.
 The behaviors' core runs no function. A formula names its function, and
 a host you write maps that name to code, in TypeScript or any language.
 The core decides what is stale, in what order to compute it, and whether
-a value may be written.
+a value may be written. A formula may instead
+[give its source](#give-a-formula-its-source), a JavaScript or
+TypeScript function kept with the schema, which a host with an
+evaluator runs for you.
 
 ## Declare the formulas
 
@@ -141,11 +144,90 @@ Every row's `total` is then stale at its next read. The stored
 `staleFormulas` and `all: true`, which reads every row. Do the same
 after adding Formulas to a table that has rows.
 
+## Give a formula its source
+
+A type defined while a server runs has no code to name. Its formula
+gives `source` in place of `function`: one JavaScript or TypeScript
+function of an object of its inputs, up to 8,192 bytes, kept with the
+schema and versioned with it.
+
+```json
+{
+  "name": "Line",
+  "fields": [
+    { "name": "quantity", "typeRef": { "name": "number" } },
+    { "name": "unitPrice", "typeRef": { "name": "number" } },
+    { "name": "subtotal", "typeRef": { "name": "number" } }
+  ],
+  "behaviors": [{
+    "name": "Formulas",
+    "config": {
+      "permission": "lines.compute",
+      "fields": {
+        "subtotal": {
+          "from": ["quantity", "unitPrice"],
+          "source": "({ quantity, unitPrice }) => quantity * unitPrice"
+        }
+      }
+    }
+  }]
+}
+```
+
+A field has a function or a source, never both. An edit of the source
+makes the field stale like a moved `revision`, and `pending` gives the
+source in place of the function's name.
+
+`@superschematic/formulas` runs a source in a QuickJS sandbox compiled
+to WebAssembly. A function sees its inputs and JavaScript's built-ins
+and nothing else: no network, no file, no clock, no `Math.random`, no
+`eval`, and globals it cannot change, so the same inputs give the same
+value. A call that runs past its budget, grows past its memory limit or
+returns what JSON cannot hold fails with the class `timeout`, `memory`
+or `result`.
+
+Give development mode's TypeScript host the evaluator:
+
+```ts
+import { openFormulaEvaluator } from "@superschematic/formulas/node";
+import { openDev } from "@superschematic/rules-handler/sqlite";
+
+const dev = await openDev("dev.db", { formulas: await openFormulaEvaluator() });
+```
+
+With it:
+
+- A define checks each source. One that does not compile, or is not a
+  function, is refused with the evaluator's reason.
+- A write that leaves a row stale settles the row's sources in the same
+  transaction, so a create and an update answer with the values. On D1,
+  which has no interactive transaction, the settle is a second batch.
+- The host settles as its runner, holding the permission the config
+  names. Who writes a row needs none.
+- A publish computes the type's rows again, since a source may have
+  changed. Pass `recalculate: "whenAsked"` to call `dev.recalculate(type)`
+  yourself.
+- A field that names a function is still yours to settle, and so is a
+  field that waits on one.
+
+A TypeScript source needs `stripTypes` in the evaluator's options, a
+function that removes the type annotations. The evaluator checks that a
+source compiles. It does not check the source against the types of the
+fields it reads. A value the field's type refuses settles as an error of
+class `invalid`.
+
+A host without an evaluator refuses to define a field that gives its
+source: the Rust development server, runtime mode, and the TypeScript
+host without the `formulas` option. The build refuses a Go or a Rust
+API server over a table with such a field. A generated TypeScript
+server takes one, and its implementation settles it with
+`@superschematic/formulas` and the `pending` and `settle` operations.
+
 ## Limits
 
 A config holds up to 64 formula fields of up to 16 inputs each. A
 formula reads its own row: an input through a relation, a range of
-other rows and an aggregate are not inputs yet. The functions run in
+other rows and an aggregate are not inputs yet. A named function runs in
 your host, outside the command that changed an input, so a row can be
 read while stale; check `stale` or filter on `hasStale`.
 
