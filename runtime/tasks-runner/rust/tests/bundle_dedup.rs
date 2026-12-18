@@ -513,6 +513,9 @@ async fn exercise_transfers(case: Transfers) {
         labels: vec![String::from("linux/amd64")],
         cores: 4,
         memory_gb: 8,
+        hardware_class: None,
+        runtime_class: None,
+        storage_tier: None,
         max_concurrency: if matches!(case, Transfers::Concurrent | Transfers::FirstFailed) {
             4
         } else {

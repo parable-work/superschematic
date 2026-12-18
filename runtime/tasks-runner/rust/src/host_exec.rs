@@ -26,7 +26,7 @@ use crate::config::RunnerConfig;
 use crate::error::Error;
 use crate::forge::{
     AttestationEvidence, CheckClaim, CheckResult, ForgeClient, OutputKind, ReportCheckInput,
-    ReportCheckOutputInput, ReportPlanInput,
+    ReportCheckOutputInput, ReportPlanInput, TestCaseTiming,
 };
 use crate::log_stream::{
     format_log_tail, CheckLogStreamer, Utf8StreamDecoder, LIVE_LOG_FLUSH_THRESHOLD_BYTES,
@@ -606,6 +606,9 @@ async fn report_host_error(
                 result: CheckResult::Errored,
                 summary: format!("runner error: {err}"),
                 runner_seconds: elapsed_seconds(start),
+                provision_seconds: None,
+                transfer_seconds: None,
+                command_seconds: None,
                 image_digest: claim.image_digest.clone(),
                 toolchain,
                 platform: Some(
@@ -620,6 +623,7 @@ async fn report_host_error(
                     sandbox: String::from(HOST_SANDBOX_LABEL),
                 },
                 outputs: Vec::new(),
+                test_timings: None,
             },
         )
         .await
@@ -857,6 +861,19 @@ async fn run_task_on_host(
         .toolchain
         .clone()
         .or_else(|| ctx.config.toolchain_digest.clone());
+    let test_timings: Option<Vec<TestCaseTiming>> = report_eval
+        .as_ref()
+        .filter(|eval| !eval.timings.is_empty())
+        .map(|eval| {
+            eval.timings
+                .iter()
+                .map(|t| TestCaseTiming {
+                    key: t.key.clone(),
+                    duration_ms: i64::try_from(t.duration_ms).unwrap_or(86_400_000),
+                    outcome: t.outcome.clone(),
+                })
+                .collect()
+        });
     let mut report_span = ctx.telemetry.start_span("ci.check.report", parent_ctx);
     let report_res = ctx
         .forge
@@ -867,6 +884,9 @@ async fn run_task_on_host(
                 result,
                 summary,
                 runner_seconds: elapsed_seconds(start),
+                provision_seconds: Some(0),
+                transfer_seconds: None,
+                command_seconds: None,
                 image_digest: None,
                 toolchain,
                 platform: Some(
@@ -881,6 +901,7 @@ async fn run_task_on_host(
                     sandbox: String::from(HOST_SANDBOX_LABEL),
                 },
                 outputs,
+                test_timings,
             },
         )
         .await;

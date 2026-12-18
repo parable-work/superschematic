@@ -232,6 +232,9 @@ fn empty_env_config() -> TasksRunnerEnvConfig {
         tasks_runner_pod_ready_timeout_secs: 240,
         tasks_runner_cores: 4,
         tasks_runner_memory_gb: 8,
+        tasks_runner_hardware_class: String::new(),
+        tasks_runner_runtime_class: String::new(),
+        tasks_runner_storage_tier: String::new(),
         tasks_runner_max_concurrency: 4,
         tasks_runner_workspace_dir: "/workspace".into(),
         tasks_runner_image_map: String::new(),
@@ -277,6 +280,9 @@ fn host_runner_config(
         image_map: BTreeMap::new(),
         cores: 8,
         memory_gb: 16,
+        hardware_class: None,
+        runtime_class: None,
+        storage_tier: None,
         max_concurrency: 2,
         labels: vec!["macos".into()],
         poll_interval_ms: 10,
@@ -780,6 +786,7 @@ async fn host_executor_fails_closed_on_ineligible_claims_and_reports_errored() {
         timeout_seconds: Some(30),
         lease_token: "tok-1".into(),
         traceparent: None,
+        test_timings: None,
     };
 
     // Valid host claim passes preflight.

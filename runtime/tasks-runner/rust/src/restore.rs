@@ -1,6 +1,6 @@
 //! Share a verified archive only while sandbox checks are staging it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -10,29 +10,114 @@ use tokio::sync::OnceCell;
 use crate::store::OutputStore;
 use crate::Error;
 
+pub(crate) const DEFAULT_ARCHIVE_CACHE_MAX_ENTRIES: usize = 128;
+pub(crate) const DEFAULT_ARCHIVE_CACHE_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+
+struct PinnedArchive {
+    key: (String, String),
+    bytes: u64,
+    #[allow(dead_code)]
+    download: Arc<Download>,
+}
+
+struct ArchiveCacheState {
+    active: HashMap<(String, String), Weak<Download>>,
+    pinned: VecDeque<PinnedArchive>,
+    pinned_bytes: u64,
+}
+
 /// One claim pool uses a single store and trust class. Keep repositories
 /// separate even when they have identical content.
-#[derive(Default)]
 pub(crate) struct ArchiveDownloads {
-    active: Mutex<HashMap<(String, String), Weak<Download>>>,
+    max_entries: usize,
+    max_bytes: u64,
+    state: Mutex<ArchiveCacheState>,
+}
+
+impl Default for ArchiveDownloads {
+    fn default() -> Self {
+        Self::with_cache_budget(0, 0)
+    }
 }
 
 impl ArchiveDownloads {
+    pub(crate) fn with_cache_budget(max_entries: usize, max_bytes: u64) -> Self {
+        Self {
+            max_entries,
+            max_bytes,
+            state: Mutex::new(ArchiveCacheState {
+                active: HashMap::new(),
+                pinned: VecDeque::new(),
+                pinned_bytes: 0,
+            }),
+        }
+    }
+
     pub(crate) fn acquire(&self, repository: &str, digest: &str) -> Arc<Download> {
-        let mut active = self.active.lock().expect("archive downloads lock poisoned");
+        let mut state = self.state.lock().expect("archive downloads lock poisoned");
         let key = (repository.to_owned(), digest.to_owned());
-        if let Some(current) = active.get(&key).and_then(Weak::upgrade) {
+        if let Some(current) = state.active.get(&key).and_then(Weak::upgrade) {
+            // Refresh LRU order if this verified archive is pinned.
+            if let Some(pos) = state.pinned.iter().position(|e| e.key == key) {
+                if let Some(entry) = state.pinned.remove(pos) {
+                    state.pinned.push_back(entry);
+                }
+            }
             return current;
         }
         // Weak entries never pin files. Prune at admission so the table
         // scales with concurrent staging, independent of runner uptime.
-        active.retain(|_, entry| entry.strong_count() > 0);
+        state.active.retain(|_, entry| entry.strong_count() > 0);
         let download = Arc::new(Download {
             digest: digest.to_owned(),
             result: OnceCell::new(),
         });
-        active.insert(key, Arc::downgrade(&download));
+        state.active.insert(key, Arc::downgrade(&download));
         download
+    }
+
+    /// Retains a verified archive across sequential checks within the configured
+    /// LRU budget. Call only after [`Download::fetch`] returned `Ok(Some(_))`.
+    pub(crate) fn remember(
+        &self,
+        repository: &str,
+        digest: &str,
+        download: &Arc<Download>,
+        bytes: u64,
+    ) {
+        if self.max_entries == 0 || self.max_bytes == 0 || bytes > self.max_bytes {
+            return;
+        }
+        let mut state = self.state.lock().expect("archive downloads lock poisoned");
+        let key = (repository.to_owned(), digest.to_owned());
+        if let Some(pos) = state.pinned.iter().position(|e| e.key == key) {
+            if let Some(entry) = state.pinned.remove(pos) {
+                state.pinned.push_back(entry);
+            }
+            return;
+        }
+        while state.pinned.len() >= self.max_entries
+            || state.pinned_bytes.saturating_add(bytes) > self.max_bytes
+        {
+            let Some(evicted) = state.pinned.pop_front() else {
+                break;
+            };
+            state.pinned_bytes = state.pinned_bytes.saturating_sub(evicted.bytes);
+            if state
+                .active
+                .get(&evicted.key)
+                .is_some_and(|w| w.strong_count() == 0)
+            {
+                state.active.remove(&evicted.key);
+            }
+        }
+        state.pinned_bytes = state.pinned_bytes.saturating_add(bytes);
+        state.active.insert(key.clone(), Arc::downgrade(download));
+        state.pinned.push_back(PinnedArchive {
+            key,
+            bytes,
+            download: Arc::clone(download),
+        });
     }
 }
 
@@ -169,5 +254,49 @@ mod tests {
         let blob = waiter.fetch(&store, tmp.path()).await.unwrap().unwrap();
         assert_eq!(fs::read(&blob.path).unwrap(), b"payload");
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn lru_budget_reuses_verified_blobs_across_sequential_checks_and_evicts() {
+        let work = tempfile::tempdir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let store = LocalFileStore::new(work.path());
+
+        let write_blob = |name: &str, content: &str| {
+            let p = work.path().join(name);
+            fs::write(&p, content).unwrap();
+            p
+        };
+        let p1 = write_blob("b1", "aaaaaaaaaa"); // 10 bytes
+        let p2 = write_blob("b2", "bbbbbbbbbb"); // 10 bytes
+        let (d1, b1) = sha256_file(&p1).await.unwrap();
+        let (d2, b2) = sha256_file(&p2).await.unwrap();
+        store.put_blob_from_file(&d1, &p1).await.unwrap();
+        store.put_blob_from_file(&d2, &p2).await.unwrap();
+
+        // Budget fits only one 10-byte blob.
+        let pool = ArchiveDownloads::with_cache_budget(4, 15);
+        let first = pool.acquire("acme/repo", &d1);
+        let arch1 = first.fetch(&store, tmp.path()).await.unwrap().unwrap();
+        let path1 = arch1.path.to_path_buf();
+        pool.remember("acme/repo", &d1, &first, arch1.bytes);
+        assert_eq!(arch1.bytes, b1);
+        drop(first);
+
+        // Remove source blob from store to prove sequential check hits local LRU cache.
+        fs::remove_file(work.path().join(format!("blobs/{d1}.tar.gz"))).unwrap();
+        let second = pool.acquire("acme/repo", &d1);
+        let arch1_cached = second.fetch(&store, tmp.path()).await.unwrap().unwrap();
+        assert_eq!(arch1_cached.path.as_os_str(), path1.as_os_str());
+        assert_eq!(fs::read(&arch1_cached.path).unwrap(), b"aaaaaaaaaa");
+        drop(second);
+
+        // Remembering a second 10-byte blob evicts the first under the 15-byte cap.
+        let third = pool.acquire("acme/repo", &d2);
+        let arch2 = third.fetch(&store, tmp.path()).await.unwrap().unwrap();
+        assert_eq!(arch2.bytes, b2);
+        pool.remember("acme/repo", &d2, &third, arch2.bytes);
+        drop(third);
+        assert!(!path1.exists());
     }
 }

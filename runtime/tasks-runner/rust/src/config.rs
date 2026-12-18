@@ -191,6 +191,9 @@ pub struct RunnerConfig {
     pub image_map: BTreeMap<String, String>,
     pub cores: u32,
     pub memory_gb: u32,
+    pub hardware_class: Option<String>,
+    pub runtime_class: Option<String>,
+    pub storage_tier: Option<String>,
     pub max_concurrency: usize,
     pub labels: Vec<String>,
     pub poll_interval_ms: u64,
@@ -233,6 +236,9 @@ impl fmt::Debug for RunnerConfig {
             .field("image_map", &self.image_map)
             .field("cores", &self.cores)
             .field("memory_gb", &self.memory_gb)
+            .field("hardware_class", &self.hardware_class)
+            .field("runtime_class", &self.runtime_class)
+            .field("storage_tier", &self.storage_tier)
             .field("max_concurrency", &self.max_concurrency)
             .field("labels", &self.labels)
             .field("poll_interval_ms", &self.poll_interval_ms)
@@ -381,6 +387,9 @@ where
         .map_err(|_| Error::Config("TASKS_RUNNER_CORES out of range".into()))?;
     let mut memory_gb = u32::try_from(env_cfg.tasks_runner_memory_gb)
         .map_err(|_| Error::Config("TASKS_RUNNER_MEMORY_GB out of range".into()))?;
+    let mut hardware_class = non_empty(&env_cfg.tasks_runner_hardware_class);
+    let mut runtime_class = non_empty(&env_cfg.tasks_runner_runtime_class);
+    let mut storage_tier = non_empty(&env_cfg.tasks_runner_storage_tier);
     let mut max_concurrency = usize::try_from(env_cfg.tasks_runner_max_concurrency)
         .map_err(|_| Error::Config("TASKS_RUNNER_MAX_CONCURRENCY out of range".into()))?;
     let mut labels: Vec<String> = Vec::new();
@@ -475,6 +484,15 @@ where
                 memory_gb = raw
                     .parse::<u32>()
                     .map_err(|_| Error::Config(format!("invalid --memory-gb {raw:?}")))?;
+            }
+            "--hardware-class" => {
+                hardware_class = non_empty(&next_val(&mut i, inline_val)?);
+            }
+            "--runtime-class" => {
+                runtime_class = non_empty(&next_val(&mut i, inline_val)?);
+            }
+            "--storage-tier" => {
+                storage_tier = non_empty(&next_val(&mut i, inline_val)?);
             }
             "--max-concurrency" => {
                 let raw = next_val(&mut i, inline_val)?;
@@ -585,6 +603,9 @@ where
         image_map,
         cores,
         memory_gb,
+        hardware_class,
+        runtime_class,
+        storage_tier,
         max_concurrency,
         labels,
         poll_interval_ms,

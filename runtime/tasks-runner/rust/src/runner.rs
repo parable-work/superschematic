@@ -25,6 +25,7 @@ use crate::error::Error;
 use crate::forge::{
     AttestationEvidence, CheckClaim, CheckResult, ClaimCheckInput, ForgeClient, OutputKind,
     RegisterRunnerInput, ReportCheckInput, ReportCheckOutputInput, ReportPlanInput, ServiceSpec,
+    TestCaseTiming,
 };
 use crate::health::{HealthServer, RunnerStateHandle};
 use crate::host_exec::{host_work_root, HostContext, HOST_SANDBOX_LABEL};
@@ -35,7 +36,9 @@ use crate::pods::{
     CredentialBindingSpec, CredentialDeliveryMode, CredentialSourceKind, ExecutionView,
     PodResourcesInput, PodsClient, ServiceContainerSpec, StartExecutionInput,
 };
-use crate::restore::ArchiveDownloads;
+use crate::restore::{
+    ArchiveDownloads, DEFAULT_ARCHIVE_CACHE_MAX_BYTES, DEFAULT_ARCHIVE_CACHE_MAX_ENTRIES,
+};
 use crate::store::{open_output_store_with_auth, LocalFileStore, OutputStore};
 use crate::telemetry::{
     apply_task_trace_env, check_result_outcome, record_test_report_telemetry, runner_pool_label,
@@ -69,6 +72,7 @@ pub struct Runner {
     templates: Arc<Mutex<BTreeMap<String, String>>>,
     repo_locks: Arc<Mutex<BTreeMap<String, Arc<Mutex<()>>>>>,
     bundle_cache: Arc<RepoBundleCache>,
+    downloads: Arc<ArchiveDownloads>,
     telemetry: Telemetry,
 }
 
@@ -242,6 +246,10 @@ impl Runner {
             templates: Arc::new(Mutex::new(BTreeMap::new())),
             repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
             bundle_cache: Arc::new(RepoBundleCache::new()),
+            downloads: Arc::new(ArchiveDownloads::with_cache_budget(
+                DEFAULT_ARCHIVE_CACHE_MAX_ENTRIES,
+                DEFAULT_ARCHIVE_CACHE_MAX_BYTES,
+            )),
             telemetry: Telemetry::from_env(),
         })
     }
@@ -285,6 +293,10 @@ impl Runner {
             templates: Arc::new(Mutex::new(BTreeMap::new())),
             repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
             bundle_cache: Arc::new(RepoBundleCache::new()),
+            downloads: Arc::new(ArchiveDownloads::with_cache_budget(
+                DEFAULT_ARCHIVE_CACHE_MAX_ENTRIES,
+                DEFAULT_ARCHIVE_CACHE_MAX_BYTES,
+            )),
             telemetry: Telemetry::disabled(),
         }
     }
@@ -316,6 +328,10 @@ impl Runner {
             templates: Arc::new(Mutex::new(BTreeMap::new())),
             repo_locks: Arc::new(Mutex::new(BTreeMap::new())),
             bundle_cache: Arc::new(RepoBundleCache::new()),
+            downloads: Arc::new(ArchiveDownloads::with_cache_budget(
+                DEFAULT_ARCHIVE_CACHE_MAX_ENTRIES,
+                DEFAULT_ARCHIVE_CACHE_MAX_BYTES,
+            )),
             telemetry: Telemetry::disabled(),
         }
     }
@@ -425,6 +441,9 @@ impl Runner {
                 platforms: vec![self.config.platform.clone()],
                 cores: i64::from(self.config.cores),
                 memory_gb: i64::from(self.config.memory_gb),
+                hardware_class: self.config.hardware_class.clone(),
+                runtime_class: self.config.runtime_class.clone(),
+                storage_tier: self.config.storage_tier.clone(),
             })
             .await?;
         self.runner_id = Some(runner_id.clone());
@@ -449,7 +468,7 @@ impl Runner {
             forge: self.forge.clone(),
             pods: self.pods.clone(),
             store: Arc::clone(&self.store),
-            downloads: Arc::new(ArchiveDownloads::default()),
+            downloads: Arc::clone(&self.downloads),
             default_template_id: self.template_id.clone(),
             sandbox_profile: self.sandbox_profile.clone(),
             lease_renew_interval: self.lease_renew_interval,
@@ -786,7 +805,7 @@ impl WorkerContext {
             .await;
         let outcome = match ready {
             Err(err) => Err(err),
-            Ok((pod, epoch, checkout)) if is_plan => self
+            Ok((pod, epoch, checkout, _provision_secs, _stage_secs)) if is_plan => self
                 .run_plan_in_pod(
                     &pod.id,
                     &checkout,
@@ -799,12 +818,14 @@ impl WorkerContext {
                 )
                 .await
                 .map(|()| CheckResult::Passed),
-            Ok((pod, epoch, checkout)) => {
+            Ok((pod, epoch, checkout, provision_secs, stage_secs)) => {
                 self.run_task_in_pod(
                     pod,
                     &checkout,
                     claim,
                     start,
+                    provision_secs,
+                    stage_secs,
                     &mut lease_guard,
                     parent_ctx.as_ref(),
                     &mut root_span,
@@ -888,6 +909,9 @@ impl WorkerContext {
                     result: CheckResult::Errored,
                     summary: format!("runner error: {err}"),
                     runner_seconds: elapsed_seconds(start),
+                    provision_seconds: None,
+                    transfer_seconds: None,
+                    command_seconds: None,
                     image_digest: claim
                         .image_digest
                         .clone()
@@ -905,6 +929,7 @@ impl WorkerContext {
                         sandbox: self.sandbox_profile.clone(),
                     },
                     outputs: Vec::new(),
+                    test_timings: None,
                 },
             )
             .await
@@ -1094,7 +1119,7 @@ impl WorkerContext {
         parent_ctx: Option<&TraceContext>,
         pool: &str,
         active: &'a mut Option<ProvisionedPod>,
-    ) -> Result<(&'a ProvisionedPod, Option<i64>, String), Error> {
+    ) -> Result<(&'a ProvisionedPod, Option<i64>, String, f64, f64), Error> {
         // Only fetch after admission. Always finish readiness, even on a Git
         // error, so the caller can delete the active pod (including a replacement).
         let (accepted, admission) = tokio::sync::oneshot::channel();
@@ -1107,14 +1132,11 @@ impl WorkerContext {
             if let Err(ref err) = ready {
                 prov_span.set_error(err.to_string());
             }
-            self.telemetry.record_phase_duration(
-                prov_span.elapsed_secs(),
-                "pod.provision",
-                pool,
-                false,
-            );
+            let prov_secs = prov_span.elapsed_secs();
+            self.telemetry
+                .record_phase_duration(prov_secs, "pod.provision", pool, false);
             prov_span.end();
-            ready
+            ready.map(|(pod, epoch)| (pod, epoch, prov_secs))
         };
         let prepare = async {
             if self.config.git_mode == GitMode::Clone {
@@ -1137,11 +1159,13 @@ impl WorkerContext {
             result.map(|bundle| Some((bundle, elapsed)))
         };
         let (ready, prepared) = tokio::join!(provision, prepare);
-        let (pod, epoch) = ready?;
+        let (pod, epoch, prov_secs) = ready?;
+        let stage_start = Instant::now();
         let checkout = self
             .stage_repo_in_pod(pod, claim, prepared?, parent_ctx, pool)
             .await?;
-        Ok((pod, epoch, checkout))
+        let stage_secs = stage_start.elapsed().as_secs_f64();
+        Ok((pod, epoch, checkout, prov_secs, stage_secs))
     }
 
     // Keep the active ID in the caller for cleanup on every error path. No
@@ -1389,6 +1413,8 @@ impl WorkerContext {
         checkout_cmd: &str,
         claim: &CheckClaim,
         start: Instant,
+        provision_secs: f64,
+        stage_secs: f64,
         lease_guard: &mut CheckLeaseGuard,
         parent_ctx: Option<&TraceContext>,
         root_span: &mut SpanRecorder,
@@ -1398,7 +1424,9 @@ impl WorkerContext {
         let pod_id = pod.id.as_str();
         let pods = self.pods()?;
         let timeout_secs = claim.timeout_seconds.unwrap_or(1800).max(60);
+        let mut transfer_secs = stage_secs;
 
+        let checkout_start = Instant::now();
         let (clone_status, clone_logs) = self
             .exec_and_wait(
                 pod_id,
@@ -1409,6 +1437,7 @@ impl WorkerContext {
                 None,
             )
             .await?;
+        transfer_secs += checkout_start.elapsed().as_secs_f64();
         if clone_status.state != "exited" || clone_status.exit_code != Some(0) {
             return Err(Error::Execution(format!(
                 "git checkout failed (state={}, exit_code={:?}{}): {}",
@@ -1426,8 +1455,30 @@ impl WorkerContext {
         let spec = resolve_task_spec(&claim.check.name, &file, cached_plan.as_ref())?;
 
         // Restore upstream outputs before running the task.
+        let restore_start = Instant::now();
         self.restore_uses(pod_id, claim, timeout_secs, runtime_epoch, parent_ctx, pool)
             .await?;
+        transfer_secs += restore_start.elapsed().as_secs_f64();
+
+        // Materialize historical per-test timing hints when supplied by the forge
+        // so dynamic sharders (e.g. test-shard) can balance suites without stale tables.
+        let mut timings_path_in_ws: Option<String> = None;
+        if let Some(hints) = claim.test_timings.as_ref().filter(|h| !h.is_empty()) {
+            let map: BTreeMap<&str, i64> = hints
+                .iter()
+                .map(|h| (h.key.as_str(), h.duration_ms))
+                .collect();
+            let payload = serde_json::to_vec(&map).map_err(|err| {
+                Error::Execution(format!("failed to serialize test timings: {err}"))
+            })?;
+            let rel = ".task-timings.json";
+            pods.put_file(pod_id, rel, &payload, Some("0644")).await?;
+            timings_path_in_ws = Some(format!(
+                "{}/{}",
+                self.config.workspace_dir.trim_end_matches('/'),
+                rel
+            ));
+        }
 
         // Run the task command with its declared environment inside repo,
         // streaming incremental log chunks to the forge while it executes.
@@ -1435,6 +1486,11 @@ impl WorkerContext {
         let exec_traceparent = exec_span.traceparent();
         let mut task_env = spec.env.clone();
         pod.apply_task_hints(&mut task_env);
+        if let Some(ref timings_path) = timings_path_in_ws {
+            task_env
+                .entry("TASK_TEST_TIMINGS".into())
+                .or_insert_with(|| timings_path.clone());
+        }
         apply_task_trace_env(
             &mut task_env,
             exec_traceparent.as_deref(),
@@ -1481,8 +1537,9 @@ impl WorkerContext {
                 execution_diagnostics(&exec_status, timeout_secs)
             ));
         }
+        let command_secs = exec_span.elapsed_secs();
         self.telemetry
-            .record_phase_duration(exec_span.elapsed_secs(), "task.execute", pool, false);
+            .record_phase_duration(command_secs, "task.execute", pool, false);
         exec_span.end();
 
         let mut report_eval: Option<TestReportEvaluation> = None;
@@ -1508,6 +1565,7 @@ impl WorkerContext {
         let mut outputs = Vec::new();
         let mut rust_cache = None;
         if result == CheckResult::Passed {
+            let upload_start = Instant::now();
             outputs = self
                 .collect_outputs(
                     pod_id,
@@ -1519,10 +1577,25 @@ impl WorkerContext {
                     pool,
                 )
                 .await?;
+            transfer_secs += upload_start.elapsed().as_secs_f64();
             rust_cache = self
                 .rust_cache(pod_id, runtime_epoch, claim, &spec, &exec_status)
                 .await;
         }
+
+        let test_timings: Option<Vec<TestCaseTiming>> = report_eval
+            .as_ref()
+            .filter(|eval| !eval.timings.is_empty())
+            .map(|eval| {
+                eval.timings
+                    .iter()
+                    .map(|t| TestCaseTiming {
+                        key: t.key.clone(),
+                        duration_ms: i64::try_from(t.duration_ms).unwrap_or(86_400_000),
+                        outcome: t.outcome.clone(),
+                    })
+                    .collect()
+            });
 
         let mut summary = format_summary(
             &exec_status,
@@ -1548,6 +1621,9 @@ impl WorkerContext {
                     result,
                     summary,
                     runner_seconds: elapsed_seconds(start),
+                    provision_seconds: Some(rounded_seconds(provision_secs)),
+                    transfer_seconds: Some(rounded_seconds(transfer_secs)),
+                    command_seconds: Some(rounded_seconds(command_secs)),
                     image_digest: claim.image_digest.clone(),
                     toolchain: claim.toolchain.clone(),
                     platform: Some(
@@ -1562,6 +1638,7 @@ impl WorkerContext {
                         sandbox: self.sandbox_profile.clone(),
                     },
                     outputs,
+                    test_timings,
                 },
             )
             .await;
@@ -1645,14 +1722,7 @@ impl WorkerContext {
             .await?;
 
         if !remote_archives.is_empty() {
-            let restore_cmds: Vec<String> = remote_archives
-                .iter()
-                .map(|rel| {
-                    let q = shell_quote(rel);
-                    format!("tar -xzf \"$WS/\"{q} -C \"$WS/repo\" && rm -f \"$WS/\"{q}")
-                })
-                .collect();
-            let script = format!("set -e; WS=\"$PWD\"; {}", restore_cmds.join(" && "));
+            let script = build_parallel_restore_script(&remote_archives);
             let (status, logs) = self
                 .exec_and_wait(
                     pod_id,
@@ -1731,6 +1801,7 @@ impl WorkerContext {
                                         job.task, job.output, job.hex
                                     ))
                                 })?;
+                        downloads.remember(&repository, &job.hex, &download, blob.bytes);
                         pods.upload_file_from_path_with_digest(
                             &pod_id,
                             &job.remote_rel,
@@ -2991,6 +3062,35 @@ fn append_task_measurements(head: &mut String, status: &ExecutionView) {
     }
 }
 
+fn build_parallel_restore_script(remote_archives: &[String]) -> String {
+    if remote_archives.len() <= 1 {
+        let q = shell_quote(&remote_archives[0]);
+        return format!(
+            "set -e; WS=\"$PWD\"; tar -xzf \"$WS/\"{q} -C \"$WS/repo\" && rm -f \"$WS/\"{q}"
+        );
+    }
+    let mut script = String::from("set -e; WS=\"$PWD\"; rc=0\n");
+    for chunk in remote_archives.chunks(RESTORE_MAX_CONCURRENCY) {
+        script.push_str("pids=\"\"\n");
+        for rel in chunk {
+            let q = shell_quote(rel);
+            script.push_str(&format!(
+                "(tar -xzf \"$WS/\"{q} -C \"$WS/repo\" && rm -f \"$WS/\"{q}) & pids=\"$pids $!\"\n"
+            ));
+        }
+        script.push_str("for p in $pids; do wait \"$p\" || rc=1; done\n");
+        script.push_str("[ \"$rc\" -eq 0 ] || exit \"$rc\"\n");
+    }
+    script
+}
+
+fn rounded_seconds(secs: f64) -> i64 {
+    if !secs.is_finite() || secs <= 0.0 {
+        return 0;
+    }
+    (secs.round() as i64).clamp(0, 604_800)
+}
+
 fn format_summary(
     status: &ExecutionView,
     logs: &str,
@@ -3094,4 +3194,72 @@ fn sha256_hex(bytes: &[u8]) -> String {
         out.push_str(&format!("{b:02x}"));
     }
     out
+}
+
+#[cfg(test)]
+mod restore_script_tests {
+    use super::*;
+    use std::fs;
+    use std::process::Command;
+
+    #[test]
+    fn parallel_restore_script_extracts_multiple_archives_with_shared_parent_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        let src = ws.join("src");
+        let repo = ws.join("repo");
+        fs::create_dir_all(src.join("dist/types/a")).unwrap();
+        fs::create_dir_all(src.join("dist/types/b")).unwrap();
+        fs::create_dir_all(src.join("dist/types/c")).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(src.join("dist/types/a/f.txt"), "alpha").unwrap();
+        fs::write(src.join("dist/types/b/f.txt"), "beta").unwrap();
+        fs::write(src.join("dist/types/c/f.txt"), "gamma").unwrap();
+
+        let archives = vec!["a.tar.gz".into(), "b.tar.gz".into(), "c.tar.gz".into()];
+        for (name, rel) in [
+            ("a.tar.gz", "dist/types/a"),
+            ("b.tar.gz", "dist/types/b"),
+            ("c.tar.gz", "dist/types/c"),
+        ] {
+            let status = Command::new("tar")
+                .args([
+                    "-czf",
+                    ws.join(name).to_str().unwrap(),
+                    "-C",
+                    src.to_str().unwrap(),
+                    rel,
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+
+        let script = build_parallel_restore_script(&archives);
+        let output = Command::new("sh")
+            .args(["-c", &script])
+            .current_dir(ws)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "restore script failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("dist/types/a/f.txt")).unwrap(),
+            "alpha"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("dist/types/b/f.txt")).unwrap(),
+            "beta"
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join("dist/types/c/f.txt")).unwrap(),
+            "gamma"
+        );
+        for name in &archives {
+            assert!(!ws.join(name).exists());
+        }
+    }
 }
