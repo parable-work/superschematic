@@ -33,10 +33,10 @@ use crate::log_stream::{
 };
 use crate::plan::translate_plan;
 use crate::runner::{
-    ensure_commit_in_mirror, normalize_base_ref, partition_claim_uses,
-    resolve_base_commit_in_mirror, resolve_task_spec, run_host_git, run_host_git_vec,
-    sanitize_component, tail_lines, CheckLeaseGuard, RestoreBlobJob, BUNDLE_BASE_REF,
-    BUNDLE_HEAD_REF, RESTORE_MAX_CONCURRENCY,
+    apply_shard_env, claim_task_name, ensure_commit_in_mirror, normalize_base_ref,
+    partition_claim_uses, resolve_base_commit_in_mirror, resolve_task_spec, run_host_git,
+    run_host_git_vec, sanitize_component, tail_lines, CheckLeaseGuard, RestoreBlobJob,
+    BUNDLE_BASE_REF, BUNDLE_HEAD_REF, RESTORE_MAX_CONCURRENCY,
 };
 use crate::store::{sha256_file, OutputStore};
 use crate::telemetry::{
@@ -767,18 +767,35 @@ async fn run_task_on_host(
     let file_bytes = tokio::fs::read(&task_file_path).await?;
     let file = decode_file(&file_bytes)?;
     let cached_plan = load_cached_plan(&ctx.store, &claim.sha).await;
-    let spec = resolve_task_spec(&claim.check.name, &file, cached_plan.as_ref())?;
+    let spec_name = claim_task_name(claim);
+    let spec = resolve_task_spec(spec_name, &file, cached_plan.as_ref())?;
     if spec.run.is_empty() {
         return Err(Error::Execution(format!(
             "task {:?} has empty run argv",
-            claim.check.name
+            spec_name
         )));
     }
 
     restore_uses_on_host_traced(ctx, ws, claim, parent_ctx, pool).await?;
 
+    let mut task_env = spec.env.clone();
+    apply_shard_env(&mut task_env, claim);
+    if let Some(hints) = claim.test_timings.as_ref().filter(|h| !h.is_empty()) {
+        let map: BTreeMap<&str, i64> = hints
+            .iter()
+            .map(|h| (h.key.as_str(), h.duration_ms))
+            .collect();
+        let payload = serde_json::to_vec(&map)
+            .map_err(|err| Error::Execution(format!("failed to serialize test timings: {err}")))?;
+        let timings_path = ws.root.join(".task-timings.json");
+        tokio::fs::write(&timings_path, &payload).await?;
+        task_env
+            .entry("TASK_TEST_TIMINGS".into())
+            .or_insert_with(|| timings_path.to_string_lossy().into_owned());
+    }
+
     let mut exec_span = ctx.telemetry.start_span("ci.task.execute", parent_ctx);
-    let mut env = build_host_env(&ws.root, &ctx.config.host_env_allow, &spec.env);
+    let mut env = build_host_env(&ws.root, &ctx.config.host_env_allow, &task_env);
     apply_task_trace_env(
         &mut env,
         exec_span.traceparent().as_deref(),

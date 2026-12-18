@@ -787,6 +787,9 @@ async fn host_executor_fails_closed_on_ineligible_claims_and_reports_errored() {
         lease_token: "tok-1".into(),
         traceparent: None,
         test_timings: None,
+        task_name: None,
+        shard_index: None,
+        shard_total: None,
     };
 
     // Valid host claim passes preflight.

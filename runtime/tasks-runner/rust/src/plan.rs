@@ -10,7 +10,7 @@ use crate::config::RunnerConfig;
 use crate::error::Error;
 use crate::forge::{
     CheckClaim, EphemeralMountSpec, InputDigest, OutputKeyBy, PlannedTask, PlannedTaskUse,
-    ServiceResourcesSpec, ServiceSpec, SubmittedPlan,
+    ServiceResourcesSpec, ServiceSpec, ShardingSpec, SubmittedPlan,
 };
 
 #[derive(Debug, Clone)]
@@ -22,6 +22,7 @@ struct SectionMeta {
     timeout_seconds: i64,
     tier: String,
     services: Vec<ServiceSpec>,
+    sharding: Option<ShardingSpec>,
 }
 
 impl SectionMeta {
@@ -34,6 +35,7 @@ impl SectionMeta {
             timeout_seconds: 1800,
             tier: String::from("ci"),
             services: Vec::new(),
+            sharding: None,
         }
     }
 
@@ -86,7 +88,31 @@ impl SectionMeta {
             let parsed: Vec<ServiceSpec> = arr.iter().filter_map(parse_service_spec).collect();
             self.services = parsed;
         }
+        if let Some(val) = obj.get("sharding") {
+            if val.is_null() {
+                self.sharding = None;
+            } else if let Some(spec) = parse_sharding_spec(val) {
+                self.sharding = Some(spec);
+            }
+        }
     }
+}
+
+fn parse_sharding_spec(val: &Value) -> Option<ShardingSpec> {
+    let obj = val.as_object()?;
+    let max_shards = positive_i64(obj.get("maxShards").or_else(|| obj.get("max_shards")))?;
+    let target_duration_seconds = positive_i64(
+        obj.get("targetDurationSeconds")
+            .or_else(|| obj.get("target_duration_seconds")),
+    )?;
+    let min_shards = positive_i64(obj.get("minShards").or_else(|| obj.get("min_shards")))
+        .unwrap_or(1)
+        .clamp(1, max_shards);
+    Some(ShardingSpec {
+        min_shards,
+        max_shards,
+        target_duration_seconds,
+    })
 }
 
 fn parse_service_spec(val: &Value) -> Option<ServiceSpec> {
@@ -383,6 +409,7 @@ pub fn translate_plan(
             } else {
                 Some(meta.services)
             },
+            sharding: meta.sharding,
         });
     }
 

@@ -605,6 +605,7 @@ async fn a_pinned_base_saves_a_second_download_without_a_persistent_ref() {
             base_ref: Some("main".into()),
             base_sha: Some(base.clone()),
             forge_token: None,
+            shallow: false,
         };
         let bundle = cache.get_or_build(req, &locks).await.unwrap();
         let path = bundle.bundle_path.to_str().unwrap();
@@ -651,6 +652,7 @@ async fn bundle_cache_distinguishes_keys_reuses_disk_across_restarts_and_prunes_
         base_ref: Some(String::from("main")),
         base_sha: Some(base.to_string()),
         forge_token: None,
+        shallow: false,
     };
 
     // 1. Build (c2, base=c1) and hold its PreparedBundle lease pinned.

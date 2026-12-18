@@ -38,7 +38,7 @@ pub use config::{
 pub use error::Error;
 pub use forge::{
     AppendCheckLogInput, AppendCheckLogResult, CheckLogView, EphemeralMountSpec, ForgeClient,
-    ServiceResourcesSpec, ServiceSpec,
+    ServiceResourcesSpec, ServiceSpec, ShardingSpec,
 };
 pub use health::{health_router, shutdown_signal, HealthServer, RunnerStateHandle};
 pub use host_exec::{
@@ -55,7 +55,8 @@ pub use pods::{
     PodsClient, ServiceContainerSpec, TransferDirection, TransferView,
 };
 pub use runner::{
-    build_pack_paths_script, build_task_run_script, canonical_paths_digest_from_archive, Runner,
+    build_pack_paths_script, build_shallow_checkout_script, build_task_run_script,
+    canonical_paths_digest_from_archive, Runner,
 };
 pub use store::{
     open_output_store, open_output_store_with_auth, sha256_file, HttpObjectStore, LocalFileStore,

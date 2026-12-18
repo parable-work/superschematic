@@ -31,6 +31,9 @@ pub struct BundleRequest {
     pub base_ref: Option<String>,
     pub base_sha: Option<String>,
     pub forge_token: Option<String>,
+    /// When true, build a shallow single-commit `.git` tar archive instead of
+    /// a full-history `git bundle` packfile.
+    pub shallow: bool,
 }
 
 /// Snapshot of local bundle cache activity for diagnostics and tests.
@@ -143,12 +146,17 @@ impl RepoBundleCache {
         req: BundleRequest,
         repo_locks: &Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
     ) -> Result<PreparedBundle, Error> {
-        let key = bundle_cache_key(
+        let base_key = bundle_cache_key(
             &req.repo_slug,
             &req.sha,
             req.base_ref.as_deref(),
             req.base_sha.as_deref(),
         );
+        let key = if req.shallow {
+            format!("s-{base_key}")
+        } else {
+            base_key
+        };
 
         // Fast path: already built and still present on disk.
         if let Some(hit) = self.lookup_entry(&key).await {
@@ -244,8 +252,8 @@ impl RepoBundleCache {
         key: &str,
         req: &BundleRequest,
     ) -> Result<Option<Arc<CachedBundle>>, Error> {
-        let with_base = bundle_final_path(bundles_dir, key, true);
-        let without_base = bundle_final_path(bundles_dir, key, false);
+        let with_base = bundle_final_path(bundles_dir, key, true, req.shallow);
+        let without_base = bundle_final_path(bundles_dir, key, false, req.shallow);
         let (path, has_base) = if with_base.is_file() {
             (with_base, true)
         } else if without_base.is_file() {
@@ -352,15 +360,96 @@ pub fn bundle_cache_key(
     hex[..32].to_string()
 }
 
-fn bundle_final_path(bundles_dir: &Path, key: &str, has_base: bool) -> PathBuf {
+fn bundle_final_path(bundles_dir: &Path, key: &str, has_base: bool, shallow: bool) -> PathBuf {
     let tag = if has_base { "b1" } else { "b0" };
-    bundles_dir.join(format!("{key}.{tag}.bundle"))
+    let ext = if shallow { "shallow.tar" } else { "bundle" };
+    bundles_dir.join(format!("{key}.{tag}.{ext}"))
 }
 
 fn unique_temp_bundle_path(bundles_dir: &Path, key: &str) -> PathBuf {
     static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     bundles_dir.join(format!(".{key}.{}.{seq}.tmp.bundle", std::process::id()))
+}
+
+fn unique_temp_bare_dir(bundles_dir: &Path, key: &str) -> PathBuf {
+    static BARE_SEQ: AtomicUsize = AtomicUsize::new(0);
+    let seq = BARE_SEQ.fetch_add(1, Ordering::Relaxed);
+    bundles_dir.join(format!(".{key}.{}.{seq}.tmp.git", std::process::id()))
+}
+
+fn build_shallow_git_tar(
+    mirror_dir: &Path,
+    mirror_str: &str,
+    bundles_dir: &Path,
+    key: &str,
+    sha: &str,
+    resolved_base: Option<&str>,
+    tmp_path: &Path,
+) -> Result<(), Error> {
+    let abs_mirror = fs::canonicalize(mirror_dir)?;
+    let mirror_url = format!("file://{}", abs_mirror.to_string_lossy());
+    let tmp_bare = unique_temp_bare_dir(bundles_dir, key);
+    let _ = fs::remove_dir_all(&tmp_bare);
+
+    let res = (|| -> Result<(), Error> {
+        run_host_git(&["init", "--bare", "-q"], Some(&tmp_bare), true)?;
+        let bare_str = tmp_bare.to_string_lossy().into_owned();
+        let head_refspec = format!("{BUNDLE_HEAD_REF}:{BUNDLE_HEAD_REF}");
+        run_host_git_vec(&[
+            "-C".into(),
+            bare_str.clone(),
+            "fetch".into(),
+            "-q".into(),
+            "--depth=1".into(),
+            "--no-tags".into(),
+            mirror_url.clone(),
+            head_refspec,
+        ])?;
+        if let Some(bsha) = resolved_base {
+            if bsha == sha {
+                run_host_git_vec(&[
+                    "-C".into(),
+                    bare_str.clone(),
+                    "update-ref".into(),
+                    BUNDLE_BASE_REF.into(),
+                    bsha.to_string(),
+                ])?;
+            } else {
+                let base_refspec = format!("{BUNDLE_BASE_REF}:{BUNDLE_BASE_REF}");
+                run_host_git_vec(&[
+                    "-C".into(),
+                    bare_str.clone(),
+                    "fetch".into(),
+                    "-q".into(),
+                    "--depth=1".into(),
+                    "--no-tags".into(),
+                    mirror_url,
+                    base_refspec,
+                ])?;
+            }
+        }
+        // Pack the shallow bare git directory as an uncompressed tar archive
+        // (git packfiles are already zlib-compressed, so gzip wastes CPU).
+        let out = std::process::Command::new("tar")
+            .arg("-C")
+            .arg(&tmp_bare)
+            .arg("-cf")
+            .arg(tmp_path)
+            .arg(".")
+            .output()?;
+        if !out.status.success() {
+            return Err(Error::Execution(format!(
+                "tar shallow git repo for {mirror_str} failed (status {:?}): {}",
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        Ok(())
+    })();
+
+    let _ = fs::remove_dir_all(&tmp_bare);
+    res
 }
 
 fn build_atomic_bundle(
@@ -427,16 +516,28 @@ fn build_atomic_bundle(
         bundle_refs.push(BUNDLE_BASE_REF.to_string());
     }
 
-    let mut bundle_args = vec![
-        "-C".into(),
-        mirror_str.clone(),
-        "bundle".into(),
-        "create".into(),
-        "-q".into(),
-        tmp_path.to_string_lossy().into_owned(),
-    ];
-    bundle_args.extend(bundle_refs.iter().cloned());
-    let create_res = run_host_git_vec(&bundle_args);
+    let create_res = if req.shallow {
+        build_shallow_git_tar(
+            &mirror_dir,
+            &mirror_str,
+            bundles_dir,
+            key,
+            &req.sha,
+            resolved_base.as_deref(),
+            &tmp_path,
+        )
+    } else {
+        let mut bundle_args = vec![
+            "-C".into(),
+            mirror_str.clone(),
+            "bundle".into(),
+            "create".into(),
+            "-q".into(),
+            tmp_path.to_string_lossy().into_owned(),
+        ];
+        bundle_args.extend(bundle_refs.iter().cloned());
+        run_host_git_vec(&bundle_args)
+    };
 
     for r in &bundle_refs {
         let _ = run_host_git_vec(&[
@@ -452,7 +553,7 @@ fn build_atomic_bundle(
         return Err(err);
     }
 
-    let final_path = bundle_final_path(bundles_dir, key, has_base);
+    let final_path = bundle_final_path(bundles_dir, key, has_base, req.shallow);
     if let Err(err) = fs::rename(&tmp_path, &final_path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(Error::Io(err));
@@ -480,7 +581,7 @@ fn prune_untracked_disk_bundles(
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name.starts_with('.') || !name.ends_with(".bundle") {
+        if name.starts_with('.') || !(name.ends_with(".bundle") || name.ends_with(".shallow.tar")) {
             continue;
         }
         if tracked_paths.iter().any(|p| p == &path) {
