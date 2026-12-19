@@ -1,5 +1,6 @@
 import { unwrapPrincipal, type Authenticator, type PermissionMatcher, type Principal } from '../auth.js';
 import type { RequestContext } from '../operation.js';
+import { currentTenant } from '../tenancy.js';
 import { requestHost } from './crossorigin.js';
 import { effectivePermissions } from './permissions.js';
 import type { IdentityPrincipal, IdentityService } from './service.js';
@@ -53,15 +54,12 @@ export function identityPrincipalOf(principal: Principal | null | undefined): Id
 }
 
 /**
- * The principal a durable MCP task's subject holds now (SEP-2663,
- * #1106): the user the subject names, with the roles the user holds when
- * the task runs. The task runner keeps of its permissions only those the
- * creating caller was granted (callerJson), an API key's narrowed among
- * them, so a role taken away since the call is not held and nothing is
- * gained. A user since disabled, or waiting for approval, is refused, and
- * the task fails.
+ * The user a subject names as the identity store holds it now, as a
+ * principal with the roles the user holds now (in the active tenant, for a
+ * role granted in one): null for a subject that names none. A user since
+ * disabled, or waiting for approval, is refused.
  */
-export function identityTaskPrincipal(service: { readonly store: IdentityStore }): (caller: string, recorded?: { readonly subject: string | null }) => Promise<Principal | null> {
+function userNow(service: { readonly store: IdentityStore }, check?: (userId: string, subject: string) => Promise<void>): (caller: string, recorded?: { readonly subject: string | null }) => Promise<Principal | null> {
   return async (caller, recorded) => {
     let subject: unknown = recorded ? recorded.subject : caller;
     if (!recorded) {
@@ -76,6 +74,7 @@ export function identityTaskPrincipal(service: { readonly store: IdentityStore }
     const user = await service.store.getUser(subject);
     if (user.disabled) throw new Error(`user ${subject} is disabled`);
     if (user.pending) throw new Error(`user ${subject} waits for approval`);
+    await check?.(user.id, subject);
     return principalOf({
       id: user.id,
       login: user.login,
@@ -90,17 +89,46 @@ export function identityTaskPrincipal(service: { readonly store: IdentityStore }
 }
 
 /**
+ * The principal a durable MCP task's subject holds now (SEP-2663,
+ * #1106): the user the subject names, with the roles the user holds when
+ * the task runs. The task runner keeps of its permissions only those the
+ * creating caller was granted (callerJson), an API key's narrowed among
+ * them, so a role taken away since the call is not held and nothing is
+ * gained. A user since disabled, or waiting for approval, is refused, and
+ * the task fails.
+ *
+ * A task made in a tenant runs in it (#1269): the worker restores the
+ * tenant of the task's work message, and the user's roles are those
+ * granted in it. A task whose tenant is gone, or whose user is no longer
+ * a member of it (@tenantMembers), is refused as a request of that user
+ * at the tenant's host is, and the task fails without running.
+ */
+export function identityTaskPrincipal(service: { readonly store: IdentityStore }): (caller: string, recorded?: { readonly subject: string | null }) => Promise<Principal | null> {
+  const { store } = service;
+  return userNow(service, async (userId, subject) => {
+    const tenant = currentTenant();
+    if (!tenant) return;
+    if (store.hasTenants?.() && (await store.resolveTenantByKey?.(tenant.tenantId)) === null) {
+      throw new Error(`tenant ${tenant.tenantId}, which the task was made in, is gone`);
+    }
+    if (store.hasTenantMembers?.() && !(await store.isTenantMember!(tenant.tenantId, userId))) {
+      throw new Error(`user ${subject} is no longer a member of tenant ${tenant.tenantId}, which the task was made in`);
+    }
+  });
+}
+
+/**
  * The principal a webhook subscriber is now (#1106), as the event store's
- * fan-out narrows it: a user, by identityTaskPrincipal, with the roles the
- * user holds now, of whose permissions the store keeps those the
- * subscriber was granted when it subscribed. A user since disabled, or
+ * fan-out narrows it: a user, as identityTaskPrincipal looks one up, with
+ * the roles the user holds now, of whose permissions the store keeps those
+ * the subscriber was granted when it subscribed. A user since disabled, or
  * waiting for approval, is refused, and gets no delivery. Another kind of
  * subscriber, a party or an agent run, is not the identity store's: null,
  * which keeps what it subscribed with. The user's teams are not the
  * identity store's either: the fan-out reads them (#1167).
  */
 export function identityEventSubscriberPrincipal(service: { readonly store: IdentityStore }): (subscriber: { readonly subject?: string; readonly kind?: string }) => Promise<Principal | null> {
-  const lookup = identityTaskPrincipal(service);
+  const lookup = userNow(service);
   return async subscriber => {
     if (subscriber.subject === undefined || (subscriber.kind !== undefined && subscriber.kind !== 'user')) return null;
     return lookup('', { subject: subscriber.subject });

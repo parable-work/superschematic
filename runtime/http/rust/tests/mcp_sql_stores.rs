@@ -86,6 +86,20 @@ const TENANT_SUBSCRIPTIONS: McpEventSubscriptionTable = McpEventSubscriptionTabl
     ..McpEventSubscriptionTable::DEFAULT
 };
 
+/// The tasks as a `@tenantScoped` table's (#1269).
+const TENANT_TASKS: McpTaskTable = McpTaskTable {
+    tenant: Some("tenant_id"),
+    ..McpTaskTable::DEFAULT
+};
+
+/// The work queue as a `@tenantScoped` queue's descriptor describes it
+/// (#923): each message is stamped with its tenant.
+fn tenant_work_queue() -> QueueDefinition {
+    let mut queue: Value = serde_json::from_str(&testdata("mcp_task_work.json")).unwrap();
+    queue["tenantScoped"] = json!(true);
+    QueueDefinition::parse(&queue.to_string()).unwrap()
+}
+
 const TENANT_A: &str = "0a7c3d4e-1b2f-4c5d-8e9f-0a1b2c3d4e5f";
 const TENANT_B: &str = "1b8d4e5f-2c3a-4d6e-9f0a-1b2c3d4e5f60";
 
@@ -112,6 +126,15 @@ impl Db {
             name,
             "ALTER TABLE mcp_event_log ADD COLUMN tenant_id TEXT;\n\
              ALTER TABLE mcp_event_subscription ADD COLUMN tenant_id TEXT;",
+        )
+    }
+
+    /// A SQLite file whose tasks and work queue are a tenant's (#1269).
+    fn sqlite_tenant_tasks(name: &str) -> Db {
+        Db::sqlite_with(
+            name,
+            "ALTER TABLE mcp_task ADD COLUMN tenant_id TEXT;\n\
+             ALTER TABLE mcp_task_work_queue ADD COLUMN tenant_id TEXT;",
         )
     }
 
@@ -176,6 +199,60 @@ impl Db {
         };
         set.with_subscriptions(&TENANT_SUBSCRIPTIONS, keys())
             .with_stream_wait(Duration::ZERO, Duration::from_secs(1))
+    }
+
+    /// The task set over a tenant's table, with a tenant's work queue.
+    fn tenant_tasks(&self) -> SqlTaskSet {
+        match self {
+            Db::Sqlite { db, .. } => SqlTaskSet::sqlite(Arc::clone(db), &TENANT_TASKS),
+            #[cfg(feature = "postgres")]
+            Db::Postgres(pg) => SqlTaskSet::postgres(pg.pool.clone(), &TENANT_TASKS),
+        }
+        .with_work_queue(tenant_work_queue())
+    }
+
+    /// Takes the work queue's messages, oldest first, as the database's
+    /// owner reads them: each one's task, action and tenant.
+    async fn take_tenant_work(&self) -> Vec<(String, String, String)> {
+        match self {
+            Db::Sqlite { path, .. } => {
+                let connection = rusqlite::Connection::open(path).unwrap();
+                let work = connection
+                    .prepare(
+                        "SELECT task_id, action, tenant_id FROM mcp_task_work_queue ORDER BY created_at, rowid",
+                    )
+                    .unwrap()
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+                connection
+                    .execute("DELETE FROM mcp_task_work_queue", [])
+                    .unwrap();
+                work
+            }
+            #[cfg(feature = "postgres")]
+            Db::Postgres(pg) => {
+                let client = pg.admin.get().await.unwrap();
+                let rows = client
+                    .query(
+                        &format!(
+                            "SELECT task_id::text, action, tenant_id::text FROM {}.mcp_task_work_queue ORDER BY created_at, id",
+                            pg.schema
+                        ),
+                        &[],
+                    )
+                    .await
+                    .unwrap();
+                client
+                    .batch_execute(&format!("DELETE FROM {}.mcp_task_work_queue", pg.schema))
+                    .await
+                    .unwrap();
+                rows.iter()
+                    .map(|row| (row.get(0), row.get(1), row.get(2)))
+                    .collect()
+            }
+        }
     }
 
     /// Each row's `tenant_id` of `table`, as the database's owner reads
@@ -315,6 +392,16 @@ mod pg {
         /// which is no superuser and owns no table, so the policy holds
         /// it.
         pub async fn open_tenants() -> Option<PgDb> {
+            PgDb::open_scoped(&["mcp_event_log", "mcp_event_subscription"]).await
+        }
+
+        /// The schema whose tasks and work queue are a tenant's (#1269),
+        /// as [`PgDb::open_tenants`] makes the event tables one's.
+        pub async fn open_tenant_tasks() -> Option<PgDb> {
+            PgDb::open_scoped(&["mcp_task", "mcp_task_work_queue"]).await
+        }
+
+        async fn open_scoped(tables: &[&str]) -> Option<PgDb> {
             let mut db = PgDb::open().await?;
             let url = std::env::var(URL_ENV).unwrap();
             let role = format!("mcp_tenant_{}", uuid::Uuid::new_v4().simple());
@@ -325,7 +412,7 @@ mod pg {
                 "CREATE ROLE {role} LOGIN PASSWORD '{password}';\n\
                  GRANT USAGE ON SCHEMA {schema} TO {role};\n"
             );
-            for table in ["mcp_event_log", "mcp_event_subscription"] {
+            for table in tables {
                 ddl.push_str(&format!(
                     "ALTER TABLE {schema}.{table} ADD COLUMN tenant_id UUID NOT NULL;\n\
                      ALTER TABLE {schema}.{table} ENABLE ROW LEVEL SECURITY;\n\
@@ -1616,6 +1703,215 @@ async fn sqlite_tenant_events() {
     db.close().await;
 }
 
+// ---------------------------------------------------------------------------
+// A tenant's tasks and work queue (#1269).
+
+/// A runner that answers the tenant it runs in beside the task's
+/// arguments.
+struct TenantRunner;
+
+#[async_trait]
+impl McpTaskRunner for TenantRunner {
+    async fn run(
+        &self,
+        task: &McpTaskRow,
+        _caller: &TaskCaller,
+        progress: &McpTaskProgress,
+    ) -> Result<McpTaskOutcome, TaskErrorPayload> {
+        let tenant = superschematic_http_runtime::tenancy::current_tenant()
+            .map(|tenant| tenant.tenant_id().to_owned());
+        // A report from a task the runner spawned still names the tenant.
+        let report = async { progress.report("running").await };
+        tokio::task::spawn(async {}).await.unwrap();
+        report.await.unwrap();
+        Ok(McpTaskOutcome::Completed(
+            json!({"structuredContent": {"tenant": tenant, "arguments": task.arguments}})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ))
+    }
+}
+
+/// Two tenants' tasks stay apart: a task is kept in the tenant of the call
+/// that made it, with its work message; the other tenant reads, updates
+/// and cancels none of it, and an idempotency key is each tenant's own;
+/// the worker runs a message in its tenant; a call that runs as no tenant
+/// is refused and writes nothing; and the prune sweeps every tenant's.
+async fn tenant_tasks(db: &Db) {
+    let clock_ms = Arc::new(AtomicU64::new(EPOCH_MS));
+    let clock = Arc::clone(&clock_ms);
+    let store = db
+        .tenant_tasks()
+        .with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
+    let create = |tenant: Option<&'static str>, args: Value| {
+        let req = create_request("user:dana", "export.run", args, Some("k"));
+        as_tenant(tenant, store.create(req))
+    };
+    let at_a = create(Some(TENANT_A), json!({"n": "a"})).await.unwrap();
+    // The same caller's key in another tenant is another task, whatever
+    // its arguments.
+    let at_b = create(Some(TENANT_B), json!({"n": "b"})).await.unwrap();
+    assert_ne!(at_a.task_id, at_b.task_id);
+    let again = create(Some(TENANT_A), json!({"n": "a"})).await.unwrap();
+    assert_eq!(again.task_id, at_a.task_id, "a retry in its own tenant");
+    assert_eq!(db.tenants_of("mcp_task").await, [TENANT_A, TENANT_B]);
+
+    // A call that runs as no tenant is refused, and writes nothing.
+    let refused = create(None, json!({"n": "none"})).await.unwrap_err();
+    assert_eq!(refused.code, -32603);
+    assert!(
+        refused.message.contains("no tenant context"),
+        "{}",
+        refused.message
+    );
+    assert!(store.get("user:dana", &at_a.task_id).await.is_err());
+    assert!(store.cancel("user:dana", &at_a.task_id).await.is_err());
+    assert!(store.load(&at_a.task_id).await.is_err());
+    assert_eq!(db.tenants_of("mcp_task").await, [TENANT_A, TENANT_B]);
+
+    // Each tenant reads its own task, and the other's is unknown to it.
+    let get = |tenant: &'static str, id: &str| {
+        let id = id.to_owned();
+        let store = &store;
+        as_tenant(
+            Some(tenant),
+            async move { store.get("user:dana", &id).await },
+        )
+    };
+    assert!(get(TENANT_A, &at_a.task_id).await.unwrap().is_some());
+    assert!(get(TENANT_B, &at_b.task_id).await.unwrap().is_some());
+    assert!(get(TENANT_B, &at_a.task_id).await.unwrap().is_none());
+    assert!(get(TENANT_A, &at_b.task_id).await.unwrap().is_none());
+    let unknown = as_tenant(Some(TENANT_B), store.cancel("user:dana", &at_a.task_id))
+        .await
+        .unwrap_err();
+    assert!(
+        unknown.message.contains("Unknown task"),
+        "{}",
+        unknown.message
+    );
+    let unknown = as_tenant(
+        Some(TENANT_B),
+        store.update("user:dana", &at_a.task_id, &Map::new()),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        unknown.message.contains("Unknown task"),
+        "{}",
+        unknown.message
+    );
+    assert_eq!(
+        get(TENANT_A, &at_a.task_id).await.unwrap().unwrap().status,
+        TaskStatus::Working,
+        "another tenant's cancel left it as it was"
+    );
+
+    // The endpoint answers another tenant's tasks/get as an unknown task.
+    let tool_set = ParityToolSet {
+        tools: Vec::new(),
+        configs: HashMap::new(),
+    };
+    let options = Options::new(ServerInfo::new("tenant-tasks", "1.0.0"))
+        .with_caller("user:dana")
+        .with_tasks(Arc::new(store.clone()));
+    let tasks_get = |tenant: &'static str| {
+        let request = modern_request(
+            1,
+            "tasks/get",
+            json!({"taskId": at_a.task_id}).as_object().unwrap().clone(),
+            true,
+        );
+        let (tool_set, options) = (&tool_set, &options);
+        as_tenant(Some(tenant), async move {
+            let response = serve(&request, tool_set, options).await;
+            serde_json::from_slice::<Value>(response.body()).unwrap()
+        })
+    };
+    let other = tasks_get(TENANT_B).await;
+    assert_eq!(other["error"]["code"], json!(-32602), "{other}");
+    assert!(
+        other["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Unknown task"),
+        "{other}"
+    );
+    assert_eq!(tasks_get(TENANT_A).await["result"]["status"], "working");
+
+    // The work message carries its task's tenant, and the worker runs it
+    // there: as the loop restores a claim's tenant, so here.
+    let work = db.take_tenant_work().await;
+    assert_eq!(
+        work,
+        [
+            (
+                at_a.task_id.clone(),
+                "start".to_owned(),
+                TENANT_A.to_owned()
+            ),
+            (
+                at_b.task_id.clone(),
+                "start".to_owned(),
+                TENANT_B.to_owned()
+            ),
+        ]
+    );
+    let worker = McpTaskWorker::new(store.clone(), Arc::new(TenantRunner));
+    let handle = |tenant: Option<&'static str>, task_id: &str| {
+        let message = McpTaskWork {
+            task_id: task_id.to_owned(),
+            action: "start".to_owned(),
+        };
+        as_tenant(tenant, worker.handle(message))
+    };
+    // A message of no tenant fails, and one in another tenant finds no
+    // task to run.
+    assert!(handle(None, &at_a.task_id).await.is_err());
+    handle(Some(TENANT_B), &at_a.task_id).await.unwrap();
+    assert_eq!(
+        get(TENANT_A, &at_a.task_id).await.unwrap().unwrap().status,
+        TaskStatus::Working
+    );
+    handle(Some(TENANT_A), &at_a.task_id).await.unwrap();
+    handle(Some(TENANT_B), &at_b.task_id).await.unwrap();
+    for (tenant, id, n) in [
+        (TENANT_A, &at_a.task_id, "a"),
+        (TENANT_B, &at_b.task_id, "b"),
+    ] {
+        let done = get(tenant, id).await.unwrap().unwrap();
+        assert_eq!(done.status, TaskStatus::Completed);
+        assert_eq!(done.status_message.as_deref(), Some("running"));
+        assert_eq!(
+            done.result.unwrap()["structuredContent"],
+            json!({"tenant": tenant, "arguments": {"n": n}}),
+            "each task ran in its own tenant"
+        );
+    }
+
+    // A create prunes its own tenant's expired tasks, and the sweep every
+    // tenant's.
+    clock_ms.fetch_add(60_000, Ordering::SeqCst);
+    let fresh = create(Some(TENANT_A), json!({"n": "a2"})).await.unwrap();
+    assert_ne!(fresh.task_id, at_a.task_id);
+    assert_eq!(
+        db.tenants_of("mcp_task").await,
+        [TENANT_A, TENANT_B],
+        "the create in one tenant left the other's expired task"
+    );
+    clock_ms.fetch_add(60_000, Ordering::SeqCst);
+    assert_eq!(store.prune(10).await.unwrap(), 2, "every tenant's");
+    assert!(db.tenants_of("mcp_task").await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_tenant_tasks() {
+    let db = Db::sqlite_tenant_tasks("tenant-tasks");
+    tenant_tasks(&db).await;
+    db.close().await;
+}
+
 #[cfg(feature = "postgres")]
 mod postgres {
     use super::*;
@@ -1640,6 +1936,30 @@ mod postgres {
                 .expect_err("row-level security refuses a row of no tenant");
         }
         tenant_events(&db).await;
+        db.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn postgres_tenant_tasks() {
+        let Some(pg) = pg::PgDb::open_tenant_tasks().await else {
+            return;
+        };
+        let db = Db::Postgres(pg);
+        // Row-level security holds the role: a row written by a
+        // transaction that names no tenant is refused.
+        if let Db::Postgres(pg) = &db {
+            pg.pool
+                .get()
+                .await
+                .unwrap()
+                .batch_execute(&format!(
+                    "INSERT INTO mcp_task_work_queue (task_id, action, tenant_id) \
+                     VALUES (gen_random_uuid(), 'start', '{TENANT_A}')"
+                ))
+                .await
+                .expect_err("row-level security refuses a row of no tenant");
+        }
+        tenant_tasks(&db).await;
         db.close().await;
     }
 

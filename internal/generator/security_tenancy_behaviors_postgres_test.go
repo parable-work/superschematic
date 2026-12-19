@@ -67,6 +67,41 @@ func stageSecurityServices(
 	dialects []any,
 ) {
 	t.Helper()
+	stageServices(t, paths, outputRoot, dbName, apiName, dbConfig, dbSchemaTS, apiConfig, apiSchemaTS, func(service string, cfg *schemaconfig.SchemaConfig) {
+		switch service {
+		case dbName:
+			types := map[string]any{"go": map[string]any{"enabled": true}}
+			if language == APILanguageRust {
+				types["rust"] = map[string]any{"enabled": true}
+			}
+			cfg.Outputs = map[string]any{
+				"types": types,
+				"sql":   map[string]any{"dialects": dialects},
+			}
+		case apiName:
+			lang := "go"
+			if language == APILanguageRust {
+				lang = "rust"
+			}
+			cfg.Outputs = map[string]any{
+				"types": map[string]any{lang: map[string]any{"enabled": true}},
+				"api":   map[string]any{"enabled": true, "language": language},
+			}
+		}
+	})
+}
+
+// stageServices is stageSecurityServices with configure setting each
+// service's outputs, by its name, in place of the language and dialects.
+func stageServices(
+	t *testing.T,
+	paths naming.LocalPaths,
+	outputRoot string,
+	dbName, apiName string,
+	dbConfig, dbSchemaTS, apiConfig, apiSchemaTS string,
+	configure func(service string, cfg *schemaconfig.SchemaConfig),
+) {
+	t.Helper()
 	srcRoot := t.TempDir()
 	dbDir := filepath.Join(srcRoot, dbName)
 	apiDir := filepath.Join(srcRoot, apiName)
@@ -123,29 +158,6 @@ func stageSecurityServices(
 	write(filepath.Join(apiDir, "schema.config.json"), strings.ReplaceAll(apiConfig, "{{repo}}", filepath.ToSlash(toRepo)))
 	write(filepath.Join(apiDir, "src", "index.ts"), `export * from "./api.schema";`+"\n")
 	write(filepath.Join(apiDir, "src", "api.schema.ts"), apiSchemaTS)
-
-	configure := func(service string, cfg *schemaconfig.SchemaConfig) {
-		switch service {
-		case dbName:
-			types := map[string]any{"go": map[string]any{"enabled": true}}
-			if language == APILanguageRust {
-				types["rust"] = map[string]any{"enabled": true}
-			}
-			cfg.Outputs = map[string]any{
-				"types": types,
-				"sql":   map[string]any{"dialects": dialects},
-			}
-		case apiName:
-			lang := "go"
-			if language == APILanguageRust {
-				lang = "rust"
-			}
-			cfg.Outputs = map[string]any{
-				"types": map[string]any{lang: map[string]any{"enabled": true}},
-				"api":   map[string]any{"enabled": true, "language": language},
-			}
-		}
-	}
 
 	dirs := map[string]string{dbName: dbDir, apiName: apiDir}
 	for _, service := range []string{dbName, apiName} {

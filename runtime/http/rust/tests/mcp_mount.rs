@@ -923,6 +923,78 @@ fn an_endpoint_tool_is_listed_beside_the_routes_and_runs_as_the_caller() {
     assert!(refused.contains("get_item"), "{refused}");
 }
 
+/// A route's task tool keeps its task config on an endpoint that serves a
+/// tool of its own beside the routes' (#1268): a client that advertises
+/// the tasks extension is answered a task, and no route runs; one that
+/// does not runs an optional tool as an ordinary call, and is refused a
+/// required one before its route runs. The served tool has no task config.
+#[test]
+fn a_routes_task_tool_makes_a_task_beside_an_endpoint_tool() {
+    use superschematic_http_runtime::mcp::{MemoryTaskStore, TaskSet, MCP_TASKS_EXTENSION};
+
+    let log = Ran::default();
+    let mut table: Value = serde_json::from_str(&tools()).expect("the tools");
+    for tool in table.as_array_mut().expect("tools") {
+        match tool["name"].as_str() {
+            Some("get_item") => tool["task"] = json!({"mode": "optional"}),
+            Some("delete_item") => {
+                tool["task"] = json!({"mode": "required", "ttlSeconds": 3600});
+                tool.as_object_mut().expect("a tool").remove("confirm");
+            }
+            _ => {}
+        }
+    }
+    let table = table.to_string();
+    let options = keyed()
+        .with_tools([Arc::new(Echo("echo")) as Arc<dyn EndpointTool>])
+        .with_tasks(Arc::new(MemoryTaskStore::new()) as Arc<dyn TaskSet>);
+    let router = mount(&table, &log).router(&options).expect("a mount");
+    let call = |name: &str, tasks: bool| {
+        let capabilities = if tasks {
+            json!({"extensions": {MCP_TASKS_EXTENSION: {}}})
+        } else {
+            json!({})
+        };
+        let reply = Client::bearer("ada:items.admin")
+            .with("mcp-protocol-version", "2026-07-28")
+            .rpc(
+                &router,
+                "tools/call",
+                json!({
+                    "name": name,
+                    "arguments": {"id": "7"},
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "1"},
+                        "io.modelcontextprotocol/clientCapabilities": capabilities,
+                    },
+                }),
+            );
+        assert!(reply["result"].is_object(), "{reply}");
+        reply["result"].clone()
+    };
+
+    for name in ["get_item", "delete_item"] {
+        let made = call(name, true);
+        assert_eq!(made["resultType"], "task", "{name}: {made}");
+        assert!(made["taskId"].is_string(), "{name}: {made}");
+        assert_eq!(made["status"], "working", "{name}: {made}");
+    }
+    assert!(ran(&log).is_empty(), "a task's call runs no route here");
+
+    // A client without the extension: the optional tool is a call, and the
+    // required one is refused before its route runs.
+    let got = call("get_item", false);
+    assert_eq!(got["structuredContent"]["id"], "7", "{got}");
+    let refused = call("delete_item", false);
+    assert_eq!(problem(&refused)["code"], "task_extension_required");
+    assert_eq!(ran(&log), ["get 7"]);
+
+    // The endpoint's own tool answers as a call, whatever the client says.
+    let echoed = call("echo", true);
+    assert_eq!(echoed["structuredContent"]["as"], "ada", "{echoed}");
+}
+
 #[test]
 fn confirming_idempotent_tool_short_circuits_confirmation_on_replay() {
     let store: Arc<dyn IdempotencyStore> = Arc::new(IdempotencyMemoryStore::new());

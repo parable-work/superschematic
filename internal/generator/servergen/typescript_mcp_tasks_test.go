@@ -215,7 +215,9 @@ db.close();
 `
 
 // TestTypeScriptDurableMCPTasksServe: ts-tasks' server and its task worker
-// run under Bun on one SQLite file (#1106). A tools/call of run_report from
+// run under Bun on one SQLite file (#1106). The endpoint serves the search
+// tool of the database's @searchable table beside the routes' (#1268). A
+// tools/call of run_report from
 // a client that takes tasks answers a task, which tasks/get reports
 // working; a repeat with the call's idempotencyKey answers the same task;
 // a task cancelled stays cancelled. The server stops, and the worker,
@@ -290,6 +292,20 @@ func TestTypeScriptDurableMCPTasksServe(t *testing.T) {
 	liteSQL(t, bun, file)(ddl)
 
 	server := bunServer(t, bun, serverDir, env...)
+	// The search tool of ts-tasks-db's @searchable Note is served beside
+	// the routes' tools, so the endpoint serves the set that holds both
+	// (#1268): run_report still makes a task below.
+	var toolNames []string
+	listedTools, _ := server.modern(t, "tools/list", map[string]any{}, false)["tools"].([]any)
+	for _, tool := range listedTools {
+		name, _ := tool.(map[string]any)["name"].(string)
+		toolNames = append(toolNames, name)
+	}
+	for _, want := range []string{"run_report", "search"} {
+		if !slices.Contains(toolNames, want) {
+			t.Errorf("tools/list answered %v, want %s among them", toolNames, want)
+		}
+	}
 	call := func(name, key string) map[string]any {
 		t.Helper()
 		args := map[string]any{"name": name}

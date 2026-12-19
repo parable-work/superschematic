@@ -1340,6 +1340,51 @@ a function from the task's caller to the principal, and in Rust
 `Wire::mcp_task_permissions` may return a lookup. Their answer is narrowed
 the same way.
 
+### Tasks on a tenant-scoped database
+
+On a tenant-scoped database (`tenancy: { defaultScoped: true }`), the
+tasks table and the work queue are tenant-scoped like any other table and
+queue, and the TypeScript, Go and Rust task stores name the tenant in every
+statement on them. On Postgres each sets `app.tenant_id` for each one, so
+row-level security admits it.
+
+- A task is kept in the tenant of the `tools/call` that made it, the
+  request's. An `idempotencyKey` is its tenant's: the same caller's same key
+  at a second tenant makes a second task.
+- `tasks/get`, `tasks/update` and `tasks/cancel` read the caller's tenant
+  alone. A task's id at another tenant's host answers `Unknown task`, also
+  for a person who is a member of both tenants.
+- The task's work message is written in the task's tenant, and the worker
+  runs the task there. It establishes the caller in that tenant, with the
+  roles the caller holds in it now, and the tool's route reads and writes
+  that tenant's rows.
+- A task whose tenant is gone, or whose caller is no longer a member of it,
+  fails with a reason and runs nothing.
+- The prune of expired tasks sweeps every tenant's.
+- A call with no tenant is refused (`NoTenantError` in TypeScript,
+  `ErrNoTenant` in Go), as a repository refuses a write.
+
+Marking the tasks table `@tenantGlobal()` instead makes it the
+deployment's: one table holds every tenant's tasks, with no row-level
+security between them. A task is still its caller's alone, and it still
+runs in the tenant of its call. But a person who is a member of two tenants
+reads, answers and cancels at one host a task they made at the other, and
+an `idempotencyKey` they used at one answers that task at the other.
+
+Leave the work queue tenant-scoped. Its message is what carries the tenant
+to the worker. With the queue `@tenantGlobal()` the worker has no tenant to
+run a task in, and what follows differs by language (#1269):
+
+- With the tasks table tenant-scoped, a TypeScript or Rust server never
+  runs the task, which reads `working` until it expires. A Go server runs
+  the call on the replica that took it, in the request's tenant, but no
+  worker can fail the task if that replica stops.
+- With the tasks table `@tenantGlobal()` too, a Go server still runs the
+  call in the request's tenant. A TypeScript or Rust worker runs it outside
+  any tenant, where a role granted in a tenant is not held: under the
+  identity runtime the task fails in TypeScript, and in Rust its result is
+  the route's 403.
+
 ## MCP Events (`io.modelcontextprotocol/events`, SEP-3415)
 
 APIs can expose typed asynchronous event feeds over MCP in two ways (#1028):

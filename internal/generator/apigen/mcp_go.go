@@ -66,6 +66,10 @@ type GoMCPTasks struct {
 	WorkQueue   string
 	Work        string
 	WorkColumns map[string]string
+	// TaskTenant and WorkTenant are the tenant column of each table
+	// tenancy scopes, empty for a table of the deployment (#1269).
+	TaskTenant string
+	WorkTenant string
 }
 
 // GoMCPEvents are the tables of the API database's @mcpEvents("log") and
@@ -167,7 +171,13 @@ func (e *GoMCPEvents) HasAccess() bool {
 
 // Literal is the tables as a runtimemcp.TaskTables literal.
 func (t *GoMCPTasks) Literal() string {
-	return "runtimemcp.TaskTables{" + tableMembers("Tasks", t.Tasks, "TaskColumns", t.TaskColumns) + ", " + tableMembers("Work", t.Work, "WorkColumns", t.WorkColumns) + "}"
+	out := "runtimemcp.TaskTables{" + tableMembers("Tasks", t.Tasks, "TaskColumns", t.TaskColumns) + ", " + tableMembers("Work", t.Work, "WorkColumns", t.WorkColumns)
+	for _, tenant := range []struct{ member, column string }{{"TaskTenant", t.TaskTenant}, {"WorkTenant", t.WorkTenant}} {
+		if tenant.column != "" {
+			out += ", " + tenant.member + ": " + strconv.Quote(tenant.column)
+		}
+	}
+	return out + "}"
 }
 
 // Literal is the tables as a runtimemcp.EventTables literal.

@@ -75,6 +75,21 @@ func (a *API) RestoresMCPDeliveryTenant() bool {
 	return a.MCPEvents != nil && a.MCPEvents.Webhooks() && a.MCPEvents.DeliveryTenant != ""
 }
 
+// RestoresMCPWorkTenant reports whether the worker of the task set's work
+// queue watches a task in the tenant its claim was enqueued in: tenancy
+// scopes the work queue (#1269).
+func (a *API) RestoresMCPWorkTenant() bool {
+	return a.MCPTasks != nil && a.MCPTasks.WorkTenant != ""
+}
+
+// MCPTaskMembers reports whether the task set asks the identity store
+// whether a task's caller is still a member of the task's tenant before
+// its call runs: tenancy scopes the tasks, and the server holds the
+// identity store (#1269).
+func (a *API) MCPTaskMembers() bool {
+	return a.MCPTasks != nil && a.MCPTasks.TaskTenant != "" && a.Identity
+}
+
 // MCPOptions are the members of the API's Config.MCP the entrypoint sets.
 func (a *API) MCPOptions() []string {
 	var out []string

@@ -116,6 +116,13 @@ type DepsWiring struct {
 	McpWork      string
 	McpWorkConst string
 
+	// McpTasksTenant is the tenant column of the tasks table when it is
+	// @tenantScoped (#1269), empty for a table of the deployment: the task
+	// set names the tenant in each statement on it. The work queue's
+	// descriptor says whether the queue is a tenant's, as any queue's
+	// does (#923).
+	McpTasksTenant string
+
 	// McpEventLog is the SQL name of the @mcpEvents("log") table (#1106),
 	// empty without one, and McpEventSubscriptions the
 	// @mcpEvents("subscriptions") table's, whose class McpEventSubscription
@@ -203,7 +210,7 @@ func wiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 		w.ModerationRestrictionsTable = sqlNameOf(restr)
 	}
 	if t := db.MCPTasksPart(ir.MCPTasksPartTasks); t != nil {
-		w.McpTasks = sqlNameOf(t)
+		w.McpTasks, w.McpTasksTenant = sqlNameOf(t), mcpEventsTenant(t)
 		if q := db.MCPTasksPart(ir.MCPTasksPartWork); q != nil {
 			w.McpWork, w.McpWorkConst = q.Name, rustgen.QueueConst(q.Name)
 		}
@@ -556,15 +563,22 @@ func (o *APIOutput) ServerRunsMcpTasks() bool {
 // McpTaskTableExpr is the McpTaskTable of the database's @mcpTasks("tasks")
 // table, as src/wiring.rs passes it.
 func (w *DepsWiring) McpTaskTableExpr() string {
-	if w.McpTasks == "mcp_task" {
+	if w.McpTasks == "mcp_task" && w.McpTasksTenant == "" {
 		return "&McpTaskTable::DEFAULT"
 	}
-	return "&McpTaskTable {\n            table: " + rustutil.Quote(w.McpTasks) + ",\n            ..McpTaskTable::DEFAULT\n        }"
+	fields := ""
+	if w.McpTasks != "mcp_task" {
+		fields += "            table: " + rustutil.Quote(w.McpTasks) + ",\n"
+	}
+	if w.McpTasksTenant != "" {
+		fields += "            tenant: Some(" + rustutil.Quote(w.McpTasksTenant) + "),\n"
+	}
+	return "&McpTaskTable {\n" + fields + "            ..McpTaskTable::DEFAULT\n        }"
 }
 
 // mcpEventsTenant is the tenant column of an @mcpEvents table that is
 // @tenantScoped (#1166), as the SQL generator writes it; empty for one of
-// the deployment.
+// the deployment. An @mcpTasks("tasks") table's is the same (#1269).
 func mcpEventsTenant(t *ir.TypeDef) string {
 	if t.TenantScoped && !t.TenantGlobal {
 		return "tenant_id"

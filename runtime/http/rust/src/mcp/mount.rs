@@ -995,6 +995,7 @@ impl ToolSet for RouterTools<'_> {
 /// gate, row rules and validation apply to the principal the task recorded,
 /// narrowed to what the subject holds now. What the route answers, an
 /// error among it, is the task's result, as `tools/call` would answer it.
+/// The request is made in the tenant the worker runs the task in (#1269).
 ///
 /// It runs nothing until an endpoint built with it
 /// ([`EndpointOptions::with_task_runner`]) is mounted in the process: a
@@ -1082,6 +1083,14 @@ impl McpRouteTaskRunner {
         }
         if let Some(principal) = principal {
             request.extensions_mut().insert(TaskPrincipal(principal));
+        }
+        // The route runs in the tenant the call runs as (#1269): a task's
+        // worker runs it in the task's tenant, and the request carries no
+        // host or path to resolve one from, so it carries the tenant as a
+        // request the tenant layer resolved does.
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        if let Some(tenant) = crate::tenancy::current_tenant() {
+            request.extensions_mut().insert(tenant);
         }
         let path = request.uri().path().to_owned();
         let response = (endpoint.routes)(request).await;

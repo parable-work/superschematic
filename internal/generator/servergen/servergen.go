@@ -2187,7 +2187,9 @@ func templateFuncs() template.FuncMap {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.HasTenancy })
 		},
 		"anyMainTenancy": func(apis []*API) bool {
-			return slices.ContainsFunc(apis, func(a *API) bool { return a.BuildsTenantMiddlewareInMain() || a.RestoresMCPDeliveryTenant() })
+			return slices.ContainsFunc(apis, func(a *API) bool {
+				return a.BuildsTenantMiddlewareInMain() || a.RestoresMCPDeliveryTenant() || a.RestoresMCPWorkTenant()
+			})
 		},
 		"anyTenancyWired": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.PassesTenantMiddleware() && a.Wiring != nil && a.Wiring.Serves() })

@@ -199,6 +199,11 @@ func run(logger *zap.Logger) error {
 		// created and does not hold now.
 		CurrentPermissions: runtimemcp.IdentityPermissions({{ .ConfigDB.Var }}IdentityStore.UserRoles),
 {{- end }}
+{{- if .MCPTaskMembers }}
+		// A task whose caller is no longer a member of the task's tenant
+		// fails, and its call does not run (#1269).
+		TenantMember: runtimemcp.IdentityTenantMember({{ .ConfigDB.Var }}IdentityStore),
+{{- end }}
 	})
 	if err != nil {
 		return fmt.Errorf("MCP tasks of {{ .Service }}: %w", err)
@@ -226,6 +231,16 @@ func run(logger *zap.Logger) error {
 						Attempt:     claim.Attempt,
 						Traceparent: claim.Traceparent,
 						Handle: func(ctx context.Context) error {
+{{- if .RestoresMCPWorkTenant }}
+							// A task is its tenant's: its work message is
+							// handled in the tenant it was enqueued in
+							// (#1269).
+							tc, err := tenancy.RestoreForWorker(claim.TenantID)
+							if err != nil {
+								return err
+							}
+							ctx = tenancy.WithContext(ctx, tc)
+{{- end }}
 							return {{ .Var }}MCPTasks.HandleWork(ctx, claim.Message.TaskId.String(), claim.Message.Action)
 						},
 					}
