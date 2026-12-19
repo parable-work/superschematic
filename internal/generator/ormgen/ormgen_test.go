@@ -307,7 +307,7 @@ func TestWriteORMGolden(t *testing.T) {
 		// Tables of Ordered (#1316): the moves under Rank(), arrange a
 		// method of the table as a whole that takes no key, no repository
 		// of a shared table of ends, and no queue.
-		{orderedFixture, []string{"repository_row.go", "repository_sheet.go", "repository_view.go", "rules.go"}},
+		{orderedFixture, []string{"repository_row.go", "repository_sheet.go", "repository_task.go", "repository_view.go", "rules.go"}},
 		// Tables of Revisions (D103's step 4): its operations under
 		// Revisions(), no repository of a sub-table, no upserts, and no
 		// queue.

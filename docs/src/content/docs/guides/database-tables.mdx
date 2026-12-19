@@ -1045,6 +1045,13 @@ the table cannot sort by. A sort never reaches the SQL as text:
 `FindPage` takes the column from the table's generated list of sort
 fields.
 
+A page that names no sort reads in key order. A table that composes
+`Ordered` reads it in the order a person set instead: by what the use's
+`within` holds, then by position, then by key
+([Ordered](/superschematic/guides/ordered/#read-the-rows-in-order)). Its
+`After` is still a key, and one whose row no longer exists is
+`ErrPageKey`, as in an order by any column other than the key.
+
 An API list's `FilterBy` argument hands its implementation each field's
 filter shaped as the ORM's are, so a member copies into the table's
 filter ([Filters](/superschematic/guides/api-routes/#filters)).

@@ -404,6 +404,21 @@ pub struct Statements {
     pub refresh_concurrently: String,
 }
 
+/// A term of a table's own order ([`Table::table_order`]), in the
+/// definition's dialect.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderTerm {
+    /// The term, qualified by its table: a column, or a column of text as
+    /// code points order it.
+    pub sql: String,
+    /// The same of the row a page key names.
+    pub page_key: String,
+    /// A column that may be null, whose nulls a page orders last.
+    #[serde(default)]
+    pub nulls: bool,
+}
+
 /// A table, as a types crate's `orm` module describes it.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -428,6 +443,15 @@ pub struct Table {
     /// most tables.
     #[serde(default)]
     pub fences: Vec<Fence>,
+    /// The order a person sets the rows of a table that composes Ordered
+    /// in (#1316): what the use's `within` holds, when it names a field,
+    /// then the row's position. A `find_page` that names no sort orders by
+    /// its terms, then by the key, as a list with no sort reads in
+    /// development and runtime mode. Its columns are not sort fields: no
+    /// caller names them. Empty for every other table, whose pages read in
+    /// key order.
+    #[serde(default)]
+    pub table_order: Vec<OrderTerm>,
     /// The search column, qualified, of a table with search fields (D62).
     #[serde(default)]
     pub search: Option<String>,

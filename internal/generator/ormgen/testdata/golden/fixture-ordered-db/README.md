@@ -14,6 +14,7 @@ Generated at: 2026-01-02T03:04:05Z
 - `rules.go` -- the layout of the tables whose fields are behaviors (`RulesLayout`) and `WithBehaviorCaller`
 - `repository_row.go` -- Row repository
 - `repository_sheet.go` -- Sheet repository
+- `repository_task.go` -- Task repository
 - `repository_view.go` -- View repository
 
 ## Usage
@@ -71,6 +72,13 @@ does. `Parse<Type>Sort` reads a page request's sort, `name` or `-name`, and
 refuses a field the table cannot sort by. A page reads fastest with an index
 on the sort's column, then the primary key, after any column the filter
 compares by equality.
+
+A page that names no sort reads in the order of the primary key. The tables
+that compose Ordered (`Row`, `Task`, `View`) read it in the order a person set
+instead (#1316): by what the use's `within` holds, then by the row's
+position, a row that holds none after those that do, then by the primary
+key. An `After` there is still a key, and one whose row no longer exists is
+`ErrPageKey`.
 
 ## Tables whose fields are behaviors
 

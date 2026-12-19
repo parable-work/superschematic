@@ -41,6 +41,29 @@ CREATE TABLE sheet (
 
 COMMENT ON TABLE sheet IS 'A sheet of rows a person arranges.';
 
+CREATE TABLE task (
+  id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+  title TEXT NOT NULL,
+  lane TEXT,
+  rank TEXT COLLATE "C",
+  _version BIGINT DEFAULT 1 NOT NULL
+);
+
+COMMENT ON TABLE task IS 'A task in a lane a person names, or in none yet: each lane''s tasks are
+ordered among themselves, and so are the tasks of no lane, a group of
+their own that reads after every lane''s.';
+
+CREATE TABLE task_rank_ends (
+  scope TEXT NOT NULL PRIMARY KEY,
+  first TEXT,
+  last TEXT,
+  moves BIGINT,
+  _version BIGINT DEFAULT 1 NOT NULL,
+  CONSTRAINT ck_task_rank_ends_moves CHECK (moves >= -9007199254740991 AND moves <= 9007199254740991)
+);
+
+COMMENT ON TABLE task_rank_ends IS 'On a table, one row per group, kept for the table as a whole: the lowest and the highest position the group has given, which a delete leaves where they were, and how many placements it has made. Every placement writes it held to the version it read, so two at once never take one position.';
+
 CREATE TABLE "view" (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
   "name" TEXT NOT NULL,
@@ -73,6 +96,8 @@ ALTER TABLE "row"
 
 CREATE INDEX idx_row_rank ON "row" USING BTREE (rank);
 
+CREATE INDEX idx_task_rank ON task USING BTREE (rank);
+
 CREATE INDEX idx_view_rank ON "view" USING BTREE (rank);
 
 -- Create version bump functions and triggers for optimistic entities
@@ -100,6 +125,30 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER trg_row_rank_ends_bump_version
   BEFORE UPDATE ON row_rank_ends
   FOR EACH ROW EXECUTE FUNCTION row_rank_ends_bump_version();
+
+CREATE OR REPLACE FUNCTION task_bump_version() RETURNS trigger AS $$
+BEGIN
+  -- BEFORE UPDATE: the stored row takes the next version.
+  NEW._version := OLD._version + 1;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_task_bump_version
+  BEFORE UPDATE ON task
+  FOR EACH ROW EXECUTE FUNCTION task_bump_version();
+
+CREATE OR REPLACE FUNCTION task_rank_ends_bump_version() RETURNS trigger AS $$
+BEGIN
+  -- BEFORE UPDATE: the stored row takes the next version.
+  NEW._version := OLD._version + 1;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_task_rank_ends_bump_version
+  BEFORE UPDATE ON task_rank_ends
+  FOR EACH ROW EXECUTE FUNCTION task_rank_ends_bump_version();
 
 CREATE OR REPLACE FUNCTION view_bump_version() RETURNS trigger AS $$
 BEGIN

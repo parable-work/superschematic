@@ -31,6 +31,7 @@ type Database struct {
 	readReplica *Database
 	Row         *RowRepository
 	Sheet       *SheetRepository
+	Task        *TaskRepository
 	View        *ViewRepository
 }
 
@@ -46,6 +47,7 @@ type Tx struct {
 	commit *txCommit
 	Row    *RowRepository
 	Sheet  *SheetRepository
+	Task   *TaskRepository
 	View   *ViewRepository
 }
 
@@ -77,6 +79,7 @@ func Connect(ctx context.Context, connString string) (*Database, error) {
 	// Initialize repositories
 	db.Row = &RowRepository{db: db}
 	db.Sheet = &SheetRepository{db: db}
+	db.Task = &TaskRepository{db: db}
 	db.View = &ViewRepository{db: db}
 
 	return db, nil
@@ -99,6 +102,7 @@ func ConnectWithPool(pool *pgxpool.Pool) (*Database, error) {
 	// Initialize repositories
 	db.Row = &RowRepository{db: db}
 	db.Sheet = &SheetRepository{db: db}
+	db.Task = &TaskRepository{db: db}
 	db.View = &ViewRepository{db: db}
 
 	return db, nil
@@ -170,6 +174,16 @@ func (db *Database) GetSheetReadOnlyRepository() ReadOnlySheetRepositoryInterfac
 	return db.Sheet
 }
 
+// GetTaskRepository returns the Task repository interface.
+func (db *Database) GetTaskRepository() TaskRepositoryInterface {
+	return db.Task
+}
+
+// GetTaskReadOnlyRepository returns the Task repository's reads.
+func (db *Database) GetTaskReadOnlyRepository() ReadOnlyTaskRepositoryInterface {
+	return db.Task
+}
+
 // GetViewRepository returns the View repository interface.
 func (db *Database) GetViewRepository() ViewRepositoryInterface {
 	return db.View
@@ -198,6 +212,16 @@ func (tx *Tx) GetSheetRepository() SheetRepositoryInterface {
 // GetSheetReadOnlyRepository returns the Sheet transaction repository's reads.
 func (tx *Tx) GetSheetReadOnlyRepository() ReadOnlySheetRepositoryInterface {
 	return tx.Sheet
+}
+
+// GetTaskRepository returns the Task transaction repository interface.
+func (tx *Tx) GetTaskRepository() TaskRepositoryInterface {
+	return tx.Task
+}
+
+// GetTaskReadOnlyRepository returns the Task transaction repository's reads.
+func (tx *Tx) GetTaskReadOnlyRepository() ReadOnlyTaskRepositoryInterface {
+	return tx.Task
 }
 
 // GetViewRepository returns the View transaction repository interface.

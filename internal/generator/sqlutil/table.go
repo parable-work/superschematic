@@ -667,6 +667,13 @@ type TableModel struct {
 	// Moderation names what the table is to the composable moderation
 	// runtime (#931): reports, restrictions, audit or escalations.
 	Moderation string
+
+	// TableOrder is the order a person sets the rows of a table that
+	// composes Ordered in (#1316): within's column, when the use names
+	// one, then the position's. A page that names no sort reads the rows
+	// in it, then by the key (TableOrderSQL). Nil for every other table,
+	// whose pages read in key order.
+	TableOrder []OrderTerm
 }
 
 // AuditChainModel describes a hash-chained audit table for repository
@@ -1376,6 +1383,7 @@ func tableOf(td *ir.TypeDef, schema *ir.Schema, sqlTypes map[string]string, scal
 	if table.Fences, err = fencesOf(td, &table); err != nil {
 		return table, err
 	}
+	table.TableOrder = tableOrderOf(td, &table)
 	return table, nil
 }
 

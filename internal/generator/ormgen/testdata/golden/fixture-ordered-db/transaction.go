@@ -70,6 +70,7 @@ func (db *Database) txOf(tx pgx.Tx, depth int, commit *txCommit) *Tx {
 	wrapped := &Tx{tx: tx, db: db, depth: depth, commit: commit}
 	wrapped.Row = &RowRepository{tx: tx, txDB: db}
 	wrapped.Sheet = &SheetRepository{tx: tx, txDB: db}
+	wrapped.Task = &TaskRepository{tx: tx, txDB: db}
 	wrapped.View = &ViewRepository{tx: tx, txDB: db}
 	return wrapped
 }

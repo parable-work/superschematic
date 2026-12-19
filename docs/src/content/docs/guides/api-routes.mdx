@@ -1900,7 +1900,9 @@ parents:
 
 - a `SortBy`, whose fields are columns the repository pages by, one that
   may be null among them, its nulls last in either direction. Without
-  one, the list reads in the repository's own order, by key;
+  one, the list reads in the repository's own order: by key, or, for a
+  table that composes `Ordered`, in the order a person set
+  ([Ordered](/superschematic/guides/ordered/#read-the-rows-in-order));
 - a `SearchQuery`, which needs a `@searchField` on the table, and keeps
   the rows whose search fields hold each word of the text
   ([References and search](/superschematic/reference/references-and-search/#searchquery-a-lists-search-text));
