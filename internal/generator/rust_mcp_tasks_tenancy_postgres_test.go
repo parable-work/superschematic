@@ -25,7 +25,7 @@ import (
 // row-level security, and the task store and its worker name the tenant.
 
 const (
-	mcpTasksTenancyDBConfig = `{
+	rustMcpTasksTenancyDBConfig = `{
   "name": "notes-db",
   "kind": "DB",
   "tenancy": {
@@ -37,7 +37,7 @@ const (
     "types": { "go": { "enabled": true }, "rust": { "enabled": true } }
   }
 }`
-	mcpTasksTenancyDBSchema = `import { Contact, Identity } from "superscalar";
+	rustMcpTasksTenancyDBSchema = `import { Contact, Identity } from "superscalar";
 import {
   AutoGenerate,
   User,
@@ -95,7 +95,7 @@ export abstract class Note {
   title: string;
 }
 `
-	mcpTasksTenancyAPIConfig = `{
+	rustMcpTasksTenancyAPIConfig = `{
   "name": "notes-api",
   "kind": "API",
   "authDb": "notes-db",
@@ -111,7 +111,7 @@ export abstract class Note {
     "types": { "rust": { "enabled": true } }
   }
 }`
-	mcpTasksTenancyAPISchema = `import { Identity } from "superscalar";
+	rustMcpTasksTenancyAPISchema = `import { Identity } from "superscalar";
 import {
   Authenticated,
   HttpMethod,
@@ -219,13 +219,13 @@ func stageMcpTasksTenancyServices(t *testing.T, paths naming.LocalPaths, outputR
 	for path, content := range map[string]string{
 		filepath.Join(dirs[dbName], "package.json"):            `{"name":"@schemas/notes-db","private":true}` + "\n",
 		filepath.Join(dirs[dbName], "tsconfig.json"):           tsconfig,
-		filepath.Join(dirs[dbName], "schema.config.json"):      mcpTasksTenancyDBConfig,
+		filepath.Join(dirs[dbName], "schema.config.json"):      rustMcpTasksTenancyDBConfig,
 		filepath.Join(dirs[dbName], "src", "index.ts"):         `export * from "./models.schema";` + "\n",
-		filepath.Join(dirs[dbName], "src", "models.schema.ts"): mcpTasksTenancyDBSchema,
+		filepath.Join(dirs[dbName], "src", "models.schema.ts"): rustMcpTasksTenancyDBSchema,
 		filepath.Join(dirs[apiName], "tsconfig.json"):          tsconfig,
-		filepath.Join(dirs[apiName], "schema.config.json"):     mcpTasksTenancyAPIConfig,
+		filepath.Join(dirs[apiName], "schema.config.json"):     rustMcpTasksTenancyAPIConfig,
 		filepath.Join(dirs[apiName], "src", "index.ts"):        `export * from "./api.schema";` + "\n",
-		filepath.Join(dirs[apiName], "src", "api.schema.ts"):   mcpTasksTenancyAPISchema,
+		filepath.Join(dirs[apiName], "src", "api.schema.ts"):   rustMcpTasksTenancyAPISchema,
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
