@@ -26,7 +26,12 @@
 //! `core-formulas` (#1312, #1313) settles a chain of formulas in dependency
 //! order, each settle a command that writes the row's own fields and what
 //! each was settled under, and lists the table's stale rows, a command
-//! without a row.
+//! without a row; it holds an override and its recompute (#1319), and an
+//! order's paths and sets, each change of a line the runner ran a command
+//! on the order it points at (#1315).
+//! `core-ordered` (#1316) places rows by their creates, moves and arranges,
+//! each holding the ends row of its group, a shared row, and a move that
+//! leaves its row where it is writing nothing.
 //! `core-fulfillment` prices a claim at a date boundary, offers a released
 //! unit to the next claimant, then reconciles a lost shipment response.
 
@@ -41,12 +46,24 @@ use superschematic_rules_testkit::{
 use superschematic_rules_testkit::{load, ScenarioFile};
 
 /// The steps `core-formulas.transcript.json` holds, of `core-formulas.json`'s
-/// 29 (#1312, #1313): the 8 define and publish checks, the four define
-/// refusals among them, and 15 commands, the creates, the updates, a
-/// caller's refused one among them, pending and settle on a row and
-/// staleFormulas, a command without a row. The 6 left out are the opens and
+/// 95 (#1312, #1313, #1315, #1319): the 21 define and publish checks, the
+/// nine define refusals among them, five of a where's tests, and 59
+/// commands: the creates, the updates, a caller's refused ones among them,
+/// an override and the write of no value, pending, settle and recompute on
+/// a row, staleFormulas, a command without a row, a delete, and the 7
+/// changes of a line the runner's 5 runs ran, each a command on the order
+/// the line points at. The 17 left out are the opens and the reads of the
+/// host's.
+const FORMULAS_FLOOR: usize = 80;
+
+/// The steps `core-ordered.transcript.json` holds, of `core-ordered.json`'s
+/// 80 (#1316): the 10 define and publish checks, four of them refused, and
+/// 53 commands: the creates, each move, those that leave their row where
+/// it is and the refused ones among them, arrange, a command without a
+/// row, the updates, a caller's writes of the position, two updates and a
+/// create, each refused, and a delete. The 17 left out are the opens and
 /// the reads of the host's.
-const FORMULAS_FLOOR: usize = 23;
+const ORDERED_FLOOR: usize = 63;
 
 /// The steps `core-workflow.transcript.json` holds, of `core-workflow.json`'s
 /// 159: each one the reference host maps onto the core (61 define and
@@ -610,6 +627,7 @@ fn the_hand_written_transcripts_are_what_the_writer_writes() {
         ("core-workflow-named", WORKFLOW_NAMED_FLOOR, false),
         ("core-reactions-set", REACTIONS_SET_FLOOR, false),
         ("core-formulas", FORMULAS_FLOOR, false),
+        ("core-ordered", ORDERED_FLOOR, false),
     ] {
         let written = written(name, &hand_written_path(name), &hand_written_transcript);
         let mut repeats = 0;

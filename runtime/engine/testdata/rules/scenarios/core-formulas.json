@@ -1,7 +1,7 @@
 {
  "name": "core-formulas",
- "description": "Formulas' computed fields on a type, #1312 and #1313: a new row stale down its chain, pending's items in dependency order with what each awaits and the basis, a settle that takes the chain in one call, a value for a field that awaits another skipped, a caller's write of a formula field refused, a basis that moved vetoed, a field whose input settled to the value it held left fresh, a failed function failing the field that reads it, staleFormulas a page at a time and with all, a list filtered on hasStale, the permission, and the define refusals. Cases written by hand in the recorded format, since no engine implements Formulas. Each answer holds what the replayer compares: a record's id, data and behaviors, an operation's result, and a refusal whole, in the core's words.",
- "source": "written by hand (#1312): runtime/engine/testdata/rules/scenarios/core-formulas.json",
+ "description": "Formulas' computed fields on a type, #1312 and #1313: a new row stale down its chain, pending's items in dependency order with what each awaits and the basis, a settle that takes the chain in one call, a value for a field that awaits another skipped, a caller's write of a formula field refused, a basis that moved vetoed, a field whose input settled to the value it held left fresh, a failed function failing the field that reads it, staleFormulas a page at a time and with all, a list filtered on hasStale, the permission, and the define refusals. An override, #1319: a write over an overridable field held and named in overridden, a settle skipping it, what reads it computed from the written value, a write of no value an override too, recompute giving the field back, and a write over a field not marked refused. Inputs beyond the row, #1315: a path through a to-one relation, a folded set, a set handed as rows and a set with a condition, its tests ne and gt beside a bare equality; a line's write that crosses a test heard by the order it points at when the runner runs the line's change, one that stays on its side flagging nothing, a row a path reaches judged at the next read, a deleted line heard, an order with no customer and no lines, and the define refusals of a where's tests. Cases written by hand in the recorded format, since no engine implements Formulas. Each answer holds what the replayer compares: a record's id, data and behaviors, an operation's result, and a refusal whole, in the core's words.",
+ "source": "written by hand (#1312, #1315, #1319): runtime/engine/testdata/rules/scenarios/core-formulas.json",
  "shared": {},
  "scenarios": [
   {
@@ -1351,6 +1351,2799 @@
        ]
       }
      }
+    }
+   ]
+  },
+  {
+   "name": "Formulas > a write over an overridable field holds, a settle skips it and what reads it is computed from the written value, and recompute gives it back; a write over a field not marked is refused",
+   "behaviors": [
+    "Formulas"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    },
+    "host": {
+     "subject": "host",
+     "permissions": [
+      "lines.compute"
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "now": 1772323200000,
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ]
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Line",
+       "types": {
+        "Line": {
+         "name": "Line",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "label",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "unitPrice",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "taxRate",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "subtotal",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "total",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "lines.compute",
+            "fields": {
+             "total": {
+              "from": [
+               "subtotal",
+               "taxRate"
+              ],
+              "function": "lines.total"
+             },
+             "subtotal": {
+              "from": [
+               "quantity",
+               "unitPrice"
+              ],
+              "function": "lines.subtotal",
+              "overridable": true
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Line",
+      "version": null,
+      "instanceType": "Line"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Line"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Line",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Line",
+      {
+       "label": "a",
+       "quantity": 2,
+       "unitPrice": 5,
+       "taxRate": 0.5
+      },
+      {
+       "id": "l1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "label": "a",
+       "quantity": 2,
+       "unitPrice": 5,
+       "taxRate": 0.5
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {},
+        "stale": [
+         "subtotal",
+         "total"
+        ],
+        "errors": {},
+        "overridden": {},
+        "hasStale": true,
+        "hasError": false
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "pending",
+      {}
+     ],
+     "expect": {
+      "basis": "329eb1dca9984ac34caf737a44bac982bcfb13793ec1c509f6eabd54dcfdaa01",
+      "items": [
+       {
+        "field": "subtotal",
+        "function": "lines.subtotal",
+        "inputs": {
+         "quantity": 2,
+         "unitPrice": 5
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       },
+       {
+        "field": "total",
+        "function": "lines.total",
+        "inputs": {
+         "taxRate": 0.5
+        },
+        "awaits": [
+         "subtotal"
+        ],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "settle",
+      {
+       "basis": "329eb1dca9984ac34caf737a44bac982bcfb13793ec1c509f6eabd54dcfdaa01",
+       "values": {
+        "subtotal": 10,
+        "total": 15
+       }
+      }
+     ],
+     "expect": {
+      "settled": [
+       "subtotal",
+       "total"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     },
+     "now": 1772323260000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1",
+      {
+       "subtotal": 12
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "label": "a",
+       "quantity": 2,
+       "unitPrice": 5,
+       "taxRate": 0.5,
+       "subtotal": 12,
+       "total": 15
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "subtotal": {
+          "overridden": {
+           "by": "alice",
+           "at": 1772323320000
+          }
+         },
+         "total": {
+          "hash": "f86c856ece0453b92fcfbe844721139bd906fda37b48643ed7ad1409c28a7601",
+          "at": 1772323260000
+         }
+        },
+        "stale": [
+         "total"
+        ],
+        "errors": {},
+        "overridden": {
+         "subtotal": {
+          "by": "alice",
+          "at": 1772323320000
+         }
+        },
+        "hasStale": true,
+        "hasError": false
+       }
+      }
+     },
+     "now": 1772323320000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1",
+      {
+       "total": 99
+      }
+     ],
+     "error": {
+      "class": "InstanceValidationError",
+      "code": "invalid_instance",
+      "message": "Line in namespace default (version 1): total: total is computed by the function lines.total: only Formulas' settle writes it",
+      "details": {
+       "issues": [
+        {
+         "path": "total",
+         "rule": "formula",
+         "message": "total is computed by the function lines.total: only Formulas' settle writes it"
+        }
+       ]
+      }
+     },
+     "now": 1772323320000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "pending",
+      {}
+     ],
+     "expect": {
+      "basis": "776d8ef95a8b7a3e74ac1ba8d10d5cc6b3fa74397b546a17990176a3ba5548c8",
+      "items": [
+       {
+        "field": "total",
+        "function": "lines.total",
+        "inputs": {
+         "subtotal": 12,
+         "taxRate": 0.5
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     },
+     "now": 1772323320000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "settle",
+      {
+       "basis": "776d8ef95a8b7a3e74ac1ba8d10d5cc6b3fa74397b546a17990176a3ba5548c8",
+       "values": {
+        "subtotal": 10,
+        "total": 18
+       }
+      }
+     ],
+     "expect": {
+      "settled": [
+       "total"
+      ],
+      "failed": [],
+      "skipped": [
+       {
+        "field": "subtotal",
+        "reason": "overridden"
+       }
+      ],
+      "stale": []
+     },
+     "now": 1772323380000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "label": "a",
+       "quantity": 2,
+       "unitPrice": 5,
+       "taxRate": 0.5,
+       "subtotal": 12,
+       "total": 18
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "subtotal": {
+          "overridden": {
+           "by": "alice",
+           "at": 1772323320000
+          }
+         },
+         "total": {
+          "hash": "7253d506a82ab5a1297d815f183477d06c0d2bd7c0a961fedd1515ad099ef16e",
+          "at": 1772323380000
+         }
+        },
+        "stale": [],
+        "errors": {},
+        "overridden": {
+         "subtotal": {
+          "by": "alice",
+          "at": 1772323320000
+         }
+        },
+        "hasStale": false,
+        "hasError": false
+       }
+      }
+     },
+     "now": 1772323380000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1",
+      {
+       "quantity": 3
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "label": "a",
+       "quantity": 3,
+       "unitPrice": 5,
+       "taxRate": 0.5,
+       "subtotal": 12,
+       "total": 18
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "subtotal": {
+          "overridden": {
+           "by": "alice",
+           "at": 1772323320000
+          }
+         },
+         "total": {
+          "hash": "7253d506a82ab5a1297d815f183477d06c0d2bd7c0a961fedd1515ad099ef16e",
+          "at": 1772323380000
+         }
+        },
+        "stale": [],
+        "errors": {},
+        "overridden": {
+         "subtotal": {
+          "by": "alice",
+          "at": 1772323320000
+         }
+        },
+        "hasStale": false,
+        "hasError": false
+       }
+      }
+     },
+     "now": 1772323440000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      {
+       "subtotal": null
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "label": "a",
+       "quantity": 3,
+       "unitPrice": 5,
+       "taxRate": 0.5,
+       "total": 18
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "subtotal": {
+          "overridden": {
+           "by": "host",
+           "at": 1772323500000
+          }
+         },
+         "total": {
+          "hash": "7253d506a82ab5a1297d815f183477d06c0d2bd7c0a961fedd1515ad099ef16e",
+          "at": 1772323380000
+         }
+        },
+        "stale": [
+         "total"
+        ],
+        "errors": {},
+        "overridden": {
+         "subtotal": {
+          "by": "host",
+          "at": 1772323500000
+         }
+        },
+        "hasStale": true,
+        "hasError": false
+       }
+      }
+     },
+     "now": 1772323500000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "pending",
+      {}
+     ],
+     "expect": {
+      "basis": "98fd62267cc9409b284e37409d3848bcc67c7ae70f276e6d32ef39dfeed31f07",
+      "items": [
+       {
+        "field": "total",
+        "function": "lines.total",
+        "inputs": {
+         "taxRate": 0.5
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     },
+     "now": 1772323500000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1",
+      "recompute",
+      {
+       "fields": [
+        "total"
+       ]
+      }
+     ],
+     "expect": {
+      "recomputed": []
+     },
+     "now": 1772323560000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1",
+      "recompute",
+      {
+       "fields": [
+        "label"
+       ]
+      }
+     ],
+     "error": {
+      "class": "OperationParamsError",
+      "code": "invalid_argument",
+      "message": "operation recompute of behavior Formulas: /fields/0: label is no formula field of Line",
+      "details": {
+       "issues": [
+        {
+         "path": "/fields/0",
+         "message": "label is no formula field of Line"
+        }
+       ]
+      }
+     },
+     "now": 1772323560000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1",
+      "recompute",
+      {}
+     ],
+     "expect": {
+      "recomputed": [
+       "subtotal"
+      ]
+     },
+     "now": 1772323560000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "label": "a",
+       "quantity": 3,
+       "unitPrice": 5,
+       "taxRate": 0.5,
+       "total": 18
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "total": {
+          "hash": "7253d506a82ab5a1297d815f183477d06c0d2bd7c0a961fedd1515ad099ef16e",
+          "at": 1772323380000
+         }
+        },
+        "stale": [
+         "subtotal",
+         "total"
+        ],
+        "errors": {},
+        "overridden": {},
+        "hasStale": true,
+        "hasError": false
+       }
+      }
+     },
+     "now": 1772323560000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "pending",
+      {}
+     ],
+     "expect": {
+      "basis": "8dbd647ac8d3901049dd621ce9992733d52d7f33ad883a27b382115abd754efe",
+      "items": [
+       {
+        "field": "subtotal",
+        "function": "lines.subtotal",
+        "inputs": {
+         "quantity": 3,
+         "unitPrice": 5
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       },
+       {
+        "field": "total",
+        "function": "lines.total",
+        "inputs": {
+         "taxRate": 0.5
+        },
+        "awaits": [
+         "subtotal"
+        ],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     },
+     "now": 1772323560000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "settle",
+      {
+       "basis": "8dbd647ac8d3901049dd621ce9992733d52d7f33ad883a27b382115abd754efe",
+       "values": {
+        "subtotal": 15,
+        "total": 22.5
+       }
+      }
+     ],
+     "expect": {
+      "settled": [
+       "subtotal",
+       "total"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     },
+     "now": 1772323620000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "label": "a",
+       "quantity": 3,
+       "unitPrice": 5,
+       "taxRate": 0.5,
+       "subtotal": 15,
+       "total": 22.5
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "total": {
+          "hash": "1feac83bc8605c33473ed333762e05e90e77fd2beb2e0e348606f6f1c30a4424",
+          "at": 1772323620000
+         },
+         "subtotal": {
+          "hash": "70e230029926104ef15558e188d6d2d1f7179a3d8b4b439664100ba08abaf64c",
+          "at": 1772323620000
+         }
+        },
+        "stale": [],
+        "errors": {},
+        "overridden": {},
+        "hasStale": false,
+        "hasError": false
+       }
+      }
+     },
+     "now": 1772323620000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1",
+      "recompute",
+      {}
+     ],
+     "expect": {
+      "recomputed": []
+     },
+     "now": 1772323680000
+    }
+   ]
+  },
+  {
+   "name": "Formulas > a path through a relation, a folded set, a set handed as rows and a set with a condition are inputs; a line's write that crosses a test of the condition is heard by the order it points at, and one that stays on its side is not; with each define refusal of a where's tests",
+   "behaviors": [
+    "Formulas",
+    "Links"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    },
+    "host": {
+     "subject": "host",
+     "permissions": [
+      "orders.compute"
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "now": 1772323200000,
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ]
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Customer",
+       "types": {
+        "Customer": {
+         "name": "Customer",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "name",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "tier",
+           "typeRef": {
+            "name": "string"
+           }
+          }
+         ],
+         "behaviors": []
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Customer",
+      "version": null,
+      "instanceType": "Customer"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Customer"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Customer",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Order",
+       "types": {
+        "Order": {
+         "name": "Order",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "shipping",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "total",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "goods",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "bulkLines",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Links",
+           "config": {
+            "links": {
+             "customer": {
+              "schema": "Customer"
+             }
+            }
+           }
+          },
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "sets": {
+             "amounts": {
+              "schema": "Line",
+              "link": "order",
+              "fold": "sum",
+              "field": "amount"
+             },
+             "wares": {
+              "schema": "Line",
+              "link": "order",
+              "where": {
+               "kind": "goods"
+              },
+              "fields": [
+               "amount"
+              ]
+             },
+             "bulk": {
+              "schema": "Line",
+              "link": "order",
+              "where": {
+               "kind": {
+                "ne": "service"
+               },
+               "quantity": {
+                "gt": 1
+               }
+              },
+              "fold": "count"
+             }
+            },
+            "fields": {
+             "total": {
+              "from": [
+               "amounts",
+               "shipping",
+               "customer.tier"
+              ],
+              "function": "orders.total"
+             },
+             "goods": {
+              "from": [
+               "wares"
+              ],
+              "function": "orders.goods"
+             },
+             "bulkLines": {
+              "from": [
+               "bulk"
+              ],
+              "function": "orders.bulk"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Order",
+      "version": null,
+      "instanceType": "Order"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Order"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Order",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Line",
+       "types": {
+        "Line": {
+         "name": "Line",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "kind",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Links",
+           "config": {
+            "links": {
+             "order": {
+              "schema": "Order"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Line",
+      "version": null,
+      "instanceType": "Line"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Line"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Line",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Customer",
+      {
+       "name": "Ada",
+       "tier": "gold"
+      },
+      {
+       "id": "c1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Customer",
+      "id": "c1",
+      "data": {
+       "name": "Ada",
+       "tier": "gold"
+      },
+      "behaviors": {}
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Order",
+      {
+       "shipping": 5
+      },
+      {
+       "id": "o1",
+       "behaviors": {
+        "Links": {
+         "customer": "c1"
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Order",
+      "id": "o1",
+      "data": {
+       "shipping": 5
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {},
+        "stale": [
+         "total",
+         "goods",
+         "bulkLines"
+        ],
+        "errors": {},
+        "overridden": {},
+        "hasStale": true,
+        "hasError": false
+       },
+       "Links": {
+        "targets": {
+         "customer": {
+          "schema": "Customer",
+          "id": "c1"
+         }
+        }
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Order",
+      {
+       "shipping": 1
+      },
+      {
+       "id": "o2"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Order",
+      "id": "o2",
+      "data": {
+       "shipping": 1
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {},
+        "stale": [
+         "total",
+         "goods",
+         "bulkLines"
+        ],
+        "errors": {},
+        "overridden": {},
+        "hasStale": true,
+        "hasError": false
+       },
+       "Links": {}
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Line",
+      {
+       "kind": "goods",
+       "amount": 12,
+       "quantity": 2
+      },
+      {
+       "id": "l1",
+       "behaviors": {
+        "Links": {
+         "order": "o1"
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "kind": "goods",
+       "amount": 12,
+       "quantity": 2
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "order": {
+          "schema": "Order",
+          "id": "o1"
+         }
+        }
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Line",
+      {
+       "kind": "goods",
+       "amount": 4,
+       "quantity": 1
+      },
+      {
+       "id": "l2",
+       "behaviors": {
+        "Links": {
+         "order": "o1"
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l2",
+      "data": {
+       "kind": "goods",
+       "amount": 4,
+       "quantity": 1
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "order": {
+          "schema": "Order",
+          "id": "o1"
+         }
+        }
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Line",
+      {
+       "kind": "service",
+       "amount": 20,
+       "quantity": 3
+      },
+      {
+       "id": "l3",
+       "behaviors": {
+        "Links": {
+         "order": "o1"
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l3",
+      "data": {
+       "kind": "service",
+       "amount": 20,
+       "quantity": 3
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "order": {
+          "schema": "Order",
+          "id": "o1"
+         }
+        }
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323201000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Order",
+      "o1",
+      "pending",
+      {}
+     ],
+     "expect": {
+      "basis": "034bc065704e33a82f57787c1d7cc91dbc1f1354eefab69eae0c7c7b4f9829b2",
+      "items": [
+       {
+        "field": "total",
+        "function": "orders.total",
+        "inputs": {
+         "amounts": 36,
+         "shipping": 5,
+         "customer.tier": "gold"
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       },
+       {
+        "field": "goods",
+        "function": "orders.goods",
+        "inputs": {
+         "wares": [
+          {
+           "amount": 12
+          },
+          {
+           "amount": 4
+          }
+         ]
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       },
+       {
+        "field": "bulkLines",
+        "function": "orders.bulk",
+        "inputs": {
+         "bulk": 1
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     },
+     "now": 1772323201000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Order",
+      "o1",
+      "settle",
+      {
+       "basis": "034bc065704e33a82f57787c1d7cc91dbc1f1354eefab69eae0c7c7b4f9829b2",
+       "values": {
+        "total": 36,
+        "goods": 16,
+        "bulkLines": 1
+       }
+      }
+     ],
+     "expect": {
+      "settled": [
+       "total",
+       "goods",
+       "bulkLines"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     },
+     "now": 1772323260000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Order",
+      "o1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Order",
+      "id": "o1",
+      "data": {
+       "shipping": 5,
+       "total": 36,
+       "goods": 16,
+       "bulkLines": 1
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "total": {
+          "hash": "80c0a63f998e14deaf7dc6b128ac4ddc9b1c3a0cf69bda9349cf3b90e61ee54c",
+          "at": 1772323260000
+         },
+         "goods": {
+          "hash": "f8290456f65beae6e7b7b12a647c9257f072dbc13976e4d4b3eb2d5e5197829c",
+          "at": 1772323260000
+         },
+         "bulkLines": {
+          "hash": "27026f960749f49638c65f7750b2435397394500d7eacb19205d9709c8316917",
+          "at": 1772323260000
+         }
+        },
+        "stale": [],
+        "errors": {},
+        "overridden": {},
+        "hasStale": false,
+        "hasError": false
+       },
+       "Links": {
+        "targets": {
+         "customer": {
+          "schema": "Customer",
+          "id": "c1"
+         }
+        }
+       }
+      }
+     },
+     "now": 1772323260000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Order",
+      "o2",
+      "pending",
+      {}
+     ],
+     "expect": {
+      "basis": "3a9f48295858031a4062a5c2cab7b8250d4a0df41fc0e04c1670f7a832db6a41",
+      "items": [
+       {
+        "field": "total",
+        "function": "orders.total",
+        "inputs": {
+         "amounts": 0,
+         "shipping": 1
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       },
+       {
+        "field": "goods",
+        "function": "orders.goods",
+        "inputs": {
+         "wares": []
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       },
+       {
+        "field": "bulkLines",
+        "function": "orders.bulk",
+        "inputs": {
+         "bulk": 0
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     },
+     "now": 1772323260000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l2",
+      {
+       "quantity": 3
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l2",
+      "data": {
+       "kind": "goods",
+       "amount": 4,
+       "quantity": 3
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "order": {
+          "schema": "Order",
+          "id": "o1"
+         }
+        }
+       }
+      }
+     },
+     "now": 1772323320000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Order",
+      "o1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Order",
+      "id": "o1",
+      "data": {
+       "shipping": 5,
+       "total": 36,
+       "goods": 16,
+       "bulkLines": 1
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "total": {
+          "hash": "80c0a63f998e14deaf7dc6b128ac4ddc9b1c3a0cf69bda9349cf3b90e61ee54c",
+          "at": 1772323260000
+         },
+         "goods": {
+          "hash": "f8290456f65beae6e7b7b12a647c9257f072dbc13976e4d4b3eb2d5e5197829c",
+          "at": 1772323260000
+         },
+         "bulkLines": {
+          "hash": "27026f960749f49638c65f7750b2435397394500d7eacb19205d9709c8316917",
+          "at": 1772323260000
+         }
+        },
+        "stale": [
+         "bulkLines"
+        ],
+        "errors": {},
+        "overridden": {},
+        "hasStale": false,
+        "hasError": false
+       },
+       "Links": {
+        "targets": {
+         "customer": {
+          "schema": "Customer",
+          "id": "c1"
+         }
+        }
+       }
+      }
+     },
+     "now": 1772323320000
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323321000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Order",
+      "o1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Order",
+      "id": "o1",
+      "data": {
+       "shipping": 5,
+       "total": 36,
+       "goods": 16,
+       "bulkLines": 1
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "total": {
+          "hash": "80c0a63f998e14deaf7dc6b128ac4ddc9b1c3a0cf69bda9349cf3b90e61ee54c",
+          "at": 1772323260000
+         },
+         "goods": {
+          "hash": "f8290456f65beae6e7b7b12a647c9257f072dbc13976e4d4b3eb2d5e5197829c",
+          "at": 1772323260000
+         },
+         "bulkLines": {
+          "hash": "27026f960749f49638c65f7750b2435397394500d7eacb19205d9709c8316917",
+          "at": 1772323260000
+         }
+        },
+        "stale": [
+         "bulkLines"
+        ],
+        "errors": {},
+        "overridden": {},
+        "hasStale": true,
+        "hasError": false
+       },
+       "Links": {
+        "targets": {
+         "customer": {
+          "schema": "Customer",
+          "id": "c1"
+         }
+        }
+       }
+      }
+     },
+     "now": 1772323321000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Order",
+      "o1",
+      "pending",
+      {}
+     ],
+     "expect": {
+      "basis": "80f3ced5766bc0869c2ab1c28edcf6139df6ae9047a408d72ca829277c9b0ffc",
+      "items": [
+       {
+        "field": "bulkLines",
+        "function": "orders.bulk",
+        "inputs": {
+         "bulk": 2
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     },
+     "now": 1772323321000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Order",
+      "o1",
+      "settle",
+      {
+       "basis": "80f3ced5766bc0869c2ab1c28edcf6139df6ae9047a408d72ca829277c9b0ffc",
+       "values": {
+        "bulkLines": 2
+       }
+      }
+     ],
+     "expect": {
+      "settled": [
+       "bulkLines"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     },
+     "now": 1772323380000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l2",
+      {
+       "quantity": 4
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l2",
+      "data": {
+       "kind": "goods",
+       "amount": 4,
+       "quantity": 4
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "order": {
+          "schema": "Order",
+          "id": "o1"
+         }
+        }
+       }
+      }
+     },
+     "now": 1772323440000
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323441000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Order",
+      "o1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Order",
+      "id": "o1",
+      "data": {
+       "shipping": 5,
+       "total": 36,
+       "goods": 16,
+       "bulkLines": 2
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "total": {
+          "hash": "80c0a63f998e14deaf7dc6b128ac4ddc9b1c3a0cf69bda9349cf3b90e61ee54c",
+          "at": 1772323260000
+         },
+         "goods": {
+          "hash": "f8290456f65beae6e7b7b12a647c9257f072dbc13976e4d4b3eb2d5e5197829c",
+          "at": 1772323260000
+         },
+         "bulkLines": {
+          "hash": "864926d28bc3ba2240d6617b2ec731ef5f33fa5c5b60382c42a7bcf6d5fff4ed",
+          "at": 1772323380000
+         }
+        },
+        "stale": [],
+        "errors": {},
+        "overridden": {},
+        "hasStale": false,
+        "hasError": false
+       },
+       "Links": {
+        "targets": {
+         "customer": {
+          "schema": "Customer",
+          "id": "c1"
+         }
+        }
+       }
+      }
+     },
+     "now": 1772323441000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l2",
+      {
+       "kind": "service"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l2",
+      "data": {
+       "kind": "service",
+       "amount": 4,
+       "quantity": 4
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "order": {
+          "schema": "Order",
+          "id": "o1"
+         }
+        }
+       }
+      }
+     },
+     "now": 1772323500000
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323501000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Order",
+      "o1",
+      "pending",
+      {}
+     ],
+     "expect": {
+      "basis": "71490753536e5ae6f0f0481d45246e62873a917bd388e14c960e23ebf89f4940",
+      "items": [
+       {
+        "field": "goods",
+        "function": "orders.goods",
+        "inputs": {
+         "wares": [
+          {
+           "amount": 12
+          }
+         ]
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       },
+       {
+        "field": "bulkLines",
+        "function": "orders.bulk",
+        "inputs": {
+         "bulk": 1
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     },
+     "now": 1772323501000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Order",
+      "o1",
+      "settle",
+      {
+       "basis": "71490753536e5ae6f0f0481d45246e62873a917bd388e14c960e23ebf89f4940",
+       "values": {
+        "goods": 12,
+        "bulkLines": 1
+       }
+      }
+     ],
+     "expect": {
+      "settled": [
+       "goods",
+       "bulkLines"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     },
+     "now": 1772323560000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Customer",
+      "c1",
+      {
+       "tier": "silver"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Customer",
+      "id": "c1",
+      "data": {
+       "name": "Ada",
+       "tier": "silver"
+      },
+      "behaviors": {}
+     },
+     "now": 1772323620000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Order",
+      "o1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Order",
+      "id": "o1",
+      "data": {
+       "shipping": 5,
+       "total": 36,
+       "goods": 12,
+       "bulkLines": 1
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "total": {
+          "hash": "80c0a63f998e14deaf7dc6b128ac4ddc9b1c3a0cf69bda9349cf3b90e61ee54c",
+          "at": 1772323260000
+         },
+         "goods": {
+          "hash": "84d36950cfab62c28c5f8c2d7664434fc3232d74b82687aa7a42201134354e4e",
+          "at": 1772323560000
+         },
+         "bulkLines": {
+          "hash": "27026f960749f49638c65f7750b2435397394500d7eacb19205d9709c8316917",
+          "at": 1772323560000
+         }
+        },
+        "stale": [
+         "total"
+        ],
+        "errors": {},
+        "overridden": {},
+        "hasStale": false,
+        "hasError": false
+       },
+       "Links": {
+        "targets": {
+         "customer": {
+          "schema": "Customer",
+          "id": "c1"
+         }
+        }
+       }
+      }
+     },
+     "now": 1772323620000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Order",
+      "o1",
+      "pending",
+      {}
+     ],
+     "expect": {
+      "basis": "93c29413a05ef872f2a8c808aea0f337776da8b3846a0bddbcc9e49edc451b86",
+      "items": [
+       {
+        "field": "total",
+        "function": "orders.total",
+        "inputs": {
+         "amounts": 36,
+         "shipping": 5,
+         "customer.tier": "silver"
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     },
+     "now": 1772323620000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Order",
+      "o1",
+      "settle",
+      {
+       "basis": "93c29413a05ef872f2a8c808aea0f337776da8b3846a0bddbcc9e49edc451b86",
+       "values": {
+        "total": 41
+       }
+      }
+     ],
+     "expect": {
+      "settled": [
+       "total"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     },
+     "now": 1772323680000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.delete",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l3"
+     ],
+     "expect": true,
+     "now": 1772323740000
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323741000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Order",
+      "o1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Order",
+      "id": "o1",
+      "data": {
+       "shipping": 5,
+       "total": 41,
+       "goods": 12,
+       "bulkLines": 1
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "total": {
+          "hash": "9f408012e32bb69a939108e7e8e980c5971bc1a16150274a8fa66b1ecc59e698",
+          "at": 1772323680000
+         },
+         "goods": {
+          "hash": "84d36950cfab62c28c5f8c2d7664434fc3232d74b82687aa7a42201134354e4e",
+          "at": 1772323560000
+         },
+         "bulkLines": {
+          "hash": "27026f960749f49638c65f7750b2435397394500d7eacb19205d9709c8316917",
+          "at": 1772323560000
+         }
+        },
+        "stale": [
+         "total"
+        ],
+        "errors": {},
+        "overridden": {},
+        "hasStale": true,
+        "hasError": false
+       },
+       "Links": {
+        "targets": {
+         "customer": {
+          "schema": "Customer",
+          "id": "c1"
+         }
+        }
+       }
+      }
+     },
+     "now": 1772323741000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Order",
+      "o1",
+      "pending",
+      {}
+     ],
+     "expect": {
+      "basis": "69848a860135291e7b72cd46c6792ccbce15d0a31e5721e4adcc9a3f432e7829",
+      "items": [
+       {
+        "field": "total",
+        "function": "orders.total",
+        "inputs": {
+         "amounts": 16,
+         "shipping": 5,
+         "customer.tier": "silver"
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     },
+     "now": 1772323741000
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Order1",
+       "types": {
+        "Order1": {
+         "name": "Order1",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "shipping",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "total",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "goods",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "bulkLines",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "sets": {
+             "bulk": {
+              "schema": "Line",
+              "link": "order",
+              "fold": "count",
+              "where": {
+               "quantity": {
+                "between": [
+                 1,
+                 2
+                ]
+               }
+              }
+             }
+            },
+            "fields": {
+             "bulkLines": {
+              "from": [
+               "bulk"
+              ],
+              "function": "orders.bulk"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Order1/behaviors/0: must match \"then\" schema; /types/Order1/behaviors/0/config/sets/bulk/where/quantity: unknown key \"between\"; /types/Order1/behaviors/0/config/sets/bulk/where/quantity: must match exactly one schema in oneOf; /types/Order1/behaviors/0/config/sets/bulk/where/quantity: must be boolean; /types/Order1/behaviors/0/config/sets/bulk/where/quantity: must be number; /types/Order1/behaviors/0/config/sets/bulk/where/quantity: must be string",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Order1/behaviors/0",
+         "message": "must match \"then\" schema"
+        },
+        {
+         "path": "/types/Order1/behaviors/0/config/sets/bulk/where/quantity",
+         "message": "unknown key \"between\""
+        },
+        {
+         "path": "/types/Order1/behaviors/0/config/sets/bulk/where/quantity",
+         "message": "must match exactly one schema in oneOf"
+        },
+        {
+         "path": "/types/Order1/behaviors/0/config/sets/bulk/where/quantity",
+         "message": "must be boolean"
+        },
+        {
+         "path": "/types/Order1/behaviors/0/config/sets/bulk/where/quantity",
+         "message": "must be number"
+        },
+        {
+         "path": "/types/Order1/behaviors/0/config/sets/bulk/where/quantity",
+         "message": "must be string"
+        }
+       ]
+      }
+     },
+     "now": 1772323800000
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Order2",
+       "types": {
+        "Order2": {
+         "name": "Order2",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "shipping",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "total",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "goods",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "bulkLines",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "sets": {
+             "bulk": {
+              "schema": "Line",
+              "link": "order",
+              "fold": "count",
+              "where": {
+               "quantity": {
+                "gt": true
+               }
+              }
+             }
+            },
+            "fields": {
+             "bulkLines": {
+              "from": [
+               "bulk"
+              ],
+              "function": "orders.bulk"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Order2/behaviors/0: must match \"then\" schema; /types/Order2/behaviors/0/config/sets/bulk/where/quantity: must match exactly one schema in oneOf; /types/Order2/behaviors/0/config/sets/bulk/where/quantity: must be boolean; /types/Order2/behaviors/0/config/sets/bulk/where/quantity: must be number; /types/Order2/behaviors/0/config/sets/bulk/where/quantity: must be string; /types/Order2/behaviors/0/config/sets/bulk/where/quantity/gt: must match exactly one schema in oneOf; /types/Order2/behaviors/0/config/sets/bulk/where/quantity/gt: must be number; /types/Order2/behaviors/0/config/sets/bulk/where/quantity/gt: must be string",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Order2/behaviors/0",
+         "message": "must match \"then\" schema"
+        },
+        {
+         "path": "/types/Order2/behaviors/0/config/sets/bulk/where/quantity",
+         "message": "must match exactly one schema in oneOf"
+        },
+        {
+         "path": "/types/Order2/behaviors/0/config/sets/bulk/where/quantity",
+         "message": "must be boolean"
+        },
+        {
+         "path": "/types/Order2/behaviors/0/config/sets/bulk/where/quantity",
+         "message": "must be number"
+        },
+        {
+         "path": "/types/Order2/behaviors/0/config/sets/bulk/where/quantity",
+         "message": "must be string"
+        },
+        {
+         "path": "/types/Order2/behaviors/0/config/sets/bulk/where/quantity/gt",
+         "message": "must match exactly one schema in oneOf"
+        },
+        {
+         "path": "/types/Order2/behaviors/0/config/sets/bulk/where/quantity/gt",
+         "message": "must be number"
+        },
+        {
+         "path": "/types/Order2/behaviors/0/config/sets/bulk/where/quantity/gt",
+         "message": "must be string"
+        }
+       ]
+      }
+     },
+     "now": 1772323800000
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Order3",
+       "types": {
+        "Order3": {
+         "name": "Order3",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "shipping",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "total",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "goods",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "bulkLines",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "sets": {
+             "bulk": {
+              "schema": "Line",
+              "link": "order",
+              "fold": "count",
+              "where": {
+               "quantity": {}
+              }
+             }
+            },
+            "fields": {
+             "bulkLines": {
+              "from": [
+               "bulk"
+              ],
+              "function": "orders.bulk"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Order3/behaviors/0: must match \"then\" schema; /types/Order3/behaviors/0/config/sets/bulk/where/quantity: must NOT have fewer than 1 properties; /types/Order3/behaviors/0/config/sets/bulk/where/quantity: must match exactly one schema in oneOf; /types/Order3/behaviors/0/config/sets/bulk/where/quantity: must be boolean; /types/Order3/behaviors/0/config/sets/bulk/where/quantity: must be number; /types/Order3/behaviors/0/config/sets/bulk/where/quantity: must be string",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Order3/behaviors/0",
+         "message": "must match \"then\" schema"
+        },
+        {
+         "path": "/types/Order3/behaviors/0/config/sets/bulk/where/quantity",
+         "message": "must NOT have fewer than 1 properties"
+        },
+        {
+         "path": "/types/Order3/behaviors/0/config/sets/bulk/where/quantity",
+         "message": "must match exactly one schema in oneOf"
+        },
+        {
+         "path": "/types/Order3/behaviors/0/config/sets/bulk/where/quantity",
+         "message": "must be boolean"
+        },
+        {
+         "path": "/types/Order3/behaviors/0/config/sets/bulk/where/quantity",
+         "message": "must be number"
+        },
+        {
+         "path": "/types/Order3/behaviors/0/config/sets/bulk/where/quantity",
+         "message": "must be string"
+        }
+       ]
+      }
+     },
+     "now": 1772323800000
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Order4",
+       "types": {
+        "Order4": {
+         "name": "Order4",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "shipping",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "total",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "goods",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "bulkLines",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "sets": {
+             "bulk": {
+              "schema": "Line",
+              "link": "order",
+              "fold": "count",
+              "where": {
+               "kind": {
+                "in": "goods"
+               }
+              }
+             }
+            },
+            "fields": {
+             "bulkLines": {
+              "from": [
+               "bulk"
+              ],
+              "function": "orders.bulk"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Order4/behaviors/0: must match \"then\" schema; /types/Order4/behaviors/0/config/sets/bulk/where/kind: must match exactly one schema in oneOf; /types/Order4/behaviors/0/config/sets/bulk/where/kind: must be boolean; /types/Order4/behaviors/0/config/sets/bulk/where/kind: must be number; /types/Order4/behaviors/0/config/sets/bulk/where/kind: must be string; /types/Order4/behaviors/0/config/sets/bulk/where/kind/in: must be array",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Order4/behaviors/0",
+         "message": "must match \"then\" schema"
+        },
+        {
+         "path": "/types/Order4/behaviors/0/config/sets/bulk/where/kind",
+         "message": "must match exactly one schema in oneOf"
+        },
+        {
+         "path": "/types/Order4/behaviors/0/config/sets/bulk/where/kind",
+         "message": "must be boolean"
+        },
+        {
+         "path": "/types/Order4/behaviors/0/config/sets/bulk/where/kind",
+         "message": "must be number"
+        },
+        {
+         "path": "/types/Order4/behaviors/0/config/sets/bulk/where/kind",
+         "message": "must be string"
+        },
+        {
+         "path": "/types/Order4/behaviors/0/config/sets/bulk/where/kind/in",
+         "message": "must be array"
+        }
+       ]
+      }
+     },
+     "now": 1772323800000
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Order5",
+       "types": {
+        "Order5": {
+         "name": "Order5",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "shipping",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "total",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "goods",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "bulkLines",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "sets": {
+             "bulk": {
+              "schema": "Line",
+              "link": "order",
+              "fold": "count",
+              "where": {
+               "kind": {
+                "isNull": "no"
+               }
+              }
+             }
+            },
+            "fields": {
+             "bulkLines": {
+              "from": [
+               "bulk"
+              ],
+              "function": "orders.bulk"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Order5/behaviors/0: must match \"then\" schema; /types/Order5/behaviors/0/config/sets/bulk/where/kind: must match exactly one schema in oneOf; /types/Order5/behaviors/0/config/sets/bulk/where/kind: must be boolean; /types/Order5/behaviors/0/config/sets/bulk/where/kind: must be number; /types/Order5/behaviors/0/config/sets/bulk/where/kind: must be string; /types/Order5/behaviors/0/config/sets/bulk/where/kind/isNull: must be boolean",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Order5/behaviors/0",
+         "message": "must match \"then\" schema"
+        },
+        {
+         "path": "/types/Order5/behaviors/0/config/sets/bulk/where/kind",
+         "message": "must match exactly one schema in oneOf"
+        },
+        {
+         "path": "/types/Order5/behaviors/0/config/sets/bulk/where/kind",
+         "message": "must be boolean"
+        },
+        {
+         "path": "/types/Order5/behaviors/0/config/sets/bulk/where/kind",
+         "message": "must be number"
+        },
+        {
+         "path": "/types/Order5/behaviors/0/config/sets/bulk/where/kind",
+         "message": "must be string"
+        },
+        {
+         "path": "/types/Order5/behaviors/0/config/sets/bulk/where/kind/isNull",
+         "message": "must be boolean"
+        }
+       ]
+      }
+     },
+     "now": 1772323800000
     }
    ]
   }

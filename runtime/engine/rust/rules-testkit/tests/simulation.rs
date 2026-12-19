@@ -191,7 +191,11 @@ fn review_and_service_time_examples_pass() {
 /// A line's formulas (#1312, #1313): a caller's write of a formula field
 /// refused, the chain settled in dependency order by one call, a basis
 /// that moved vetoed, a field whose input settled to the value it held
-/// left fresh, and a failed function failing the field that reads it.
+/// left fresh, and a failed function failing the field that reads it. An
+/// order's (#1315, #1319): its customer's tier read through a path, its
+/// lines' totals as a set with a condition, a person's value over an
+/// overridable field held past a settle and given back by recompute, and
+/// a line's write that leaves the set heard by the order.
 #[test]
 fn the_formulas_example_settles_a_chain_and_stops_where_a_value_did_not_move() {
     let formulas = report(&["examples/formulas.json", "--explain"], 0);
@@ -209,6 +213,35 @@ fn the_formulas_example_settles_a_chain_and_stops_where_a_value_did_not_move() {
     let failed = &formulas["steps"][9]["outcome"]["row"]["owned"]["Formulas"];
     assert_eq!(failed["hasError"], true);
     assert_eq!(failed["settled"]["total"]["error"]["class"], "input");
+    // The order reads its customer's tier and the sum of its lines'
+    // totals; the first line, of no order, is in no set.
+    let result = |step: usize| formulas["steps"][step]["outcome"]["result"].clone();
+    assert_eq!(
+        result(17)["items"][0]["inputs"],
+        json!({"customer.tier": "gold"})
+    );
+    assert_eq!(
+        result(17)["items"][1]["inputs"],
+        json!({"lines": 15, "shipping": 5})
+    );
+    // The clerk's discount holds: what reads it is computed from it, and
+    // the host's value for it is skipped.
+    assert_eq!(result(20)["items"][0]["inputs"]["discount"], 0);
+    let order = &formulas["steps"][21]["outcome"]["row"];
+    assert_eq!(order["own"]["discount"], 0);
+    assert_eq!(order["own"]["due"], 20);
+    assert_eq!(
+        order["owned"]["Formulas"]["settled"]["discount"]["overridden"]["by"],
+        "alice"
+    );
+    // A line whose quantity falls to 0 leaves the set, which the order
+    // hears from the line's change; recompute gives the discount back.
+    assert_eq!(
+        formulas["steps"][23]["outcome"]["commands"][0]["outcome"]["rows"][0]["key"],
+        "o1"
+    );
+    assert_eq!(result(25)["items"][1]["inputs"]["lines"], 0);
+    assert_eq!(result(25)["items"][0]["field"], "discount");
 }
 
 /// A sheet's rows in the order a person sets (#1316): a create at the end

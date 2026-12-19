@@ -6,15 +6,19 @@
 //! settled to the value it held left fresh, a failed function failing the
 //! field that reads it, staleFormulas a page at a time and with all, a
 //! list filtered on the stale flag, the permission, and the define
-//! refusals. Every step must answer as the file writes, and the steps the
-//! replayer maps must not drop below the floor.
+//! refusals; an override (#1319), held, skipped by a settle, read by what
+//! reads its field and given back by recompute; and an order's paths and
+//! sets (#1315), a set's where with tests beyond equality among them, a
+//! line's write that crosses a test heard by the order it points at.
+//! Every step must answer as the file writes, and the steps the replayer
+//! maps must not drop below the floor.
 
 use superschematic_rules_testkit::{hand_written_path, ported, replay_path};
 
 /// The steps of `core-formulas.json` the replayer maps and compares: all
-/// 29 of its 2 scenarios', the 2 `open` steps among them, which count and
+/// 95 of its 4 scenarios', the 4 `open` steps among them, which count and
 /// compare nothing. None is left out.
-const FLOOR: usize = 29;
+const FLOOR: usize = 95;
 
 #[test]
 fn formulas_scenarios_replay_on_the_core() {
