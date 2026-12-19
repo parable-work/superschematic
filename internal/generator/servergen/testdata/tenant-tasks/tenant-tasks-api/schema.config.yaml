@@ -1,0 +1,16 @@
+# A TypeScript API over tenant-tasks-db (#1269): a request's host names
+# its workspace, the identity runtime signs its callers in, and its MCP
+# endpoint runs run_report's calls as durable tasks, which its worker
+# RunTasks claims from the tenant-scoped work queue.
+name: tenant-tasks-api
+kind: API
+authDb: tenant-tasks-db
+dependencies:
+  - { name: tenant-tasks-db, kind: DB }
+tenancy:
+  resolve: host
+  failClosedOnUnknownHost: true
+outputs:
+  types:
+    typescript: { enabled: true }
+  api: { enabled: true, language: TYPESCRIPT, mcp: true }

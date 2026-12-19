@@ -155,7 +155,10 @@ The same tables on a tenant-scoped database (tenancy.defaultScoped,
 Postgres the row-level security sqlgen writes for a tenant-scoped table,
 enabled and forced. Beside them are the @mcpEvents("deliveries") queue's
 table, tenant-scoped as a queue is, and a @teamMembers table, for the
-fan-out's teams (#1167). On Postgres the store connects as a role that
+fan-out's teams (#1167). The @mcpTasks("tasks") table is tenant-scoped
+the same way, with its @mcpTasks("work") queue's table (#1269), and
+mcp_task_global is that table as @tenantGlobal() leaves it, with no
+tenant column. On Postgres the store connects as a role that
 row-level security holds, as a deployment's does, not as the superuser,
 whom it never holds.
 */
@@ -210,8 +213,59 @@ CREATE TABLE team_member (
   team_id UUID NOT NULL,
   member_id UUID NOT NULL
 );
+CREATE TABLE mcp_task (
+  "tenant_id" UUID NOT NULL,
+  id UUID DEFAULT gen_random_uuid() NOT NULL,
+  caller_subject TEXT NOT NULL,
+  caller_json JSONB,
+  tool_name TEXT NOT NULL,
+  operation_key TEXT NOT NULL,
+  idempotency_key TEXT,
+  arguments_json JSONB NOT NULL,
+  status TEXT NOT NULL,
+  status_message TEXT,
+  input_requests_json JSONB,
+  input_responses_json JSONB,
+  result_json JSONB,
+  error_json JSONB,
+  poll_interval_ms BIGINT DEFAULT 2000 NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  traceparent TEXT,
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT mcp_task_pkey PRIMARY KEY (id),
+  CONSTRAINT ck_mcp_task_status CHECK (status ~ '^(working|input_required|completed|failed|cancelled)$')
+);
+CREATE TABLE mcp_task_global (
+  id UUID DEFAULT gen_random_uuid() NOT NULL,
+  caller_subject TEXT NOT NULL,
+  caller_json JSONB,
+  tool_name TEXT NOT NULL,
+  operation_key TEXT NOT NULL,
+  idempotency_key TEXT,
+  arguments_json JSONB NOT NULL,
+  status TEXT NOT NULL,
+  status_message TEXT,
+  input_requests_json JSONB,
+  input_responses_json JSONB,
+  result_json JSONB,
+  error_json JSONB,
+  poll_interval_ms BIGINT DEFAULT 2000 NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  traceparent TEXT,
+  created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
+  CONSTRAINT mcp_task_global_pkey PRIMARY KEY (id)
+);
+CREATE TABLE mcp_task_work_queue (
+  "tenant_id" UUID NOT NULL,
+  id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY, task_id UUID NOT NULL, "action" TEXT NOT NULL, state TEXT DEFAULT 'ready' NOT NULL, attempts INTEGER DEFAULT 0 NOT NULL,
+  due_at TIMESTAMPTZ DEFAULT now() NOT NULL, claim_expires_at TIMESTAMPTZ, claim_token UUID, last_error TEXT, traceparent TEXT,
+  created_at TIMESTAMPTZ DEFAULT now() NOT NULL, updated_at TIMESTAMPTZ DEFAULT now() NOT NULL
+);
 CREATE INDEX idx_mcp_event_log_name_seq ON mcp_event_log ("tenant_id", "name", seq);
-${['mcp_event_log', 'mcp_event_subscription', 'mcp_event_delivery_queue', 'team_member'].map(tenantIsolation).join('\n')}
+CREATE INDEX idx_mcp_task_caller_id ON mcp_task ("tenant_id", caller_subject, id);
+${['mcp_event_log', 'mcp_event_subscription', 'mcp_event_delivery_queue', 'team_member', 'mcp_task', 'mcp_task_work_queue'].map(tenantIsolation).join('\n')}
 `;
 
 /** The tenant-scoped tables as the SQLite DDL creates them, a statement a line. */
@@ -220,7 +274,11 @@ CREATE TABLE "mcp_event_log" ("tenant_id" TEXT NOT NULL, "id" TEXT NOT NULL, "se
 CREATE TABLE "mcp_event_subscription" ("tenant_id" TEXT NOT NULL, "id" TEXT NOT NULL, "caller_subject" TEXT NOT NULL, "event_name" TEXT NOT NULL, "filter_json" TEXT, "callback_url" TEXT NOT NULL, "secret" TEXT NOT NULL, "expires_at" TEXT NOT NULL, "last_seq" INTEGER DEFAULT 0 NOT NULL, "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, "updated_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, PRIMARY KEY ("id"));
 CREATE TABLE mcp_event_delivery_queue ("tenant_id" TEXT NOT NULL, id TEXT DEFAULT (lower(hex(randomblob(16)))) NOT NULL PRIMARY KEY, subscription_id TEXT NOT NULL, event_id TEXT NOT NULL, event_name TEXT NOT NULL, payload_json TEXT NOT NULL, "cursor" TEXT NOT NULL, state TEXT DEFAULT 'ready' NOT NULL, attempts INTEGER DEFAULT 0 NOT NULL, due_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, claim_expires_at TEXT, claim_token TEXT, last_error TEXT, created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL);
 CREATE TABLE "team_member" ("tenant_id" TEXT NOT NULL, "id" TEXT DEFAULT (lower(hex(randomblob(16)))) NOT NULL PRIMARY KEY, "team_id" TEXT NOT NULL, "member_id" TEXT NOT NULL);
+CREATE TABLE "mcp_task" ("tenant_id" TEXT NOT NULL, "id" TEXT NOT NULL, "caller_subject" TEXT NOT NULL, "caller_json" TEXT, "tool_name" TEXT NOT NULL, "operation_key" TEXT NOT NULL, "idempotency_key" TEXT, "arguments_json" TEXT NOT NULL, "status" TEXT NOT NULL, "status_message" TEXT, "input_requests_json" TEXT, "input_responses_json" TEXT, "result_json" TEXT, "error_json" TEXT, "poll_interval_ms" INTEGER DEFAULT 2000 NOT NULL, "expires_at" TEXT NOT NULL, "traceparent" TEXT, "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, "updated_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, PRIMARY KEY ("id"));
+CREATE TABLE "mcp_task_global" ("id" TEXT NOT NULL, "caller_subject" TEXT NOT NULL, "caller_json" TEXT, "tool_name" TEXT NOT NULL, "operation_key" TEXT NOT NULL, "idempotency_key" TEXT, "arguments_json" TEXT NOT NULL, "status" TEXT NOT NULL, "status_message" TEXT, "input_requests_json" TEXT, "input_responses_json" TEXT, "result_json" TEXT, "error_json" TEXT, "poll_interval_ms" INTEGER DEFAULT 2000 NOT NULL, "expires_at" TEXT NOT NULL, "traceparent" TEXT, "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, "updated_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, PRIMARY KEY ("id"));
+CREATE TABLE mcp_task_work_queue ("tenant_id" TEXT NOT NULL, id TEXT DEFAULT (lower(hex(randomblob(16)))) NOT NULL PRIMARY KEY, task_id TEXT NOT NULL, "action" TEXT NOT NULL, state TEXT DEFAULT 'ready' NOT NULL, attempts INTEGER DEFAULT 0 NOT NULL, due_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, claim_expires_at TEXT, claim_token TEXT, last_error TEXT, traceparent TEXT, created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL, updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL);
 CREATE INDEX "idx_mcp_event_log_name_seq" ON "mcp_event_log" ("tenant_id", "name", "seq");
+CREATE INDEX "idx_mcp_task_caller_id" ON "mcp_task" ("tenant_id", "caller_subject", "id");
 `;
 
 /** A tenant-scoped backend: admin runs a statement as the superuser (on SQLite, on the file), past row-level security. */

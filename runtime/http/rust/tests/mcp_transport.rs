@@ -903,4 +903,162 @@ mod internal_errors {
             format!("mcp events: subscribe failed: {CAUSE}")
         );
     }
+
+    /// What an open stream's store answers once it does, and whether the
+    /// stream's wait on it has ended.
+    #[derive(Default)]
+    struct Held {
+        answer: Mutex<Option<Result<EventStreamResult, EventError>>>,
+        ended: Mutex<bool>,
+    }
+
+    /// A store of one pushed event whose stream stays open until `Held`
+    /// answers it, as the SQL stores hold one open for an occurrence.
+    struct Waiting(Arc<Held>);
+
+    /// Marks the stream's wait ended when its future is dropped.
+    struct Ends(Arc<Held>);
+
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            *self.0.ended.lock().unwrap() = true;
+        }
+    }
+
+    #[async_trait]
+    impl EventSet for Waiting {
+        fn delivery_modes(&self) -> Vec<String> {
+            vec!["push".to_owned()]
+        }
+
+        async fn list(&self, caller: &str) -> Result<Vec<EventDefinition>, EventError> {
+            let mut list = Refusing.list(caller).await?;
+            list[0].delivery_modes = self.delivery_modes();
+            Ok(list)
+        }
+
+        async fn poll(&self, _: &str, _: EventPollRequest) -> Result<EventPollResult, EventError> {
+            Err(refused())
+        }
+
+        async fn stream(
+            &self,
+            _: &str,
+            _: EventStreamRequest,
+        ) -> Result<EventStreamResult, EventError> {
+            let _ends = Ends(Arc::clone(&self.0));
+            std::future::poll_fn(|_| match self.0.answer.lock().unwrap().take() {
+                Some(answer) => Poll::Ready(answer),
+                None => Poll::Pending,
+            })
+            .await
+        }
+
+        async fn subscribe(
+            &self,
+            _: &str,
+            _: EventSubscribeRequest,
+        ) -> Result<EventSubscribeResult, EventError> {
+            Err(refused())
+        }
+
+        async fn unsubscribe(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<EventUnsubscribeResult, EventError> {
+            Err(refused())
+        }
+    }
+
+    /// Every JSON line `exchange` logs, whatever its level.
+    fn every_line(exchange: impl FnOnce()) -> Vec<Value> {
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&lines);
+        let layer = superschematic_http_runtime::logging::json_lines("shop-stack", "shop-api")
+            .with_writer(move |line| sink.lock().unwrap().push(line.to_string()));
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), exchange);
+        let lines = lines.lock().unwrap();
+        lines
+            .iter()
+            .map(|line| serde_json::from_str(line).expect("a JSON line"))
+            .collect()
+    }
+
+    fn stream_request() -> Request<Bytes> {
+        let mut request = Request::builder().method(Method::POST).uri("/api/mcp");
+        for (name, value) in MODERN {
+            request = request.header(name, value);
+        }
+        let mut message = rpc(3, "events/stream", json!({"name": "ItemChanged"}));
+        message["params"]["_meta"] = envelope();
+        request
+            .header("mcp-method", "events/stream")
+            .body(Bytes::from(message.to_string()))
+            .expect("a request")
+    }
+
+    /// A stream its client ended logs nothing (#1270). The endpoint
+    /// answers `events/stream` in one response once its store has an
+    /// occurrence or its wait is over, so a client that closes the
+    /// connection first drops the request's future, as a server drops a
+    /// handler whose connection closed: nothing is written to a closed
+    /// stream, no line is logged, and the store's wait ends.
+    #[test]
+    fn a_stream_its_client_ended_logs_nothing_and_ends_the_stores_wait() {
+        let held = Arc::new(Held::default());
+        let options = server()
+            .with_request_id("req-1270")
+            .with_events(Arc::new(Waiting(Arc::clone(&held))));
+        let request = stream_request();
+        let lines = every_line(|| {
+            let mut open = Box::pin(serve(&request, &Named, &options));
+            let poll = open.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+            assert!(poll.is_pending(), "the stream is open");
+            assert!(!*held.ended.lock().unwrap());
+            drop(open);
+        });
+        assert!(lines.is_empty(), "{lines:?}");
+        assert!(*held.ended.lock().unwrap(), "the store's wait ended");
+    }
+
+    /// A store that fails while a stream is open is still logged once, and
+    /// its error is the stream's answer, with the cause off the wire.
+    #[test]
+    fn a_store_that_fails_while_a_stream_is_open_is_logged_once() {
+        let held = Arc::new(Held::default());
+        let options = server()
+            .with_request_id("req-1270")
+            .with_events(Arc::new(Waiting(Arc::clone(&held))));
+        let request = stream_request();
+        let mut reply = None;
+        let lines = every_line(|| {
+            let mut open = Box::pin(serve(&request, &Named, &options));
+            let mut context = Context::from_waker(Waker::noop());
+            assert!(open.as_mut().poll(&mut context).is_pending());
+            *held.answer.lock().unwrap() = Some(Err(EventError {
+                code: -32603,
+                message: "mcp events: stream failed: the database is down".to_owned(),
+                data: None,
+            }));
+            let Poll::Ready(response) = open.as_mut().poll(&mut context) else {
+                panic!("the stream ended with its store's error");
+            };
+            reply = Some(response);
+        });
+        let reply: Value = serde_json::from_slice(reply.expect("a reply").body()).expect("JSON");
+        assert_eq!(
+            reply["error"],
+            json!({"code": -32603, "message": "Internal error"})
+        );
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["level"], "error");
+        assert_eq!(lines[0]["msg"], "internal error");
+        assert_eq!(lines[0]["requestId"], "req-1270");
+        assert_eq!(lines[0]["mcpMethod"], "events/stream");
+        assert_eq!(
+            lines[0]["error"],
+            "mcp events: stream failed: the database is down"
+        );
+    }
 }

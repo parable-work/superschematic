@@ -1,8 +1,19 @@
 import { describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
 import { mountManualOperation, mountOperation, type RouterRuntimeOptions } from './hono';
-import { readFilter, type Authenticator, type FilterSpec, type OperationSpec } from './index';
-import { MCP_MAX_BODY_BYTES, McpUnknownToolError, mountMcp, serveMcp, type McpRouteTool, type McpToolSet } from './mcp';
+import { readFilter, type Authenticator, type FilterSpec, type OperationSpec, type RequestContext } from './index';
+import {
+  MCP_MAX_BODY_BYTES,
+  MCP_TASKS_EXTENSION,
+  McpUnknownToolError,
+  MemoryMcpTaskStore,
+  mountMcp,
+  serveMcp,
+  withServedTools,
+  type McpRouteTool,
+  type McpServedTool,
+  type McpToolSet,
+} from './mcp';
 
 /*
 The MCP endpoint of a generated router (D81): the transport's refusals,
@@ -245,6 +256,139 @@ describe('the router endpoint', () => {
     const clash = () =>
       mountMcp(new Hono(), specs, tools, { authenticate }, { api: 'items-api', version: '1.0.0', requiresAuth: true }, { tools: [{ ...served, tool: { ...served.tool, name: 'ping' } }] });
     expect(clash).toThrow('two tools are named ping');
+  });
+
+  // A task tool beside a served tool (#1268): the set the endpoint wraps
+  // served tools in answers the route tool's task config, as the router's does.
+  describe('a task tool beside a served tool', () => {
+    const whoami: McpServedTool = {
+      tool: { name: 'whoami', description: 'Who calls.', inputSchema: { type: 'object' } },
+      call: async principal => ({ result: { subject: principal?.subject } }),
+    };
+
+    /** A 2026-07-28 tools/call of name, its client advertising the tasks extension or not. */
+    async function modernCall(app: Hono, name: string, args: Record<string, unknown>, tasksExtension: boolean): Promise<Record<string, any>> {
+      const response = await app.request('/api/mcp', {
+        method: 'POST',
+        headers: { ...JSONRPC, authorization: 'Bearer ada', 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'tools/call', 'mcp-name': name },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: ++ids,
+          method: 'tools/call',
+          params: {
+            name,
+            arguments: args,
+            _meta: {
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+              'io.modelcontextprotocol/clientInfo': { name: 't', version: '1' },
+              'io.modelcontextprotocol/clientCapabilities': tasksExtension ? { extensions: { [MCP_TASKS_EXTENSION]: {} } } : {},
+            },
+          },
+        }),
+      });
+      return (await response.json()) as Record<string, any>;
+    }
+
+    /** A router whose get_item is a task tool of mode, with whoami served beside the routes' tools. */
+    function taskRouter(mode: 'optional' | 'required'): { app: Hono; ran: string[] } {
+      const app = new Hono();
+      const ran: string[] = [];
+      mountOperation(
+        app,
+        specs.getItem,
+        async (_ctx, request) => {
+          ran.push(request.path.id);
+          return { id: request.path.id };
+        },
+        { authenticate }
+      );
+      const taskTool: McpRouteTool = { ...tool('get_item', 'getItem', [{ key: 'id', in: 'path', name: 'id' }]), task: { mode, ttlSeconds: 3600 } };
+      mountMcp(app, specs, [taskTool], { authenticate }, { api: 'items-api', version: '1.0.0', requiresAuth: true }, {
+        tools: [whoami],
+        tasks: new MemoryMcpTaskStore(),
+      });
+      return { app, ran };
+    }
+
+    for (const mode of ['optional', 'required'] as const) {
+      test(`a client that advertises the tasks extension is answered a task for a ${mode} task tool, and the route has not run`, async () => {
+        const { app, ran } = taskRouter(mode);
+        const reply = await modernCall(app, 'get_item', { id: 'i1' }, true);
+        expect(reply.error).toBeUndefined();
+        expect(reply.result).toMatchObject({ resultType: 'task', status: 'working', ttlMs: 3_600_000 });
+        expect(typeof reply.result.taskId).toBe('string');
+        expect(ran).toEqual([]);
+      });
+    }
+
+    test('a required task tool is refused for a client that does not advertise the extension, and an optional one runs', async () => {
+      const required = taskRouter('required');
+      const refused = await modernCall(required.app, 'get_item', { id: 'i1' }, false);
+      expect(refused.result.isError).toBe(true);
+      expect(refused.result.structuredContent).toMatchObject({ status: 400, code: 'task_extension_required' });
+      expect(required.ran).toEqual([]);
+
+      const optional = taskRouter('optional');
+      const ran = await modernCall(optional.app, 'get_item', { id: 'i1' }, false);
+      expect(ran.result.structuredContent).toEqual({ id: 'i1' });
+      expect(optional.ran).toEqual(['i1']);
+    });
+
+    test('the served tool makes no task, whatever the client advertises', async () => {
+      const { app } = taskRouter('required');
+      const reply = await modernCall(app, 'whoami', {}, true);
+      expect(reply.result.structuredContent).toEqual({ subject: 'ada' });
+    });
+
+    test('every optional member of McpToolSet passes through the wrapper', async () => {
+      const reached: string[] = [];
+      const hook = { name: '_Stop', inputSchema: { type: 'object' } };
+      const item = { name: 'get_item', inputSchema: { type: 'object' } };
+      // A member added to McpToolSet and not passed through fails the
+      // runtime's typecheck in withServedTools itself, whose members are
+      // typed as every key of the interface. This holds what each one passes
+      // today: a set with every optional member, none of which is dropped.
+      const inner: Required<McpToolSet> = {
+        instructions: 'Items.',
+        openAPI: { openapi: '3.1.0' },
+        list: () => (reached.push('list'), [item]),
+        call: async name => (reached.push(`call ${name}`), { result: { called: name } }),
+        hooks: () => (reached.push('hooks'), [hook]),
+        callHook: async name => (reached.push(`callHook ${name}`), { result: { hook: name } }),
+        confirms: name => (reached.push(`confirms ${name}`), item),
+        check: name => (reached.push(`check ${name}`), undefined),
+        taskConfig: name => (reached.push(`taskConfig ${name}`), { mode: 'required' as const }),
+      };
+      const ctx = { principal: { subject: 'ada', permissions: [] }, requestId: 'req-1' } as unknown as RequestContext;
+      const wrapped = withServedTools(inner, new Map([[whoami.tool.name, whoami]]), ctx);
+      for (const member of Object.keys(inner) as (keyof McpToolSet)[]) {
+        expect(wrapped[member], `withServedTools drops ${member}`).toBeDefined();
+      }
+      expect(wrapped.instructions).toBe('Items.');
+      expect(wrapped.openAPI).toEqual({ openapi: '3.1.0' });
+
+      // A route's tool reaches the inner set through every member.
+      expect((await wrapped.list()).map(t => t.name)).toEqual(['get_item', 'whoami']);
+      expect(await wrapped.hooks?.()).toEqual([hook]);
+      expect(await wrapped.confirms?.('get_item')).toEqual(item);
+      expect(await wrapped.taskConfig?.('get_item')).toEqual({ mode: 'required' });
+      expect(await wrapped.check?.('get_item', {})).toBeUndefined();
+      expect(await wrapped.call('get_item', {})).toEqual({ result: { called: 'get_item' } });
+      expect(await wrapped.callHook?.('_Stop', {})).toEqual({ result: { hook: '_Stop' } });
+      expect(reached).toEqual(['list', 'hooks', 'confirms get_item', 'taskConfig get_item', 'check get_item', 'call get_item', 'callHook _Stop']);
+
+      // A served tool and a hidden lifecycle hook have no task config and
+      // do not confirm, and neither asks the inner set.
+      reached.length = 0;
+      for (const name of ['whoami', '_Stop']) {
+        expect(await wrapped.taskConfig?.(name)).toBeUndefined();
+        expect(await wrapped.confirms?.(name)).toBeUndefined();
+      }
+      expect(reached).toEqual([]);
+
+      // A set with no served tool is the set itself.
+      expect(withServedTools(inner, new Map(), ctx)).toBe(inner);
+    });
   });
 
   test("a tool the caller is not offered, or the API has not got, is the JSON-RPC invalid-params error", async () => {
@@ -586,6 +730,87 @@ describe('an internal error (#1170)', () => {
     const [reply] = await messages(response);
     expect(reply.error.code).toBe(-32602);
     expect(lines).toEqual([]);
+  });
+
+  // An events/stream and its log lines (#1270).
+  const changed = { name: 'ticket.changed', inputSchema: { type: 'object' }, payloadSchema: { type: 'object' }, deliveryModes: ['push' as const] };
+  const occurrence = { eventId: 'evt_1', name: 'ticket.changed', timestamp: '2026-07-28T00:00:00.000Z', data: { id: 't1' }, cursor: '1' };
+  /** An event set whose stream is iterator, and a 2026-07-28 events/stream of it. */
+  const streamOf = (iterator: () => AsyncIterator<typeof occurrence>, logger: ReturnType<typeof recording>['logger'], requestId: string) => {
+    const sent = rpc('events/stream', { _meta: meta, name: 'ticket.changed', cursor: '0' });
+    const events = {
+      deliveryModes: () => ['push' as const],
+      list: () => [changed],
+      poll: async () => ({ events: [], cursor: '0' }),
+      stream: () => ({ [Symbol.asyncIterator]: iterator }),
+    };
+    const response = serveMcp(new Request('http://api.test/api/mcp', { method: 'POST', headers: modern, body: JSON.stringify(sent) }), { list: () => [], call: async () => ({ result: null }) }, {
+      serverInfo: { name: 'items-api', version: '1.0.0' },
+      requestId,
+      logger,
+      events,
+    });
+    return { sent, response };
+  };
+
+  test("an events/stream its client ends logs nothing, and the store's iterator is returned (#1270)", async () => {
+    const { logger, lines } = recording();
+    let returned = 0;
+    let nexts = 0;
+    let end: (() => void) | undefined;
+    // One occurrence, then quiet until the stream is returned, as a
+    // store's stream waits for the next one.
+    const { response } = streamOf(
+      () => ({
+        next: () => {
+          if (nexts++ === 0) return Promise.resolve({ done: false as const, value: occurrence });
+          return new Promise<IteratorResult<typeof occurrence>>(resolve => {
+            end = () => resolve({ done: true, value: undefined });
+          });
+        },
+        return: async () => {
+          returned++;
+          end?.();
+          return { done: true as const, value: undefined };
+        },
+      }),
+      logger,
+      'req-4'
+    );
+    const answered = await response;
+    expect(answered.headers.get('content-type')).toBe('text/event-stream');
+    const reader = answered.body!.getReader();
+    const first = await reader.read();
+    expect(new TextDecoder().decode(first.value)).toContain('"method":"notifications/events/occurrence"');
+    // The store is waiting for the next occurrence when the client goes.
+    while (end === undefined) await new Promise(resolve => setTimeout(resolve, 1));
+    await reader.cancel();
+    // The stream's loop sees its iterator end, and takes its turns.
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(returned).toBe(1);
+    expect(nexts).toBe(2);
+    expect(lines).toEqual([]);
+  });
+
+  test("a store whose iterator throws while the stream is open is logged once, and the error is the stream's last message (#1270)", async () => {
+    const { logger, lines } = recording();
+    let nexts = 0;
+    const { sent, response } = streamOf(
+      () => ({
+        next: async () => {
+          if (nexts++ === 0) return { done: false as const, value: occurrence };
+          throw new Error('the log could not be read');
+        },
+      }),
+      logger,
+      'req-5'
+    );
+    const frames = await messages(await response);
+    expect(frames).toHaveLength(2);
+    expect(frames[0]).toMatchObject({ method: 'notifications/events/occurrence', params: { cursor: '1' } });
+    expect(frames[1]).toEqual({ ...internal, id: sent.id });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ level: 'error', msg: 'mcp internal error', fields: { requestId: 'req-5', mcpMethod: 'events/stream', error: 'the log could not be read' } });
   });
 
   test("the router's endpoint logs through the router's logger, under the request's id", async () => {

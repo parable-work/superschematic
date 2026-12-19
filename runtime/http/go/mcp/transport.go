@@ -725,6 +725,12 @@ func (s *server) streamEvents(w http.ResponseWriter, ctx context.Context, params
 		}
 		return nil
 	})
+	if err != nil && ctx.Err() != nil {
+		// The client ended the stream, and a read of the store failed with
+		// the request: no error of the server's, so nothing is logged or
+		// written for it (#1270).
+		return
+	}
 	if err != nil {
 		_, _ = w.Write([]byte("event: message\ndata: "))
 		_, _ = w.Write(errorMessage(s.rpcErrorOf(err, map[string]any{"method": "events/stream"}), id))

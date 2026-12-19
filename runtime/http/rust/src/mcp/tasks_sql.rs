@@ -15,6 +15,13 @@
 //! `tasks/update` and its `tasks/cancel` each enqueue a work message
 //! (`start`, `resume`, `cancel`) in the same transaction as the task's row,
 //! which the generated worker claims ([`McpTaskWorker`]).
+//!
+//! On a `@tenantScoped` table ([`McpTaskTable::tenant`], #1269) a task is
+//! its tenant's: every statement names the tenant the call runs as, and on
+//! Postgres runs with `app.tenant_id` set, as the event set's do (#1166).
+//! A call that runs as no tenant is refused. Another tenant's task is
+//! unknown, the work message is stamped with the tenant as a
+//! `@tenantScoped` queue's is, and its worker runs it in that tenant.
 
 #![cfg_attr(not(any(feature = "postgres", feature = "sqlite")), allow(dead_code))]
 
@@ -60,11 +67,16 @@ pub struct McpTaskColumns {
     pub caller_json: &'static str,
 }
 
-/// An `@mcpTasks("tasks")` table: its SQL name and its columns'.
+/// An `@mcpTasks("tasks")` table: its SQL name and its columns', and the
+/// column of its tenant when the table is a tenant's (#1269).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct McpTaskTable {
     pub table: &'static str,
     pub columns: McpTaskColumns,
+    /// The tenant's column of a `@tenantScoped` table: a task belongs to
+    /// the tenant of the call that made it, and no other tenant reads it.
+    /// `None` for a table of the deployment.
+    pub tenant: Option<&'static str>,
 }
 
 impl McpTaskTable {
@@ -90,6 +102,7 @@ impl McpTaskTable {
             updated_at: "updated_at",
             caller_json: "caller_json",
         },
+        tenant: None,
     };
 }
 
@@ -347,24 +360,35 @@ impl Dialect {
     }
 }
 
-/// The statements of a task set, with the dialect's placeholders.
+/// The statements of a task set, with the dialect's placeholders. On a
+/// tenant's table (#1269) each names the tenant too, as the event set's do
+/// (#1166): the insert writes it, its value the insert's last, and every
+/// WHERE matches it, its value after the WHERE's others and before a
+/// LIMIT's. The sweep alone names none: it deletes every tenant's expired
+/// tasks.
 struct Statements {
     /// The live task of a caller, a tool and an idempotency key: caller,
-    /// tool, key, now.
+    /// tool, key, now (tenant).
     find_idempotent: String,
     /// Inserts a task: id, caller, tool, operation, key, arguments,
     /// status, status message, poll interval, expires at, created at,
-    /// updated at.
+    /// updated at, caller principal (tenant).
     insert: String,
-    /// A task's row: id.
+    /// A task's row: id (tenant).
     select: String,
-    /// A task's row, held for the transaction: id.
+    /// A task's row, held for the transaction: id (tenant).
     select_for_update: String,
     /// Writes a task's mutable columns: status, status message, input
-    /// requests, input responses, result, error, updated at, id.
+    /// requests, input responses, result, error, updated at, id (tenant).
     update: String,
-    /// Deletes up to a limit of the expired tasks: now, limit.
+    /// Deletes up to a limit of the expired tasks a create meets, its
+    /// tenant's on a tenant's table: now (tenant), limit.
+    prune_own: String,
+    /// Deletes up to a limit of the expired tasks, every tenant's: now,
+    /// limit.
     prune: String,
+    /// The tenant's column of the table, when it is a tenant's.
+    tenant: Option<&'static str>,
 }
 
 impl Statements {
@@ -395,9 +419,19 @@ impl Statements {
         .join(", ");
         let (uuid, json, time) = (d.write_uuid(), d.write_json(), d.write_time());
         let lock = if postgres { " FOR UPDATE" } else { "" };
+        // A tenant's column, the insert's last column and value and every
+        // WHERE's last condition; on Postgres a uuid the text is cast to.
+        let (tenant_column, tenant_value, tenant_and) = match t.tenant {
+            Some(column) => (
+                format!(", {}", q(column)),
+                format!(", {uuid}"),
+                format!(" AND {} = {uuid}", q(column)),
+            ),
+            None => Default::default(),
+        };
         Self {
             find_idempotent: d.bind(format!(
-                "SELECT {select_list} FROM {table} WHERE {} = ? AND {} = ? AND {} = ? AND {} > {time} \
+                "SELECT {select_list} FROM {table} WHERE {} = ? AND {} = ? AND {} = ? AND {} > {time}{tenant_and} \
                  ORDER BY {} DESC LIMIT 1",
                 q(c.caller_subject),
                 q(c.tool_name),
@@ -406,8 +440,8 @@ impl Statements {
                 q(c.created_at),
             )),
             insert: d.bind(format!(
-                "INSERT INTO {table} ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}) \
-                 VALUES ({uuid}, ?, ?, ?, ?, {json}, ?, ?, ?, {time}, {time}, {time}, {json})",
+                "INSERT INTO {table} ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}{tenant_column}) \
+                 VALUES ({uuid}, ?, ?, ?, ?, {json}, ?, ?, ?, {time}, {time}, {time}, {json}{tenant_value})",
                 q(c.id),
                 q(c.caller_subject),
                 q(c.tool_name),
@@ -423,16 +457,16 @@ impl Statements {
                 q(c.caller_json),
             )),
             select: d.bind(format!(
-                "SELECT {select_list} FROM {table} WHERE {} = {uuid}",
+                "SELECT {select_list} FROM {table} WHERE {} = {uuid}{tenant_and}",
                 q(c.id)
             )),
             select_for_update: d.bind(format!(
-                "SELECT {select_list} FROM {table} WHERE {} = {uuid}{lock}",
+                "SELECT {select_list} FROM {table} WHERE {} = {uuid}{tenant_and}{lock}",
                 q(c.id)
             )),
             update: d.bind(format!(
                 "UPDATE {table} SET {} = ?, {} = ?, {} = {json}, {} = {json}, {} = {json}, {} = {json}, {} = {time} \
-                 WHERE {} = {uuid}",
+                 WHERE {} = {uuid}{tenant_and}",
                 q(c.status),
                 q(c.status_message),
                 q(c.input_requests_json),
@@ -442,12 +476,19 @@ impl Statements {
                 q(c.updated_at),
                 q(c.id),
             )),
+            prune_own: d.bind(format!(
+                "DELETE FROM {table} WHERE {} IN (SELECT {} FROM {table} WHERE {} <= {time}{tenant_and} LIMIT ?)",
+                q(c.id),
+                q(c.id),
+                q(c.expires_at),
+            )),
             prune: d.bind(format!(
                 "DELETE FROM {table} WHERE {} IN (SELECT {} FROM {table} WHERE {} <= {time} LIMIT ?)",
                 q(c.id),
                 q(c.id),
                 q(c.expires_at),
             )),
+            tenant: t.tenant,
         }
     }
 }
@@ -658,17 +699,45 @@ impl SqlTaskSet {
         (self.clock)()
     }
 
+    /// The tenant a statement of `operation` names (#1269): the one the
+    /// call runs as, on a tenant's table, refused when it runs as none, as
+    /// the event set refuses one (#1166); none on a table of the
+    /// deployment.
+    fn tenant_for(&self, operation: &str) -> Result<Option<String>, TaskError> {
+        if self.sql.tenant.is_none() {
+            return Ok(None);
+        }
+        super::events_sql::current_tenant_id()
+            .map(Some)
+            .ok_or_else(|| internal(operation, "no tenant context: the tasks are a tenant's"))
+    }
+
+    /// The tenant a message of a `@tenantScoped` work queue is stamped
+    /// with on a SQLite file: the one the call runs as, read here, since
+    /// the file's writes run off the call's task, where the queue would
+    /// find none (#1269).
+    #[cfg(feature = "sqlite")]
+    fn work_tenant(&self) -> Option<crate::tenancy::TenantContext> {
+        self.work
+            .as_ref()
+            .filter(|work| work.tenant_scoped)
+            .and_then(|_| crate::tenancy::current_tenant())
+    }
+
     /// A task's row whatever its caller and its TTL, or `None` for a task
-    /// the table does not hold: what the worker runs it from.
+    /// the table does not hold: what the worker runs it from. On a
+    /// tenant's table it is a task of the tenant the call runs as, which
+    /// for the worker is its message's (#1269).
     pub async fn load(&self, task_id: &str) -> Result<Option<McpTaskRow>, TaskError> {
+        let tenant = self.tenant_for("get")?;
         if !self.valid_id(task_id) {
             return Ok(None);
         }
         match &self.db {
             #[cfg(feature = "postgres")]
-            Db::Postgres(pool) => pg::load(pool, &self.sql, task_id).await,
+            Db::Postgres(pool) => pg::load(pool, &self.sql, task_id, tenant.as_deref()).await,
             #[cfg(feature = "sqlite")]
-            Db::Sqlite(db) => lite::load(db, &self.sql, task_id).await,
+            Db::Sqlite(db) => lite::load(db, &self.sql, task_id, tenant).await,
         }
     }
 
@@ -754,7 +823,9 @@ impl SqlTaskSet {
     }
 
     /// Deletes up to `limit` tasks whose TTL has passed, and returns how
-    /// many it deleted.
+    /// many it deleted. On a tenant's table it sweeps every tenant's, on
+    /// Postgres under the row-level security bypass a sweep runs with, as
+    /// the idempotency keys' does (#1269).
     pub async fn prune(&self, limit: usize) -> Result<u64, TaskError> {
         let now = self.now();
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
@@ -767,7 +838,10 @@ impl SqlTaskSet {
     }
 
     /// Enqueues a prune of the expired tasks on the work queue, which its
-    /// worker runs; nothing without a work queue.
+    /// worker runs; nothing without a work queue. A `@tenantScoped` queue
+    /// takes the message in the tenant the call runs as, and refuses one
+    /// of none, as it does any message (#923); the prune it starts sweeps
+    /// every tenant's tasks all the same.
     pub async fn enqueue_prune(&self) -> Result<(), TaskError> {
         let Some(work) = self.work.clone() else {
             return Ok(());
@@ -785,7 +859,7 @@ impl SqlTaskSet {
                     .map_err(|err| internal("enqueue prune", err))
             }
             #[cfg(feature = "sqlite")]
-            Db::Sqlite(db) => lite::enqueue_prune(db, work, message).await,
+            Db::Sqlite(db) => lite::enqueue_prune(db, work, message, self.work_tenant()).await,
         }
     }
 
@@ -822,17 +896,27 @@ impl SqlTaskSet {
         task_id: &str,
         change: impl FnOnce(&mut McpTaskRow) -> Result<Transition, TaskError> + Send + 'static,
     ) -> Result<Option<McpTaskRow>, TaskError> {
+        let tenant = self.tenant_for("update")?;
         if !self.valid_id(task_id) {
             return Ok(None);
         }
         match &self.db {
             #[cfg(feature = "postgres")]
             Db::Postgres(pool) => {
-                pg::transition(pool, &self.sql, self.work.as_deref(), task_id, change).await
+                pg::transition(
+                    pool,
+                    &self.sql,
+                    self.work.as_deref(),
+                    task_id,
+                    tenant.as_deref(),
+                    change,
+                )
+                .await
             }
             #[cfg(feature = "sqlite")]
             Db::Sqlite(db) => {
-                lite::transition(db, &self.sql, self.work.clone(), task_id, change).await
+                let work = (self.work.clone(), self.work_tenant());
+                lite::transition(db, &self.sql, work, task_id, tenant, change).await
             }
         }
     }
@@ -841,6 +925,8 @@ impl SqlTaskSet {
 #[async_trait]
 impl TaskSet for SqlTaskSet {
     async fn create(&self, req: TaskCreateRequest) -> Result<CreateTaskResult, TaskError> {
+        // A task is kept in the tenant of the call that makes it (#1269).
+        let tenant = self.tenant_for("create")?;
         let now = self.now();
         let args_canonical = canonical_object(&req.args);
         let poll_ms = if req.poll_interval_ms > 0 {
@@ -881,10 +967,21 @@ impl TaskSet for SqlTaskSet {
         let created = match &self.db {
             #[cfg(feature = "postgres")]
             Db::Postgres(pool) => {
-                pg::create(pool, &self.sql, self.work.as_deref(), row, now).await?
+                pg::create(
+                    pool,
+                    &self.sql,
+                    self.work.as_deref(),
+                    row,
+                    now,
+                    tenant.as_deref(),
+                )
+                .await?
             }
             #[cfg(feature = "sqlite")]
-            Db::Sqlite(db) => lite::create(db, &self.sql, self.work.clone(), row, now).await?,
+            Db::Sqlite(db) => {
+                let work = (self.work.clone(), self.work_tenant());
+                lite::create(db, &self.sql, work, row, now, tenant).await?
+            }
         };
         match created {
             Created::Inserted(row) => Ok(row.to_created()),
@@ -1007,15 +1104,11 @@ mod pg {
         internal, work_message, Created, McpTaskRow, Mutable, RawRow, Statements, Transition,
         PRUNE_ON_CREATE,
     };
+    use crate::mcp::events_sql::pg::{ms, set_tenant, with_tenant};
     use crate::mcp::tasks::TaskError;
     use crate::postgres::Pool;
     use crate::queue::QueueDefinition;
     use tokio_postgres::Row;
-
-    #[allow(clippy::cast_precision_loss)]
-    fn ms(value: u64) -> f64 {
-        value as f64
-    }
 
     fn row_of(row: &Row) -> Result<McpTaskRow, TaskError> {
         let time = |i: usize| u64::try_from(row.get::<_, i64>(i)).unwrap_or(0);
@@ -1042,19 +1135,36 @@ mod pg {
         .map_err(|err| internal("read", err))
     }
 
+    /// The task `id`, of `tenant` on a tenant's table, read with the
+    /// transaction's tenant set so row-level security admits it (#1269).
     pub(super) async fn load(
         pool: &Pool,
         sql: &Statements,
         id: &str,
+        tenant: Option<&str>,
     ) -> Result<Option<McpTaskRow>, TaskError> {
-        let client = pool
+        let failed = |err: tokio_postgres::Error| internal("get", chain(&err));
+        let mut client = pool
             .get()
             .await
             .map_err(|err| internal("get", chain(&err)))?;
-        let row = client
-            .query_opt(sql.select.as_str(), &[&id])
-            .await
-            .map_err(|err| internal("get", chain(&err)))?;
+        let tenant = sql.tenant.and(tenant);
+        let params = with_tenant(vec![&id], &tenant);
+        let row = if tenant.is_some() {
+            let tx = client.transaction().await.map_err(failed)?;
+            set_tenant(&tx, tenant).await.map_err(failed)?;
+            let row = tx
+                .query_opt(sql.select.as_str(), &params)
+                .await
+                .map_err(failed)?;
+            tx.commit().await.map_err(failed)?;
+            row
+        } else {
+            client
+                .query_opt(sql.select.as_str(), &params)
+                .await
+                .map_err(failed)?
+        };
         row.as_ref().map(row_of).transpose()
     }
 
@@ -1064,6 +1174,7 @@ mod pg {
         work: Option<&QueueDefinition>,
         row: McpTaskRow,
         now: u64,
+        tenant: Option<&str>,
     ) -> Result<Created, TaskError> {
         let failed = |err: &dyn std::fmt::Display| internal("create", err);
         let mut client = pool.get().await.map_err(|err| failed(&chain(&err)))?;
@@ -1071,18 +1182,27 @@ mod pg {
             .transaction()
             .await
             .map_err(|err| failed(&chain(&err)))?;
+        let tenant = sql.tenant.and(tenant);
+        set_tenant(&tx, tenant)
+            .await
+            .map_err(|err| failed(&chain(&err)))?;
+        let now_ms = ms(now);
         if let Some(key) = row.idempotency_key.as_deref() {
             // One create of a caller's key at a time, so two calls with it
-            // make one task.
-            // Text holds no NUL, so the three parts are a JSON array.
-            let lock = serde_json::json!([row.caller, row.tool, key]).to_string();
+            // make one task; on a tenant's table, of a tenant's caller's.
+            // Text holds no NUL, so the parts are a JSON array.
+            let lock = match tenant {
+                Some(tenant) => serde_json::json!([row.caller, row.tool, key, tenant]),
+                None => serde_json::json!([row.caller, row.tool, key]),
+            }
+            .to_string();
             tx.execute("SELECT pg_advisory_xact_lock(hashtext($1))", &[&lock])
                 .await
                 .map_err(|err| failed(&chain(&err)))?;
             if let Some(found) = tx
                 .query_opt(
                     sql.find_idempotent.as_str(),
-                    &[&row.caller, &row.tool, &key, &ms(now)],
+                    &with_tenant(vec![&row.caller, &row.tool, &key, &now_ms], &tenant),
                 )
                 .await
                 .map_err(|err| failed(&chain(&err)))?
@@ -1092,32 +1212,46 @@ mod pg {
                 return Ok(Created::Existing(existing));
             }
         }
-        tx.execute(sql.prune.as_str(), &[&ms(now), &PRUNE_ON_CREATE])
+        // The tenant's value comes before the limit's.
+        let mut prune = with_tenant(vec![&now_ms], &tenant);
+        prune.push(&PRUNE_ON_CREATE);
+        tx.execute(sql.prune_own.as_str(), &prune)
             .await
             .map_err(|err| failed(&chain(&err)))?;
         let arguments = super::canonical_object(&row.arguments);
         let principal = super::principal_json(row.caller_principal.as_ref());
         let poll = i64::try_from(row.poll_interval_ms).unwrap_or(i64::MAX);
+        let status = row.status.as_str();
+        let (expires_at, created_at, updated_at) = (
+            ms(row.expires_at_ms),
+            ms(row.created_at_ms),
+            ms(row.updated_at_ms),
+        );
         tx.execute(
             sql.insert.as_str(),
-            &[
-                &row.task_id,
-                &row.caller,
-                &row.tool,
-                &row.operation,
-                &row.idempotency_key,
-                &arguments,
-                &row.status.as_str(),
-                &row.status_message,
-                &poll,
-                &ms(row.expires_at_ms),
-                &ms(row.created_at_ms),
-                &ms(row.updated_at_ms),
-                &principal,
-            ],
+            &with_tenant(
+                vec![
+                    &row.task_id,
+                    &row.caller,
+                    &row.tool,
+                    &row.operation,
+                    &row.idempotency_key,
+                    &arguments,
+                    &status,
+                    &row.status_message,
+                    &poll,
+                    &expires_at,
+                    &created_at,
+                    &updated_at,
+                    &principal,
+                ],
+                &tenant,
+            ),
         )
         .await
         .map_err(|err| failed(&chain(&err)))?;
+        // A @tenantScoped work queue stamps the message with the tenant
+        // the call runs as (#923), which its worker runs the task in.
         if let Some(work) = work {
             let message = work_message(&row.task_id, super::McpTaskAction::Start);
             crate::queue::enqueue(&tx, work, &message)
@@ -1133,6 +1267,7 @@ mod pg {
         sql: &Statements,
         work: Option<&QueueDefinition>,
         id: &str,
+        tenant: Option<&str>,
         change: impl FnOnce(&mut McpTaskRow) -> Result<Transition, TaskError>,
     ) -> Result<Option<McpTaskRow>, TaskError> {
         let failed = |err: &dyn std::fmt::Display| internal("update", err);
@@ -1141,8 +1276,15 @@ mod pg {
             .transaction()
             .await
             .map_err(|err| failed(&chain(&err)))?;
+        let tenant = sql.tenant.and(tenant);
+        set_tenant(&tx, tenant)
+            .await
+            .map_err(|err| failed(&chain(&err)))?;
         let Some(found) = tx
-            .query_opt(sql.select_for_update.as_str(), &[&id])
+            .query_opt(
+                sql.select_for_update.as_str(),
+                &with_tenant(vec![&id], &tenant),
+            )
             .await
             .map_err(|err| failed(&chain(&err)))?
         else {
@@ -1154,18 +1296,22 @@ mod pg {
             Transition::Write(action) => action,
         };
         let m = Mutable::of(&row).map_err(|err| failed(&err))?;
+        let updated_at = ms(m.updated_at_ms);
         tx.execute(
             sql.update.as_str(),
-            &[
-                &m.status,
-                &m.status_message,
-                &m.input_requests,
-                &m.input_responses,
-                &m.result,
-                &m.error,
-                &ms(m.updated_at_ms),
-                &id,
-            ],
+            &with_tenant(
+                vec![
+                    &m.status,
+                    &m.status_message,
+                    &m.input_requests,
+                    &m.input_responses,
+                    &m.result,
+                    &m.error,
+                    &updated_at,
+                    &id,
+                ],
+                &tenant,
+            ),
         )
         .await
         .map_err(|err| failed(&chain(&err)))?;
@@ -1178,20 +1324,36 @@ mod pg {
         Ok(Some(row))
     }
 
+    /// Deletes up to `limit` expired tasks, on a tenant's table every
+    /// tenant's, under the bypass a sweep across tenants runs with, as
+    /// the ORM sets it (#923, #1269).
     pub(super) async fn prune(
         pool: &Pool,
         sql: &Statements,
         now: u64,
         limit: i64,
     ) -> Result<u64, TaskError> {
-        let client = pool
+        let failed = |err: tokio_postgres::Error| internal("prune", chain(&err));
+        let mut client = pool
             .get()
             .await
             .map_err(|err| internal("prune", chain(&err)))?;
-        client
+        if sql.tenant.is_none() {
+            return client
+                .execute(sql.prune.as_str(), &[&ms(now), &limit])
+                .await
+                .map_err(failed);
+        }
+        let tx = client.transaction().await.map_err(failed)?;
+        tx.execute("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
+            .await
+            .map_err(failed)?;
+        let deleted = tx
             .execute(sql.prune.as_str(), &[&ms(now), &limit])
             .await
-            .map_err(|err| internal("prune", chain(&err)))
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
+        Ok(deleted)
     }
 }
 
@@ -1208,6 +1370,7 @@ mod lite {
     use crate::mcp::tasks::TaskError;
     use crate::orm::sqlite::Database;
     use crate::queue::QueueDefinition;
+    use crate::tenancy::TenantContext;
 
     /// Why a statement on the file failed, or the refusal a transition
     /// answered, which rolls its write back.
@@ -1238,6 +1401,7 @@ mod lite {
     }
 
     use super::time_of;
+    use crate::mcp::events_sql::lite::with_tenant;
 
     fn row_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRow> {
         let time = |i: usize| -> rusqlite::Result<u64> { Ok(time_of(&row.get::<_, String>(i)?)) };
@@ -1262,14 +1426,43 @@ mod lite {
         })
     }
 
+    /// The task `id` a statement reads, of `tenant` when it names one.
     fn read(
         connection: &rusqlite::Connection,
         sql: &str,
         id: &str,
+        tenant: Option<&str>,
     ) -> Result<Option<McpTaskRow>, Failed> {
-        let raw = connection.query_row(sql, [id], row_of).optional()?;
+        let raw = connection
+            .query_row(
+                sql,
+                rusqlite::params_from_iter(with_tenant(vec![&id], &tenant)),
+                row_of,
+            )
+            .optional()?;
         raw.map(|raw| raw.into_row().map_err(Failed::Db))
             .transpose()
+    }
+
+    /// The work queue's descriptor, and the tenant a `@tenantScoped`
+    /// queue's message is stamped with (#1269).
+    pub(super) type Work = (Option<Arc<QueueDefinition>>, Option<TenantContext>);
+
+    /// Writes `message` into `work`, stamped with `tenant` when the queue
+    /// is a tenant's; one of no tenant is the queue's to refuse (#923).
+    fn enqueue_message(
+        connection: &rusqlite::Connection,
+        work: &QueueDefinition,
+        message: &serde_json::Value,
+        tenant: Option<&TenantContext>,
+    ) -> Result<(), Failed> {
+        match tenant {
+            Some(tenant) => {
+                crate::queue::enqueue_sqlite_in_tenant(connection, work, message, tenant)
+            }
+            None => crate::queue::enqueue_sqlite(connection, work, message),
+        }
+        .map_err(|err| Failed::Db(err.to_string()))
     }
 
     fn enqueue(
@@ -1277,37 +1470,46 @@ mod lite {
         work: &QueueDefinition,
         id: &str,
         action: super::McpTaskAction,
+        tenant: Option<&TenantContext>,
     ) -> Result<(), Failed> {
-        crate::queue::enqueue_sqlite(connection, work, &work_message(id, action))
-            .map_err(|err| Failed::Db(err.to_string()))
+        enqueue_message(connection, work, &work_message(id, action), tenant)
     }
 
     pub(super) async fn load(
         db: &Arc<Database>,
         sql: &Arc<Statements>,
         id: &str,
+        tenant: Option<String>,
     ) -> Result<Option<McpTaskRow>, TaskError> {
         let (sql, id) = (Arc::clone(sql), id.to_owned());
-        db.read_async(move |connection| read(connection, &sql.select, &id))
-            .await
-            .map_err(|err: Failed| err.into_task("get"))
+        db.read_async(move |connection| {
+            let tenant = sql.tenant.and(tenant.as_deref());
+            read(connection, &sql.select, &id, tenant)
+        })
+        .await
+        .map_err(|err: Failed| err.into_task("get"))
     }
 
     pub(super) async fn create(
         db: &Arc<Database>,
         sql: &Arc<Statements>,
-        work: Option<Arc<QueueDefinition>>,
+        (work, work_tenant): Work,
         row: McpTaskRow,
         now: u64,
+        tenant: Option<String>,
     ) -> Result<Created, TaskError> {
         let sql = Arc::clone(sql);
         db.write_async(move |connection| {
+            let tenant = sql.tenant.and(tenant.as_deref());
             let now_text = rfc3339_ms(now);
             if let Some(key) = row.idempotency_key.as_deref() {
                 let found = connection
                     .query_row(
                         &sql.find_idempotent,
-                        rusqlite::params![row.caller, row.tool, key, now_text],
+                        rusqlite::params_from_iter(with_tenant(
+                            vec![&row.caller, &row.tool, &key, &now_text],
+                            &tenant,
+                        )),
                         row_of,
                     )
                     .optional()?;
@@ -1315,27 +1517,48 @@ mod lite {
                     return Ok(Created::Existing(raw.into_row().map_err(Failed::Db)?));
                 }
             }
-            connection.execute(&sql.prune, rusqlite::params![now_text, PRUNE_ON_CREATE])?;
+            // The tenant's value comes before the limit's.
+            let mut prune = with_tenant(vec![&now_text], &tenant);
+            prune.push(&PRUNE_ON_CREATE);
+            connection.execute(&sql.prune_own, rusqlite::params_from_iter(prune))?;
+            let arguments = super::canonical_object(&row.arguments);
+            let status = row.status.as_str();
+            let poll = i64::try_from(row.poll_interval_ms).unwrap_or(i64::MAX);
+            let (expires_at, created_at, updated_at) = (
+                rfc3339_ms(row.expires_at_ms),
+                rfc3339_ms(row.created_at_ms),
+                rfc3339_ms(row.updated_at_ms),
+            );
+            let principal = super::principal_json(row.caller_principal.as_ref());
             connection.execute(
                 &sql.insert,
-                rusqlite::params![
-                    row.task_id,
-                    row.caller,
-                    row.tool,
-                    row.operation,
-                    row.idempotency_key,
-                    super::canonical_object(&row.arguments),
-                    row.status.as_str(),
-                    row.status_message,
-                    i64::try_from(row.poll_interval_ms).unwrap_or(i64::MAX),
-                    rfc3339_ms(row.expires_at_ms),
-                    rfc3339_ms(row.created_at_ms),
-                    rfc3339_ms(row.updated_at_ms),
-                    super::principal_json(row.caller_principal.as_ref()),
-                ],
+                rusqlite::params_from_iter(with_tenant(
+                    vec![
+                        &row.task_id,
+                        &row.caller,
+                        &row.tool,
+                        &row.operation,
+                        &row.idempotency_key,
+                        &arguments,
+                        &status,
+                        &row.status_message,
+                        &poll,
+                        &expires_at,
+                        &created_at,
+                        &updated_at,
+                        &principal,
+                    ],
+                    &tenant,
+                )),
             )?;
             if let Some(work) = work.as_deref() {
-                enqueue(connection, work, &row.task_id, super::McpTaskAction::Start)?;
+                enqueue(
+                    connection,
+                    work,
+                    &row.task_id,
+                    super::McpTaskAction::Start,
+                    work_tenant.as_ref(),
+                )?;
             }
             Ok(Created::Inserted(row))
         })
@@ -1346,13 +1569,15 @@ mod lite {
     pub(super) async fn transition(
         db: &Arc<Database>,
         sql: &Arc<Statements>,
-        work: Option<Arc<QueueDefinition>>,
+        (work, work_tenant): Work,
         id: &str,
+        tenant: Option<String>,
         change: impl FnOnce(&mut McpTaskRow) -> Result<Transition, TaskError> + Send + 'static,
     ) -> Result<Option<McpTaskRow>, TaskError> {
         let (sql, id) = (Arc::clone(sql), id.to_owned());
         db.write_async(move |connection| {
-            let Some(mut row) = read(connection, &sql.select_for_update, &id)? else {
+            let tenant = sql.tenant.and(tenant.as_deref());
+            let Some(mut row) = read(connection, &sql.select_for_update, &id, tenant)? else {
                 return Ok(None);
             };
             let action = match change(&mut row).map_err(Failed::Refused)? {
@@ -1360,21 +1585,25 @@ mod lite {
                 Transition::Write(action) => action,
             };
             let m = Mutable::of(&row).map_err(Failed::Db)?;
+            let updated_at = rfc3339_ms(m.updated_at_ms);
             connection.execute(
                 &sql.update,
-                rusqlite::params![
-                    m.status,
-                    m.status_message,
-                    m.input_requests,
-                    m.input_responses,
-                    m.result,
-                    m.error,
-                    rfc3339_ms(m.updated_at_ms),
-                    id,
-                ],
+                rusqlite::params_from_iter(with_tenant(
+                    vec![
+                        &m.status,
+                        &m.status_message,
+                        &m.input_requests,
+                        &m.input_responses,
+                        &m.result,
+                        &m.error,
+                        &updated_at,
+                        &id,
+                    ],
+                    &tenant,
+                )),
             )?;
             if let (Some(work), Some(action)) = (work.as_deref(), action) {
-                enqueue(connection, work, &id, action)?;
+                enqueue(connection, work, &id, action, work_tenant.as_ref())?;
             }
             Ok(Some(row))
         })
@@ -1386,10 +1615,10 @@ mod lite {
         db: &Arc<Database>,
         work: Arc<QueueDefinition>,
         message: serde_json::Value,
+        tenant: Option<TenantContext>,
     ) -> Result<(), TaskError> {
         db.write_async(move |connection| {
-            crate::queue::enqueue_sqlite(connection, &work, &message)
-                .map_err(|err| Failed::Db(err.to_string()))
+            enqueue_message(connection, &work, &message, tenant.as_ref())
         })
         .await
         .map_err(|err: Failed| err.into_task("enqueue prune"))
@@ -1472,13 +1701,23 @@ pub enum McpTaskOutcome {
 pub struct McpTaskProgress {
     tasks: SqlTaskSet,
     task_id: String,
+    /// The tenant the task runs in (#1269), which a report made from a
+    /// task the runner spawned still names.
+    tenant: Option<crate::tenancy::TenantContext>,
 }
 
 impl McpTaskProgress {
+    /// What `fut` gives, run in the task's tenant.
+    async fn in_tenant<F: std::future::Future>(&self, fut: F) -> F::Output {
+        match &self.tenant {
+            Some(tenant) => crate::tenancy::scope_tenant(tenant.clone(), fut).await,
+            None => fut.await,
+        }
+    }
+
     /// Sets the task's `statusMessage`.
     pub async fn report(&self, status_message: impl Into<String>) -> Result<(), TaskError> {
-        self.tasks
-            .set_progress(&self.task_id, status_message)
+        self.in_tenant(self.tasks.set_progress(&self.task_id, status_message))
             .await
             .map(|_| ())
     }
@@ -1488,8 +1727,7 @@ impl McpTaskProgress {
     pub async fn cancelled(&self) -> Result<bool, TaskError> {
         let now = self.tasks.now();
         Ok(self
-            .tasks
-            .load(&self.task_id)
+            .in_tenant(self.tasks.load(&self.task_id))
             .await?
             .is_none_or(|row| row.status == TaskStatus::Cancelled || row.expired(now)))
     }
@@ -1503,6 +1741,11 @@ impl McpTaskProgress {
 /// nothing; one whose run is cancelled keeps its cancellation. A runner's
 /// error fails the task, and an error of the store's fails the message,
 /// which the queue retries.
+///
+/// A message of a `@tenantScoped` queue is handled in its tenant, which
+/// the worker loop restores from the claim (#923), so the task is read,
+/// run and recorded there (#1269); on a tenant's table a message of no
+/// tenant fails, as any call of none does.
 #[derive(Clone)]
 pub struct McpTaskWorker {
     tasks: SqlTaskSet,
@@ -1521,7 +1764,10 @@ pub const DEFAULT_TASK_CHECK_INTERVAL: std::time::Duration = std::time::Duration
 #[async_trait]
 pub trait McpTaskPermissions: Send + Sync {
     /// The permissions `subject` holds now; `None` when it cannot tell,
-    /// and the task runs with the permissions its call held.
+    /// and the task runs with the permissions its call held. It is asked
+    /// in the task's tenant ([`crate::tenancy::current_tenant`]), where
+    /// the task has one (#1269). An error fails the task with it, and
+    /// nothing runs.
     async fn current(&self, subject: &str) -> Result<Option<Vec<String>>, crate::BoxError>;
 }
 
@@ -1530,6 +1776,11 @@ pub trait McpTaskPermissions: Send + Sync {
 /// generated server that signs its users in with the identity runtime
 /// narrows each task to. A user gone is an error, so their task does not
 /// run.
+///
+/// A task of a tenant (#1269) is narrowed to the roles its user holds in
+/// that tenant, as a request at the tenant's host is. A tenant that is
+/// gone, and a user who is no longer its member, are errors too: the task
+/// fails with the reason and runs nothing.
 #[cfg(feature = "identity")]
 #[derive(Clone)]
 pub struct IdentityTaskPermissions {
@@ -1556,11 +1807,42 @@ impl std::fmt::Debug for IdentityTaskPermissions {
 #[async_trait]
 impl McpTaskPermissions for IdentityTaskPermissions {
     async fn current(&self, subject: &str) -> Result<Option<Vec<String>>, crate::BoxError> {
-        let roles = self
-            .store
-            .user_roles(subject)
-            .await
-            .map_err(|err| format!("the roles of {subject}: {err}"))?;
+        let roles = match crate::tenancy::current_tenant() {
+            // The task's tenant, as authentication resolves a request's
+            // caller in one: its membership, then its roles there.
+            Some(tenant) if self.store.has_tenancy() => {
+                let tenant = tenant.tenant_id();
+                let found = self
+                    .store
+                    .resolve_tenant_by_key(tenant)
+                    .await
+                    .map_err(|err| format!("the task's tenant {tenant}: {err}"))?;
+                if found.is_none() {
+                    return Err(format!("the task's tenant {tenant} is gone").into());
+                }
+                if self.store.has_tenant_members()
+                    && !self
+                        .store
+                        .is_tenant_member(tenant, subject)
+                        .await
+                        .map_err(|err| format!("the membership of {subject}: {err}"))?
+                {
+                    return Err(format!(
+                        "{subject} is no longer a member of the task's tenant {tenant}"
+                    )
+                    .into());
+                }
+                self.store
+                    .user_roles_in_tenant(tenant, subject)
+                    .await
+                    .map_err(|err| format!("the roles of {subject}: {err}"))?
+            }
+            _ => self
+                .store
+                .user_roles(subject)
+                .await
+                .map_err(|err| format!("the roles of {subject}: {err}"))?,
+        };
         let mut permissions: Vec<String> = Vec::new();
         for role in roles {
             for permission in role.permissions {
@@ -1697,6 +1979,7 @@ impl McpTaskWorker {
         let progress = McpTaskProgress {
             tasks: self.tasks.clone(),
             task_id: task_id.to_owned(),
+            tenant: crate::tenancy::current_tenant(),
         };
         // The run stops once the task is cancelled, expires or is gone, and
         // what it would have answered is not recorded.

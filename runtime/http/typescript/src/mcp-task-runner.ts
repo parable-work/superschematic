@@ -31,6 +31,20 @@ up again (identityTaskPrincipal: the user's roles now), and the call runs
 with only the permissions both hold, so a role revoked since takes
 effect and nothing is gained. A task whose row records no callerJson
 fails: it never runs with no principal or a broader one.
+
+On a tenant-scoped database (tenancy.defaultScoped, #1269) the work queue
+is tenant-scoped, so each message's row keeps the tenant of the
+tools/call that made the task, and the worker restores it before it hands
+the message over (runWorker, and the generated worker's claim). Every
+step here then runs in that tenant: the task is loaded and recorded there
+(the task set names the active tenant), principalOf reads the roles the
+subject holds in it, and the tool's route runs in it, since a generated
+router keeps a tenant already active rather than resolving one from the
+call's request, which has no host of a tenant's. principalOf refuses a
+task whose tenant is gone, or whose subject is no longer a member of it
+(identityTaskPrincipal), and the task fails with that reason and runs
+nothing. With no tenant, a task of a tenant-scoped table is refused
+(NoTenantError), and its message fails as any handler's error does.
 */
 
 /** The principal's subject and the calling service's deployable a task's caller names, each null for none. */

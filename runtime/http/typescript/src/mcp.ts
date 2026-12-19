@@ -960,6 +960,10 @@ class Server {
     const failed = (error: unknown) => this.rpcErrorOf(error, { method: 'events/stream' });
     const encoder = new TextEncoder();
     let keepalive: ReturnType<typeof setInterval> | undefined;
+    // Set once the client ends the stream (cancel): the controller takes
+    // nothing more, so start writes nothing and logs nothing for a stream
+    // that ended as it should (#1270).
+    let ended = false;
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         let lastCursor = cursor ?? '0';
@@ -976,6 +980,8 @@ class Server {
         try {
           while (true) {
             const step = await iter.next();
+            // The client went while the store was read: what came is dropped.
+            if (ended) return;
             if (step.done) break;
             const occ = step.value as Record<string, unknown>;
             if (typeof occ.cursor === 'string') lastCursor = occ.cursor;
@@ -988,14 +994,20 @@ class Server {
           );
           controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(doneMsg)}\n\n`));
         } catch (error) {
+          // An error of the store while the stream is open is logged once
+          // (failed) and sent as the stream's last message. One that comes
+          // as the client leaves has no one to be sent to.
+          if (ended) return;
           const errMsg = errorMessage(failed(error), id);
           controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(errMsg)}\n\n`));
         } finally {
           clearInterval(keepalive);
-          controller.close();
+          // A stream its client ended is closed already.
+          if (!ended) controller.close();
         }
       },
       async cancel() {
+        ended = true;
         clearInterval(keepalive);
         await iter.return?.();
       },
@@ -1890,9 +1902,11 @@ export function createRouterMcpToolSet<E extends Env = any>(
 
 /**
  * tools with served beside them, each called as ctx's principal: none of
- * them confirms or is checked before its call.
+ * them confirms, is checked before its call, or makes a task.
+ *
+ * @internal Exported for unit testing.
  */
-function withServedTools(tools: McpToolSet, served: ReadonlyMap<string, McpServedTool>, ctx: RequestContext): McpToolSet {
+export function withServedTools(tools: McpToolSet, served: ReadonlyMap<string, McpServedTool>, ctx: RequestContext): McpToolSet {
   if (served.size === 0) return tools;
   const visibleServed = new Map<string, McpServedTool>();
   const hiddenServed = new Map<string, McpServedTool>();
@@ -1900,9 +1914,13 @@ function withServedTools(tools: McpToolSet, served: ReadonlyMap<string, McpServe
     if (isHiddenLifecycleHookName(name)) hiddenServed.set(name, entry);
     else visibleServed.set(name, entry);
   }
-  return {
-    ...(tools.instructions !== undefined ? { instructions: tools.instructions } : {}),
-    ...(tools.openAPI !== undefined ? { openAPI: tools.openAPI } : {}),
+  // Every member of McpToolSet is written here, so one added to the
+  // interface and not passed through does not compile. taskConfig was
+  // optional and left out, and a task tool beside a served tool then ran as
+  // an ordinary call, a required one unrefused (#1268).
+  const members: { readonly [K in keyof Required<McpToolSet>]: McpToolSet[K] } = {
+    instructions: tools.instructions,
+    openAPI: tools.openAPI,
     list: async () => [
       ...(await tools.list()).filter(t => !isHiddenLifecycleHookName(t.name)),
       ...[...visibleServed.values()].map(extra => extra.tool),
@@ -1912,6 +1930,9 @@ function withServedTools(tools: McpToolSet, served: ReadonlyMap<string, McpServe
       ...[...hiddenServed.values()].map(extra => extra.tool),
     ],
     confirms: name => (visibleServed.has(name) || isHiddenLifecycleHookName(name) ? undefined : tools.confirms?.(name)),
+    // A route's tool keeps its task config; a served tool has none, and
+    // neither has a hidden lifecycle hook, which tools/call never runs.
+    taskConfig: name => (visibleServed.has(name) || isHiddenLifecycleHookName(name) ? undefined : tools.taskConfig?.(name)),
     check: (name, args) => {
       if (isHiddenLifecycleHookName(name)) throw new McpUnknownToolError(`Unknown tool: ${JSON.stringify(name)}`);
       return visibleServed.has(name) ? undefined : tools.check?.(name, args);
@@ -1936,6 +1957,13 @@ function withServedTools(tools: McpToolSet, served: ReadonlyMap<string, McpServe
       }
       return tools.callHook?.(name, args);
     },
+  };
+  // The two values are left out when the set has none, as before.
+  const { instructions, openAPI, ...rest } = members;
+  return {
+    ...(instructions !== undefined ? { instructions } : {}),
+    ...(openAPI !== undefined ? { openAPI } : {}),
+    ...rest,
   };
 }
 

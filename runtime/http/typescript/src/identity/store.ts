@@ -366,6 +366,8 @@ export interface IdentityStore {
   /** Atomically verifies pending status and marks denied (#625). */
   denyRoleProposal?(id: string, reviewerId: string, at: Date): Promise<StoredRoleProposal>;
 
+  /** Whether the descriptor declares a @tenant table, which resolveTenantByKey reads (#1269). */
+  hasTenants?(): boolean;
   /** Whether the descriptor declares a @tenantMembers table (#923). */
   hasTenantMembers?(): boolean;
   /** Whether userId holds an active, non-revoked membership row in tenantId (#923). */

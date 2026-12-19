@@ -200,12 +200,15 @@ func typeScriptRuntime(deps *tsrestgen.DepsInfo, db *ir.Schema) {
 	// The durable MCP task and event sets (#1106): the task table with
 	// its work queue, and the event log with its subscriptions.
 	if tasks, work := db.MCPTasksPart(ir.MCPTasksPartTasks), db.MCPTasksPart(ir.MCPTasksPartWork); tasks != nil && work != nil && work.Queue != nil {
-		deps.MCPTasks = &tsrestgen.DepsMCPTasks{Tasks: mcpTableOf(db, tasks, mcpTaskMembers), Work: work.Name}
+		// A tasks table tenancy scopes names its tenant column (#1269), as
+		// the event tables do; the work queue's scoping is its queue
+		// definition's (tenantScoped), which stamps and restores the tenant.
+		deps.MCPTasks = &tsrestgen.DepsMCPTasks{Tasks: mcpScopedTableOf(db, tasks, mcpTaskMembers), Work: work.Name}
 	}
 	if log := db.MCPEventsPart(ir.MCPEventsPartLog); log != nil {
-		deps.MCPEvents = &tsrestgen.DepsMCPEvents{Log: mcpEventTableOf(db, log, mcpEventLogMembers)}
+		deps.MCPEvents = &tsrestgen.DepsMCPEvents{Log: mcpScopedTableOf(db, log, mcpEventLogMembers)}
 		if subs := db.MCPEventsPart(ir.MCPEventsPartSubscriptions); subs != nil {
-			table := mcpEventTableOf(db, subs, mcpEventSubscriptionMembers)
+			table := mcpScopedTableOf(db, subs, mcpEventSubscriptionMembers)
 			deps.MCPEvents.Subscriptions = &table
 		}
 		if deliveries := db.MCPEventsPart(ir.MCPEventsPartDeliveries); deliveries != nil && deliveries.Queue != nil {
@@ -242,10 +245,11 @@ func mcpTableOf(db *ir.Schema, td *ir.TypeDef, members []string) tsrestgen.MCPTa
 	return out
 }
 
-// mcpEventTableOf is an @mcpEvents table's names, as mcpTableOf's, and its
-// tenant column when tenancy scopes it (#1166): the event store names the
-// tenant in every statement on it, as the idempotency store does (#1122).
-func mcpEventTableOf(db *ir.Schema, td *ir.TypeDef, members []string) tsrestgen.MCPTable {
+// mcpScopedTableOf is an @mcpEvents or @mcpTasks table's names, as
+// mcpTableOf's, and its tenant column when tenancy scopes it (#1166,
+// #1269): the store names the tenant in every statement on it, as the
+// idempotency store does (#1122). A @tenantGlobal table names none.
+func mcpScopedTableOf(db *ir.Schema, td *ir.TypeDef, members []string) tsrestgen.MCPTable {
 	out := mcpTableOf(db, td, members)
 	if td.TenantScoped && !td.TenantGlobal {
 		out.Tenant = ir.TenantIDColumn

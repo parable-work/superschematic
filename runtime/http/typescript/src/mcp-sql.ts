@@ -5,6 +5,7 @@ import { enqueue, type QueueQueryable } from './queue-orm.js';
 import { sqliteOrmPool } from './orm-sqlite.js';
 import { enqueueStatement } from './queue-sqlite.js';
 import { postgresPlaceholders, quoteIdentifier } from './sql-text.js';
+import { NoTenantError, type TenantContext } from './tenancy.js';
 import { isHyphenatedUUID, uuidToDb } from './uuid.js';
 
 /*
@@ -18,12 +19,12 @@ enqueue, which writes the queue's message with the statement its
 definition holds for the dialect, so a task and its work message commit
 together.
 
-On a tenant-scoped table (tenancy.defaultScoped, #1166) a statement is
-given the tenant whose rows it reads and writes, or the bypass of a sweep
-of every tenant's. On Postgres it then runs in a transaction that sets
-app.tenant_id (or app.tenant_bypass) first, as the repositories set it,
-so the table's row-level security admits the rows; on SQLite, which has
-none, the statement's own tenant condition is all.
+On a tenant-scoped table (tenancy.defaultScoped, #1166, #1269) a
+statement is given the tenant whose rows it reads and writes, or the
+bypass of a sweep of every tenant's. On Postgres it then runs in a
+transaction that sets app.tenant_id (or app.tenant_bypass) first, as the
+repositories set it, so the table's row-level security admits the rows;
+on SQLite, which has none, the statement's own tenant condition is all.
 
 The values the columns hold are the generated DDL's: a UUID as Postgres's
 uuid or SQLite's lowercase hyphenated text, a timestamp as timestamptz or
@@ -52,6 +53,35 @@ function tenantSetting(scope: McpTenantScope): McpSqlStatement {
     : { sql: "SELECT set_config('app.tenant_bypass', 'on', true)", values: [] };
 }
 
+/**
+ * The tenant a statement on a table of a durable set names (#1166, #1269):
+ * tenant's id when column, the table's tenant column, is set, and
+ * undefined for a table of the deployment. A tenant-scoped table with no
+ * tenant is refused, as a repository refuses it.
+ */
+export function tenantIdOf(column: string | undefined, table: string, tenant: TenantContext | undefined): string | undefined {
+  if (column === undefined) return undefined;
+  if (tenant === undefined) throw new NoTenantError(`mcp: ${table} is tenant-scoped and requires an active TenantContext`);
+  return tenant.tenantId;
+}
+
+/**
+ * The parts of a statement that keep it to a tenant (#1166): with column,
+ * a table's quoted tenant column, and tenantId, its condition (and), as a
+ * WHERE (where), the column an INSERT names beside the others (column),
+ * and the value each part takes, in order; nothing for a table of the
+ * deployment, or a sweep of every tenant.
+ */
+export function ownTenant(column: string | undefined, tenantId: string | undefined): { readonly and: string; readonly where: string; readonly column: string; readonly values: SqlValue[] } {
+  if (column === undefined || tenantId === undefined) return { and: '', where: '', column: '', values: [] };
+  return { and: ` AND ${column} = ?`, where: ` WHERE ${column} = ?`, column: `, ${column}`, values: [tenantId] };
+}
+
+/** The scope a statement of tenantId's runs in on Postgres; none for no tenant. */
+export function scopeOf(tenantId: string | undefined): McpTenantScope | undefined {
+  return tenantId === undefined ? undefined : { tenantId };
+}
+
 /** What a statement answered: its rows and how many rows it changed. */
 export interface McpSqlResult {
   readonly rows: readonly Record<string, unknown>[];
@@ -75,8 +105,12 @@ export interface McpSql {
   readonly dialect: 'postgres' | 'sqlite';
   /** Runs one statement alone; with scope, on Postgres, in a transaction of its own that sets the tenant first. */
   query(sql: string, values: readonly SqlValue[], scope?: McpTenantScope): Promise<McpSqlResult>;
-  /** Runs steps in order in one transaction; a statement's result, and an empty one for an enqueue, in order. */
-  atomic(steps: readonly McpSqlStep[]): Promise<McpSqlResult[]>;
+  /**
+   * Runs steps in order in one transaction; a statement's result, and an
+   * empty one for an enqueue, in order. With scope, on Postgres, the
+   * transaction sets the tenant first (#1269).
+   */
+  atomic(steps: readonly McpSqlStep[], scope?: McpTenantScope): Promise<McpSqlResult[]>;
   /**
    * Runs fn in one transaction, which commits when fn resolves and rolls
    * back when it throws; on D1, which runs none, each statement commits
@@ -130,13 +164,17 @@ export function postgresMcpSql(pool: McpPgPool): McpSql {
   const runner: McpSql = {
     dialect: 'postgres',
     query: (sql, values, scope) => (scope === undefined ? on(pool, sql, values) : runner.transaction(tx => tx.query(sql, values), scope)),
-    async atomic(steps) {
+    async atomic(steps, scope) {
       const client = await pool.connect();
       let broken = false;
       try {
         await client.query({ text: 'BEGIN', values: [] });
         const out: McpSqlResult[] = [];
         try {
+          if (scope !== undefined) {
+            const setting = tenantSetting(scope);
+            await on(client, setting.sql, setting.values);
+          }
           for (const step of steps) {
             if (isStatement(step)) {
               out.push(await on(client, step.sql, step.values));
@@ -242,9 +280,8 @@ export function ormMcpSql(db: object): McpSql {
   return {
     dialect: alone.dialect,
     query: (sql, values, scope) => (scope === undefined || alone.dialect !== 'postgres' ? alone.query(sql, values) : scoped(tx => tx.query(sql, values), scope)),
-    atomic: steps =>
-      orm.transaction(async tx => {
-        const on = mcpTxOf(tx);
+    atomic: (steps, scope) =>
+      scoped(async on => {
         const out: McpSqlResult[] = [];
         for (const step of steps) {
           if (isStatement(step)) out.push(await on.query(step.sql, step.values));
@@ -254,7 +291,7 @@ export function ormMcpSql(db: object): McpSql {
           }
         }
         return out;
-      }),
+      }, scope),
     transaction: (fn, scope) => scoped(fn, scope),
   };
 }

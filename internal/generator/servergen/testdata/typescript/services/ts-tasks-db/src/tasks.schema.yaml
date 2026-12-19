@@ -24,6 +24,25 @@ types:
       - name: rows
         typeRef: { name: number }
         required: true
+  # A note search finds by its title (D155): with a @searchable table the
+  # endpoint serves the search tool beside its routes' tools, and
+  # run_report still makes a task (#1268).
+  Note:
+    name: Note
+    role: DBTable
+    searchable: { title: title, queue: NoteIndexing }
+    fields:
+      - name: id
+        typeRef: { name: string }
+        required: true
+        key: true
+      - name: title
+        typeRef: { name: string }
+        required: true
+  NoteIndexing:
+    name: NoteIndexing
+    role: EmbeddedStruct
+    queue: { retries: 2, backoff: 1s, lease: 30s }
   # The keys of ts-tasks' @idempotent operations (D140).
   IdempotencyKey:
     name: IdempotencyKey

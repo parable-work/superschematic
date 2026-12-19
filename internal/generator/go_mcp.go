@@ -117,6 +117,12 @@ func (r run) goMCPStores(mcp *apigen.GoMCP, built *mcptools.Endpoint, output *ap
 				WorkQueue:   work.Name,
 				Work:        sqlutil.QueueTableName(work),
 				WorkColumns: renamedColumns(work),
+				TaskTenant:  tenantColumn(table),
+			}
+			if schema.HasTenancy() {
+				// As ormgen's queue, whose claims then carry the tenant
+				// the worker watches the task in (#1269).
+				mcp.Tasks.WorkTenant = tenantColumn(work)
 			}
 		}
 	}
@@ -158,7 +164,7 @@ func (r run) goMCPStores(mcp *apigen.GoMCP, built *mcptools.Endpoint, output *ap
 }
 
 // tenantColumn is the tenant column of td when tenancy scopes it, as
-// sqlgen gives it one (#1166), the rule of the idempotency keys
+// sqlgen gives it one (#1166, #1269), the rule of the idempotency keys
 // (sqlutil.IdempotencyTableOf); empty for a table of the deployment.
 func tenantColumn(td *ir.TypeDef) string {
 	if td.TenantScoped && !td.TenantGlobal {

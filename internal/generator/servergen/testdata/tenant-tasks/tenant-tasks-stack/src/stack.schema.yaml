@@ -1,0 +1,17 @@
+# tenant-tasks-api and its worker RunTasks, over tenant-tasks-db on
+# Postgres (#1269).
+kind: Stack
+types:
+  TenantTasks:
+    name: TenantTasks
+    role: EmbeddedStruct
+    stack:
+      deploy:
+        - { name: tenant-tasks-api, kind: API }
+      expose:
+        - service: { name: tenant-tasks-api, kind: API }
+  Local:
+    name: Local
+    role: EmbeddedStruct
+    environment:
+      target: local

@@ -62,9 +62,10 @@ func (t sqlTable) scopedBy(tenant string) sqlTable {
 	return t
 }
 
-// ErrNoTenant refuses a statement on an event table tenancy scopes when
-// its context carries no tenant (#1166), as a repository refuses one.
-var ErrNoTenant = errors.New("mcp: no tenant context: the event tables are a tenant's")
+// ErrNoTenant refuses a statement on an event or a task table tenancy
+// scopes when its context carries no tenant (#1166, #1269), as a
+// repository refuses one.
+var ErrNoTenant = errors.New("mcp: no tenant context: the MCP tables are a tenant's")
 
 // tenantOf is the tenant a statement on t names: the tenant of ctx, the
 // request's or the one a worker restored, for a table tenancy scopes;
