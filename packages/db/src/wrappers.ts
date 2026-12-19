@@ -1143,9 +1143,9 @@ export interface BlueprintOn<T> {
  */
 export type Blueprint<T, C extends BlueprintOn<T>> = NonNullable<unknown>;
 
-/** One derived field of DerivedOn<T> (D73): the table's own fields it is derived from, never itself or another derived field; what the model is asked; the label of its model; and the states of the table's Workflow it is derived in. */
+/** One derived field of DerivedOn<T> (D73, #650): what it is derived from, each an own field of the table, never itself or another derived field, or a path of to-one relations to a field of the row they reach ("customer.tier"); what the model is asked; the label of its model; and the states of the table's Workflow it is derived in. */
 export interface DerivedFieldOn<T> {
-  readonly from: readonly Extract<keyof T, string>[];
+  readonly from: readonly (Extract<keyof T, string> | `${Extract<keyof T, string>}.${string}`)[];
   /** What the model is asked, given the inputs: 1 to 4000 characters. */
   readonly instruction: string;
   /** A label the deployment maps to a provider's model, which the core only compares. */
