@@ -802,7 +802,9 @@ fn formulas_ring(models: &BTreeMap<&str, &Model>, model: &Model) -> Option<Vec<(
 /// to-one relation onto a published type and its field one of the last
 /// type; a set's link a to-one relation of its type to the use's, and the
 /// fields it reads fields of that type, a number for a sum, a min and a
-/// max; none of them secret, since `pending` answers a formula's inputs;
+/// max, and a number or a string for a where's gt, gte, lt and lte, whose
+/// operand is one too; none of them secret, since `pending` answers a
+/// formula's inputs;
 /// and no circle of formulas through another type. Every published use is
 /// held to it, the one of `model` first, since a version of a type changes
 /// what the formulas of another read of it. A set whose type has no
@@ -930,7 +932,7 @@ fn formulas_linked_check_of(model: &Model, models: &BTreeMap<&str, &Model>) -> R
             }
         }
         let held = set.get("where").and_then(Value::as_object);
-        for field in held.into_iter().flat_map(|held| held.keys()) {
+        for (field, given) in held.into_iter().flatten() {
             let Some(read) = linking.field(field) else {
                 continue;
             };
@@ -942,6 +944,32 @@ fn formulas_linked_check_of(model: &Model, models: &BTreeMap<&str, &Model>) -> R
                     "sets: {name}: where holds a string, a number or a boolean, and {schema}'s {field} holds {}",
                     held_words(read)
                 ));
+            }
+            // A test that orders (#1315) is held to a field it can compare
+            // and to an operand of the field's kind: the core orders two
+            // numbers and two strings, and nothing else.
+            let orders = given
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(test, _)| matches!(test.as_str(), "gt" | "gte" | "lt" | "lte"));
+            for (test, operand) in orders {
+                let fits = match read.kind {
+                    Kind::Text => operand.is_string(),
+                    Kind::Number | Kind::Integer => operand.is_number(),
+                    _ => {
+                        return refuse(format!(
+                            "sets: {name}: where's {test} orders a number or a string field, and {schema}'s {field} holds {}",
+                            held_words(read)
+                        ));
+                    }
+                };
+                if !fits {
+                    return refuse(format!(
+                        "sets: {name}: where's {test} orders {schema}'s {field}, which holds {}, against {operand}",
+                        held_words(read)
+                    ));
+                }
             }
         }
     }

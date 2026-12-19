@@ -1199,14 +1199,48 @@ export type FormulaFieldOn<T, S extends string = never> = {
     }
 );
 
+/** The tests a set's where takes of a field (#1315), which are the ORM's filter's by the same names: one or more, every one of which a row passes. An order (gt, gte, lt, lte) is of a number or a string field, numbers by value and strings by code point. */
+export type FormulaSetTestsOn =
+  | FormulaSetTest<"eq", string | number | boolean>
+  | FormulaSetTest<"ne", string | number | boolean>
+  | FormulaSetTest<"gt", string | number>
+  | FormulaSetTest<"gte", string | number>
+  | FormulaSetTest<"lt", string | number>
+  | FormulaSetTest<"lte", string | number>
+  | FormulaSetTest<"in", readonly (string | number | boolean)[]>
+  | FormulaSetTest<"isNull", boolean>;
+
+/** The members a set's tests of a field may hold, each with its operand. */
+interface FormulaSetOperands {
+  /** The field has a value equal to this one; numbers compare by value. */
+  readonly eq?: string | number | boolean;
+  /** The field has no value equal to this one: a field with no value passes. */
+  readonly ne?: string | number | boolean;
+  /** The field has a value after this one. */
+  readonly gt?: string | number;
+  /** The field has a value equal to this one or after it. */
+  readonly gte?: string | number;
+  /** The field has a value before this one. */
+  readonly lt?: string | number;
+  /** The field has a value equal to this one or before it. */
+  readonly lte?: string | number;
+  /** The field has a value equal to one of these, at most 64; an empty list filters nothing. */
+  readonly in?: readonly (string | number | boolean)[];
+  /** The field has no value (true), or has one (false). */
+  readonly isNull?: boolean;
+}
+
+/** A set's tests of a field that hold the test K, so that tests with none are refused. */
+type FormulaSetTest<K extends keyof FormulaSetOperands, V> = FormulaSetOperands & { readonly [P in K]-?: V };
+
 /** The rows of a set of FormulasOn<T> (#1315): the table whose rows point at this one, the to-one relation they point through, and what a row holds to be among them. */
 interface FormulaSetSourceOn {
   /** The table whose rows point at this one, which composes a behavior. */
   readonly schema: string;
   /** Its to-one relation to this table. */
   readonly link: string;
-  /** What a row holds to be in the set, by own field of that table: 1 to 8, each a string, a number or a boolean the field equals. */
-  readonly where?: Readonly<Record<string, string | number | boolean>>;
+  /** What a row holds to be in the set, by own field of that table: 1 to 8, each a string, a number or a boolean the field equals, or the tests of the field, every one of which the row passes: `{ kind: "goods"; amount: { gte: 10; lt: 100 } }`. */
+  readonly where?: Readonly<Record<string, string | number | boolean | FormulaSetTestsOn>>;
 }
 
 /**

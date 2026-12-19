@@ -7,7 +7,8 @@
         {"name": "unitPrice", "type": "number"},
         {"name": "taxRate", "type": "number"},
         {"name": "subtotal", "type": "number", "schema": {"type": ["number", "null"]}},
-        {"name": "total", "type": "number", "schema": {"type": ["number", "null"]}}
+        {"name": "total", "type": "number", "schema": {"type": ["number", "null"]}},
+        {"name": "orderId", "type": "string", "relation": {"name": "order", "type": "Order"}}
       ],
       "uses": [
         {
@@ -21,11 +22,42 @@
           }
         }
       ]
+    },
+    {
+      "name": "Customer",
+      "fields": [
+        {"name": "tier", "type": "string"}
+      ]
+    },
+    {
+      "name": "Order",
+      "fields": [
+        {"name": "customerId", "type": "string", "relation": {"name": "customer", "type": "Customer"}},
+        {"name": "shipping", "type": "number"},
+        {"name": "discount", "type": "number", "schema": {"type": ["number", "null"]}},
+        {"name": "due", "type": "number", "schema": {"type": ["number", "null"]}}
+      ],
+      "uses": [
+        {
+          "behavior": "Formulas",
+          "config": {
+            "permission": "orders.compute",
+            "sets": {
+              "lines": {"schema": "Line", "link": "order", "where": {"quantity": {"gt": 0}}, "fold": "sum", "field": "total"}
+            },
+            "fields": {
+              "discount": {"from": ["customer.tier"], "function": "orders.discount", "overridable": true},
+              "due": {"from": ["lines", "shipping", "discount"], "function": "orders.due"}
+            }
+          }
+        }
+      ]
     }
   ],
   "callers": {
     "clerk": {"subject": "alice"},
-    "host": {"subject": "formulas-host", "permissions": ["lines.compute"]}
+    "host": {"subject": "formulas-host", "permissions": ["lines.compute", "orders.compute"]},
+    "runner": {"subject": "runner"}
   },
   "steps": [
     {
@@ -104,6 +136,112 @@
       "now": 11,
       "action": {"kind": "operation", "key": "l1", "useId": "Formulas", "operation": "pending", "params": {}},
       "expect": {"result": {"items": []}}
+    },
+    {
+      "type": "Customer",
+      "caller": "clerk",
+      "now": 12,
+      "action": {"kind": "create", "id": "c1", "own": {"tier": "gold"}}
+    },
+    {
+      "type": "Order",
+      "caller": "clerk",
+      "now": 13,
+      "action": {"kind": "create", "id": "o1", "own": {"customerId": "c1", "shipping": 5}}
+    },
+    {
+      "type": "Line",
+      "caller": "clerk",
+      "now": 14,
+      "action": {"kind": "create", "id": "l2", "own": {"orderId": "o1", "quantity": 2, "unitPrice": 5, "taxRate": 0.5}}
+    },
+    {
+      "type": "Line",
+      "caller": "host",
+      "now": 15,
+      "action": {"kind": "operation", "key": "l2", "useId": "Formulas", "operation": "pending", "params": {}}
+    },
+    {
+      "type": "Line",
+      "caller": "host",
+      "now": 16,
+      "action": {"kind": "operation", "key": "l2", "useId": "Formulas", "operation": "settle", "params": {"basis": "d572ef5c403d9dedacf9b5015b657e0f7b73847b16f10e38361c80b7106513fc", "values": {"subtotal": 10, "total": 15}}},
+      "expect": {"result": {"settled": ["subtotal", "total"], "failed": [], "skipped": [], "stale": []}}
+    },
+    {
+      "caller": "runner",
+      "now": 17,
+      "action": {"kind": "runChanges"},
+      "expect": {"commands": [{}, {}, {}, {}, {}, {}, {}, {}]}
+    },
+    {
+      "type": "Order",
+      "caller": "host",
+      "now": 18,
+      "action": {"kind": "operation", "key": "o1", "useId": "Formulas", "operation": "pending", "params": {}},
+      "expect": {"result": {"basis": "fc35ed62522f93d531351e7f2b0ac8ef7b353dc2eaa61b14f88b47c76efe59f7", "items": [
+        {"field": "discount", "function": "orders.discount", "inputs": {"customer.tier": "gold"}, "awaits": []},
+        {"field": "due", "function": "orders.due", "inputs": {"lines": 15, "shipping": 5}, "awaits": ["discount"]}
+      ]}}
+    },
+    {
+      "type": "Order",
+      "caller": "host",
+      "now": 19,
+      "action": {"kind": "operation", "key": "o1", "useId": "Formulas", "operation": "settle", "params": {"basis": "fc35ed62522f93d531351e7f2b0ac8ef7b353dc2eaa61b14f88b47c76efe59f7", "values": {"discount": 2, "due": 18}}},
+      "expect": {"result": {"settled": ["discount", "due"], "failed": [], "skipped": [], "stale": []}}
+    },
+    {
+      "type": "Order",
+      "caller": "clerk",
+      "now": 20,
+      "action": {"kind": "update", "key": "o1", "patch": {"discount": 0}},
+      "expect": {"row": {"own": {"discount": 0, "due": 18}, "owned": {"Formulas": {"settled": {"discount": {"overridden": {"by": "alice", "at": 20}}}, "hasStale": true}}}}
+    },
+    {
+      "type": "Order",
+      "caller": "host",
+      "now": 21,
+      "action": {"kind": "operation", "key": "o1", "useId": "Formulas", "operation": "pending", "params": {}},
+      "expect": {"result": {"items": [
+        {"field": "due", "function": "orders.due", "inputs": {"lines": 15, "shipping": 5, "discount": 0}, "awaits": []}
+      ]}}
+    },
+    {
+      "type": "Order",
+      "caller": "host",
+      "now": 22,
+      "action": {"kind": "operation", "key": "o1", "useId": "Formulas", "operation": "settle", "params": {"basis": "9ddf9d3ee389a37c90a421e45e88524b50590b458b71949d3fb8e61bd58be429", "values": {"discount": 2, "due": 20}}},
+      "expect": {"result": {"settled": ["due"], "failed": [], "skipped": [{"field": "discount", "reason": "overridden"}], "stale": []}}
+    },
+    {
+      "type": "Line",
+      "caller": "clerk",
+      "now": 23,
+      "action": {"kind": "update", "key": "l2", "patch": {"quantity": 0}}
+    },
+    {
+      "caller": "runner",
+      "now": 24,
+      "action": {"kind": "runChanges"},
+      "expect": {"commands": [{"type": "Line", "key": "l2", "outcome": {"rows": [{"kind": "update", "type": "Order", "key": "o1", "owned": {"Formulas": {"hasStale": true}}}]}}]}
+    },
+    {
+      "type": "Order",
+      "caller": "clerk",
+      "now": 25,
+      "action": {"kind": "operation", "key": "o1", "useId": "Formulas", "operation": "recompute", "params": {}},
+      "expect": {"result": {"recomputed": ["discount"]}, "row": {"owned": {"Formulas": {"hasStale": true}}}}
+    },
+    {
+      "type": "Order",
+      "caller": "host",
+      "now": 26,
+      "action": {"kind": "operation", "key": "o1", "useId": "Formulas", "operation": "pending", "params": {}},
+      "expect": {"result": {"items": [
+        {"field": "discount", "function": "orders.discount", "inputs": {"customer.tier": "gold"}, "awaits": []},
+        {"field": "due", "function": "orders.due", "inputs": {"lines": 0, "shipping": 5}, "awaits": ["discount"]}
+      ]}}
     }
   ]
 }

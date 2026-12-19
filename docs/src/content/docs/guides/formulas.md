@@ -152,8 +152,9 @@ the row they reach. `customer.tier` reads the customer's tier, and
 set, and a row that is gone, give no value.
 
 A set is the rows of another table that point at this row through a
-to-one relation, `link`. `where` keeps the rows whose fields equal the
-values given. A set is one of two things:
+to-one relation, `link`. `where` keeps the rows that meet a condition
+on their own fields; see [A set's `where`](#a-sets-where). A set is one
+of two things:
 
 | Config | What the function is handed |
 | --- | --- |
@@ -163,6 +164,50 @@ values given. A set is one of two things:
 
 Each is an input under the name `from` gives it, so `pending` answers
 `{ "amounts": 33, "shipping": 5, "customer.tier": "gold" }` for `total`.
+
+### A set's `where`
+
+`where` names own fields of the set's table. A row is in the set when
+every field named passes. A field takes a value, which it must equal,
+or an object of tests, spelled as the ORM's filter spells them:
+
+```ts
+where: { kind: "goods"; amount: { gte: 10; lt: 100 }; note: { isNull: true } }
+```
+
+| Test | A row passes when the field |
+| --- | --- |
+| a bare value, or `eq` | has a value equal to it |
+| `ne` | has no value equal to it; a field with no value passes |
+| `gt`, `gte`, `lt`, `lte` | has a value ordered so against it |
+| `in` | has a value equal to one of a list, of up to 64; an empty list filters nothing |
+| `isNull` | has no value (`true`), or has one (`false`) |
+
+Numbers compare by value, so `1` equals `1.0`. Strings order by code
+point, which puts `"B"` before `"a"`. A field with no value passes no
+`eq`, `in`, `gt`, `gte`, `lt` or `lte`.
+
+A `where` names string, number, boolean and enum fields. `gt`, `gte`,
+`lt` and `lte` take a number or a string field, and an operand of the
+same kind. A boolean and an enum have no order. A date and a date-time
+field are not taken yet.
+
+Each of these is refused, and the refusal names the set, the field and
+the test:
+
+| Mistake | Refused by |
+| --- | --- |
+| A test `where` does not have, an empty object of tests, `gt: true`, an `isNull` that is no boolean, an `in` that is no list | the build, a define and a publish, as the config's shape |
+| `gt`, `gte`, `lt` or `lte` on a boolean or an enum field | the build, and a publish in development mode |
+| `gt`, `gte`, `lt` or `lte` on a number field with a string operand, or on a string field with a number | the build, and a publish in development mode |
+
+A write of a set's row that moves it into or out of the condition makes
+the fields that read the set stale on the row it points at, whichever
+test it crossed. A write that leaves the row on the same side changes
+nothing a set holds, and flags nothing.
+
+A `where` has no `or`, and no condition on a path: it reads the set's
+own rows and nothing they link to.
 
 What makes a field stale depends on which kind of input moved:
 
@@ -180,6 +225,7 @@ a large table.
 The build holds the config to the other tables: a path's relations and
 field exist, a set's `link` is a to-one relation to this table, the
 fields a set reads exist and a `sum`, `min` or `max` reads a number,
+a `where`'s tests fit their fields,
 none is a `Secret<T>` field, and no formulas read one another in a
 circle through another table. A set's table composes at least one
 behavior, so that it keeps a change queue. In development mode a
@@ -386,8 +432,9 @@ server takes one, and its implementation settles it with
 
 A config holds up to 64 formula fields of up to 16 inputs each, and up
 to 16 sets, each read by at least one field. A set's `where` holds up
-to 8 equalities on string, number and boolean fields; it has no other
-operator. A set reads at most 10,000 rows, and one handed as `fields`
+to 8 fields, each a string, a number, a boolean or an enum, with a
+value or its tests; it has no `or` and no condition on a path.
+A set reads at most 10,000 rows, and one handed as `fields`
 hands at most 1,000 rows of up to 16 fields. Every write of a row
 reads its sets again, so a row with large sets costs more to write.
 A lookup of a row by a field's value and the row before in an order

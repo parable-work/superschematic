@@ -2207,6 +2207,4337 @@
           "reason": "a read of rows, which the transcript holds after each command that names one"
         }
       ]
+    },
+    {
+      "name": "Formulas > a write over an overridable field holds, a settle skips it and what reads it is computed from the written value, and recompute gives it back; a write over a field not marked is refused",
+      "clock": {
+        "fixed": 1772323200000
+      },
+      "types": [
+        {
+          "name": "Line",
+          "fields": [
+            {
+              "name": "label",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "quantity",
+              "type": "number"
+            },
+            {
+              "name": "unitPrice",
+              "type": "number"
+            },
+            {
+              "name": "taxRate",
+              "type": "number"
+            },
+            {
+              "name": "subtotal",
+              "type": "number"
+            },
+            {
+              "name": "total",
+              "type": "number"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Line",
+              "uses": [
+                {
+                  "behavior": "Formulas",
+                  "config": {
+                    "permission": "lines.compute",
+                    "fields": {
+                      "total": {
+                        "from": [
+                          "subtotal",
+                          "taxRate"
+                        ],
+                        "function": "lines.total"
+                      },
+                      "subtotal": {
+                        "from": [
+                          "quantity",
+                          "unitPrice"
+                        ],
+                        "function": "lines.subtotal",
+                        "overridable": true
+                      }
+                    }
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "label",
+                  "type": "string"
+                },
+                {
+                  "name": "quantity",
+                  "type": "number"
+                },
+                {
+                  "name": "unitPrice",
+                  "type": "number"
+                },
+                {
+                  "name": "taxRate",
+                  "type": "number"
+                },
+                {
+                  "name": "subtotal",
+                  "type": "number",
+                  "schema": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                {
+                  "name": "total",
+                  "type": "number",
+                  "schema": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check",
+          "step": 2,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Line",
+            "uses": [
+              {
+                "behavior": "Formulas",
+                "config": {
+                  "permission": "lines.compute",
+                  "fields": {
+                    "total": {
+                      "from": [
+                        "subtotal",
+                        "taxRate"
+                      ],
+                      "function": "lines.total"
+                    },
+                    "subtotal": {
+                      "from": [
+                        "quantity",
+                        "unitPrice"
+                      ],
+                      "function": "lines.subtotal",
+                      "overridable": true
+                    }
+                  }
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "label",
+                "type": "string"
+              },
+              {
+                "name": "quantity",
+                "type": "number"
+              },
+              {
+                "name": "unitPrice",
+                "type": "number"
+              },
+              {
+                "name": "taxRate",
+                "type": "number"
+              },
+              {
+                "name": "subtotal",
+                "type": "number",
+                "schema": {
+                  "description": "A numeric value",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              {
+                "name": "total",
+                "type": "number",
+                "schema": {
+                  "description": "A numeric value",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 3,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Line",
+            "uses": [
+              {
+                "behavior": "Formulas",
+                "config": {
+                  "permission": "lines.compute",
+                  "fields": {
+                    "total": {
+                      "from": [
+                        "subtotal",
+                        "taxRate"
+                      ],
+                      "function": "lines.total"
+                    },
+                    "subtotal": {
+                      "from": [
+                        "quantity",
+                        "unitPrice"
+                      ],
+                      "function": "lines.subtotal",
+                      "overridable": true
+                    }
+                  }
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "label",
+                "type": "string"
+              },
+              {
+                "name": "quantity",
+                "type": "number"
+              },
+              {
+                "name": "unitPrice",
+                "type": "number"
+              },
+              {
+                "name": "taxRate",
+                "type": "number"
+              },
+              {
+                "name": "subtotal",
+                "type": "number",
+                "schema": {
+                  "description": "A numeric value",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              {
+                "name": "total",
+                "type": "number",
+                "schema": {
+                  "description": "A numeric value",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "command",
+          "step": 4,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "create",
+              "id": "l1",
+              "own": {
+                "label": "a",
+                "quantity": 2,
+                "unitPrice": 5,
+                "taxRate": 0.5
+              },
+              "params": {}
+            },
+            "request": "request-1"
+          },
+          "expect": {
+            "key": "l1",
+            "row": {
+              "own": {
+                "label": "a",
+                "quantity": 2,
+                "unitPrice": 5,
+                "taxRate": 0.5
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {},
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 5,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "lines.compute"
+              ]
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "operation",
+              "key": "l1",
+              "useId": "Formulas",
+              "operation": "pending",
+              "params": {}
+            },
+            "request": "request-2"
+          },
+          "expect": {
+            "result": {
+              "basis": "329eb1dca9984ac34caf737a44bac982bcfb13793ec1c509f6eabd54dcfdaa01",
+              "items": [
+                {
+                  "field": "subtotal",
+                  "function": "lines.subtotal",
+                  "inputs": {
+                    "quantity": 2,
+                    "unitPrice": 5
+                  },
+                  "awaits": [],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                {
+                  "field": "total",
+                  "function": "lines.total",
+                  "inputs": {
+                    "taxRate": 0.5
+                  },
+                  "awaits": [
+                    "subtotal"
+                  ],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
+              ]
+            },
+            "row": {
+              "own": {
+                "label": "a",
+                "quantity": 2,
+                "unitPrice": 5,
+                "taxRate": 0.5
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {},
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 6,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "lines.compute"
+              ]
+            },
+            "now": 1772323260000,
+            "action": {
+              "kind": "operation",
+              "key": "l1",
+              "useId": "Formulas",
+              "operation": "settle",
+              "params": {
+                "basis": "329eb1dca9984ac34caf737a44bac982bcfb13793ec1c509f6eabd54dcfdaa01",
+                "values": {
+                  "subtotal": 10,
+                  "total": 15
+                }
+              }
+            },
+            "request": "request-3"
+          },
+          "expect": {
+            "result": {
+              "settled": [
+                "subtotal",
+                "total"
+              ],
+              "failed": [],
+              "skipped": [],
+              "stale": []
+            },
+            "row": {
+              "own": {
+                "label": "a",
+                "quantity": 2,
+                "unitPrice": 5,
+                "taxRate": 0.5,
+                "subtotal": 10,
+                "total": 15
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "subtotal": {
+                      "hash": "4465e8e71b36e4dc0c0a2ac4489da1baf12e27e5bb366387c67793c0c2950e32",
+                      "at": 1772323260000
+                    },
+                    "total": {
+                      "hash": "f86c856ece0453b92fcfbe844721139bd906fda37b48643ed7ad1409c28a7601",
+                      "at": 1772323260000
+                    }
+                  },
+                  "hasStale": false,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 7,
+          "call": "instances.update",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323320000,
+            "action": {
+              "kind": "update",
+              "key": "l1",
+              "patch": {
+                "subtotal": 12
+              }
+            },
+            "request": "request-4"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "label": "a",
+                "quantity": 2,
+                "unitPrice": 5,
+                "taxRate": 0.5,
+                "subtotal": 12,
+                "total": 15
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "subtotal": {
+                      "overridden": {
+                        "by": "alice",
+                        "at": 1772323320000
+                      }
+                    },
+                    "total": {
+                      "hash": "f86c856ece0453b92fcfbe844721139bd906fda37b48643ed7ad1409c28a7601",
+                      "at": 1772323260000
+                    }
+                  },
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 8,
+          "call": "instances.update",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323320000,
+            "action": {
+              "kind": "update",
+              "key": "l1",
+              "patch": {
+                "total": 99
+              }
+            },
+            "request": "request-5"
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_instance",
+              "status": 422,
+              "class": "InstanceValidationError",
+              "message": "Line: total: total is computed by the function lines.total: only Formulas' settle writes it",
+              "details": {
+                "issues": [
+                  {
+                    "path": "total",
+                    "rule": "formula",
+                    "message": "total is computed by the function lines.total: only Formulas' settle writes it"
+                  }
+                ]
+              }
+            },
+            "row": {
+              "own": {
+                "label": "a",
+                "quantity": 2,
+                "unitPrice": 5,
+                "taxRate": 0.5,
+                "subtotal": 12,
+                "total": 15
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "subtotal": {
+                      "overridden": {
+                        "by": "alice",
+                        "at": 1772323320000
+                      }
+                    },
+                    "total": {
+                      "hash": "f86c856ece0453b92fcfbe844721139bd906fda37b48643ed7ad1409c28a7601",
+                      "at": 1772323260000
+                    }
+                  },
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 9,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "lines.compute"
+              ]
+            },
+            "now": 1772323320000,
+            "action": {
+              "kind": "operation",
+              "key": "l1",
+              "useId": "Formulas",
+              "operation": "pending",
+              "params": {}
+            },
+            "request": "request-6"
+          },
+          "expect": {
+            "result": {
+              "basis": "776d8ef95a8b7a3e74ac1ba8d10d5cc6b3fa74397b546a17990176a3ba5548c8",
+              "items": [
+                {
+                  "field": "total",
+                  "function": "lines.total",
+                  "inputs": {
+                    "subtotal": 12,
+                    "taxRate": 0.5
+                  },
+                  "awaits": [],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
+              ]
+            },
+            "row": {
+              "own": {
+                "label": "a",
+                "quantity": 2,
+                "unitPrice": 5,
+                "taxRate": 0.5,
+                "subtotal": 12,
+                "total": 15
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "subtotal": {
+                      "overridden": {
+                        "by": "alice",
+                        "at": 1772323320000
+                      }
+                    },
+                    "total": {
+                      "hash": "f86c856ece0453b92fcfbe844721139bd906fda37b48643ed7ad1409c28a7601",
+                      "at": 1772323260000
+                    }
+                  },
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 10,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "lines.compute"
+              ]
+            },
+            "now": 1772323380000,
+            "action": {
+              "kind": "operation",
+              "key": "l1",
+              "useId": "Formulas",
+              "operation": "settle",
+              "params": {
+                "basis": "776d8ef95a8b7a3e74ac1ba8d10d5cc6b3fa74397b546a17990176a3ba5548c8",
+                "values": {
+                  "subtotal": 10,
+                  "total": 18
+                }
+              }
+            },
+            "request": "request-7"
+          },
+          "expect": {
+            "result": {
+              "settled": [
+                "total"
+              ],
+              "failed": [],
+              "skipped": [
+                {
+                  "field": "subtotal",
+                  "reason": "overridden"
+                }
+              ],
+              "stale": []
+            },
+            "row": {
+              "own": {
+                "label": "a",
+                "quantity": 2,
+                "unitPrice": 5,
+                "taxRate": 0.5,
+                "subtotal": 12,
+                "total": 18
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "subtotal": {
+                      "overridden": {
+                        "by": "alice",
+                        "at": 1772323320000
+                      }
+                    },
+                    "total": {
+                      "hash": "7253d506a82ab5a1297d815f183477d06c0d2bd7c0a961fedd1515ad099ef16e",
+                      "at": 1772323380000
+                    }
+                  },
+                  "hasStale": false,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 4
+          }
+        },
+        {
+          "kind": "command",
+          "step": 12,
+          "call": "instances.update",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323440000,
+            "action": {
+              "kind": "update",
+              "key": "l1",
+              "patch": {
+                "quantity": 3
+              }
+            },
+            "request": "request-8"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "label": "a",
+                "quantity": 3,
+                "unitPrice": 5,
+                "taxRate": 0.5,
+                "subtotal": 12,
+                "total": 18
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "subtotal": {
+                      "overridden": {
+                        "by": "alice",
+                        "at": 1772323320000
+                      }
+                    },
+                    "total": {
+                      "hash": "7253d506a82ab5a1297d815f183477d06c0d2bd7c0a961fedd1515ad099ef16e",
+                      "at": 1772323380000
+                    }
+                  },
+                  "hasStale": false,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 5
+          }
+        },
+        {
+          "kind": "command",
+          "step": 13,
+          "call": "instances.update",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "lines.compute"
+              ]
+            },
+            "now": 1772323500000,
+            "action": {
+              "kind": "update",
+              "key": "l1",
+              "patch": {
+                "subtotal": null
+              }
+            },
+            "request": "request-9"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "label": "a",
+                "quantity": 3,
+                "unitPrice": 5,
+                "taxRate": 0.5,
+                "total": 18
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "subtotal": {
+                      "overridden": {
+                        "by": "host",
+                        "at": 1772323500000
+                      }
+                    },
+                    "total": {
+                      "hash": "7253d506a82ab5a1297d815f183477d06c0d2bd7c0a961fedd1515ad099ef16e",
+                      "at": 1772323380000
+                    }
+                  },
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 6
+          }
+        },
+        {
+          "kind": "command",
+          "step": 14,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "lines.compute"
+              ]
+            },
+            "now": 1772323500000,
+            "action": {
+              "kind": "operation",
+              "key": "l1",
+              "useId": "Formulas",
+              "operation": "pending",
+              "params": {}
+            },
+            "request": "request-10"
+          },
+          "expect": {
+            "result": {
+              "basis": "98fd62267cc9409b284e37409d3848bcc67c7ae70f276e6d32ef39dfeed31f07",
+              "items": [
+                {
+                  "field": "total",
+                  "function": "lines.total",
+                  "inputs": {
+                    "taxRate": 0.5
+                  },
+                  "awaits": [],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
+              ]
+            },
+            "row": {
+              "own": {
+                "label": "a",
+                "quantity": 3,
+                "unitPrice": 5,
+                "taxRate": 0.5,
+                "total": 18
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "subtotal": {
+                      "overridden": {
+                        "by": "host",
+                        "at": 1772323500000
+                      }
+                    },
+                    "total": {
+                      "hash": "7253d506a82ab5a1297d815f183477d06c0d2bd7c0a961fedd1515ad099ef16e",
+                      "at": 1772323380000
+                    }
+                  },
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 6
+          }
+        },
+        {
+          "kind": "command",
+          "step": 15,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323560000,
+            "action": {
+              "kind": "operation",
+              "key": "l1",
+              "useId": "Formulas",
+              "operation": "recompute",
+              "params": {
+                "fields": [
+                  "total"
+                ]
+              }
+            },
+            "request": "request-11"
+          },
+          "expect": {
+            "result": {
+              "recomputed": []
+            },
+            "row": {
+              "own": {
+                "label": "a",
+                "quantity": 3,
+                "unitPrice": 5,
+                "taxRate": 0.5,
+                "total": 18
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "subtotal": {
+                      "overridden": {
+                        "by": "host",
+                        "at": 1772323500000
+                      }
+                    },
+                    "total": {
+                      "hash": "7253d506a82ab5a1297d815f183477d06c0d2bd7c0a961fedd1515ad099ef16e",
+                      "at": 1772323380000
+                    }
+                  },
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 6
+          }
+        },
+        {
+          "kind": "command",
+          "step": 16,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323560000,
+            "action": {
+              "kind": "operation",
+              "key": "l1",
+              "useId": "Formulas",
+              "operation": "recompute",
+              "params": {
+                "fields": [
+                  "label"
+                ]
+              }
+            },
+            "request": "request-12"
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_argument",
+              "status": 400,
+              "class": "OperationParamsError",
+              "message": "operation recompute of behavior Formulas: /fields/0: label is no formula field of Line",
+              "details": {
+                "issues": [
+                  {
+                    "path": "/fields/0",
+                    "message": "label is no formula field of Line"
+                  }
+                ]
+              }
+            },
+            "row": {
+              "own": {
+                "label": "a",
+                "quantity": 3,
+                "unitPrice": 5,
+                "taxRate": 0.5,
+                "total": 18
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "subtotal": {
+                      "overridden": {
+                        "by": "host",
+                        "at": 1772323500000
+                      }
+                    },
+                    "total": {
+                      "hash": "7253d506a82ab5a1297d815f183477d06c0d2bd7c0a961fedd1515ad099ef16e",
+                      "at": 1772323380000
+                    }
+                  },
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 6
+          }
+        },
+        {
+          "kind": "command",
+          "step": 17,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323560000,
+            "action": {
+              "kind": "operation",
+              "key": "l1",
+              "useId": "Formulas",
+              "operation": "recompute",
+              "params": {}
+            },
+            "request": "request-13"
+          },
+          "expect": {
+            "result": {
+              "recomputed": [
+                "subtotal"
+              ]
+            },
+            "row": {
+              "own": {
+                "label": "a",
+                "quantity": 3,
+                "unitPrice": 5,
+                "taxRate": 0.5,
+                "total": 18
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "total": {
+                      "hash": "7253d506a82ab5a1297d815f183477d06c0d2bd7c0a961fedd1515ad099ef16e",
+                      "at": 1772323380000
+                    }
+                  },
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 7
+          }
+        },
+        {
+          "kind": "command",
+          "step": 19,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "lines.compute"
+              ]
+            },
+            "now": 1772323560000,
+            "action": {
+              "kind": "operation",
+              "key": "l1",
+              "useId": "Formulas",
+              "operation": "pending",
+              "params": {}
+            },
+            "request": "request-14"
+          },
+          "expect": {
+            "result": {
+              "basis": "8dbd647ac8d3901049dd621ce9992733d52d7f33ad883a27b382115abd754efe",
+              "items": [
+                {
+                  "field": "subtotal",
+                  "function": "lines.subtotal",
+                  "inputs": {
+                    "quantity": 3,
+                    "unitPrice": 5
+                  },
+                  "awaits": [],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                {
+                  "field": "total",
+                  "function": "lines.total",
+                  "inputs": {
+                    "taxRate": 0.5
+                  },
+                  "awaits": [
+                    "subtotal"
+                  ],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
+              ]
+            },
+            "row": {
+              "own": {
+                "label": "a",
+                "quantity": 3,
+                "unitPrice": 5,
+                "taxRate": 0.5,
+                "total": 18
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "total": {
+                      "hash": "7253d506a82ab5a1297d815f183477d06c0d2bd7c0a961fedd1515ad099ef16e",
+                      "at": 1772323380000
+                    }
+                  },
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 7
+          }
+        },
+        {
+          "kind": "command",
+          "step": 20,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "lines.compute"
+              ]
+            },
+            "now": 1772323620000,
+            "action": {
+              "kind": "operation",
+              "key": "l1",
+              "useId": "Formulas",
+              "operation": "settle",
+              "params": {
+                "basis": "8dbd647ac8d3901049dd621ce9992733d52d7f33ad883a27b382115abd754efe",
+                "values": {
+                  "subtotal": 15,
+                  "total": 22.5
+                }
+              }
+            },
+            "request": "request-15"
+          },
+          "expect": {
+            "result": {
+              "settled": [
+                "subtotal",
+                "total"
+              ],
+              "failed": [],
+              "skipped": [],
+              "stale": []
+            },
+            "row": {
+              "own": {
+                "label": "a",
+                "quantity": 3,
+                "unitPrice": 5,
+                "taxRate": 0.5,
+                "total": 22.5,
+                "subtotal": 15
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "total": {
+                      "hash": "1feac83bc8605c33473ed333762e05e90e77fd2beb2e0e348606f6f1c30a4424",
+                      "at": 1772323620000
+                    },
+                    "subtotal": {
+                      "hash": "70e230029926104ef15558e188d6d2d1f7179a3d8b4b439664100ba08abaf64c",
+                      "at": 1772323620000
+                    }
+                  },
+                  "hasStale": false,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 8
+          }
+        },
+        {
+          "kind": "command",
+          "step": 22,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323680000,
+            "action": {
+              "kind": "operation",
+              "key": "l1",
+              "useId": "Formulas",
+              "operation": "recompute",
+              "params": {}
+            },
+            "request": "request-16"
+          },
+          "expect": {
+            "result": {
+              "recomputed": []
+            },
+            "row": {
+              "own": {
+                "label": "a",
+                "quantity": 3,
+                "unitPrice": 5,
+                "taxRate": 0.5,
+                "total": 22.5,
+                "subtotal": 15
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "total": {
+                      "hash": "1feac83bc8605c33473ed333762e05e90e77fd2beb2e0e348606f6f1c30a4424",
+                      "at": 1772323620000
+                    },
+                    "subtotal": {
+                      "hash": "70e230029926104ef15558e188d6d2d1f7179a3d8b4b439664100ba08abaf64c",
+                      "at": 1772323620000
+                    }
+                  },
+                  "hasStale": false,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 8
+          }
+        }
+      ],
+      "skipped": [
+        {
+          "step": 1,
+          "call": "open",
+          "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
+        },
+        {
+          "step": 11,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 18,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 21,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        }
+      ]
+    },
+    {
+      "name": "Formulas > a path through a relation, a folded set, a set handed as rows and a set with a condition are inputs; a line's write that crosses a test of the condition is heard by the order it points at, and one that stays on its side is not; with each define refusal of a where's tests",
+      "clock": {
+        "fixed": 1772323200000
+      },
+      "types": [
+        {
+          "name": "Customer",
+          "fields": [
+            {
+              "name": "name",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "tier",
+              "type": "string"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Customer",
+              "uses": [],
+              "fields": [
+                {
+                  "name": "name",
+                  "type": "string"
+                },
+                {
+                  "name": "tier",
+                  "type": "string"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Order",
+          "fields": [
+            {
+              "name": "shipping",
+              "type": "number"
+            },
+            {
+              "name": "total",
+              "type": "number"
+            },
+            {
+              "name": "goods",
+              "type": "number"
+            },
+            {
+              "name": "bulkLines",
+              "type": "number"
+            },
+            {
+              "name": "customerId",
+              "type": "string"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Order",
+              "uses": [
+                {
+                  "behavior": "Formulas",
+                  "config": {
+                    "permission": "orders.compute",
+                    "sets": {
+                      "amounts": {
+                        "schema": "Line",
+                        "link": "order",
+                        "fold": "sum",
+                        "field": "amount"
+                      },
+                      "wares": {
+                        "schema": "Line",
+                        "link": "order",
+                        "where": {
+                          "kind": "goods"
+                        },
+                        "fields": [
+                          "amount"
+                        ]
+                      },
+                      "bulk": {
+                        "schema": "Line",
+                        "link": "order",
+                        "where": {
+                          "kind": {
+                            "ne": "service"
+                          },
+                          "quantity": {
+                            "gt": 1
+                          }
+                        },
+                        "fold": "count"
+                      }
+                    },
+                    "fields": {
+                      "total": {
+                        "from": [
+                          "amounts",
+                          "shipping",
+                          "customer.tier"
+                        ],
+                        "function": "orders.total"
+                      },
+                      "goods": {
+                        "from": [
+                          "wares"
+                        ],
+                        "function": "orders.goods"
+                      },
+                      "bulkLines": {
+                        "from": [
+                          "bulk"
+                        ],
+                        "function": "orders.bulk"
+                      }
+                    }
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "shipping",
+                  "type": "number"
+                },
+                {
+                  "name": "total",
+                  "type": "number",
+                  "schema": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                {
+                  "name": "goods",
+                  "type": "number",
+                  "schema": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                {
+                  "name": "bulkLines",
+                  "type": "number",
+                  "schema": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                {
+                  "name": "customerId",
+                  "type": "string",
+                  "relation": {
+                    "name": "customer",
+                    "type": "Customer"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Line",
+          "fields": [
+            {
+              "name": "kind",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "amount",
+              "type": "number"
+            },
+            {
+              "name": "quantity",
+              "type": "number"
+            },
+            {
+              "name": "orderId",
+              "type": "string"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Line",
+              "uses": [],
+              "fields": [
+                {
+                  "name": "kind",
+                  "type": "string"
+                },
+                {
+                  "name": "amount",
+                  "type": "number"
+                },
+                {
+                  "name": "quantity",
+                  "type": "number"
+                },
+                {
+                  "name": "orderId",
+                  "type": "string",
+                  "relation": {
+                    "name": "order",
+                    "type": "Order"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check",
+          "step": 2,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Customer",
+            "uses": [],
+            "fields": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "tier",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 3,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Customer",
+            "uses": [],
+            "fields": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "tier",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 4,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Order",
+            "uses": [
+              {
+                "behavior": "Formulas",
+                "config": {
+                  "permission": "orders.compute",
+                  "sets": {
+                    "amounts": {
+                      "schema": "Line",
+                      "link": "order",
+                      "fold": "sum",
+                      "field": "amount"
+                    },
+                    "wares": {
+                      "schema": "Line",
+                      "link": "order",
+                      "where": {
+                        "kind": "goods"
+                      },
+                      "fields": [
+                        "amount"
+                      ]
+                    },
+                    "bulk": {
+                      "schema": "Line",
+                      "link": "order",
+                      "where": {
+                        "kind": {
+                          "ne": "service"
+                        },
+                        "quantity": {
+                          "gt": 1
+                        }
+                      },
+                      "fold": "count"
+                    }
+                  },
+                  "fields": {
+                    "total": {
+                      "from": [
+                        "amounts",
+                        "shipping",
+                        "customer.tier"
+                      ],
+                      "function": "orders.total"
+                    },
+                    "goods": {
+                      "from": [
+                        "wares"
+                      ],
+                      "function": "orders.goods"
+                    },
+                    "bulkLines": {
+                      "from": [
+                        "bulk"
+                      ],
+                      "function": "orders.bulk"
+                    }
+                  }
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "shipping",
+                "type": "number"
+              },
+              {
+                "name": "total",
+                "type": "number",
+                "schema": {
+                  "description": "A numeric value",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              {
+                "name": "goods",
+                "type": "number",
+                "schema": {
+                  "description": "A numeric value",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              {
+                "name": "bulkLines",
+                "type": "number",
+                "schema": {
+                  "description": "A numeric value",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              {
+                "name": "customerId",
+                "type": "string",
+                "relation": {
+                  "name": "customer",
+                  "type": "Customer"
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 5,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Order",
+            "uses": [
+              {
+                "behavior": "Formulas",
+                "config": {
+                  "permission": "orders.compute",
+                  "sets": {
+                    "amounts": {
+                      "schema": "Line",
+                      "link": "order",
+                      "fold": "sum",
+                      "field": "amount"
+                    },
+                    "wares": {
+                      "schema": "Line",
+                      "link": "order",
+                      "where": {
+                        "kind": "goods"
+                      },
+                      "fields": [
+                        "amount"
+                      ]
+                    },
+                    "bulk": {
+                      "schema": "Line",
+                      "link": "order",
+                      "where": {
+                        "kind": {
+                          "ne": "service"
+                        },
+                        "quantity": {
+                          "gt": 1
+                        }
+                      },
+                      "fold": "count"
+                    }
+                  },
+                  "fields": {
+                    "total": {
+                      "from": [
+                        "amounts",
+                        "shipping",
+                        "customer.tier"
+                      ],
+                      "function": "orders.total"
+                    },
+                    "goods": {
+                      "from": [
+                        "wares"
+                      ],
+                      "function": "orders.goods"
+                    },
+                    "bulkLines": {
+                      "from": [
+                        "bulk"
+                      ],
+                      "function": "orders.bulk"
+                    }
+                  }
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "shipping",
+                "type": "number"
+              },
+              {
+                "name": "total",
+                "type": "number",
+                "schema": {
+                  "description": "A numeric value",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              {
+                "name": "goods",
+                "type": "number",
+                "schema": {
+                  "description": "A numeric value",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              {
+                "name": "bulkLines",
+                "type": "number",
+                "schema": {
+                  "description": "A numeric value",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              {
+                "name": "customerId",
+                "type": "string",
+                "relation": {
+                  "name": "customer",
+                  "type": "Customer"
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 6,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Line",
+            "uses": [],
+            "fields": [
+              {
+                "name": "kind",
+                "type": "string"
+              },
+              {
+                "name": "amount",
+                "type": "number"
+              },
+              {
+                "name": "quantity",
+                "type": "number"
+              },
+              {
+                "name": "orderId",
+                "type": "string",
+                "relation": {
+                  "name": "order",
+                  "type": "Order"
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 7,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Line",
+            "uses": [],
+            "fields": [
+              {
+                "name": "kind",
+                "type": "string"
+              },
+              {
+                "name": "amount",
+                "type": "number"
+              },
+              {
+                "name": "quantity",
+                "type": "number"
+              },
+              {
+                "name": "orderId",
+                "type": "string",
+                "relation": {
+                  "name": "order",
+                  "type": "Order"
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "command",
+          "step": 8,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Customer",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "create",
+              "id": "c1",
+              "own": {
+                "name": "Ada",
+                "tier": "gold"
+              },
+              "params": {}
+            },
+            "request": "request-1"
+          },
+          "expect": {
+            "key": "c1",
+            "row": {
+              "own": {
+                "name": "Ada",
+                "tier": "gold"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 9,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Order",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "create",
+              "id": "o1",
+              "own": {
+                "shipping": 5,
+                "customerId": "c1"
+              },
+              "params": {}
+            },
+            "request": "request-2"
+          },
+          "expect": {
+            "key": "o1",
+            "row": {
+              "own": {
+                "shipping": 5,
+                "customerId": "c1"
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {},
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 10,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Order",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "create",
+              "id": "o2",
+              "own": {
+                "shipping": 1
+              },
+              "params": {}
+            },
+            "request": "request-3"
+          },
+          "expect": {
+            "key": "o2",
+            "row": {
+              "own": {
+                "shipping": 1
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {},
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 11,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "create",
+              "id": "l1",
+              "own": {
+                "kind": "goods",
+                "amount": 12,
+                "quantity": 2,
+                "orderId": "o1"
+              },
+              "params": {}
+            },
+            "request": "request-4"
+          },
+          "expect": {
+            "key": "l1",
+            "row": {
+              "own": {
+                "kind": "goods",
+                "amount": 12,
+                "quantity": 2,
+                "orderId": "o1"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 12,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "create",
+              "id": "l2",
+              "own": {
+                "kind": "goods",
+                "amount": 4,
+                "quantity": 1,
+                "orderId": "o1"
+              },
+              "params": {}
+            },
+            "request": "request-5"
+          },
+          "expect": {
+            "key": "l2",
+            "row": {
+              "own": {
+                "kind": "goods",
+                "amount": 4,
+                "quantity": 1,
+                "orderId": "o1"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 13,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323200000,
+            "action": {
+              "kind": "create",
+              "id": "l3",
+              "own": {
+                "kind": "service",
+                "amount": 20,
+                "quantity": 3,
+                "orderId": "o1"
+              },
+              "params": {}
+            },
+            "request": "request-6"
+          },
+          "expect": {
+            "key": "l3",
+            "row": {
+              "own": {
+                "kind": "service",
+                "amount": 20,
+                "quantity": 3,
+                "orderId": "o1"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 14,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1772323201000,
+            "action": {
+              "kind": "change",
+              "key": "l1",
+              "change": {
+                "write": "insert",
+                "at": 1772323200000,
+                "after": {
+                  "own": {
+                    "kind": "goods",
+                    "amount": 12,
+                    "quantity": 2,
+                    "orderId": "o1"
+                  },
+                  "owned": {}
+                }
+              }
+            },
+            "request": "request-7"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "kind": "goods",
+                "amount": 12,
+                "quantity": 2,
+                "orderId": "o1"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 14,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1772323201000,
+            "action": {
+              "kind": "change",
+              "key": "l2",
+              "change": {
+                "write": "insert",
+                "at": 1772323200000,
+                "after": {
+                  "own": {
+                    "kind": "goods",
+                    "amount": 4,
+                    "quantity": 1,
+                    "orderId": "o1"
+                  },
+                  "owned": {}
+                }
+              }
+            },
+            "request": "request-8"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "kind": "goods",
+                "amount": 4,
+                "quantity": 1,
+                "orderId": "o1"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 14,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1772323201000,
+            "action": {
+              "kind": "change",
+              "key": "l3",
+              "change": {
+                "write": "insert",
+                "at": 1772323200000,
+                "after": {
+                  "own": {
+                    "kind": "service",
+                    "amount": 20,
+                    "quantity": 3,
+                    "orderId": "o1"
+                  },
+                  "owned": {}
+                }
+              }
+            },
+            "request": "request-9"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "kind": "service",
+                "amount": 20,
+                "quantity": 3,
+                "orderId": "o1"
+              },
+              "owned": {}
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 15,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Order",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "orders.compute"
+              ]
+            },
+            "now": 1772323201000,
+            "action": {
+              "kind": "operation",
+              "key": "o1",
+              "useId": "Formulas",
+              "operation": "pending",
+              "params": {}
+            },
+            "request": "request-10"
+          },
+          "expect": {
+            "result": {
+              "basis": "034bc065704e33a82f57787c1d7cc91dbc1f1354eefab69eae0c7c7b4f9829b2",
+              "items": [
+                {
+                  "field": "total",
+                  "function": "orders.total",
+                  "inputs": {
+                    "amounts": 36,
+                    "shipping": 5,
+                    "customer.tier": "gold"
+                  },
+                  "awaits": [],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                {
+                  "field": "goods",
+                  "function": "orders.goods",
+                  "inputs": {
+                    "wares": [
+                      {
+                        "amount": 12
+                      },
+                      {
+                        "amount": 4
+                      }
+                    ]
+                  },
+                  "awaits": [],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                {
+                  "field": "bulkLines",
+                  "function": "orders.bulk",
+                  "inputs": {
+                    "bulk": 1
+                  },
+                  "awaits": [],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
+              ]
+            },
+            "row": {
+              "own": {
+                "shipping": 5,
+                "customerId": "c1"
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {},
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 16,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Order",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "orders.compute"
+              ]
+            },
+            "now": 1772323260000,
+            "action": {
+              "kind": "operation",
+              "key": "o1",
+              "useId": "Formulas",
+              "operation": "settle",
+              "params": {
+                "basis": "034bc065704e33a82f57787c1d7cc91dbc1f1354eefab69eae0c7c7b4f9829b2",
+                "values": {
+                  "total": 36,
+                  "goods": 16,
+                  "bulkLines": 1
+                }
+              }
+            },
+            "request": "request-11"
+          },
+          "expect": {
+            "result": {
+              "settled": [
+                "total",
+                "goods",
+                "bulkLines"
+              ],
+              "failed": [],
+              "skipped": [],
+              "stale": []
+            },
+            "row": {
+              "own": {
+                "shipping": 5,
+                "customerId": "c1",
+                "total": 36,
+                "goods": 16,
+                "bulkLines": 1
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "total": {
+                      "hash": "80c0a63f998e14deaf7dc6b128ac4ddc9b1c3a0cf69bda9349cf3b90e61ee54c",
+                      "at": 1772323260000
+                    },
+                    "goods": {
+                      "hash": "f8290456f65beae6e7b7b12a647c9257f072dbc13976e4d4b3eb2d5e5197829c",
+                      "at": 1772323260000
+                    },
+                    "bulkLines": {
+                      "hash": "27026f960749f49638c65f7750b2435397394500d7eacb19205d9709c8316917",
+                      "at": 1772323260000
+                    }
+                  },
+                  "hasStale": false,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 18,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Order",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "orders.compute"
+              ]
+            },
+            "now": 1772323260000,
+            "action": {
+              "kind": "operation",
+              "key": "o2",
+              "useId": "Formulas",
+              "operation": "pending",
+              "params": {}
+            },
+            "request": "request-12"
+          },
+          "expect": {
+            "result": {
+              "basis": "3a9f48295858031a4062a5c2cab7b8250d4a0df41fc0e04c1670f7a832db6a41",
+              "items": [
+                {
+                  "field": "total",
+                  "function": "orders.total",
+                  "inputs": {
+                    "amounts": 0,
+                    "shipping": 1
+                  },
+                  "awaits": [],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                {
+                  "field": "goods",
+                  "function": "orders.goods",
+                  "inputs": {
+                    "wares": []
+                  },
+                  "awaits": [],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                {
+                  "field": "bulkLines",
+                  "function": "orders.bulk",
+                  "inputs": {
+                    "bulk": 0
+                  },
+                  "awaits": [],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
+              ]
+            },
+            "row": {
+              "own": {
+                "shipping": 1
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {},
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 19,
+          "call": "instances.update",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323320000,
+            "action": {
+              "kind": "update",
+              "key": "l2",
+              "patch": {
+                "quantity": 3
+              }
+            },
+            "request": "request-13"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "kind": "goods",
+                "amount": 4,
+                "quantity": 3,
+                "orderId": "o1"
+              },
+              "owned": {}
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 21,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1772323321000,
+            "action": {
+              "kind": "change",
+              "key": "l2",
+              "change": {
+                "write": "update",
+                "at": 1772323320000,
+                "before": {
+                  "own": {
+                    "kind": "goods",
+                    "amount": 4,
+                    "quantity": 1,
+                    "orderId": "o1"
+                  },
+                  "owned": {}
+                },
+                "after": {
+                  "own": {
+                    "kind": "goods",
+                    "amount": 4,
+                    "quantity": 3,
+                    "orderId": "o1"
+                  },
+                  "owned": {}
+                }
+              }
+            },
+            "request": "request-14"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "kind": "goods",
+                "amount": 4,
+                "quantity": 3,
+                "orderId": "o1"
+              },
+              "owned": {}
+            },
+            "others": [
+              {
+                "type": "Order",
+                "key": "o1",
+                "row": {
+                  "own": {
+                    "shipping": 5,
+                    "customerId": "c1",
+                    "total": 36,
+                    "goods": 16,
+                    "bulkLines": 1
+                  },
+                  "owned": {
+                    "Formulas": {
+                      "settled": {
+                        "total": {
+                          "hash": "80c0a63f998e14deaf7dc6b128ac4ddc9b1c3a0cf69bda9349cf3b90e61ee54c",
+                          "at": 1772323260000
+                        },
+                        "goods": {
+                          "hash": "f8290456f65beae6e7b7b12a647c9257f072dbc13976e4d4b3eb2d5e5197829c",
+                          "at": 1772323260000
+                        },
+                        "bulkLines": {
+                          "hash": "27026f960749f49638c65f7750b2435397394500d7eacb19205d9709c8316917",
+                          "at": 1772323260000
+                        }
+                      },
+                      "hasStale": true,
+                      "hasError": false
+                    }
+                  }
+                }
+              }
+            ],
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 23,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Order",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "orders.compute"
+              ]
+            },
+            "now": 1772323321000,
+            "action": {
+              "kind": "operation",
+              "key": "o1",
+              "useId": "Formulas",
+              "operation": "pending",
+              "params": {}
+            },
+            "request": "request-15"
+          },
+          "expect": {
+            "result": {
+              "basis": "80f3ced5766bc0869c2ab1c28edcf6139df6ae9047a408d72ca829277c9b0ffc",
+              "items": [
+                {
+                  "field": "bulkLines",
+                  "function": "orders.bulk",
+                  "inputs": {
+                    "bulk": 2
+                  },
+                  "awaits": [],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
+              ]
+            },
+            "row": {
+              "own": {
+                "shipping": 5,
+                "customerId": "c1",
+                "total": 36,
+                "goods": 16,
+                "bulkLines": 1
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "total": {
+                      "hash": "80c0a63f998e14deaf7dc6b128ac4ddc9b1c3a0cf69bda9349cf3b90e61ee54c",
+                      "at": 1772323260000
+                    },
+                    "goods": {
+                      "hash": "f8290456f65beae6e7b7b12a647c9257f072dbc13976e4d4b3eb2d5e5197829c",
+                      "at": 1772323260000
+                    },
+                    "bulkLines": {
+                      "hash": "27026f960749f49638c65f7750b2435397394500d7eacb19205d9709c8316917",
+                      "at": 1772323260000
+                    }
+                  },
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 24,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Order",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "orders.compute"
+              ]
+            },
+            "now": 1772323380000,
+            "action": {
+              "kind": "operation",
+              "key": "o1",
+              "useId": "Formulas",
+              "operation": "settle",
+              "params": {
+                "basis": "80f3ced5766bc0869c2ab1c28edcf6139df6ae9047a408d72ca829277c9b0ffc",
+                "values": {
+                  "bulkLines": 2
+                }
+              }
+            },
+            "request": "request-16"
+          },
+          "expect": {
+            "result": {
+              "settled": [
+                "bulkLines"
+              ],
+              "failed": [],
+              "skipped": [],
+              "stale": []
+            },
+            "row": {
+              "own": {
+                "shipping": 5,
+                "customerId": "c1",
+                "total": 36,
+                "goods": 16,
+                "bulkLines": 2
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "total": {
+                      "hash": "80c0a63f998e14deaf7dc6b128ac4ddc9b1c3a0cf69bda9349cf3b90e61ee54c",
+                      "at": 1772323260000
+                    },
+                    "goods": {
+                      "hash": "f8290456f65beae6e7b7b12a647c9257f072dbc13976e4d4b3eb2d5e5197829c",
+                      "at": 1772323260000
+                    },
+                    "bulkLines": {
+                      "hash": "864926d28bc3ba2240d6617b2ec731ef5f33fa5c5b60382c42a7bcf6d5fff4ed",
+                      "at": 1772323380000
+                    }
+                  },
+                  "hasStale": false,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 4
+          }
+        },
+        {
+          "kind": "command",
+          "step": 25,
+          "call": "instances.update",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323440000,
+            "action": {
+              "kind": "update",
+              "key": "l2",
+              "patch": {
+                "quantity": 4
+              }
+            },
+            "request": "request-17"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "kind": "goods",
+                "amount": 4,
+                "quantity": 4,
+                "orderId": "o1"
+              },
+              "owned": {}
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 26,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1772323441000,
+            "action": {
+              "kind": "change",
+              "key": "l2",
+              "change": {
+                "write": "update",
+                "at": 1772323440000,
+                "before": {
+                  "own": {
+                    "kind": "goods",
+                    "amount": 4,
+                    "quantity": 3,
+                    "orderId": "o1"
+                  },
+                  "owned": {}
+                },
+                "after": {
+                  "own": {
+                    "kind": "goods",
+                    "amount": 4,
+                    "quantity": 4,
+                    "orderId": "o1"
+                  },
+                  "owned": {}
+                }
+              }
+            },
+            "request": "request-18"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "kind": "goods",
+                "amount": 4,
+                "quantity": 4,
+                "orderId": "o1"
+              },
+              "owned": {}
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 28,
+          "call": "instances.update",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323500000,
+            "action": {
+              "kind": "update",
+              "key": "l2",
+              "patch": {
+                "kind": "service"
+              }
+            },
+            "request": "request-19"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "kind": "service",
+                "amount": 4,
+                "quantity": 4,
+                "orderId": "o1"
+              },
+              "owned": {}
+            },
+            "version": 4
+          }
+        },
+        {
+          "kind": "command",
+          "step": 29,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1772323501000,
+            "action": {
+              "kind": "change",
+              "key": "l2",
+              "change": {
+                "write": "update",
+                "at": 1772323500000,
+                "before": {
+                  "own": {
+                    "kind": "goods",
+                    "amount": 4,
+                    "quantity": 4,
+                    "orderId": "o1"
+                  },
+                  "owned": {}
+                },
+                "after": {
+                  "own": {
+                    "kind": "service",
+                    "amount": 4,
+                    "quantity": 4,
+                    "orderId": "o1"
+                  },
+                  "owned": {}
+                }
+              }
+            },
+            "request": "request-20"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "kind": "service",
+                "amount": 4,
+                "quantity": 4,
+                "orderId": "o1"
+              },
+              "owned": {}
+            },
+            "others": [
+              {
+                "type": "Order",
+                "key": "o1",
+                "row": {
+                  "own": {
+                    "shipping": 5,
+                    "customerId": "c1",
+                    "total": 36,
+                    "goods": 16,
+                    "bulkLines": 2
+                  },
+                  "owned": {
+                    "Formulas": {
+                      "settled": {
+                        "total": {
+                          "hash": "80c0a63f998e14deaf7dc6b128ac4ddc9b1c3a0cf69bda9349cf3b90e61ee54c",
+                          "at": 1772323260000
+                        },
+                        "goods": {
+                          "hash": "f8290456f65beae6e7b7b12a647c9257f072dbc13976e4d4b3eb2d5e5197829c",
+                          "at": 1772323260000
+                        },
+                        "bulkLines": {
+                          "hash": "864926d28bc3ba2240d6617b2ec731ef5f33fa5c5b60382c42a7bcf6d5fff4ed",
+                          "at": 1772323380000
+                        }
+                      },
+                      "hasStale": true,
+                      "hasError": false
+                    }
+                  }
+                }
+              }
+            ],
+            "version": 4
+          }
+        },
+        {
+          "kind": "command",
+          "step": 30,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Order",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "orders.compute"
+              ]
+            },
+            "now": 1772323501000,
+            "action": {
+              "kind": "operation",
+              "key": "o1",
+              "useId": "Formulas",
+              "operation": "pending",
+              "params": {}
+            },
+            "request": "request-21"
+          },
+          "expect": {
+            "result": {
+              "basis": "71490753536e5ae6f0f0481d45246e62873a917bd388e14c960e23ebf89f4940",
+              "items": [
+                {
+                  "field": "goods",
+                  "function": "orders.goods",
+                  "inputs": {
+                    "wares": [
+                      {
+                        "amount": 12
+                      }
+                    ]
+                  },
+                  "awaits": [],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                {
+                  "field": "bulkLines",
+                  "function": "orders.bulk",
+                  "inputs": {
+                    "bulk": 1
+                  },
+                  "awaits": [],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
+              ]
+            },
+            "row": {
+              "own": {
+                "shipping": 5,
+                "customerId": "c1",
+                "total": 36,
+                "goods": 16,
+                "bulkLines": 2
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "total": {
+                      "hash": "80c0a63f998e14deaf7dc6b128ac4ddc9b1c3a0cf69bda9349cf3b90e61ee54c",
+                      "at": 1772323260000
+                    },
+                    "goods": {
+                      "hash": "f8290456f65beae6e7b7b12a647c9257f072dbc13976e4d4b3eb2d5e5197829c",
+                      "at": 1772323260000
+                    },
+                    "bulkLines": {
+                      "hash": "864926d28bc3ba2240d6617b2ec731ef5f33fa5c5b60382c42a7bcf6d5fff4ed",
+                      "at": 1772323380000
+                    }
+                  },
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 5
+          }
+        },
+        {
+          "kind": "command",
+          "step": 31,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Order",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "orders.compute"
+              ]
+            },
+            "now": 1772323560000,
+            "action": {
+              "kind": "operation",
+              "key": "o1",
+              "useId": "Formulas",
+              "operation": "settle",
+              "params": {
+                "basis": "71490753536e5ae6f0f0481d45246e62873a917bd388e14c960e23ebf89f4940",
+                "values": {
+                  "goods": 12,
+                  "bulkLines": 1
+                }
+              }
+            },
+            "request": "request-22"
+          },
+          "expect": {
+            "result": {
+              "settled": [
+                "goods",
+                "bulkLines"
+              ],
+              "failed": [],
+              "skipped": [],
+              "stale": []
+            },
+            "row": {
+              "own": {
+                "shipping": 5,
+                "customerId": "c1",
+                "total": 36,
+                "goods": 12,
+                "bulkLines": 1
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "total": {
+                      "hash": "80c0a63f998e14deaf7dc6b128ac4ddc9b1c3a0cf69bda9349cf3b90e61ee54c",
+                      "at": 1772323260000
+                    },
+                    "goods": {
+                      "hash": "84d36950cfab62c28c5f8c2d7664434fc3232d74b82687aa7a42201134354e4e",
+                      "at": 1772323560000
+                    },
+                    "bulkLines": {
+                      "hash": "27026f960749f49638c65f7750b2435397394500d7eacb19205d9709c8316917",
+                      "at": 1772323560000
+                    }
+                  },
+                  "hasStale": false,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 6
+          }
+        },
+        {
+          "kind": "command",
+          "step": 32,
+          "call": "instances.update",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Customer",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323620000,
+            "action": {
+              "kind": "update",
+              "key": "c1",
+              "patch": {
+                "tier": "silver"
+              }
+            },
+            "request": "request-23"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "name": "Ada",
+                "tier": "silver"
+              },
+              "owned": {}
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 34,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Order",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "orders.compute"
+              ]
+            },
+            "now": 1772323620000,
+            "action": {
+              "kind": "operation",
+              "key": "o1",
+              "useId": "Formulas",
+              "operation": "pending",
+              "params": {}
+            },
+            "request": "request-24"
+          },
+          "expect": {
+            "result": {
+              "basis": "93c29413a05ef872f2a8c808aea0f337776da8b3846a0bddbcc9e49edc451b86",
+              "items": [
+                {
+                  "field": "total",
+                  "function": "orders.total",
+                  "inputs": {
+                    "amounts": 36,
+                    "shipping": 5,
+                    "customer.tier": "silver"
+                  },
+                  "awaits": [],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
+              ]
+            },
+            "row": {
+              "own": {
+                "shipping": 5,
+                "customerId": "c1",
+                "total": 36,
+                "goods": 12,
+                "bulkLines": 1
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "total": {
+                      "hash": "80c0a63f998e14deaf7dc6b128ac4ddc9b1c3a0cf69bda9349cf3b90e61ee54c",
+                      "at": 1772323260000
+                    },
+                    "goods": {
+                      "hash": "84d36950cfab62c28c5f8c2d7664434fc3232d74b82687aa7a42201134354e4e",
+                      "at": 1772323560000
+                    },
+                    "bulkLines": {
+                      "hash": "27026f960749f49638c65f7750b2435397394500d7eacb19205d9709c8316917",
+                      "at": 1772323560000
+                    }
+                  },
+                  "hasStale": false,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 6
+          }
+        },
+        {
+          "kind": "command",
+          "step": 35,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Order",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "orders.compute"
+              ]
+            },
+            "now": 1772323680000,
+            "action": {
+              "kind": "operation",
+              "key": "o1",
+              "useId": "Formulas",
+              "operation": "settle",
+              "params": {
+                "basis": "93c29413a05ef872f2a8c808aea0f337776da8b3846a0bddbcc9e49edc451b86",
+                "values": {
+                  "total": 41
+                }
+              }
+            },
+            "request": "request-25"
+          },
+          "expect": {
+            "result": {
+              "settled": [
+                "total"
+              ],
+              "failed": [],
+              "skipped": [],
+              "stale": []
+            },
+            "row": {
+              "own": {
+                "shipping": 5,
+                "customerId": "c1",
+                "total": 41,
+                "goods": 12,
+                "bulkLines": 1
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "total": {
+                      "hash": "9f408012e32bb69a939108e7e8e980c5971bc1a16150274a8fa66b1ecc59e698",
+                      "at": 1772323680000
+                    },
+                    "goods": {
+                      "hash": "84d36950cfab62c28c5f8c2d7664434fc3232d74b82687aa7a42201134354e4e",
+                      "at": 1772323560000
+                    },
+                    "bulkLines": {
+                      "hash": "27026f960749f49638c65f7750b2435397394500d7eacb19205d9709c8316917",
+                      "at": 1772323560000
+                    }
+                  },
+                  "hasStale": false,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 7
+          }
+        },
+        {
+          "kind": "command",
+          "step": 36,
+          "call": "instances.delete",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323740000,
+            "action": {
+              "kind": "delete",
+              "key": "l3"
+            },
+            "request": "request-26"
+          },
+          "expect": {}
+        },
+        {
+          "kind": "command",
+          "step": 37,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Line",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1772323741000,
+            "action": {
+              "kind": "change",
+              "key": "l3",
+              "change": {
+                "write": "delete",
+                "at": 1772323740000,
+                "before": {
+                  "own": {
+                    "kind": "service",
+                    "amount": 20,
+                    "quantity": 3,
+                    "orderId": "o1"
+                  },
+                  "owned": {}
+                }
+              }
+            },
+            "request": "request-27"
+          },
+          "expect": {
+            "others": [
+              {
+                "type": "Order",
+                "key": "o1",
+                "row": {
+                  "own": {
+                    "shipping": 5,
+                    "customerId": "c1",
+                    "total": 41,
+                    "goods": 12,
+                    "bulkLines": 1
+                  },
+                  "owned": {
+                    "Formulas": {
+                      "settled": {
+                        "total": {
+                          "hash": "9f408012e32bb69a939108e7e8e980c5971bc1a16150274a8fa66b1ecc59e698",
+                          "at": 1772323680000
+                        },
+                        "goods": {
+                          "hash": "84d36950cfab62c28c5f8c2d7664434fc3232d74b82687aa7a42201134354e4e",
+                          "at": 1772323560000
+                        },
+                        "bulkLines": {
+                          "hash": "27026f960749f49638c65f7750b2435397394500d7eacb19205d9709c8316917",
+                          "at": 1772323560000
+                        }
+                      },
+                      "hasStale": true,
+                      "hasError": false
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "kind": "command",
+          "step": 39,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Order",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "host",
+              "permissions": [
+                "orders.compute"
+              ]
+            },
+            "now": 1772323741000,
+            "action": {
+              "kind": "operation",
+              "key": "o1",
+              "useId": "Formulas",
+              "operation": "pending",
+              "params": {}
+            },
+            "request": "request-28"
+          },
+          "expect": {
+            "result": {
+              "basis": "69848a860135291e7b72cd46c6792ccbce15d0a31e5721e4adcc9a3f432e7829",
+              "items": [
+                {
+                  "field": "total",
+                  "function": "orders.total",
+                  "inputs": {
+                    "amounts": 16,
+                    "shipping": 5,
+                    "customer.tier": "silver"
+                  },
+                  "awaits": [],
+                  "failed": [],
+                  "output": {
+                    "description": "A numeric value",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                }
+              ]
+            },
+            "row": {
+              "own": {
+                "shipping": 5,
+                "customerId": "c1",
+                "total": 41,
+                "goods": 12,
+                "bulkLines": 1
+              },
+              "owned": {
+                "Formulas": {
+                  "settled": {
+                    "total": {
+                      "hash": "9f408012e32bb69a939108e7e8e980c5971bc1a16150274a8fa66b1ecc59e698",
+                      "at": 1772323680000
+                    },
+                    "goods": {
+                      "hash": "84d36950cfab62c28c5f8c2d7664434fc3232d74b82687aa7a42201134354e4e",
+                      "at": 1772323560000
+                    },
+                    "bulkLines": {
+                      "hash": "27026f960749f49638c65f7750b2435397394500d7eacb19205d9709c8316917",
+                      "at": 1772323560000
+                    }
+                  },
+                  "hasStale": true,
+                  "hasError": false
+                }
+              }
+            },
+            "version": 8
+          }
+        },
+        {
+          "kind": "check",
+          "step": 40,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Order1",
+            "uses": [
+              {
+                "behavior": "Formulas",
+                "config": {
+                  "permission": "orders.compute",
+                  "sets": {
+                    "bulk": {
+                      "schema": "Line",
+                      "link": "order",
+                      "fold": "count",
+                      "where": {
+                        "quantity": {
+                          "between": [
+                            1,
+                            2
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "fields": {
+                    "bulkLines": {
+                      "from": [
+                        "bulk"
+                      ],
+                      "function": "orders.bulk"
+                    }
+                  }
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "shipping",
+                "type": "number"
+              },
+              {
+                "name": "total",
+                "type": "number"
+              },
+              {
+                "name": "goods",
+                "type": "number"
+              },
+              {
+                "name": "bulkLines",
+                "type": "number",
+                "schema": {
+                  "description": "A numeric value",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323800000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Order1: behavior Formulas config: /sets/bulk/where/quantity: unknown key \"between\"; type Order1: behavior Formulas config: /sets/bulk/where/quantity: must match exactly one schema in oneOf; type Order1: behavior Formulas config: /sets/bulk/where/quantity: must be boolean; type Order1: behavior Formulas config: /sets/bulk/where/quantity: must be number; type Order1: behavior Formulas config: /sets/bulk/where/quantity: must be string",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity",
+                    "message": "unknown key \"between\""
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity",
+                    "message": "must match exactly one schema in oneOf"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity",
+                    "message": "must be boolean"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity",
+                    "message": "must be number"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity",
+                    "message": "must be string"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
+          "step": 41,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Order2",
+            "uses": [
+              {
+                "behavior": "Formulas",
+                "config": {
+                  "permission": "orders.compute",
+                  "sets": {
+                    "bulk": {
+                      "schema": "Line",
+                      "link": "order",
+                      "fold": "count",
+                      "where": {
+                        "quantity": {
+                          "gt": true
+                        }
+                      }
+                    }
+                  },
+                  "fields": {
+                    "bulkLines": {
+                      "from": [
+                        "bulk"
+                      ],
+                      "function": "orders.bulk"
+                    }
+                  }
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "shipping",
+                "type": "number"
+              },
+              {
+                "name": "total",
+                "type": "number"
+              },
+              {
+                "name": "goods",
+                "type": "number"
+              },
+              {
+                "name": "bulkLines",
+                "type": "number",
+                "schema": {
+                  "description": "A numeric value",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323800000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Order2: behavior Formulas config: /sets/bulk/where/quantity: must match exactly one schema in oneOf; type Order2: behavior Formulas config: /sets/bulk/where/quantity: must be boolean; type Order2: behavior Formulas config: /sets/bulk/where/quantity: must be number; type Order2: behavior Formulas config: /sets/bulk/where/quantity: must be string; type Order2: behavior Formulas config: /sets/bulk/where/quantity/gt: must match exactly one schema in oneOf; type Order2: behavior Formulas config: /sets/bulk/where/quantity/gt: must be number; type Order2: behavior Formulas config: /sets/bulk/where/quantity/gt: must be string",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity",
+                    "message": "must match exactly one schema in oneOf"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity",
+                    "message": "must be boolean"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity",
+                    "message": "must be number"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity",
+                    "message": "must be string"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity/gt",
+                    "message": "must match exactly one schema in oneOf"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity/gt",
+                    "message": "must be number"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity/gt",
+                    "message": "must be string"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
+          "step": 42,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Order3",
+            "uses": [
+              {
+                "behavior": "Formulas",
+                "config": {
+                  "permission": "orders.compute",
+                  "sets": {
+                    "bulk": {
+                      "schema": "Line",
+                      "link": "order",
+                      "fold": "count",
+                      "where": {
+                        "quantity": {}
+                      }
+                    }
+                  },
+                  "fields": {
+                    "bulkLines": {
+                      "from": [
+                        "bulk"
+                      ],
+                      "function": "orders.bulk"
+                    }
+                  }
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "shipping",
+                "type": "number"
+              },
+              {
+                "name": "total",
+                "type": "number"
+              },
+              {
+                "name": "goods",
+                "type": "number"
+              },
+              {
+                "name": "bulkLines",
+                "type": "number",
+                "schema": {
+                  "description": "A numeric value",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323800000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Order3: behavior Formulas config: /sets/bulk/where/quantity: must NOT have fewer than 1 properties; type Order3: behavior Formulas config: /sets/bulk/where/quantity: must match exactly one schema in oneOf; type Order3: behavior Formulas config: /sets/bulk/where/quantity: must be boolean; type Order3: behavior Formulas config: /sets/bulk/where/quantity: must be number; type Order3: behavior Formulas config: /sets/bulk/where/quantity: must be string",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity",
+                    "message": "must NOT have fewer than 1 properties"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity",
+                    "message": "must match exactly one schema in oneOf"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity",
+                    "message": "must be boolean"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity",
+                    "message": "must be number"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/quantity",
+                    "message": "must be string"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
+          "step": 43,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Order4",
+            "uses": [
+              {
+                "behavior": "Formulas",
+                "config": {
+                  "permission": "orders.compute",
+                  "sets": {
+                    "bulk": {
+                      "schema": "Line",
+                      "link": "order",
+                      "fold": "count",
+                      "where": {
+                        "kind": {
+                          "in": "goods"
+                        }
+                      }
+                    }
+                  },
+                  "fields": {
+                    "bulkLines": {
+                      "from": [
+                        "bulk"
+                      ],
+                      "function": "orders.bulk"
+                    }
+                  }
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "shipping",
+                "type": "number"
+              },
+              {
+                "name": "total",
+                "type": "number"
+              },
+              {
+                "name": "goods",
+                "type": "number"
+              },
+              {
+                "name": "bulkLines",
+                "type": "number",
+                "schema": {
+                  "description": "A numeric value",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323800000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Order4: behavior Formulas config: /sets/bulk/where/kind: must match exactly one schema in oneOf; type Order4: behavior Formulas config: /sets/bulk/where/kind: must be boolean; type Order4: behavior Formulas config: /sets/bulk/where/kind: must be number; type Order4: behavior Formulas config: /sets/bulk/where/kind: must be string; type Order4: behavior Formulas config: /sets/bulk/where/kind/in: must be array",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/kind",
+                    "message": "must match exactly one schema in oneOf"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/kind",
+                    "message": "must be boolean"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/kind",
+                    "message": "must be number"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/kind",
+                    "message": "must be string"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/kind/in",
+                    "message": "must be array"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
+          "step": 44,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Order5",
+            "uses": [
+              {
+                "behavior": "Formulas",
+                "config": {
+                  "permission": "orders.compute",
+                  "sets": {
+                    "bulk": {
+                      "schema": "Line",
+                      "link": "order",
+                      "fold": "count",
+                      "where": {
+                        "kind": {
+                          "isNull": "no"
+                        }
+                      }
+                    }
+                  },
+                  "fields": {
+                    "bulkLines": {
+                      "from": [
+                        "bulk"
+                      ],
+                      "function": "orders.bulk"
+                    }
+                  }
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "shipping",
+                "type": "number"
+              },
+              {
+                "name": "total",
+                "type": "number"
+              },
+              {
+                "name": "goods",
+                "type": "number"
+              },
+              {
+                "name": "bulkLines",
+                "type": "number",
+                "schema": {
+                  "description": "A numeric value",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1772323800000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Order5: behavior Formulas config: /sets/bulk/where/kind: must match exactly one schema in oneOf; type Order5: behavior Formulas config: /sets/bulk/where/kind: must be boolean; type Order5: behavior Formulas config: /sets/bulk/where/kind: must be number; type Order5: behavior Formulas config: /sets/bulk/where/kind: must be string; type Order5: behavior Formulas config: /sets/bulk/where/kind/isNull: must be boolean",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/kind",
+                    "message": "must match exactly one schema in oneOf"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/kind",
+                    "message": "must be boolean"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/kind",
+                    "message": "must be number"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/kind",
+                    "message": "must be string"
+                  },
+                  {
+                    "use": "Formulas",
+                    "index": 0,
+                    "behavior": "Formulas",
+                    "kind": "schema",
+                    "path": "/config/sets/bulk/where/kind/isNull",
+                    "message": "must be boolean"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "skipped": [
+        {
+          "step": 1,
+          "call": "open",
+          "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
+        },
+        {
+          "step": 17,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 20,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 22,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 27,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 33,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 38,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        }
+      ]
     }
   ]
 }

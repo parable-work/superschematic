@@ -51,10 +51,28 @@ interface FormulasConfig {
     /** That schema's to-one relation to this type, by its name. */
     link: Named;
     /**
-     * The own fields an instance of the set holds, each with its value;
-     * every instance that points here when absent.
+     * What an instance holds to be in the set, by own field: the value the
+     * field equals, or the tests of the field, every one of which it
+     * passes; every instance that points here when absent.
      */
-    where?: JsonSchema<Record<string, string | number | boolean>, { minProperties: 1; maxProperties: 8 }>;
+    where?: JsonSchema<Record<string, string | number | boolean | JsonSchema<{
+      /** The field has a value equal to this one; numbers compare by value. */
+      eq?: string | number | boolean;
+      /** The field has no value equal to this one: a field with no value passes. */
+      ne?: string | number | boolean;
+      /** The field has a value after this one: numbers by value, strings by code point. */
+      gt?: string | number;
+      /** The field has a value equal to this one or after it. */
+      gte?: string | number;
+      /** The field has a value before this one: numbers by value, strings by code point. */
+      lt?: string | number;
+      /** The field has a value equal to this one or before it. */
+      lte?: string | number;
+      /** The field has a value equal to one of these; an empty list filters nothing. */
+      in?: JsonSchema<(string | number | boolean)[], { maxItems: 64 }>;
+      /** The field has no value (true), or has one (false). */
+      isNull?: boolean;
+    }, { minProperties: 1 }>>, { minProperties: 1; maxProperties: 8 }>;
     /**
      * What the set is folded to: how many instances it has, or the sum, the
      * least or the greatest of field over those that hold a number. A set

@@ -534,6 +534,18 @@ impl Condition {
                 .all(|(test, operand)| condition_test(test, value, operand))
         })
     }
+
+    /// Whether a row's own fields meet it, each member one of them (#1315:
+    /// a Formulas set's `where`, judged on the rows a link read). A field
+    /// that is absent or null has no value.
+    pub fn holds_own(&self, own: &Map<String, Value>) -> bool {
+        self.0.iter().all(|(field, tests)| {
+            let value = own.get(field).filter(|value| !value.is_null());
+            tests
+                .iter()
+                .all(|(test, operand)| condition_test(test, value, operand))
+        })
+    }
 }
 
 // condition_test is whether a value (None: the field has none) passes one

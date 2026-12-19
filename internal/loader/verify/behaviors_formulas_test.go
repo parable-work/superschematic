@@ -195,6 +195,7 @@ func ordersDoc(fields map[string][]string, sets map[string]any, lineFields map[s
 	line := map[string]any{"name": "Line", "role": "DBTable", "fields": []any{
 		id, relation("order", "Order"),
 		taskField("kind", "string", nil), taskField("amount", "number", nil), taskField("quantity", "number", nil),
+		taskField("billable", "boolean", nil), taskField("size", "Size", nil), taskField("shipBy", "Temporal.Date", nil),
 		taskField("token", "string", map[string]any{"secret": true}),
 		taskField("tags", "string", map[string]any{"typeRef": map[string]any{"name": "string", "isArray": true}}),
 	}}
@@ -207,6 +208,12 @@ func ordersDoc(fields map[string][]string, sets map[string]any, lineFields map[s
 		"kind": "DB",
 		"scalars": map[string]any{
 			"Identity.UUID": map[string]any{"name": "Identity.UUID", "languagePrimitive": "string"},
+			"Temporal.Date": map[string]any{"name": "Temporal.Date", "languagePrimitive": "string"},
+		},
+		"enums": map[string]any{
+			"Size": map[string]any{"name": "Size", "values": []any{
+				map[string]any{"name": "small"}, map[string]any{"name": "large"},
+			}},
 		},
 		"types": map[string]any{
 			"Account": map[string]any{"name": "Account", "role": "DBTable", "fields": []any{id, taskField("rate", "number", nil)}},
@@ -242,11 +249,21 @@ func TestFormulasInputsBeyondTheRowLoad(t *testing.T) {
 	doc := ordersDoc(
 		map[string][]string{
 			"total": {"amounts", "shipping", "customer.tier", "customer.account.rate"},
-			"units": {"goods", "total"},
+			"units": {"goods", "total", "dear"},
 		},
 		map[string]any{
 			"amounts": lineSet(map[string]any{"fold": "sum", "field": "amount"}),
 			"goods":   lineSet(map[string]any{"where": map[string]any{"kind": "goods"}, "fields": []any{"amount", "quantity"}}),
+			// A where takes the tests of the ORM's filter (#1315): an order
+			// of a number and of a string field, a range, and eq, ne, in
+			// and isNull of any field a where holds.
+			"dear": lineSet(map[string]any{"fold": "count", "where": map[string]any{
+				"amount":   map[string]any{"gte": 10, "lt": 100.5},
+				"kind":     map[string]any{"in": []any{"goods", "gift"}, "gt": "a"},
+				"quantity": map[string]any{"ne": 0},
+				"billable": map[string]any{"eq": true},
+				"size":     map[string]any{"in": []any{"small"}, "isNull": false},
+			}}),
 		},
 		// A line's formula may read its order, while no circle closes.
 		map[string][]string{"quantity": {"order.shipping"}},
@@ -325,12 +342,66 @@ func TestFormulasInputsBeyondTheRowRefusals(t *testing.T) {
 			map[string]any{"amounts": lineSet(map[string]any{"fold": "count", "where": map[string]any{"quantity": 1}})},
 			map[string][]string{"quantity": {"order.total"}},
 			"fields: Order.total reads Line.quantity reads Order.total: formulas that read one another in a circle have no order to compute in"},
+		{"a circle through a where's test", map[string][]string{"total": {"amounts"}},
+			map[string]any{"amounts": lineSet(map[string]any{"fold": "count", "where": map[string]any{"quantity": map[string]any{"gt": 1}}})},
+			map[string][]string{"quantity": {"order.total"}},
+			"fields: Order.total reads Line.quantity reads Order.total: formulas that read one another in a circle have no order to compute in"},
+		{"a where of a list field", map[string][]string{"total": {"amounts"}},
+			map[string]any{"amounts": lineSet(map[string]any{"fold": "count", "where": map[string]any{"tags": map[string]any{"eq": "x"}}})}, nil,
+			"sets: amounts: Line has no field tags a set reads"},
+		{"a where of a date", map[string][]string{"total": {"amounts"}},
+			map[string]any{"amounts": lineSet(map[string]any{"fold": "count", "where": map[string]any{"shipBy": map[string]any{"lt": "2027-01-01"}}})}, nil,
+			"sets: amounts: where holds a string, a number or a boolean, and Line's shipBy holds a Temporal.Date"},
+		{"an order of a boolean field", map[string][]string{"total": {"amounts"}},
+			map[string]any{"amounts": lineSet(map[string]any{"fold": "count", "where": map[string]any{"billable": map[string]any{"gt": 1}}})}, nil,
+			"sets: amounts: where's gt orders a number or a string field, and Line's billable holds a boolean"},
+		{"an order of an enum field", map[string][]string{"total": {"amounts"}},
+			map[string]any{"amounts": lineSet(map[string]any{"fold": "count", "where": map[string]any{"size": map[string]any{"lte": "small"}}})}, nil,
+			"sets: amounts: where's lte orders a number or a string field, and Line's size holds a Size"},
+		{"an order of a number against a string", map[string][]string{"total": {"amounts"}},
+			map[string]any{"amounts": lineSet(map[string]any{"fold": "count", "where": map[string]any{"amount": map[string]any{"gte": 1, "lt": "ten"}}})}, nil,
+			`sets: amounts: where's lt orders Line's amount, which holds a number, against "ten"`},
+		{"an order of a string against a number", map[string][]string{"total": {"amounts"}},
+			map[string]any{"amounts": lineSet(map[string]any{"fold": "count", "where": map[string]any{"kind": map[string]any{"gte": 3}}})}, nil,
+			"sets: amounts: where's gte orders Line's kind, which holds a string, against 3"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := loader.LoadService(writeDerivedService(t, ordersDoc(tc.fields, tc.sets, tc.lines), "DB"))
 			if err == nil || !strings.Contains(err.Error(), prefix+tc.want) {
 				t.Fatalf("LoadService = %v, want error containing %q", err, prefix+tc.want)
+			}
+		})
+	}
+}
+
+// A where's tests are held to the configSchema (#1315): the tests a
+// Condition takes and no other, one or more, an order of a number or a
+// string and never a boolean, an isNull of a boolean and an in of a list.
+func TestFormulasWhereTestsAreHeldToTheConfigSchema(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		tests map[string]any
+		want  string
+	}{
+		{"a test a where does not take", map[string]any{"between": []any{1, 2}},
+			"at '/sets/amounts/where/amount': additional properties 'between' not allowed"},
+		{"no test", map[string]any{},
+			"at '/sets/amounts/where/amount': minProperties: got 0, want 1"},
+		{"an order whose operand is a boolean", map[string]any{"gt": true},
+			"at '/sets/amounts/where/amount/gt': got boolean, want number"},
+		{"an isNull that is no boolean", map[string]any{"isNull": "yes"},
+			"at '/sets/amounts/where/amount/isNull': got string, want boolean"},
+		{"an in that is no list", map[string]any{"in": 3},
+			"at '/sets/amounts/where/amount/in': got number, want array"},
+		{"an in of a null", map[string]any{"in": []any{1, nil}},
+			"at '/sets/amounts/where/amount/in/1': 'oneOf' failed, none matched"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sets := map[string]any{"amounts": lineSet(map[string]any{"fold": "count", "where": map[string]any{"amount": tc.tests}})}
+			_, err := loader.LoadService(writeDerivedService(t, ordersDoc(map[string][]string{"total": {"amounts"}}, sets, nil), "DB"))
+			if err == nil || !strings.Contains(err.Error(), "behavior Formulas config: jsonschema validation failed") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("LoadService = %v, want a configSchema refusal containing %q", err, tc.want)
 			}
 		})
 	}

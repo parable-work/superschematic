@@ -200,7 +200,33 @@ writes them, and `test/corpus.test.ts` does not list them.
   settled to the value it held left fresh, a failed function failing the
   field that reads it, `staleFormulas`, an operation of the type as a
   whole, a page at a time and with `all`, a list filtered on `hasStale`,
-  the permission, and each define refusal. No engine implements Formulas.
+  the permission, and each define refusal. An override (#1319): a write
+  over an `overridable` field held and named in `overridden`, a `settle`
+  skipping it, what reads it computed from the written value, a write of
+  no value, `recompute` giving the field back, and a write over a field
+  not marked refused. Inputs beyond the row (#1315): a path through a
+  to-one relation, a folded set, a set handed as rows and a set whose
+  `where` holds `ne` and `gt` beside a bare equality; a line's write that
+  crosses a test, heard by the order it points at when the runner runs
+  the line's change, and one that stays on its side; a row a path
+  reaches, judged at the next read; a deleted line; an order with no
+  customer and no lines; and the define refusals of a `where`'s tests. A
+  set past its bound is not here: reaching it takes 1,001 rows. No engine
+  implements Formulas.
+- `core-ordered.json` (#1316): Ordered's position on a table's field: a
+  create at the end of its group, each value of `within` a group and the
+  rows that hold none another; `moveBefore`, `moveAfter`, `moveToStart`
+  and `moveToEnd`, each writing the one row, and a move that leaves its
+  row where it is, which writes nothing; a move refused beside a row of
+  another group, beside the row itself and beside no row; a caller's
+  write of the position, in an update and in a create, and its `place`,
+  refused; `arrange`, an operation of the type as a whole, giving new
+  positions to the fewest rows and none to rows in the order they have,
+  held to a group, every row of it and no other; an update that changes
+  `within`, which puts the row at the end of the group it joins; a delete,
+  which leaves its group's ends; a table with no `within`, one order;
+  `within` held while the table has rows; and each define refusal. No
+  engine implements Ordered.
 
 Constants and StateRules are declarative behaviors of the core itself
 (step 5's question): their registered declarations state rules that read
@@ -216,6 +242,10 @@ behavior entry that names a `field` (`{ "name": "Reconcile", "field":
 "observed", "config": { ... } }`, the IR's `BehaviorRef.field`) is a use
 anchored on that field, whose owned fields a record holds under the
 field's name (`behaviors.observed`); one without is anchored on the type.
+A write of such a field is the core's to refuse, by its rule `owned`,
+and the replayer hands the core a write whose refusal names that rule
+alone; any other write a store's own-field validation refuses is left
+out.
 A step may carry `events`, the events its command, or every command a
 `runner.runDue` ran, wrote about rows, in order, each `{ schema, id, use,
 kind, at, payload }` (D104). The replayer compares them for every step of
@@ -236,7 +266,9 @@ A test behavior a file composes is the test kit's fixture
 `runtime/engine/rust/rules-testkit/tests/bundles_scenarios.rs`,
 `runtime/engine/rust/rules-testkit/tests/declarative_scenarios.rs`,
 `runtime/engine/rust/rules-testkit/tests/timers_write_scenarios.rs`,
-`runtime/engine/rust/rules-testkit/tests/reactions_set_scenarios.rs` and
+`runtime/engine/rust/rules-testkit/tests/reactions_set_scenarios.rs`,
+`runtime/engine/rust/rules-testkit/tests/formulas_scenarios.rs`,
+`runtime/engine/rust/rules-testkit/tests/ordered_scenarios.rs` and
 `runtime/engine/rust/rules-testkit/tests/comments_scenarios.rs` replay each file on
 the reference host, and `runtime/engine/rust/rules-testkit/tests/transcript.rs` writes each
 one's transcript to `../<name>.transcript.json` with

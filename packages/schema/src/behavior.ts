@@ -420,14 +420,34 @@ export interface FormulaSet {
   readonly schema: string;
   /** Its to-one relation to this type. */
   readonly link: string;
-  /** What an instance holds to be in the set, by own field: 1 to 8, each a string, a number or a boolean the field equals. */
-  readonly where?: Readonly<Record<string, string | number | boolean>>;
+  /** What an instance holds to be in the set, by own field: 1 to 8, each a string, a number or a boolean the field equals, or the tests of the field, every one of which it passes (#1315). */
+  readonly where?: Readonly<Record<string, string | number | boolean | FormulaSetTests>>;
   /** The fold that gives the set one number: the count of its instances, or the sum, min or max of field. A set gives a fold or fields, never both. */
   readonly fold?: "count" | "sum" | "min" | "max";
   /** The number field sum, min and max read; count reads none. */
   readonly field?: string;
   /** The own fields of each instance the function is handed, in key order: 1 to 16. */
   readonly fields?: readonly string[];
+}
+
+/** The tests a Formulas set's where takes of a field (#1315), which are the ORM's filter's by the same names: one or more, every one of which an instance passes. */
+export interface FormulaSetTests {
+  /** The field has a value equal to this one; numbers compare by value. */
+  readonly eq?: string | number | boolean;
+  /** The field has no value equal to this one: a field with no value passes. */
+  readonly ne?: string | number | boolean;
+  /** The field has a value after this one: numbers by value, strings by code point. */
+  readonly gt?: string | number;
+  /** The field has a value equal to this one or after it. */
+  readonly gte?: string | number;
+  /** The field has a value before this one: numbers by value, strings by code point. */
+  readonly lt?: string | number;
+  /** The field has a value equal to this one or before it. */
+  readonly lte?: string | number;
+  /** The field has a value equal to one of these, at most 64; an empty list filters nothing. */
+  readonly in?: readonly (string | number | boolean)[];
+  /** The field has no value (true), or has one (false). */
+  readonly isNull?: boolean;
 }
 
 /** Provenance's config. */
