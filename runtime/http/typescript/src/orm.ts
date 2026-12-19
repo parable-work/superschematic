@@ -544,6 +544,16 @@ export interface TableHistoryDefinition {
   readonly pruneFunction?: string;
 }
 
+/** A term of a table's own order (TableDefinition.tableOrder), in the definition's dialect, sqlutil.OrderTermSQL. */
+export interface TableOrderTerm {
+  /** The term, qualified by its table: a column, or a column of text as code points order it. */
+  readonly sql: string;
+  /** The same of the row a page key names. */
+  readonly pageKey: string;
+  /** A column that may be null, whose nulls a page orders last. */
+  readonly nulls?: boolean;
+}
+
 /** A table, as a types package's ./orm entry describes it. */
 export interface TableDefinition {
   /** The table type. */
@@ -570,6 +580,15 @@ export interface TableDefinition {
   readonly readOnly?: boolean;
   /** A @versioned or @optimistic table with a _version column (D106). */
   readonly hasVersion?: boolean;
+  /**
+   * The order a person sets the rows of a table that composes Ordered in
+   * (#1316): what the use's within holds, when it names a field, then the
+   * row's position. A findPage that names no sort orders by its terms,
+   * then by the key, as a list with no sort reads in development and
+   * runtime mode. Its columns are not sort fields: no caller names them.
+   * Absent for every other table, whose pages read in key order.
+   */
+  readonly tableOrder?: readonly TableOrderTerm[];
   /** A @versioned table whose hard deletes set the history actor. */
   readonly historyActor?: boolean;
   /** A @versioned table's history table layout (D17, D79); absent for a table that is not @versioned. */
@@ -2990,7 +3009,11 @@ class TableRepository implements PlainRepository<Values> {
         return { rows: [], selection };
       }
       const fkCol = this.column(partitionBy);
-      const windowOrder = order.clause !== '' ? order.clause : this.clauses.orderBy + fill(this.clauses.orderTerm, this.keyColumn().qualified, 'ASC');
+      // With no order given, each parent's rows are read by the key, or,
+      // of a table that composes Ordered, in the order a person set, then
+      // by the key (#1316).
+      const ownOrder = (this.def.tableOrder ?? []).map(term => `${term.sql} ASC${term.nulls ? ' NULLS LAST' : ''}, `).join('');
+      const windowOrder = order.clause !== '' ? order.clause : this.clauses.orderBy + ownOrder + fill(this.clauses.orderTerm, this.keyColumn().qualified, 'ASC');
       const innerSelect = `${this.selectText(selection)}, ROW_NUMBER() OVER (PARTITION BY ${fkCol.qualified}${windowOrder}) AS _rn`;
       const innerSql = fill(s.findMany, innerSelect, order.joins + where, '', '');
       const outerCols = selection.columns.map(c => `_w."${columnKey(c.column)}"`).join(', ');
@@ -3859,23 +3882,44 @@ class TableRepository implements PlainRepository<Values> {
     const limit = options.limit ? options.limit : this.orm.defaultLimit;
     const key = this.keyColumn();
     let rawSorts: readonly { readonly field: string; readonly desc?: boolean }[];
+    // unsorted is a page that names no sort, which reads in the table's
+    // default order: the key's, or the order a person set (#1316).
+    let unsorted = false;
     if (options.sort === undefined) {
       rawSorts = [{ field: this.def.key, desc: false }];
+      unsorted = true;
     } else if (Array.isArray(options.sort)) {
       rawSorts = options.sort.length > 0 ? options.sort : [{ field: this.def.key, desc: false }];
+      unsorted = options.sort.length === 0;
     } else {
       const single = options.sort as PageSortOf<string>;
       rawSorts = single.terms && single.terms.length > 0 ? single.terms : [single];
     }
     const s = this.def.statements;
     const resolved: {
-      readonly column: TableColumn;
+      /** The term qualified by the table, as the order and the keyset write it. */
+      readonly sql: string;
       readonly desc: boolean;
       readonly nulls: boolean;
       readonly pageKey: string;
     }[] = [];
     const seen = new Set<string>();
     let keyIndex = -1;
+    // A page that names no sort reads the rows of a table that composes
+    // Ordered in the order a person set (#1316), where any other table's
+    // reads them by the key: the table's order, then the key, which the
+    // keyset below appends.
+    const tableOrder = this.def.tableOrder;
+    if (unsorted && tableOrder && tableOrder.length > 0) {
+      for (const term of tableOrder) {
+        const nulls = Boolean(term.nulls);
+        if (nulls && (!s.pageAfterNulls || !s.pageOrderNulls)) {
+          throw new Error(`orm: ${this.def.name}'s order holds a column that may be null, and these types hold no statement that pages by one: build them again`);
+        }
+        resolved.push({ sql: term.sql, desc: false, nulls, pageKey: term.pageKey });
+      }
+      rawSorts = [];
+    }
     for (let i = 0; i < rawSorts.length; i++) {
       const term = rawSorts[i]!;
       const column = this.def.columns.find(c => c.name === term.field && (c.key || c.sortable));
@@ -3895,7 +3939,7 @@ class TableRepository implements PlainRepository<Values> {
         throw new Error(`orm: ${this.def.name}.${column.name} may be null, and these types hold no statement that pages by one: build them again`);
       }
       resolved.push({
-        column,
+        sql: column.qualified,
         desc: Boolean(term.desc),
         nulls,
         pageKey: fill(this.clauses.pageKey, column.column),
@@ -3937,26 +3981,26 @@ class TableRepository implements PlainRepository<Values> {
           // The key's row gives the sort field's value. After a null come the
           // nulls past the key; after a value, every null and the values past
           // it.
-          let afterValue = fill(s.pageAfter, primary.column.qualified, comparison, primary.pageKey, placeholder, placeholder);
-          if (primary.nulls) afterValue = fill(s.pageAfterNulls!, primary.pageKey, placeholder, primary.column.qualified, afterKey, primary.column.qualified, afterValue);
+          let afterValue = fill(s.pageAfter, primary.sql, comparison, primary.pageKey, placeholder, placeholder);
+          if (primary.nulls) afterValue = fill(s.pageAfterNulls!, primary.pageKey, placeholder, primary.sql, afterKey, primary.sql, afterValue);
           conditions.push(afterValue);
         }
       } else {
         const pkPageKey = fill(this.clauses.pageKey, key.column);
         const keysetTerms = hasKey
           ? resolved.slice(0, keyIndex + 1)
-          : [...resolved, { column: key, desc: resolved[resolved.length - 1]!.desc, nulls: false, pageKey: pkPageKey }];
+          : [...resolved, { sql: key.qualified, desc: resolved[resolved.length - 1]!.desc, nulls: false, pageKey: pkPageKey }];
         const branches: string[] = [];
         const prefixes: string[] = [];
         for (let i = 0; i < keysetTerms.length; i++) {
           const t = keysetTerms[i]!;
           const op = t.desc ? '<' : '>';
           const afterTerm = t.nulls
-            ? `((${t.pageKey} IS NOT NULL AND ${t.column.qualified} IS NULL) OR (${t.column.qualified} IS NOT NULL AND ${t.pageKey} IS NOT NULL AND ${t.column.qualified} ${op} ${t.pageKey}))`
-            : `${t.column.qualified} ${op} ${t.pageKey}`;
+            ? `((${t.pageKey} IS NOT NULL AND ${t.sql} IS NULL) OR (${t.sql} IS NOT NULL AND ${t.pageKey} IS NOT NULL AND ${t.sql} ${op} ${t.pageKey}))`
+            : `${t.sql} ${op} ${t.pageKey}`;
           const eqTerm = t.nulls
-            ? `((${t.column.qualified} IS NULL AND ${t.pageKey} IS NULL) OR (${t.column.qualified} IS NOT NULL AND ${t.pageKey} IS NOT NULL AND ${t.column.qualified} = ${t.pageKey}))`
-            : `${t.column.qualified} = ${t.pageKey}`;
+            ? `((${t.sql} IS NULL AND ${t.pageKey} IS NULL) OR (${t.sql} IS NOT NULL AND ${t.pageKey} IS NOT NULL AND ${t.sql} = ${t.pageKey}))`
+            : `${t.sql} = ${t.pageKey}`;
           branches.push(prefixes.length === 0 ? afterTerm : `(${prefixes.join(' AND ')} AND ${afterTerm})`);
           if (i + 1 < keysetTerms.length) prefixes.push(eqTerm);
         }
@@ -3970,10 +4014,10 @@ class TableRepository implements PlainRepository<Values> {
     }
     let order: string;
     if (resolved.length === 1) {
-      order = fill(primary.nulls ? s.pageOrderNulls! : s.pageOrder, primary.column.qualified, direction);
+      order = fill(primary.nulls ? s.pageOrderNulls! : s.pageOrder, primary.sql, direction);
       if (!firstIsKey) order += fill(s.pageTiebreak, direction);
     } else {
-      const parts = resolved.map(t => `${t.column.qualified} ${t.desc ? 'DESC' : 'ASC'}${t.nulls ? ' NULLS LAST' : ''}`);
+      const parts = resolved.map(t => `${t.sql} ${t.desc ? 'DESC' : 'ASC'}${t.nulls ? ' NULLS LAST' : ''}`);
       if (!hasKey) parts.push(`${key.qualified} ${resolved[resolved.length - 1]!.desc ? 'DESC' : 'ASC'}`);
       order = ` ORDER BY ${parts.join(', ')}`;
     }
@@ -3987,9 +4031,9 @@ class TableRepository implements PlainRepository<Values> {
             s.pageAfterNulls!,
             primary.pageKey, afterPlaceholder, pageKeyTenant,
             columns,
-            columns, primary.column.qualified, primary.column.qualified, primary.column.qualified, comparison, afterPlaceholder, conditions.length > 0 ? this.clauses.and + conditions.join(this.clauses.and) : '', order, limit + 1,
-            columns, primary.column.qualified, primary.column.qualified, conditions.length > 0 ? this.clauses.and + conditions.join(this.clauses.and) : '', order, limit + 1,
-            columns, primary.column.qualified, primary.column.qualified, afterKeyClause, conditions.length > 0 ? this.clauses.and + conditions.join(this.clauses.and) : '', order, limit + 1,
+            columns, primary.sql, primary.sql, primary.sql, comparison, afterPlaceholder, conditions.length > 0 ? this.clauses.and + conditions.join(this.clauses.and) : '', order, limit + 1,
+            columns, primary.sql, primary.sql, conditions.length > 0 ? this.clauses.and + conditions.join(this.clauses.and) : '', order, limit + 1,
+            columns, primary.sql, primary.sql, afterKeyClause, conditions.length > 0 ? this.clauses.and + conditions.join(this.clauses.and) : '', order, limit + 1,
             direction, direction, limit + 1,
           )
         : fill(s.page, columns, repo.whereOf(conditions), order, limit + 1);

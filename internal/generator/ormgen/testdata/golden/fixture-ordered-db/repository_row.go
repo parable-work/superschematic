@@ -435,6 +435,18 @@ var rowSortColumns = map[RowSortField]struct {
 	RowSortByRank:  {`"row".rank`, `page_key.rank`, true},
 }
 
+// rowTableOrder is the order a person sets Row's rows in (#1316):
+// what Ordered's within holds, when it names a field, then the row's
+// position, a row that holds none of either after those that do. A FindPage
+// that names no sort orders by it, then by the key, as a list with no sort
+// reads in development and runtime mode. Its columns are not sort fields: no
+// caller names them, so within's foreign key orders a page though no sort
+// takes a relation.
+var rowTableOrder = []pageSortTerm{
+	{sql: `"row".sheet_id`, key: `page_key.sheet_id`, nulls: false},
+	{sql: `"row".rank`, key: `page_key.rank`, nulls: true},
+}
+
 // resolveRowOrderBy resolves a single RowOrderBy term
 // (own column or recursive to-one relation path) and appends any required LEFT
 // JOINs to state (#664).
@@ -1153,7 +1165,9 @@ func (r *RowRepository) findRelatedPerParent(ctx context.Context, partitionBy st
 	whereClause := filter.buildWhereClause(&args, 0)
 	orderJoins, orderByClause := buildRowOrderByPlan(opts.OrderBy, `"row"`)
 	if orderByClause == "" {
-		orderByClause = " ORDER BY " + `"row".id` + " ASC"
+		// With no order given, each parent's rows are read in the order a
+		// person set (#1316), then by the key.
+		orderByClause = " ORDER BY " + `"row".sheet_id ASC, "row".rank ASC NULLS LAST, "row".id ASC`
 	}
 	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
 	innerQuery := fmt.Sprintf(`SELECT %s FROM "row"%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
@@ -1323,6 +1337,10 @@ func (r *RowRepository) findRows(ctx context.Context, method, query string, args
 // no longer exists in an order by a sort field, is ErrPageKey. A key of another
 // order cannot be told from one of this order: the router refuses a cursor
 // of another sort before FindPage reads it.
+//
+// A page that names no sort reads the rows in the order a person set
+// (#1316, rowTableOrder), then by id, and its key's row places
+// the page as in an order by a sort field.
 func (r *RowRepository) FindPage(ctx context.Context, filter *RowFilter, opts *RowPageOptions) (*RowPage, error) {
 	if opts == nil || opts.Fields.IsZero() {
 		return nil, fmt.Errorf("fields must be specified in PageOptions for performance")
@@ -1347,6 +1365,17 @@ func (r *RowRepository) FindPage(ctx context.Context, filter *RowFilter, opts *R
 	terms := make([]pageSortTerm, 0, len(rawSorts))
 	seen := make(map[RowSortField]bool, len(rawSorts))
 	keyIndex := -1
+	if len(rawSorts) == 1 && rawSorts[0].Field == "" {
+		// A page that names no sort reads the rows in the order a person
+		// set (#1316), where a table with no order of its own reads them
+		// by the key: the table's order, then the key, which the keyset
+		// below appends.
+		for _, term := range rowTableOrder {
+			term.desc = rawSorts[0].Desc
+			terms = append(terms, term)
+		}
+		rawSorts = nil
+	}
 	for i, s := range rawSorts {
 		field := s.Field
 		if field == "" && len(rawSorts) == 1 {

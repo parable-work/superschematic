@@ -816,6 +816,21 @@ var {{ lowerFirst .TypeName }}SortColumns = map[{{ .TypeName }}SortField]struct 
 	{{ $.TypeName }}SortBy{{ toGoName .Name }}: { {{- goRawString .SQL.Qualified }}, {{ goRawString .SQL.PageKey }}, {{ .SortNulls -}} },
 	{{- end }}
 }
+{{- if and .TableOrder (not .OmitFindPage) }}
+
+// {{ lowerFirst .TypeName }}TableOrder is the order a person sets {{ .TypeName }}'s rows in (#1316):
+// what Ordered's within holds, when it names a field, then the row's
+// position, a row that holds none of either after those that do. A FindPage
+// that names no sort orders by it, then by the key, as a list with no sort
+// reads in development and runtime mode. Its columns are not sort fields: no
+// caller names them, so within's foreign key orders a page though no sort
+// takes a relation.
+var {{ lowerFirst .TypeName }}TableOrder = []pageSortTerm{
+	{{- range .TableOrder }}
+	{sql: {{ goRawString .SQL }}, key: {{ goRawString .PageKey }}, nulls: {{ .Nulls }}},
+	{{- end }}
+}
+{{- end }}
 
 // resolve{{ .TypeName }}OrderBy resolves a single {{ .TypeName }}OrderBy term
 // (own column or recursive to-one relation path) and appends any required LEFT
@@ -2761,7 +2776,13 @@ func (r *{{ .Name }}) findRelatedPerParent(ctx context.Context, partitionBy stri
 	}
 	{{- end }}
 	if orderByClause == "" {
+		{{- if .TableOrderBy }}
+		// With no order given, each parent's rows are read in the order a
+		// person set (#1316), then by the key.
+		orderByClause = " ORDER BY " + {{ goRawString .TableOrderBy }}
+		{{- else }}
 		orderByClause = " ORDER BY " + {{ goRawString .PrimaryKeySortField.SQL.Qualified }} + " ASC"
+		{{- end }}
 	}
 	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
 	innerQuery := fmt.Sprintf({{ goRawString .SQL.FindMany }}, innerSelect, orderJoins+whereClause, "", "")
@@ -3319,6 +3340,12 @@ func (r *{{ .Name }}) hydrateHasMany(ctx context.Context, results []*types.{{ .T
 // no longer exists in an order by a sort field, is ErrPageKey. A key of another
 // order cannot be told from one of this order: the router refuses a cursor
 // of another sort before FindPage reads it.
+{{- if .TableOrder }}
+//
+// A page that names no sort reads the rows in the order a person set
+// (#1316, {{ lowerFirst .TypeName }}TableOrder), then by {{ .PrimaryKeySortField.Name }}, and its key's row places
+// the page as in an order by a sort field.
+{{- end }}
 func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}PageOptions) (*{{ .TypeName }}Page, error) {
 	{{- if .TenantScoped }}
 	ctx, tenantID, hasTenant, tenantErr := r.requireTenant(ctx, false)
@@ -3354,6 +3381,19 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	terms := make([]pageSortTerm, 0, len(rawSorts))
 	seen := make(map[{{ .TypeName }}SortField]bool, len(rawSorts))
 	keyIndex := -1
+	{{- if .TableOrder }}
+	if len(rawSorts) == 1 && rawSorts[0].Field == "" {
+		// A page that names no sort reads the rows in the order a person
+		// set (#1316), where a table with no order of its own reads them
+		// by the key: the table's order, then the key, which the keyset
+		// below appends.
+		for _, term := range {{ lowerFirst .TypeName }}TableOrder {
+			term.desc = rawSorts[0].Desc
+			terms = append(terms, term)
+		}
+		rawSorts = nil
+	}
+	{{- end }}
 	for i, s := range rawSorts {
 		field := s.Field
 		if field == "" && len(rawSorts) == 1 {

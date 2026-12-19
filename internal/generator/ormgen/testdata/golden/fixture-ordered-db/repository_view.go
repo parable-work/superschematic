@@ -413,6 +413,17 @@ var viewSortColumns = map[ViewSortField]struct {
 	ViewSortByRank: {`"view".rank`, `page_key.rank`, true},
 }
 
+// viewTableOrder is the order a person sets View's rows in (#1316):
+// what Ordered's within holds, when it names a field, then the row's
+// position, a row that holds none of either after those that do. A FindPage
+// that names no sort orders by it, then by the key, as a list with no sort
+// reads in development and runtime mode. Its columns are not sort fields: no
+// caller names them, so within's foreign key orders a page though no sort
+// takes a relation.
+var viewTableOrder = []pageSortTerm{
+	{sql: `"view".rank`, key: `page_key.rank`, nulls: true},
+}
+
 // resolveViewOrderBy resolves a single ViewOrderBy term
 // (own column or recursive to-one relation path) and appends any required LEFT
 // JOINs to state (#664).
@@ -947,7 +958,9 @@ func (r *ViewRepository) findRelatedPerParent(ctx context.Context, partitionBy s
 	whereClause := filter.buildWhereClause(&args, 0)
 	orderJoins, orderByClause := buildViewOrderByPlan(opts.OrderBy, `"view"`)
 	if orderByClause == "" {
-		orderByClause = " ORDER BY " + `"view".id` + " ASC"
+		// With no order given, each parent's rows are read in the order a
+		// person set (#1316), then by the key.
+		orderByClause = " ORDER BY " + `"view".rank ASC NULLS LAST, "view".id ASC`
 	}
 	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
 	innerQuery := fmt.Sprintf(`SELECT %s FROM "view"%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
@@ -1066,6 +1079,10 @@ func (r *ViewRepository) findRows(ctx context.Context, method, query string, arg
 // no longer exists in an order by a sort field, is ErrPageKey. A key of another
 // order cannot be told from one of this order: the router refuses a cursor
 // of another sort before FindPage reads it.
+//
+// A page that names no sort reads the rows in the order a person set
+// (#1316, viewTableOrder), then by id, and its key's row places
+// the page as in an order by a sort field.
 func (r *ViewRepository) FindPage(ctx context.Context, filter *ViewFilter, opts *ViewPageOptions) (*ViewPage, error) {
 	if opts == nil || opts.Fields.IsZero() {
 		return nil, fmt.Errorf("fields must be specified in PageOptions for performance")
@@ -1090,6 +1107,17 @@ func (r *ViewRepository) FindPage(ctx context.Context, filter *ViewFilter, opts 
 	terms := make([]pageSortTerm, 0, len(rawSorts))
 	seen := make(map[ViewSortField]bool, len(rawSorts))
 	keyIndex := -1
+	if len(rawSorts) == 1 && rawSorts[0].Field == "" {
+		// A page that names no sort reads the rows in the order a person
+		// set (#1316), where a table with no order of its own reads them
+		// by the key: the table's order, then the key, which the keyset
+		// below appends.
+		for _, term := range viewTableOrder {
+			term.desc = rawSorts[0].Desc
+			terms = append(terms, term)
+		}
+		rawSorts = nil
+	}
 	for i, s := range rawSorts {
 		field := s.Field
 		if field == "" && len(rawSorts) == 1 {

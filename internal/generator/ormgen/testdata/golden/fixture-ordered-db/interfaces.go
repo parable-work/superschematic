@@ -69,6 +69,35 @@ type SheetRepositoryInterface interface {
 	DeleteMany(ctx context.Context, filter *SheetFilter) (int, error)
 }
 
+// ReadOnlyTaskRepositoryInterface is the reads of TaskRepositoryInterface (D150).
+type ReadOnlyTaskRepositoryInterface interface {
+	GetOne(ctx context.Context, id types.IdentityUUID, opts *TaskGetOptions) (*types.Task, error)
+	GetManyByIDs(ctx context.Context, ids []types.IdentityUUID) (map[types.IdentityUUID]*types.Task, error)
+	FindOne(ctx context.Context, filter *TaskFilter, opts *TaskFindOptions) (*types.Task, error)
+	FindMany(ctx context.Context, filter *TaskFilter, opts *TaskFindOptions) ([]*types.Task, int, error)
+	FindPage(ctx context.Context, filter *TaskFilter, opts *TaskPageOptions) (*TaskPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Task, error)
+}
+
+// TaskRepositoryInterface defines the contract for Task data access.
+type TaskRepositoryInterface interface {
+	GetOne(ctx context.Context, id types.IdentityUUID, opts *TaskGetOptions) (*types.Task, error)
+	GetManyByIDs(ctx context.Context, ids []types.IdentityUUID) (map[types.IdentityUUID]*types.Task, error)
+	FindOne(ctx context.Context, filter *TaskFilter, opts *TaskFindOptions) (*types.Task, error)
+	FindMany(ctx context.Context, filter *TaskFilter, opts *TaskFindOptions) ([]*types.Task, int, error)
+	FindPage(ctx context.Context, filter *TaskFilter, opts *TaskPageOptions) (*TaskPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Task, error)
+	CreateOne(ctx context.Context, input *TaskCreate) (*types.Task, error)
+	CreateMany(ctx context.Context, inputs []*TaskCreate) ([]*types.Task, error)
+	UpdateOne(ctx context.Context, id types.IdentityUUID, update *TaskUpdate) (*types.Task, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *TaskUpdate) (*types.Task, error)
+	UpdateMany(ctx context.Context, filter *TaskFilter, update *TaskUpdate) (int, error)
+	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
+	DeleteMany(ctx context.Context, filter *TaskFilter) (int, error)
+	Rank() TaskRankOperations
+}
+
 // ReadOnlyViewRepositoryInterface is the reads of ViewRepositoryInterface (D150).
 type ReadOnlyViewRepositoryInterface interface {
 	GetOne(ctx context.Context, id types.IdentityUUID, opts *ViewGetOptions) (*types.View, error)
@@ -104,6 +133,7 @@ type ViewRepositoryInterface interface {
 type ReadOnlyDatabaseInterface interface {
 	GetRowReadOnlyRepository() ReadOnlyRowRepositoryInterface
 	GetSheetReadOnlyRepository() ReadOnlySheetRepositoryInterface
+	GetTaskReadOnlyRepository() ReadOnlyTaskRepositoryInterface
 	GetViewReadOnlyRepository() ReadOnlyViewRepositoryInterface
 	ReadOnlyTransaction(ctx context.Context, fn func(ReadOnlyTxInterface) error) error
 	Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error)
@@ -116,6 +146,7 @@ type ReadOnlyDatabaseInterface interface {
 type ReadOnlyTxInterface interface {
 	GetRowReadOnlyRepository() ReadOnlyRowRepositoryInterface
 	GetSheetReadOnlyRepository() ReadOnlySheetRepositoryInterface
+	GetTaskReadOnlyRepository() ReadOnlyTaskRepositoryInterface
 	GetViewReadOnlyRepository() ReadOnlyViewRepositoryInterface
 	Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error)
 }
@@ -134,6 +165,8 @@ type DatabaseInterface interface {
 	GetRowReadOnlyRepository() ReadOnlyRowRepositoryInterface
 	GetSheetRepository() SheetRepositoryInterface
 	GetSheetReadOnlyRepository() ReadOnlySheetRepositoryInterface
+	GetTaskRepository() TaskRepositoryInterface
+	GetTaskReadOnlyRepository() ReadOnlyTaskRepositoryInterface
 	GetViewRepository() ViewRepositoryInterface
 	GetViewReadOnlyRepository() ReadOnlyViewRepositoryInterface
 }
@@ -147,6 +180,8 @@ type TxInterface interface {
 	GetRowReadOnlyRepository() ReadOnlyRowRepositoryInterface
 	GetSheetRepository() SheetRepositoryInterface
 	GetSheetReadOnlyRepository() ReadOnlySheetRepositoryInterface
+	GetTaskRepository() TaskRepositoryInterface
+	GetTaskReadOnlyRepository() ReadOnlyTaskRepositoryInterface
 	GetViewRepository() ViewRepositoryInterface
 	GetViewReadOnlyRepository() ReadOnlyViewRepositoryInterface
 }
@@ -156,6 +191,7 @@ type NoOpDatabase struct {
 	tx    *NoOpTx
 	Row   *NoOpRowRepository
 	Sheet *NoOpSheetRepository
+	Task  *NoOpTaskRepository
 	View  *NoOpViewRepository
 }
 
@@ -163,6 +199,7 @@ type NoOpDatabase struct {
 type NoOpTx struct {
 	Row   *NoOpRowRepository
 	Sheet *NoOpSheetRepository
+	Task  *NoOpTaskRepository
 	View  *NoOpViewRepository
 }
 
@@ -174,6 +211,8 @@ func NewNoOpDatabase() *NoOpDatabase {
 	tx.Row = db.Row
 	db.Sheet = &NoOpSheetRepository{}
 	tx.Sheet = db.Sheet
+	db.Task = &NoOpTaskRepository{}
+	tx.Task = db.Task
 	db.View = &NoOpViewRepository{}
 	tx.View = db.View
 	return db
@@ -463,6 +502,124 @@ func (r *NoOpSheetRepository) DeleteMany(_ context.Context, _ *SheetFilter) (int
 	return 0, nil
 }
 
+func (db *NoOpDatabase) GetTaskRepository() TaskRepositoryInterface {
+	return db.Task
+}
+
+func (db *NoOpDatabase) GetTaskReadOnlyRepository() ReadOnlyTaskRepositoryInterface {
+	return db.Task
+}
+
+func (tx *NoOpTx) GetTaskRepository() TaskRepositoryInterface {
+	return tx.Task
+}
+
+func (tx *NoOpTx) GetTaskReadOnlyRepository() ReadOnlyTaskRepositoryInterface {
+	return tx.Task
+}
+
+// NoOpTaskRepository provides deterministic no-op repository behavior.
+type NoOpTaskRepository struct{}
+
+func (r *NoOpTaskRepository) GetOne(_ context.Context, _ types.IdentityUUID, _ *TaskGetOptions) (*types.Task, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpTaskRepository) GetManyByIDs(_ context.Context, _ []types.IdentityUUID) (map[types.IdentityUUID]*types.Task, error) {
+	return map[types.IdentityUUID]*types.Task{}, nil
+}
+
+func (r *NoOpTaskRepository) FindOne(_ context.Context, _ *TaskFilter, _ *TaskFindOptions) (*types.Task, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpTaskRepository) FindMany(_ context.Context, _ *TaskFilter, _ *TaskFindOptions) ([]*types.Task, int, error) {
+	return []*types.Task{}, 0, nil
+}
+
+func (r *NoOpTaskRepository) FindPage(_ context.Context, _ *TaskFilter, _ *TaskPageOptions) (*TaskPage, error) {
+	return &TaskPage{Rows: []*types.Task{}}, nil
+}
+
+func (r *NoOpTaskRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Task, error) {
+	return []*types.Task{}, nil
+}
+
+func (r *NoOpTaskRepository) CreateOne(_ context.Context, input *TaskCreate) (*types.Task, error) {
+	return input.row(), nil
+}
+
+func (r *NoOpTaskRepository) CreateMany(_ context.Context, inputs []*TaskCreate) ([]*types.Task, error) {
+	rows := make([]*types.Task, len(inputs))
+	for i, input := range inputs {
+		rows[i] = input.row()
+	}
+	return rows, nil
+}
+
+func (r *NoOpTaskRepository) UpdateOne(_ context.Context, _ types.IdentityUUID, _ *TaskUpdate) (*types.Task, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpTaskRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *TaskUpdate) (*types.Task, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpTaskRepository) UpdateMany(_ context.Context, _ *TaskFilter, _ *TaskUpdate) (int, error) {
+	return 0, nil
+}
+
+func (r *NoOpTaskRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpTaskRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
+	return nil
+}
+
+func (r *NoOpTaskRepository) DeleteMany(_ context.Context, _ *TaskFilter) (int, error) {
+	return 0, nil
+}
+
+// Rank returns operations of Task's rank that find no row.
+func (r *NoOpTaskRepository) Rank() TaskRankOperations {
+	return noOpTaskRankOperations{}
+}
+
+// noOpTaskRankOperations answers each operation of TaskRankOperations with
+// ErrNotFound.
+type noOpTaskRankOperations struct{}
+
+func (noOpTaskRankOperations) MoveBefore(_ context.Context, _ types.IdentityUUID, _ TaskRankMoveBeforeParams) (*TaskRankMoveBeforeResult, error) {
+	var none *TaskRankMoveBeforeResult
+	return none, ErrNotFound
+}
+
+func (noOpTaskRankOperations) MoveAfter(_ context.Context, _ types.IdentityUUID, _ TaskRankMoveAfterParams) (*TaskRankMoveAfterResult, error) {
+	var none *TaskRankMoveAfterResult
+	return none, ErrNotFound
+}
+
+func (noOpTaskRankOperations) MoveToStart(_ context.Context, _ types.IdentityUUID, _ json.RawMessage) (*TaskRankMoveToStartResult, error) {
+	var none *TaskRankMoveToStartResult
+	return none, ErrNotFound
+}
+
+func (noOpTaskRankOperations) MoveToEnd(_ context.Context, _ types.IdentityUUID, _ json.RawMessage) (*TaskRankMoveToEndResult, error) {
+	var none *TaskRankMoveToEndResult
+	return none, ErrNotFound
+}
+
+func (noOpTaskRankOperations) Place(_ context.Context, _ types.IdentityUUID, _ TaskRankPlaceParams) (*TaskRankPlaceResult, error) {
+	var none *TaskRankPlaceResult
+	return none, ErrNotFound
+}
+
+func (noOpTaskRankOperations) Arrange(_ context.Context, _ TaskRankArrangeParams) (*TaskRankArrangeResult, error) {
+	var none *TaskRankArrangeResult
+	return none, ErrNotFound
+}
+
 func (db *NoOpDatabase) GetViewRepository() ViewRepositoryInterface {
 	return db.View
 }
@@ -598,6 +755,10 @@ var (
 	_ SheetRepositoryInterface         = (*NoOpSheetRepository)(nil)
 	_ ReadOnlySheetRepositoryInterface = (*SheetRepository)(nil)
 	_ ReadOnlySheetRepositoryInterface = (*NoOpSheetRepository)(nil)
+	_ TaskRepositoryInterface          = (*TaskRepository)(nil)
+	_ TaskRepositoryInterface          = (*NoOpTaskRepository)(nil)
+	_ ReadOnlyTaskRepositoryInterface  = (*TaskRepository)(nil)
+	_ ReadOnlyTaskRepositoryInterface  = (*NoOpTaskRepository)(nil)
 	_ ViewRepositoryInterface          = (*ViewRepository)(nil)
 	_ ViewRepositoryInterface          = (*NoOpViewRepository)(nil)
 	_ ReadOnlyViewRepositoryInterface  = (*ViewRepository)(nil)

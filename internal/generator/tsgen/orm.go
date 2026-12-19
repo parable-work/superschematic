@@ -215,6 +215,11 @@ type ORMTable struct {
 	SoftDelete   bool
 	HasVersion   bool
 	HistoryActor bool
+	// TableOrder is the order a person sets the rows of a table that
+	// composes Ordered in (#1316, sqlutil.TableModel.TableOrder), in the
+	// definition's dialect: the terms a findPage that names no sort orders
+	// by, before the key. Empty for every other table.
+	TableOrder []sqlutil.OrderTermSQL
 	// History is the @versioned table's history table layout (D17, D79);
 	// nil for a table that is not @versioned.
 	History *sqlutil.HistoryModel
@@ -713,6 +718,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 			KeyType:      keyTypes[t.Type],
 			SoftDelete:   t.SoftDelete,
 			HasVersion:   t.HasVersion,
+			TableOrder:   t.TableOrderSQL(),
 			LiveRoot:     t.LiveRoot != "",
 			HistoryActor: t.HistoryActor != "",
 			History:      sqlutil.HistoryModelOf(t, schema.Types[t.Type]),

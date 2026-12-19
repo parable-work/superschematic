@@ -11,7 +11,8 @@ import (
 )
 
 // The fixture of #1316's Ordered: a database whose Row is ordered within
-// its sheet on its rank field, and whose View is ordered across the table.
+// its sheet on its rank field, whose View is ordered across the table, and
+// whose Task is ordered within its lane, a text it may hold none of.
 const orderedDBFixture = "../internal/loader/tsreader/testdata/services/fixture-ordered-db"
 
 // TestOrderedFixtureLoads: the fixture loads with no warning and no error;
@@ -43,7 +44,15 @@ func TestOrderedFixtureLoads(t *testing.T) {
 	if refs := view.FieldBehaviors(); len(refs) != 1 || refs[0].Name != "Ordered" || refs[0].Field != "rank" || strings.Contains(string(refs[0].Config), "within") {
 		t.Errorf("View's uses = %s", marshal(t, refs))
 	}
-	for _, td := range []*ir.TypeDef{row, view} {
+	task := db.Types["Task"]
+	if task == nil || !task.Optimistic {
+		t.Fatalf("Task = %s", marshal(t, task))
+	}
+	if refs := task.FieldBehaviors(); len(refs) != 1 || refs[0].Name != "Ordered" || refs[0].Field != "rank" ||
+		!strings.Contains(string(refs[0].Config), `"within":"lane"`) {
+		t.Errorf("Task's uses = %s", marshal(t, refs))
+	}
+	for _, td := range []*ir.TypeDef{row, view, task} {
 		var owned []string
 		for _, fd := range td.Fields {
 			if fd.Owned() {
@@ -60,7 +69,7 @@ func TestOrderedFixtureLoads(t *testing.T) {
 			t.Errorf("%s's indexes = %s, want one on rank", td.Name, marshal(t, td.Indexes))
 		}
 	}
-	for _, name := range []string{"RowRankEnds", "ViewRankEnds"} {
+	for _, name := range []string{"RowRankEnds", "ViewRankEnds", "TaskRankEnds"} {
 		ends := db.Types[name]
 		if ends == nil || ends.Origin != ir.OriginBehavior || ends.BehaviorTable == nil || ends.BehaviorTable.Use != "rank" || ends.BehaviorTable.RowField != "" || !ends.Optimistic {
 			t.Fatalf("%s = %s", name, marshal(t, ends))

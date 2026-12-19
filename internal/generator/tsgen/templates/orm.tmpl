@@ -316,6 +316,13 @@ export const {{.Const}}: TableDefinition = {
     {{.Name}}: {{jsonString .SQL}},
 {{- end}}
   },
+{{- if .TableOrder}}
+  tableOrder: [
+{{- range .TableOrder}}
+    { sql: {{jsonString .SQL}}, pageKey: {{jsonString .PageKey}}{{if .Nulls}}, nulls: true{{end}} },
+{{- end}}
+  ],
+{{- end}}
 {{- if or .SoftDelete .LiveRoot}}
   softDelete: true,
 {{- end}}

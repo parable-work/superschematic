@@ -118,6 +118,12 @@ func TestWriteTypesGolden(t *testing.T) {
 		// each use keeps in a shared table with no repository, no upserts,
 		// and the shared tables in the layout.
 		{service: "fixture-numbering-db", behaviors: true},
+		// Tables whose fields carry Ordered (#1316): the moves under rank,
+		// arrange of the table as a whole, each position string | null,
+		// and each table's definition with its tableOrder, the terms a
+		// findPage that names no sort orders by before the key: a sheet's
+		// foreign key, a lane compared bytewise, and the position.
+		{service: "fixture-ordered-db", behaviors: true},
 		// Tables of Revisions (D103's step 4): its operations under
 		// revisions, its sub-tables with no repository, no upserts, and
 		// the sub-tables in the layout.

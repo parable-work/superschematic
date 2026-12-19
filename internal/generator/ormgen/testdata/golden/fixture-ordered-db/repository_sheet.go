@@ -138,6 +138,14 @@ func (r *SheetRepository) GetOne(ctx context.Context, id types.IdentityUUID, opt
 		if opts.Fields.Name {
 			fieldStrings = append(fieldStrings, "name")
 		}
+		// hasMany hydration needs the parent primary key for child mapping.
+		hasManyRequested := false
+		if opts.Fields.RowsNested != nil {
+			hasManyRequested = true
+		}
+		if hasManyRequested && !containsString(fieldStrings, "id") {
+			fieldStrings = append(fieldStrings, "id")
+		}
 		// Validate fields
 		if err := validateFields(fieldStrings, SheetAllowedFields); err != nil {
 			return nil, err
@@ -213,6 +221,11 @@ func (r *SheetRepository) GetOne(ctx context.Context, id types.IdentityUUID, opt
 	}
 
 	// Hydrate relationship foreign keys into nested objects from typed field selections.
+	if opts != nil {
+		if err := r.hydrateHasMany(ctx, []*types.Sheet{result}, opts.Fields); err != nil {
+			return nil, err
+		}
+	}
 
 	return result, nil
 }
@@ -326,6 +339,14 @@ func (r *SheetRepository) FindOne(ctx context.Context, filter *SheetFilter, opts
 		if opts.Fields.Name {
 			fieldStrings = append(fieldStrings, "name")
 		}
+		// hasMany hydration needs the parent primary key for child mapping.
+		hasManyRequested := false
+		if opts.Fields.RowsNested != nil {
+			hasManyRequested = true
+		}
+		if hasManyRequested && !containsString(fieldStrings, "id") {
+			fieldStrings = append(fieldStrings, "id")
+		}
 		// Validate fields
 		if err := validateFields(fieldStrings, SheetAllowedFields); err != nil {
 			return nil, err
@@ -417,6 +438,9 @@ func (r *SheetRepository) FindOne(ctx context.Context, filter *SheetFilter, opts
 	}
 
 	// Hydrate relationship foreign keys into nested objects from typed field selections.
+	if err := r.hydrateHasMany(ctx, []*types.Sheet{result}, opts.Fields); err != nil {
+		return nil, err
+	}
 
 	return result, nil
 }
@@ -551,6 +575,14 @@ func sheetFieldStrings(fields SheetFields) []string {
 	if fields.Name {
 		fieldStrings = append(fieldStrings, "name")
 	}
+	// hasMany hydration needs the parent primary key for child mapping.
+	hasManyRequested := false
+	if fields.RowsNested != nil {
+		hasManyRequested = true
+	}
+	if hasManyRequested && !containsString(fieldStrings, "id") {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	return fieldStrings
 }
 
@@ -615,8 +647,110 @@ func (r *SheetRepository) findRows(ctx context.Context, method, query string, ar
 	}
 
 	// Batch hydrate relationships (outside the row loop for efficiency)
+	if err := r.hydrateHasMany(ctx, results, fields); err != nil {
+		return nil, err
+	}
 
 	return results, nil
+}
+
+// hydrateHasMany loads the @hasMany and @manyToMany relations fields selects
+// into results: for @hasMany, one read of the target's rows whose relation back
+// to this table, the one sqlutil.ToMany names (D90), points at any of results,
+// grouped by that relation's key; for @manyToMany (D107), one read of the join
+// table's pairs (bounded by sqlutil.ManyLimit, filtering out soft-deleted
+// targets) followed by one read of the target rows, grouped by owner key. A
+// result with no related rows gets an empty list, as the TypeScript
+// repositories' include gives it. GetOne, FindOne and findRows load the
+// relations through it.
+func (r *SheetRepository) hydrateHasMany(ctx context.Context, results []*types.Sheet, fields SheetFields) error {
+	if fields.RowsNested != nil {
+		childFields := *fields.RowsNested
+		if childFields.IsZero() {
+			childFields = RowFields{Id: true}
+		}
+		// The relation back groups the rows by their parent's key.
+		childFields.Sheet = true
+
+		parentIDSet := make(map[types.IdentityUUID]bool, len(results))
+		parentIDs := make([]types.IdentityUUID, 0, len(results))
+		for _, result := range results {
+			if result == nil {
+				continue
+			}
+			if resultID, ok := sheetUUIDValue(result.Id); ok && !parentIDSet[resultID] {
+				parentIDSet[resultID] = true
+				parentIDs = append(parentIDs, resultID)
+			}
+		}
+		childrenByParentID := make(map[types.IdentityUUID][]types.Row, len(parentIDs))
+		if len(parentIDs) > 0 {
+			// Get repository for related type
+			var repo *RowRepository
+			if r.tx != nil {
+				txDB := r.txDB
+				if txDB == nil {
+					txDB = r.db
+				}
+				repo = &RowRepository{tx: r.tx, txDB: txDB}
+			} else if r.db != nil {
+				repo = r.db.Row
+			} else if r.txDB != nil {
+				repo = r.txDB.Row
+			} else {
+				return fmt.Errorf("no database connection available for rows hydration")
+			}
+
+			if fields.RowsLimit < 0 {
+				return fmt.Errorf("orm: include limit for Sheet.rows must be non-negative, not %d", fields.RowsLimit)
+			}
+			// The other recursion point: these children hydrate their own relations.
+			// This block only runs on an explicit nested selection, so the cycle half
+			// of the guard does not apply and only the depth cap can refuse it.
+			if hydrationCtx, allowed := enterRelationHydration(ctx, "Sheet", "rows", "Row", false); allowed {
+				childFilter := &RowFilter{SheetID: &UUIDFilter{In: parentIDs}}
+				childOpts := &RowFindOptions{
+					Fields:         childFields,
+					OrderBy:        fields.RowsOrderBy,
+					IncludeDeleted: fields.RowsIncludeDeleted,
+					Limit:          1000000,
+				}
+				var (
+					children []*types.Row
+					err      error
+				)
+				if fields.RowsLimit > 0 {
+					children, err = repo.findRelatedPerParent(hydrationCtx, `"row".sheet_id`, fields.RowsLimit, childFilter, childOpts)
+				} else {
+					children, err = repo.findRelated(hydrationCtx, childFilter, childOpts)
+				}
+				if err != nil {
+					return fmt.Errorf("failed to fetch rows: %w", err)
+				}
+				for _, child := range children {
+					if child == nil {
+						continue
+					}
+					if parentID, ok := sheetUUIDValue(child.Sheet.Id); ok {
+						childrenByParentID[parentID] = append(childrenByParentID[parentID], *child)
+					}
+				}
+			}
+		}
+		for _, result := range results {
+			if result == nil {
+				continue
+			}
+			if resultID, ok := sheetUUIDValue(result.Id); ok {
+				related := childrenByParentID[resultID]
+				if related == nil {
+					related = []types.Row{}
+				}
+				result.Rows = related
+			}
+		}
+	}
+	return nil
 }
 
 // FindPage reads a page of the Sheet rows filter finds (D60, amended), in
