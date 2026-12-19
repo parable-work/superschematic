@@ -216,6 +216,73 @@ async fn shallow_git_tar_unpacks_exact_commit_with_depth_one_and_base_ref() {
         "v3\n"
     );
     assert!(!ws.join(".repo.bundle").exists());
+
+    // The shallow mirror keeps `refs/ci-mirror/latest` so subsequent commits
+    // negotiate shared history instead of re-fetching the full repository.
+    let shallow_mirror = git_dir.join("repo.shallow.git");
+    assert_eq!(
+        run_git(&shallow_mirror, &["rev-parse", "refs/ci-mirror/latest"]),
+        c3
+    );
+
+    // Push a 4th commit and verify incremental shallow fetch + single-pass tar.
+    fs::write(repo.join("file.txt"), "v4\n").unwrap();
+    run_git(&repo, &["add", "."]);
+    run_git(&repo, &["commit", "-q", "-m", "c4"]);
+    let c4 = run_git(&repo, &["rev-parse", "HEAD"]);
+
+    let next_shallow = cache
+        .get_or_build(
+            BundleRequest {
+                git_dir: git_dir.clone(),
+                repo_slug: "repo".into(),
+                clone_url: format!("file://{}", repo.display()),
+                sha: c4.clone(),
+                base_ref: Some("main".into()),
+                base_sha: Some(c1.clone()),
+                forge_token: None,
+                shallow: true,
+            },
+            &locks,
+        )
+        .await
+        .expect("build incremental shallow git tar");
+    assert_eq!(
+        run_git(&shallow_mirror, &["rev-parse", "refs/ci-mirror/latest"]),
+        c4
+    );
+
+    let ws4 = tmp.path().join("pod-ws-4");
+    fs::create_dir_all(&ws4).unwrap();
+    fs::copy(&next_shallow.bundle_path, ws4.join(".repo.bundle")).unwrap();
+    let script4 = build_shallow_checkout_script(
+        &next_shallow.head_ref,
+        &c4,
+        Some(("refs/tasks/base", "main")),
+        false,
+        2,
+    );
+    let out4 = Command::new("sh")
+        .arg("-c")
+        .arg(&script4)
+        .current_dir(&ws4)
+        .output()
+        .expect("run incremental shallow checkout script");
+    assert!(
+        out4.status.success(),
+        "incremental shallow checkout failed: {}",
+        String::from_utf8_lossy(&out4.stderr)
+    );
+    let unpacked4 = ws4.join("repo");
+    assert_eq!(run_git(&unpacked4, &["rev-parse", "HEAD"]), c4);
+    assert_eq!(
+        run_git(&unpacked4, &["rev-parse", "refs/remotes/origin/main"]),
+        c1
+    );
+    assert_eq!(
+        fs::read_to_string(unpacked4.join("file.txt")).unwrap(),
+        "v4\n"
+    );
 }
 
 #[test]
