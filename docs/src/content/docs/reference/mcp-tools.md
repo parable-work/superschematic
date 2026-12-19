@@ -1373,9 +1373,17 @@ an `idempotencyKey` they used at one answers that task at the other.
 
 Leave the work queue tenant-scoped. Its message is what carries the tenant
 to the worker. With the queue `@tenantGlobal()` the worker has no tenant to
-run a task in: a task on a tenant-scoped tasks table is never run, and a
-task on a global one fails when the API signs its users in with the
-identity runtime, because a role granted in a tenant is read in one (#1269).
+run a task in, and what follows differs by language (#1269):
+
+- With the tasks table tenant-scoped, a TypeScript or Rust server never
+  runs the task, which reads `working` until it expires. A Go server runs
+  the call on the replica that took it, in the request's tenant, but no
+  worker can fail the task if that replica stops.
+- With the tasks table `@tenantGlobal()` too, a Go server still runs the
+  call in the request's tenant. A TypeScript or Rust worker runs it outside
+  any tenant, where a role granted in a tenant is not held: under the
+  identity runtime the task fails in TypeScript, and in Rust its result is
+  the route's 403.
 
 ## MCP Events (`io.modelcontextprotocol/events`, SEP-3415)
 
