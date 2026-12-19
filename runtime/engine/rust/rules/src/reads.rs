@@ -157,6 +157,33 @@ pub enum ReadRequest {
         after: Option<String>,
         limit: usize,
     },
+    /// The live row of a type next before or after a value, in the order
+    /// of a use's owned field ([`Answer::Linked`] of one row or none,
+    /// #1316): among the rows whose own fields hold `equal`'s values, as a
+    /// [`ReadRequest::Rows`] reads them, whose owned field holds a value
+    /// and whose key is none of `except`, the one whose value is nearest
+    /// below `value` ([`Side::Before`]) or nearest above it
+    /// ([`Side::After`]), never one that holds `value` itself; of rows
+    /// that hold one value, the first in the host's key order. Text is ordered
+    /// by code point and a number by its value, and a row whose field
+    /// holds a value of another kind than `value`'s is none. What a rule
+    /// that places a row beside another reads in place of the group
+    /// (Ordered's moveBefore and moveAfter). A soft-deletable table's live
+    /// rows alone; a type the host does not have answers no row. The core
+    /// cannot tell the nearest row from the rows it was not answered, so a
+    /// host answers this whole or refuses it as `internal`.
+    Neighbor {
+        #[serde(rename = "type")]
+        type_name: String,
+        use_id: String,
+        field: String,
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        equal: Map<String, Value>,
+        value: Value,
+        side: Side,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        except: Vec<String>,
+    },
     /// One row of a use's shared table by its key ([`Answer::SharedRow`]):
     /// a table its behavior keeps for the type's table as a whole rather
     /// than per row ([`crate::TableDecl::shared`]), by the type, the use's
@@ -190,6 +217,54 @@ pub enum ReadRequest {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         agents: Vec<String>,
     },
+}
+
+/// The side of a value a [`ReadRequest::Neighbor`] reads on, in a field's
+/// order (#1316).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Side {
+    /// The nearest value below.
+    Before,
+    /// The nearest value above.
+    After,
+}
+
+/// The one of `rows` a [`ReadRequest::Neighbor`] asks for (#1316), each
+/// row given as its key, the value its field holds and what the caller
+/// keeps of it: the nearest strictly on `side` of `value`, and of rows
+/// that hold one value the one whose key comes first by code point. A host that holds
+/// the candidate rows in memory answers with this; one that reads them in
+/// SQL orders and bounds them the same way.
+pub fn nearest<'a, R>(
+    rows: impl IntoIterator<Item = (&'a str, &'a Value, R)>,
+    value: &Value,
+    side: Side,
+) -> Option<R> {
+    use std::cmp::Ordering;
+    let wanted = match side {
+        Side::Before => Ordering::Less,
+        Side::After => Ordering::Greater,
+    };
+    let mut best: Option<(&str, &Value, R)> = None;
+    for (key, held, row) in rows {
+        if compare_values(held, value) != Some(wanted) {
+            continue;
+        }
+        let nearer = match &best {
+            None => true,
+            Some((best_key, best_held, _)) => match compare_values(held, best_held) {
+                Some(Ordering::Equal) => key < *best_key,
+                // Nearer to the value is the other way from the side asked.
+                Some(order) => order != wanted,
+                None => false,
+            },
+        };
+        if nearer {
+            best = Some((key, held, row));
+        }
+    }
+    best.map(|(_, _, row)| row)
 }
 
 /// One sub-table of a use, as a read across a table names it (D104): the
@@ -392,6 +467,29 @@ impl ReadRequest {
             value,
             after: after.map(str::to_owned),
             limit: LINKED_PAGE,
+        }
+    }
+
+    /// The row of a type next before or after a value in the order of a
+    /// use's owned field, among the rows whose own fields hold `equal`'s
+    /// values, the rows of the keys `except` aside (#1316).
+    pub fn neighbor(
+        type_name: impl Into<String>,
+        use_id: impl Into<String>,
+        field: impl Into<String>,
+        equal: Map<String, Value>,
+        value: Value,
+        side: Side,
+        except: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        ReadRequest::Neighbor {
+            type_name: type_name.into(),
+            use_id: use_id.into(),
+            field: field.into(),
+            equal,
+            value,
+            side,
+            except: except.into_iter().map(Into::into).collect(),
         }
     }
 
@@ -693,7 +791,8 @@ pub enum Answer {
     /// that does not exist.
     Count(u64),
     /// The rows a [`ReadRequest::Linked`], a [`ReadRequest::Holding`] or a
-    /// [`ReadRequest::Rows`] asks for, and whether more follow.
+    /// [`ReadRequest::Rows`] asks for, and whether more follow; the one
+    /// row a [`ReadRequest::Neighbor`] asks for, or none.
     Linked(LinkedRows),
     /// The shared table's row of the key, or `None` when it has none.
     SharedRow(Option<SharedRow>),

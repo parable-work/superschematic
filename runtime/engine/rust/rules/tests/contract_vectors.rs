@@ -24,7 +24,7 @@ use superschematic_rules::{
     Action, Anchor, Answer, Answered, Answers, Assurance, Caller, ChangeSet, Code, Command,
     Condition, DeadlineChange, DecisionReceiptRecord, FieldSpec, KeyedRow, LinkedRows, ListOp,
     LockKey, OutboxEvent, Outcome, ReadRequest, Refusal, RelationSpec, Row, RowChange, RowImage,
-    RowRef, RowWrite, SharedRow, SharedRowChange, SharedRowWrite, Signal, Step, SubRow,
+    RowRef, RowWrite, SharedRow, SharedRowChange, SharedRowWrite, Side, Signal, Step, SubRow,
     SubRowChange, SubRowWrite, TableRef, TypeSpec, UseSpec, WriteKind,
 };
 
@@ -251,6 +251,15 @@ fn read_requests() -> Vec<ReadRequest> {
             tables: vec![table_ref()],
             after: Some("o1".to_owned()),
             limit: 500,
+        },
+        ReadRequest::Neighbor {
+            type_name: "Row".to_owned(),
+            use_id: "rank".to_owned(),
+            field: "position".to_owned(),
+            equal: object(json!({"sheetId": "s1"})),
+            value: json!("V"),
+            side: Side::Before,
+            except: vec!["r3".to_owned()],
         },
         ReadRequest::SharedRow {
             type_name: "Order".to_owned(),

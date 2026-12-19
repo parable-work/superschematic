@@ -42,7 +42,8 @@ use crate::behavior::{ContractQuery, Hook, Stop};
 use crate::changes::{DeadlineChange, OutboxEvent, SharedRowChange, SubRowChange, SubRowWrite};
 use crate::command::Caller;
 use crate::reads::{
-    Answer, Condition, KeyedRow, LinkedRows, LockKey, ReadRequest, Row, SharedRow, SubRow, TableRef,
+    Answer, Condition, KeyedRow, LinkedRows, LockKey, ReadRequest, Row, SharedRow, Side, SubRow,
+    TableRef,
 };
 use crate::refusal::{Refusal, Veto};
 use crate::run::{Frame, Run};
@@ -287,6 +288,36 @@ impl<'r, C> View<'r, C> {
             tables.to_vec(),
             after,
         ))
+    }
+
+    /// The row of a type next before or after a value in the order of a
+    /// use's owned field, as the host read it ([`ReadRequest::Neighbor`],
+    /// #1316): among the live rows whose own fields hold `equal`'s values
+    /// and whose key is none of `except`, the one whose value is nearest on
+    /// that side, or none. A rule that places a row beside another reads
+    /// this and not the group (Ordered's moveBefore); the run's own writes
+    /// are not in it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_neighbor(
+        &self,
+        type_name: &str,
+        use_id: &str,
+        field: &str,
+        equal: &Map<String, Value>,
+        value: &Value,
+        side: Side,
+        except: &[&str],
+    ) -> Hook<Option<&'r KeyedRow>> {
+        let rows = self.run.read_linked(&ReadRequest::neighbor(
+            type_name,
+            use_id,
+            field,
+            equal.clone(),
+            value.clone(),
+            side,
+            except.iter().copied(),
+        ))?;
+        Ok(rows.rows.first())
     }
 
     /// The permissions each subject holds now, as the host answers them

@@ -509,6 +509,16 @@ const (
 	// names, answered as a linked read is: what a rule over a table's rows
 	// reads (Pool's pick).
 	ReadKindRows ReadKind = "rows"
+	// ReadKindNeighbor is the live row of a type next before or after Value
+	// in the order of use UseID's owned field Field (#1316), answered as a
+	// linked read is, with one row or none: among the rows whose own fields
+	// Equal names hold its values and whose key is none of Except, the one
+	// whose field holds the nearest value strictly on Side, and of rows
+	// that hold one value the first by key. What a rule that places a row
+	// beside another reads in place of the group (Ordered's moveBefore and
+	// moveAfter). The core cannot tell the nearest row from rows it was not
+	// answered, so the adapter answers it whole or refuses it as internal.
+	ReadKindNeighbor ReadKind = "neighbor"
 	// ReadKindSharedRow is the row of a key of a use's shared table (D103's
 	// step 4), UseID, Table and Key naming it: what a rule over the state a
 	// behavior keeps for the table as a whole reads (Numbering's counts).
@@ -527,6 +537,14 @@ const (
 	ReadKindPermissions ReadKind = "permissions"
 )
 
+// The sides of a value a neighbor read reads on (#1316).
+const (
+	// SideBefore is the nearest value below.
+	SideBefore = "before"
+	// SideAfter is the nearest value above.
+	SideAfter = "after"
+)
+
 // LinkedPage is how many rows a linked read asks for at a time, the core's
 // LINKED_PAGE.
 const LinkedPage = 500
@@ -538,8 +556,9 @@ const LinkedPage = 500
 // of a type whose use UseID's owned field Field holds Value, or one page of
 // the live rows of a type whose own fields Equal names hold its values,
 // each with the sub-table rows Tables names (D104); a page in key order, at
-// most Limit, after the key After when it is not "". A request holds a map
-// and a list, so two compare by sameRequest.
+// most Limit, after the key After when it is not ""; or the one row next
+// before or after Value in the order of use UseID's owned field Field
+// (#1316). A request holds a map and a list, so two compare by sameRequest.
 type ReadRequest struct {
 	Kind  ReadKind `json:"kind"`
 	Type  string   `json:"type"`
@@ -547,8 +566,9 @@ type ReadRequest struct {
 	UseID string   `json:"useId,omitempty"`
 	Table string   `json:"table,omitempty"`
 	Field string   `json:"field,omitempty"`
-	// Value is a holding read's value, its JSON text, which the request
-	// writes as the JSON it is; "" for every other kind.
+	// Value is a holding read's value, or the value a neighbor read reads
+	// beside (#1316), its JSON text, which the request writes as the JSON
+	// it is; "" for every other kind.
 	Value string `json:"-"`
 	// Equal is a read across a table's own fields and the values each holds
 	// (D104), a null for a field that holds none: the one rule over a
@@ -577,6 +597,12 @@ type ReadRequest struct {
 	// Agents are a permissions read's Agents (#625), each answered through
 	// its agent role; nil for none.
 	Agents []string `json:"agents,omitempty"`
+	// Side is the side of Value a neighbor read reads on (#1316),
+	// SideBefore or SideAfter; "" for every other kind.
+	Side string `json:"side,omitempty"`
+	// Except are the keys of the rows a neighbor read leaves out (#1316);
+	// nil for none, and for every other kind.
+	Except []string `json:"except,omitempty"`
 }
 
 // TableRef is one sub-table of a use, as a read across a table names it:
@@ -588,7 +614,8 @@ type TableRef struct {
 
 // MarshalJSON writes the request with its kind's members: a linked read's,
 // a holding read's and a read across a table's limit always, a holding
-// read's value as its JSON, any other kind's members as they are set.
+// read's and a neighbor read's value as its JSON, any other kind's members
+// as they are set.
 func (r ReadRequest) MarshalJSON() ([]byte, error) {
 	var after *string
 	if r.After != "" {
@@ -631,6 +658,24 @@ func (r ReadRequest) MarshalJSON() ([]byte, error) {
 			After  *string                    `json:"after,omitempty"`
 			Limit  int                        `json:"limit"`
 		}{r.Kind, r.Type, r.Equal, r.Tables, after, r.Limit})
+	case ReadKindNeighbor:
+		value := json.RawMessage(r.Value)
+		if isNull(value) {
+			value = json.RawMessage(`null`)
+		}
+		if !json.Valid(value) {
+			return nil, fmt.Errorf("rules: a neighbor read's value %q is no JSON", r.Value)
+		}
+		return json.Marshal(struct {
+			Kind   ReadKind                   `json:"kind"`
+			Type   string                     `json:"type"`
+			UseID  string                     `json:"useId"`
+			Field  string                     `json:"field"`
+			Equal  map[string]json.RawMessage `json:"equal,omitempty"`
+			Value  json.RawMessage            `json:"value"`
+			Side   string                     `json:"side"`
+			Except []string                   `json:"except,omitempty"`
+		}{r.Kind, r.Type, r.UseID, r.Field, r.Equal, value, r.Side, r.Except})
 	case ReadKindComposing:
 		return json.Marshal(struct {
 			Kind     ReadKind `json:"kind"`

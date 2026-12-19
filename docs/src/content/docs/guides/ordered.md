@@ -146,10 +146,14 @@ sheet are not unique across the table.
 
 ## Limits
 
-`moveBefore` and `moveAfter` read the rows of the group to find the
-neighbor of the row named, so a move in a group of many thousands of
-rows costs a read of that group. `moveToStart`, `moveToEnd` and a create
-read one row whatever the group's size.
+`moveBefore` and `moveAfter` read the row named and its one neighbor on
+the side the row goes to, not the rows of the group. Runtime mode and a
+generated server find the neighbor with one read on the position's
+index. That index holds the position alone, so the read passes rows of
+other groups whose positions lie between the two. Development mode finds
+the neighbor among the table's rows.
+`moveToStart`, `moveToEnd` and a create read one row. `arrange` reads
+its whole group.
 
 ## Try the scenario
 

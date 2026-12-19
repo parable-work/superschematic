@@ -387,6 +387,12 @@ scenario!(
 );
 
 scenario!(
+    moves_read_a_neighbor_as_development_mode,
+    "neighbor",
+    common::parity::moves_read_a_neighbor_as_development_mode
+);
+
+scenario!(
     a_lookup_answers_as_development_mode,
     "lookup",
     common::parity::lookups_answer_as_development_mode
@@ -511,4 +517,44 @@ fn a_runtime_database_exports_to_compiled() {
         return;
     };
     common::moves::exports_to_compiled(&database.open(), &binaries, &database.url, "postgres");
+}
+
+/// A move beside a row reads its neighbor by the index on the position
+/// and never the table whole (#1316): the position's column is compared
+/// and ordered as it is laid out, so the planner may use its index, and it
+/// is told not to prefer a scan of a table this small.
+#[test]
+fn a_move_reads_its_neighbor_by_the_positions_index() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let Some(database) = Database::new("neighbor_index") else {
+        return;
+    };
+    database
+        .client()
+        .batch_execute(&format!(
+            "ALTER DATABASE {} SET enable_seqscan = off",
+            database.name
+        ))
+        .expect("the planner's setting");
+    common::parity::sheet_rows(&database.open(), &binaries);
+    let (whole_before, indexes_before) = scans(&database, "row");
+    common::parity::sheet_moves(&database.open(), &binaries);
+    let (whole_after, indexes_after) = scans(&database, "row");
+    assert_eq!(
+        whole_after, whole_before,
+        "a move scanned the table: {indexes_before:?} then {indexes_after:?}"
+    );
+    let by_rank = |indexes: &BTreeMap<String, i64>| -> i64 {
+        indexes
+            .iter()
+            .filter(|(index, _)| index.contains("rank"))
+            .map(|(_, scans)| *scans)
+            .sum()
+    };
+    assert!(
+        by_rank(&indexes_after) >= by_rank(&indexes_before) + 4,
+        "the position's index answered no neighbor read: {indexes_before:?} then {indexes_after:?}"
+    );
 }

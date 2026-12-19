@@ -386,6 +386,7 @@ fn shown(read: &StoreRead) -> String {
         | StoreRead::Linked { type_name, .. }
         | StoreRead::Holding { type_name, .. }
         | StoreRead::Matching { type_name, .. }
+        | StoreRead::Neighbor { type_name, .. }
         | StoreRead::Groups { type_name, .. } => format!("rows of {type_name}"),
         StoreRead::SubRows {
             type_name,
@@ -456,6 +457,7 @@ fn touches(read: &StoreRead, write: &StoreWrite) -> bool {
         | StoreRead::Linked { type_name, .. }
         | StoreRead::Holding { type_name, .. }
         | StoreRead::Matching { type_name, .. }
+        | StoreRead::Neighbor { type_name, .. }
         | StoreRead::Groups { type_name, .. } => {
             row.is_some_and(|(written, _)| written == type_name)
         }

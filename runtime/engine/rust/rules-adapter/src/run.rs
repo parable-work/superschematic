@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 use superschematic_rules::{
     Action, Answer, Answered, Answers, Caller, ChangeSet, Code, Command, Condition, Core,
     DeadlineChange, KeyedRow, LinkedRows, OutboxEvent, Outcome, ReadRequest, Refusal, Row,
-    RowChange, RowImage, RowWrite, SharedRow, SharedRowChange, SharedRowWrite, Step, SubRow,
+    RowChange, RowImage, RowWrite, SharedRow, SharedRowChange, SharedRowWrite, Side, Step, SubRow,
     SubRowChange, SubRowWrite, TableRef, TypeSpec, ValidationIssue, WriteKind,
 };
 
@@ -1456,6 +1456,26 @@ async fn answer_of<S: Store>(
             };
             Ok((Answer::Linked(page), capture))
         }
+        ReadRequest::Neighbor {
+            type_name,
+            use_id,
+            field,
+            equal,
+            value,
+            side,
+            except,
+        } => {
+            let Some(table) = layout.table(type_name) else {
+                return Ok((Answer::Linked(LinkedRows::default()), None));
+            };
+            let column = owned_column_of(table, use_id, field)?;
+            Ok((
+                Answer::Linked(
+                    read_neighbor(store, table, column, equal, value, *side, except).await?,
+                ),
+                None,
+            ))
+        }
         // The layout's types that compose the behavior, in name order: an
         // operation of the namespace runs over them (D77's primitive 3).
         // The layout is one database's, and the table's API authorizes, so
@@ -1739,20 +1759,16 @@ async fn read_page<S: Store>(
 /// internal.
 type PageRawSubRows = HashMap<(String, String, String), Vec<RawSubRow>>;
 
-async fn read_rows<S: Store>(
-    store: &S,
+/// The conditions that a row's own fields hold every value of `equal`, a
+/// null as no value, each bound as its column binds it: what a read across
+/// a table ([`read_rows`]) and a neighbor read ([`read_neighbor`]) keep.
+/// `None` when a UUID field's value is no UUID, which no row holds. A
+/// field the table has no own column for is internal.
+fn equal_conditions(
     table: &Table,
     equal: &Map<String, Value>,
-    tables: &[TableRef],
-    after: Option<&str>,
-    limit: usize,
-) -> Result<(LinkedRows, PageRawSubRows), Error> {
-    let subs = tables
-        .iter()
-        .map(|named| Ok((named, sub_table_of(table, &named.use_id, &named.table)?)))
-        .collect::<Result<Vec<_>, Error>>()?;
-    let dialect = store.dialect();
-    let mut binder = Binder::new(dialect);
+    binder: &mut Binder,
+) -> Result<Option<Vec<String>>, Error> {
     let mut conditions = Vec::new();
     for (field, value) in equal {
         let Some(column) = table.own.iter().find(|column| column.field == *field) else {
@@ -1769,12 +1785,107 @@ async fn read_rows<S: Store>(
                 .as_str()
                 .is_some_and(|text| uuid_value(text).is_some())
         {
-            return Ok((LinkedRows::default(), HashMap::new()));
+            return Ok(None);
         } else {
             let at = binder.bind(to_column(value, column, table)?);
             conditions.push(format!("{} = {at}", quote(&column.column)));
         }
     }
+    Ok(Some(conditions))
+}
+
+/// The row a neighbor read asks for (#1316): the one live row of a table
+/// whose own fields hold `equal`'s values, whose key is none of `except`
+/// and whose column holds the nearest value strictly on `side` of `value`,
+/// the lowest key first among rows that hold one value; read as a row read
+/// reads it. The column is compared and ordered by its bytes, as the keys
+/// an Ordered position holds are made to sort, under the collation the
+/// layout gives that column, so the index on it answers the read from the
+/// value on and the table is not read for it. The adapter reads a neighbor
+/// in the order of a string column alone, which is what asks for one, and
+/// refuses any other as internal rather than order it some other way; a
+/// value that is no string is beside no row.
+async fn read_neighbor<S: Store>(
+    store: &S,
+    table: &Table,
+    column: &Column,
+    equal: &Map<String, Value>,
+    value: &Value,
+    side: Side,
+    except: &[String],
+) -> Result<LinkedRows, Error> {
+    if column.type_name != "string" || column.convert.is_some() || column.list {
+        return Err(internal(format!(
+            "the adapter reads a neighbor in the order of a string field alone, and {}.{} is {}",
+            table.type_name, column.field, column.type_name
+        ))
+        .into());
+    }
+    let Some(at) = value.as_str() else {
+        return Ok(LinkedRows::default());
+    };
+    let dialect = store.dialect();
+    let mut binder = Binder::new(dialect);
+    let Some(mut conditions) = equal_conditions(table, equal, &mut binder)? else {
+        return Ok(LinkedRows::default());
+    };
+    if let Some(live) = &table.live {
+        conditions.push(format!("{} IS NULL", quote(&live.column)));
+    }
+    let held = match dialect {
+        Dialect::Postgres => format!("{} COLLATE \"C\"", quote(&column.column)),
+        Dialect::Sqlite => format!("{} COLLATE BINARY", quote(&column.column)),
+    };
+    let (test, direction) = match side {
+        Side::Before => ("<", "DESC"),
+        Side::After => (">", "ASC"),
+    };
+    let bound = binder.bind(Bind::Text(at.to_owned()));
+    conditions.push(format!("{held} {test} {bound}"));
+    for key in except {
+        let bound = binder.bind(key_value(table, key)?);
+        conditions.push(format!("{} <> {bound}", quote(&table.key.column)));
+    }
+    let text = format!(
+        "SELECT {} AS k, {} FROM {} WHERE {} ORDER BY {held} {direction}, {} LIMIT 1",
+        selected(dialect, &table.key.column),
+        row_list(dialect, table).join(", "),
+        quote(&table.table),
+        conditions.join(" AND "),
+        quote(&table.key.column),
+    );
+    let mut found = LinkedRows::default();
+    for cells in store.query(&text, &binder.values).await? {
+        let mut cells = cells.into_iter();
+        let at = match from_cell(cells.next().unwrap_or(Cell::Null), &table.key, table)? {
+            Some(Value::String(at)) => at,
+            Some(other) => other.to_string(),
+            None => continue,
+        };
+        let row = row_of(cells, table, &at)?;
+        found.rows.push(KeyedRow::new(at, row));
+        break;
+    }
+    Ok(found)
+}
+
+async fn read_rows<S: Store>(
+    store: &S,
+    table: &Table,
+    equal: &Map<String, Value>,
+    tables: &[TableRef],
+    after: Option<&str>,
+    limit: usize,
+) -> Result<(LinkedRows, PageRawSubRows), Error> {
+    let subs = tables
+        .iter()
+        .map(|named| Ok((named, sub_table_of(table, &named.use_id, &named.table)?)))
+        .collect::<Result<Vec<_>, Error>>()?;
+    let dialect = store.dialect();
+    let mut binder = Binder::new(dialect);
+    let Some(mut conditions) = equal_conditions(table, equal, &mut binder)? else {
+        return Ok((LinkedRows::default(), HashMap::new()));
+    };
     if let Some(live) = &table.live {
         conditions.push(format!("{} IS NULL", quote(&live.column)));
     }
@@ -2407,6 +2518,17 @@ fn fences_of<S: Store>(
                         }
                     }
                 }
+            }
+            // A neighbor read under a lock would need a check that no row
+            // came between the value and the row read. Nothing asks for
+            // one under a lock (Ordered holds its placements to the
+            // version of its group's ends row), so it is refused rather
+            // than left unchecked (#1316).
+            (ReadRequest::Neighbor { type_name, .. }, _) if layout.table(type_name).is_some() => {
+                return Err(internal(format!(
+                    "a neighbor read under a lock of rows of {type_name} cannot be checked when the command writes on a store that holds no lock (D103)"
+                ))
+                .into());
             }
             _ => {}
         }

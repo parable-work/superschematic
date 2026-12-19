@@ -32,7 +32,11 @@
 //!   hold the values `equal` names, each with the sub-table rows `tables`
 //!   names (`{"kind": "rows", "type", "equal"?, "tables"?: [{"useId",
 //!   "table"}], "after"?, "limit"}`, answered as a linked read is, each row
-//!   with `"tables": {<use>: {<table>: [{"key", "values"}]}}`, D104); a
+//!   with `"tables": {<use>: {<table>: [{"key", "values"}]}}`, D104), or
+//!   the one live row next before or after a value in the order of a use's
+//!   owned field (`{"kind": "neighbor", "type", "useId", "field", "equal"?,
+//!   "value", "side": "before" | "after", "except"?: [key]}`, answered as a
+//!   linked read is, with one row or none, #1316); a
 //!   command may be an operation of the table as a whole, which names no
 //!   row (`{"kind": "tableOperation", "useId", "operation", "params"}`,
 //!   D104); a command may carry the caller's preconditions by use

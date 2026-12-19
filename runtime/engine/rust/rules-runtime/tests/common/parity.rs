@@ -946,6 +946,173 @@ pub fn ordered_rows_read_as_development_mode(open: Open<'_>, binaries: &Binaries
     assert_eq!(plan, ["c2", "p1", "p2", "p3", "p4"]);
 }
 
+/// A move beside a row takes the same key in runtime mode, which reads the
+/// row's one neighbor by the position's index, as in development mode,
+/// which finds it among every row (#1316): moves before and after a row in
+/// a sheet whose rows' positions another sheet's lie between, in the rows
+/// of no sheet, beside the first and the last row, many at one place, and
+/// past a row that was deleted. Each move's answer is its position, which
+/// both give alike.
+pub fn moves_read_a_neighbor_as_development_mode(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let documents = vec![sheets()];
+    let mut runtime = host(open, binaries, &clock);
+    runtime
+        .publish(&Publish::of(documents.clone()))
+        .expect("sheets publish");
+    let dev_clock = clock.clone();
+    let mut dev = Dev::memory()
+        .expect("development mode in memory")
+        .with_clock(move || dev_clock.get());
+    for type_name in ["Sheet", "Row"] {
+        let document = type_document(&documents, type_name).expect("a type document");
+        dev.request(&caller(), &Request::Define { document })
+            .expect("defined");
+        dev.request(
+            &caller(),
+            &Request::Publish {
+                type_name: type_name.into(),
+                discard: false,
+                renames: Vec::new(),
+            },
+        )
+        .expect("published");
+    }
+    let mut both = Both { dev, runtime };
+    for (n, name) in [(501, "plan"), (502, "costs")] {
+        both.write(
+            json!({"kind": "create", "type": "Sheet", "data": {"id": uuid(n), "name": name}}),
+        );
+    }
+    // Five rows of each sheet and three of none, made in turn, so the
+    // sheets' positions are the same keys.
+    let plan = [601, 603, 605, 607, 609];
+    let costs = [602, 604, 606, 608, 610];
+    let loose = [611, 612, 613];
+    for at in 0..5 {
+        for (rows, sheet) in [(&plan, 501), (&costs, 502)] {
+            both.write(json!({"kind": "create", "type": "Row", "data": {
+                "id": uuid(rows[at]), "title": format!("r{}", rows[at]), "sheetId": uuid(sheet)
+            }}));
+        }
+    }
+    for n in loose {
+        both.write(json!({"kind": "create", "type": "Row", "data": {"id": uuid(n), "title": format!("r{n}")}}));
+    }
+    let mv = |both: &mut Both, n: u32, name: &str, beside: u32| -> String {
+        let answer = both.write(json!({"kind": "operation", "type": "Row", "id": wire(n), "use": "rank", "operation": name, "params": {"id": wire(beside)}}));
+        answer["position"].as_str().expect("a position").to_owned()
+    };
+    let order = |both: &mut Both, filter: Value| -> Vec<String> {
+        let page = both
+            .same(&json!({"kind": "list", "type": "Row", "filter": filter}))
+            .expect("the rows");
+        page["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|item| item["title"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let of = |sheet: u32| json!({"sheetId": {"eq": uuid(sheet)}});
+
+    // The other sheet's rows take keys between the plan's: a move in the
+    // plan reads none of them as a neighbor.
+    for _ in 0..6 {
+        mv(&mut both, 610, "moveBefore", 604);
+        mv(&mut both, 608, "moveBefore", 604);
+        mv(&mut both, 602, "moveAfter", 606);
+    }
+    let between = mv(&mut both, 609, "moveBefore", 603);
+    assert_eq!(
+        order(&mut both, of(501)),
+        ["r601", "r609", "r603", "r605", "r607"]
+    );
+    // Beside the first row and the last, which have no neighbor on that
+    // side.
+    mv(&mut both, 605, "moveBefore", 601);
+    mv(&mut both, 603, "moveAfter", 607);
+    assert_eq!(
+        order(&mut both, of(501)),
+        ["r605", "r601", "r609", "r607", "r603"]
+    );
+    // Where the row is already, it keeps its position.
+    assert_eq!(mv(&mut both, 609, "moveAfter", 601), between);
+    assert_eq!(mv(&mut both, 609, "moveBefore", 607), between);
+    // Many moves at one place.
+    for _ in 0..25 {
+        mv(&mut both, 601, "moveBefore", 609);
+        mv(&mut both, 607, "moveBefore", 609);
+        mv(&mut both, 605, "moveAfter", 609);
+        mv(&mut both, 603, "moveAfter", 609);
+    }
+    assert_eq!(
+        order(&mut both, of(501)),
+        ["r601", "r607", "r609", "r603", "r605"]
+    );
+    // A deleted row is no neighbor.
+    both.write(json!({"kind": "delete", "type": "Row", "id": wire(607)}));
+    mv(&mut both, 605, "moveBefore", 609);
+    assert_eq!(order(&mut both, of(501)), ["r601", "r605", "r609", "r603"]);
+    // The rows of no sheet are a group of their own.
+    mv(&mut both, 613, "moveBefore", 612);
+    mv(&mut both, 611, "moveAfter", 612);
+    assert_eq!(
+        order(&mut both, json!({"sheetId": {"isNull": true}})),
+        ["r613", "r612", "r611"]
+    );
+    assert_eq!(order(&mut both, of(502)).len(), 5);
+}
+
+/// Publishes the sheets and makes two sheets of rows, on runtime mode
+/// alone: what [`sheet_moves`] moves on a host opened after.
+pub fn sheet_rows(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock);
+    runtime
+        .publish(&Publish::of(vec![sheets()]))
+        .expect("sheets publish");
+    for (n, name) in [(501, "plan"), (502, "costs")] {
+        runtime
+            .answer(
+                &caller(),
+                &json!({"kind": "create", "type": "Sheet", "data": {"id": uuid(n), "name": name}}),
+            )
+            .expect("a sheet");
+    }
+    for n in 601..=640 {
+        runtime
+            .answer(
+                &caller(),
+                &json!({"kind": "create", "type": "Row", "data": {
+                    "id": uuid(n), "title": format!("r{n}"), "sheetId": uuid(501 + n % 2)
+                }}),
+            )
+            .expect("a row");
+    }
+}
+
+/// Moves rows beside others, before and after, on a host opened for it:
+/// the reads a move makes (#1316), each of a row by its key or of its
+/// neighbor by the position's index, and none of the table whole.
+pub fn sheet_moves(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock);
+    for (n, name, beside) in [
+        (639, "moveBefore", 605),
+        (640, "moveAfter", 606),
+        (601, "moveAfter", 621),
+        (602, "moveBefore", 622),
+    ] {
+        runtime
+            .answer(
+                &caller(),
+                &json!({"kind": "operation", "type": "Row", "id": wire(n), "use": "rank", "operation": name, "params": {"id": wire(beside)}}),
+            )
+            .expect("moved");
+    }
+}
+
 /// A catalog (#1315): a Model with a unique field of every kind a lookup
 /// reads by, a unique index over two fields and a Workflow, and a
 /// soft-deletable Tag with a unique code.

@@ -56,7 +56,10 @@ const step = core.run(order, { caller: { subject: 'sam' }, now: Date.now(), requ
   rows whose own fields hold the values `equal` names, null for none, each
   with its rows of the sub-tables `tables` names (`rows`: `{ kind: 'rows',
   type, equal?, tables?, after?, limit }`, answered as a linked read is,
-  each row's `tables` by use id and table name, D104).
+  each row's `tables` by use id and table name, D104), or the one live row
+  next before or after a value in the order of a use's owned field
+  (`neighbor`: `{ kind: 'neighbor', type, useId, field, equal?, value, side,
+  except? }`, answered as a linked read is, with one row or none, #1316).
   A spec may list the type's own fields (`TypeSpec.fields`, each a
   `FieldSpec`: `name`, `type`, `dateTime` and, for a to-one relation's,
   `relation`: `{ name, type }`), which a config that names a field is held

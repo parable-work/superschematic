@@ -21,7 +21,7 @@ condition.go         a subRows read's condition (#588) as SQL clauses over a sub
 deadlines.go         a table's deadline queue: arms and clears, the spend, RunDeadline, Deadline, Claim, ReadDeadlines
 changes.go           a table's change queue: RunChange, Change, ChangeRun, the trigger's images converted, the linked and holding reads, a gone row's deletes
 events.go            a table's event queue (D104): a change set's events written, SpendEvent, EventRun, ReadQueuedEvents, QueuedEvent
-rows.go              the read across a table (D104): one page of a type's live rows, each own field equal names held to its value, and each row's rows of the sub-tables it names
+rows.go              the read across a table (D104): one page of a type's live rows, each own field equal names held to its value, and each row's rows of the sub-tables it names; the neighbor read (#1316): the one row next before or after a value in a use's string field's order
 convert.go           core JSON to column values and back, the UUID base62 codec (D79), TimeOfMillis
 refusal.go           Refusal, Code, AsRefusal, IsNotFound, Internal, BusyRefusal
 postgres/            package postgres: a Store over a pgx transaction, and NewTenantStore (#923)
@@ -106,7 +106,13 @@ commands with.
   names holding its value, bound as a command's own value of the field is,
   `IS NULL` for a null, a UUID field's value that is no UUID matching no
   row, each row with its rows of each sub-table `tables` names, read by one
-  query per sub-table per page, an empty list for a row that has none. On
+  query per sub-table per page, an empty list for a row that has none. It
+  answers a `neighbor` read (#1316) as a linked read of one row or none:
+  the live row whose use's string field holds the nearest value before or
+  after a value, by the column's bytes, among the rows `equal` keeps and no
+  key of `except`, in one read on that column's index; a field that is no
+  string column is `internal`, and so is the read under a lock on SQLite,
+  which has no check for it. On
   SQLite (fenced locks) the unit checks each read made under a lock before
   it writes (#893): a row still at the version read or still absent, a
   page of a `linked`, `holding` or `rows` read still the rows it was, each
@@ -415,7 +421,11 @@ form and a null, a UUID field's value that is no UUID, paging, a
 soft-deleted row left out, sub-table rows with a row that has none, and
 the refusal under a lock on SQLite) and a command without a row
 (`TestATableOperationRunsWithNoRow`: a read-only one writing nothing and a
-writing one's rows fenced), on SQLite and on Postgres. `transcript_test.go`
+writing one's rows fenced), on SQLite and on Postgres; `neighbor_test.go`
+holds the neighbor read (#1316, `TestTheCoreReadsARowsNeighborInAFieldsOrder`:
+the nearest row on each side by the column's bytes, a tie by key, `equal`
+and `except`, a soft-deleted row and a row that holds no value left out,
+and its refusals). `transcript_test.go`
 replays the 26 transcripts in `runtime/engine/testdata/rules` on SQLite
 and on Postgres, as the TypeScript adapter does:
 `core-workflow.transcript.json`, 96 steps (34 commands, 61 checks, one raw

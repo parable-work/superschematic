@@ -12,7 +12,8 @@ mod support;
 
 use serde_json::{json, Value};
 use superschematic_rules::{
-    Action, Caller, Command, FieldSpec, Outcome, SharedRowChange, TypeSpec, UseSpec,
+    Action, Caller, Command, FieldSpec, Outcome, ReadRequest, SharedRowChange, Side, TypeSpec,
+    UseSpec,
 };
 use superschematic_rules_behaviors::{core, ordered};
 use support::{caller, changed, define, refused, result, shape, undescribed, Host, START};
@@ -323,6 +324,106 @@ fn a_move_writes_one_row_or_none() {
         changed(mv(&mut host, "c", "moveBefore", json!({"id": "b"})));
     }
     assert_eq!(order(&host, &keys), ["d", "a", "c", "b"]);
+}
+
+/// A move beside a row reads that row and its one neighbor, in the
+/// position's order, and not the group's rows (#1316): one neighbor read
+/// of the group, on the side the row moves to, the row itself aside.
+#[test]
+fn a_move_beside_a_row_reads_its_neighbor_and_not_the_group() {
+    let mut host = host_of(row_type(json!({"within": "sheet"})));
+    for (key, sheet) in [
+        ("a1", "s1"),
+        ("a2", "s1"),
+        ("a3", "s1"),
+        ("b1", "s2"),
+        ("b2", "s2"),
+        ("b3", "s2"),
+    ] {
+        changed(host.create(&alice(), key, json!({"title": key, "sheetId": sheet})));
+    }
+    host.memory.across.clear();
+    changed(mv(&mut host, "b3", "moveBefore", json!({"id": "b2"})));
+    assert_eq!(
+        host.memory.across,
+        [ReadRequest::neighbor(
+            "Row",
+            "rank",
+            "position",
+            json!({"sheetId": "s2"}).as_object().cloned().unwrap(),
+            json!(position(&host, "b2")),
+            Side::Before,
+            ["b3"],
+        )]
+    );
+    assert_eq!(order(&host, &["b1", "b2", "b3"]), ["b1", "b3", "b2"]);
+
+    // The neighbor is the group's: b3 now lies between the positions a1
+    // and a2 hold, and is no neighbor of a2, so a3 takes the key between
+    // a1 and a2, which is the key b3 took between b1 and b2.
+    host.memory.across.clear();
+    changed(mv(&mut host, "a3", "moveBefore", json!({"id": "a2"})));
+    assert_eq!(position(&host, "a3"), position(&host, "b3"));
+    assert_eq!(host.memory.across.len(), 1);
+
+    // A move after a row reads the row above it, and a row with no
+    // neighbor on that side reads none.
+    host.memory.across.clear();
+    changed(mv(&mut host, "a1", "moveAfter", json!({"id": "a2"})));
+    assert_eq!(order(&host, &["a1", "a2", "a3"]), ["a3", "a2", "a1"]);
+    let [ReadRequest::Neighbor { side, except, .. }] = host.memory.across.as_slice() else {
+        panic!("one neighbor read: {:?}", host.memory.across);
+    };
+    assert_eq!(
+        (*side, except.as_slice()),
+        (Side::After, &["a1".to_owned()][..])
+    );
+}
+
+/// A row that holds no position, and one that holds what is no order key
+/// (a write around the core), are no neighbors, as they were none among
+/// the group's rows: the move takes the key it takes without them.
+#[test]
+fn a_move_reads_past_a_row_that_holds_no_order_key() {
+    let keys = ["a", "b", "c"];
+    let mut plain = host_of(row_type(json!({})));
+    make(&mut plain, &keys);
+    changed(mv(&mut plain, "c", "moveBefore", json!({"id": "b"})));
+
+    let mut host = host_of(row_type(json!({})));
+    make(&mut host, &["a", "b", "c", "g", "n"]);
+    // g holds a text between a's position and b's that is no order key,
+    // and n holds none.
+    let between = format!("{}!", position(&host, "a").unwrap());
+    assert!(between.as_str() < position(&host, "b").unwrap().as_str());
+    let owned = |host: &mut Host, key: &str| {
+        host.memory
+            .rows
+            .get_mut(key)
+            .and_then(|row| row.owned.get_mut("rank"))
+            .expect("the row's owned fields")
+            .remove("position")
+    };
+    owned(&mut host, "n");
+    owned(&mut host, "g");
+    host.memory
+        .rows
+        .get_mut("g")
+        .unwrap()
+        .owned
+        .get_mut("rank")
+        .unwrap()
+        .insert("position".into(), json!(between));
+    host.memory.across.clear();
+    changed(mv(&mut host, "c", "moveBefore", json!({"id": "b"})));
+    assert_eq!(position(&host, "c"), position(&plain, "c"));
+    // The read went on from g to a: two rows read, not the group.
+    assert_eq!(host.memory.across.len(), 2, "{:?}", host.memory.across);
+    assert!(host
+        .memory
+        .across
+        .iter()
+        .all(|read| matches!(read, ReadRequest::Neighbor { .. })));
 }
 
 /// A move names another row of the table that holds a position.

@@ -192,6 +192,27 @@ export type ReadRequest =
       readonly after?: string;
       readonly limit: number;
     }
+  /**
+   * The live row of a type next before or after value in the order of a
+   * use's owned field (Answer linked, of one row or none, #1316): among the
+   * rows whose own fields equal names hold its values and whose key is none
+   * of except, the one whose field holds the nearest value strictly on side,
+   * text by code point, and of rows that hold one value the first in the
+   * host's key order. What a rule that places a row beside another reads in
+   * place of the group (Ordered's moveBefore and moveAfter). The core cannot
+   * tell the nearest row from rows it was not answered, so a host answers
+   * it whole or refuses it.
+   */
+  | {
+      readonly kind: 'neighbor';
+      readonly type: string;
+      readonly useId: string;
+      readonly field: string;
+      readonly equal?: Readonly<Record<string, unknown>>;
+      readonly value: unknown;
+      readonly side: 'before' | 'after';
+      readonly except?: readonly string[];
+    }
   /** The row of a key of a use's shared table (Answer sharedRow), a table its behavior keeps for the type's table as a whole rather than per row (D103's step 4: Numbering's counts), with its version. */
   | { readonly kind: 'sharedRow'; readonly type: string; readonly useId: string; readonly table: string; readonly key: string }
   /** The live versions of the types that compose a behavior and that the command's caller may read (Answer specs, D77's primitive 3), in name order: what an operation of the namespace runs over. The host asks its access policy of each type and leaves out one the caller may not read. */

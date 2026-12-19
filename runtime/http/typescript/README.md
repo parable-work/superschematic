@@ -248,7 +248,11 @@ Its entry points:
   NULL` for a null, a UUID field's value that is no UUID matching none, a
   page at a time in key order, each row with its rows of the sub-tables
   `tables` names, read by one query per sub-table per page), refused under
-  a lock on SQLite and D1 as the linked read is; its `composing` read (D77's
+  a lock on SQLite and D1 as the linked read is; its `neighbor` read
+  (#1316, `readNeighbor`: the one live row whose use's string field holds
+  the nearest value before or after a value, by the column's bytes, among
+  the rows `equal` keeps and no key of `except`, one read on that column's
+  index), refused under a lock on SQLite and D1; its `composing` read (D77's
   primitive 3) from the layout, the types that compose a behavior in name
   order, none left out since a table's API authorizes; `runTableOperation` runs
   an operation of a table as a whole (D104), a command without a row,
