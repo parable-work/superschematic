@@ -1,0 +1,30 @@
+[package]
+name = "schemas-fixture-ordered-api-api"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99.0"
+
+# The doc comments carry the schema's descriptions, which are text, not
+# examples: no doctest runs them (#1223).
+[lib]
+doctest = false
+
+[features]
+default = ["server"]
+# The HTTP server transport (build_router, axum, and tokio). Turn off with
+# `default-features = false` for hostless `Api::handle` builds (D116).
+server = ["dep:axum", "dep:tokio", "superschematic-http-runtime/server"]
+
+[dependencies]
+async-trait = "0.1.89"
+axum = { version = "0.8.9", features = ["json", "matched-path"], optional = true }
+http = "1"
+serde = "1.0.228"
+serde_json = "1.0.149"
+tokio = { version = "1.52.2", features = ["macros", "rt-multi-thread"], optional = true }
+tracing = { version = "0.1.41", default-features = false, features = ["std"] }
+superschematic-http-runtime = { path = "../../../../runtime/http/rust", default-features = false, features = ["postgres"] }
+schemas-fixture-ordered-api-types = { path = "../../types/rust/fixture-ordered-api" }
+schemas-fixture-ordered-db-types = { path = "../../types/rust/fixture-ordered-db", features = ["postgres"] }
+superschematic-rules-adapter = { path = "../../../../runtime/engine/rust/rules-adapter", features = ["postgres"] }
+superschematic-rules-behaviors = { path = "../../../../runtime/engine/rust/rules-behaviors" }
