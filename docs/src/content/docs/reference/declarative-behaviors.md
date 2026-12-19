@@ -401,7 +401,10 @@ with rows. Absent, only an identical config. `"any"` allows any.
 and keeps every other member as it was: a new version may raise `maxStars`,
 which every stored rating still fits, and may not lower it. A declarative
 behavior that keeps no state (no owned field and no sub-table) allows any
-change, and joins and leaves a table with rows.
+change, and joins and leaves a table with rows. Runtime mode's publish
+asks the rule, and so does its plan
+([A behavior's config](/superschematic/guides/runtime-mode/#a-behaviors-config)).
+Development mode's publish asks no behavior.
 
 ## Handing a host the declaration
 

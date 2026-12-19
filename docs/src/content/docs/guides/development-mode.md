@@ -794,7 +794,11 @@ way.
 ## Publishing with no compatibility rule
 
 A publish in development mode may rename, retype, remove and tighten. The
-engine's rule that a new version may only add does not apply.
+engine's rule that a new version may only add does not apply. No
+behavior is asked whether its config may change either: a config changes
+in any way the define check takes. Runtime mode's publish asks each
+behavior's rule
+([A behavior's config](/superschematic/guides/runtime-mode/#a-behaviors-config)).
 
 - A field the version removes goes, and so do its values. A rename is a
   removal and an addition unless the publish names it (below).

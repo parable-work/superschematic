@@ -51,6 +51,13 @@ pub(crate) trait Erased: Send + Sync {
         before: Option<&(dyn Any + Send + Sync)>,
         after: Option<&(dyn Any + Send + Sync)>,
     ) -> Hook<Option<String>>;
+    /// The fields a config change makes stale; `None` for a config of
+    /// another type.
+    fn config_stale(
+        &self,
+        before: Option<&(dyn Any + Send + Sync)>,
+        after: &(dyn Any + Send + Sync),
+    ) -> Option<Vec<String>>;
     fn check_create_params(
         &self,
         config: &(dyn Any + Send + Sync),
@@ -195,6 +202,19 @@ impl<B: Behavior> Erased for Typed<B> {
             typed::<B::Config>(cx, before)?,
             typed::<B::Config>(cx, after)?,
         )
+    }
+
+    fn config_stale(
+        &self,
+        before: Option<&(dyn Any + Send + Sync)>,
+        after: &(dyn Any + Send + Sync),
+    ) -> Option<Vec<String>> {
+        let before = match before {
+            None => None,
+            Some(config) => Some(config.downcast_ref::<B::Config>()?),
+        };
+        let after = after.downcast_ref::<B::Config>()?;
+        Some(self.0.config_stale(before, after))
     }
 
     fn check_create_params(

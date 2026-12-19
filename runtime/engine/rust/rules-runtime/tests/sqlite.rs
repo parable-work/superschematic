@@ -69,6 +69,14 @@ fn a_publish_of_config_alone_migrates_nothing() {
 }
 
 #[test]
+fn a_publish_asks_each_behaviors_config_change_rule() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::config_change_rules(&opener(file("config-rules")), &binaries);
+}
+
+#[test]
 fn a_table_with_an_audience_is_refused() {
     let Some(binaries) = binaries() else {
         return skipped();

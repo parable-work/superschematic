@@ -121,6 +121,11 @@ scenario!(
     common::config_only_publish
 );
 scenario!(
+    a_publish_asks_each_behaviors_config_change_rule,
+    "config_rules",
+    common::config_change_rules
+);
+scenario!(
     a_table_with_an_audience_is_refused,
     "audience",
     common::audience_refused

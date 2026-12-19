@@ -142,7 +142,10 @@ there:
 Ordered can be added to a table with rows, and removed from one. A row
 made before then holds no position until a move or `arrange` places it.
 While the table has rows, `within` stays: positions given within each
-sheet are not unique across the table.
+sheet are not unique across the table. Runtime mode's publish, and its
+plan, refuse such a change
+([A behavior's config](/superschematic/guides/runtime-mode/#a-behaviors-config)).
+Development mode's publish asks no behavior.
 
 ## Limits
 
