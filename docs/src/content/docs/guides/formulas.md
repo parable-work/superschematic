@@ -487,7 +487,9 @@ command that changed an input, so a row can be read while stale; check
 Run the [simulator](/superschematic/guides/behavior-simulation/) from the
 repository root. The scenario covers a refused write of a formula
 field, a chain settled by one call, a moved basis, a recalculation that
-stops early and a failed function.
+stops early and a failed function. It also covers an order that reads
+its customer through a path and its lines as a set, and a value typed
+over a formula.
 
 ```sh
 cd runtime/engine/rust
