@@ -56,13 +56,14 @@ fn validate_env_var_name(name: &str) -> Result<(), Error> {
 /// Strategy used to get repository sources into an execution pod.
 pub type GitMode = GitTransferMode;
 
-/// Parses a git transfer mode string (`"bundle"` or `"clone"`).
+/// Parses a git transfer mode string (`"bundle"`, `"shallow"`, or `"clone"`).
 pub fn parse_git_mode(raw: &str) -> Result<GitMode, Error> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "bundle" => Ok(GitMode::Bundle),
+        "shallow" => Ok(GitMode::Shallow),
         "clone" => Ok(GitMode::Clone),
         other => Err(Error::Config(format!(
-            "invalid git mode {other:?}; expected \"bundle\" or \"clone\""
+            "invalid git mode {other:?}; expected \"bundle\", \"shallow\", or \"clone\""
         ))),
     }
 }
@@ -316,7 +317,7 @@ pub fn usage() -> String {
         "  --max-concurrency <N>         Maximum concurrent checks executed in parallel (env: TASKS_RUNNER_MAX_CONCURRENCY) [default: 4]",
         "  --label <LABEL>               Runner label (repeatable)",
         "  --poll-interval-ms <MS>       Claim poll interval in milliseconds [default: 500]",
-        "  --git-mode <bundle|clone>     How sources enter pods (env: TASKS_RUNNER_GIT_MODE) [default: bundle]",
+        "  --git-mode <bundle|shallow|clone> How sources enter pods (env: TASKS_RUNNER_GIT_MODE) [default: bundle]",
         "  --pod-ready-timeout-secs <N>  Seconds to wait for pod readiness (env: TASKS_RUNNER_POD_READY_TIMEOUT_SECS) [default: 240]",
         "  --once                        Drain available checks until claim returns null and all in-flight checks finish, then exit 0",
         "  -h, --help                    Print this help text",

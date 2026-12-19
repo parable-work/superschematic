@@ -5,7 +5,8 @@ import { envVars } from "@superschematic/schema-config";
 
 export enum GitTransferMode {
   Bundle = "bundle",
-  Clone = "clone"
+  Clone = "clone",
+  Shallow = "shallow"
 }
 
 export enum ExecutorMode {

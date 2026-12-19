@@ -1452,7 +1452,7 @@ impl WorkerContext {
         let file_bytes = pods.get_file(pod_id, &task_file_path).await?;
         let file = decode_file(&file_bytes)?;
         let cached_plan = self.load_cached_plan(&claim.sha).await;
-        let spec = resolve_task_spec(&claim.check.name, &file, cached_plan.as_ref())?;
+        let spec = resolve_task_spec(claim_task_name(claim), &file, cached_plan.as_ref())?;
 
         // Restore upstream outputs before running the task.
         let restore_start = Instant::now();
@@ -1486,6 +1486,7 @@ impl WorkerContext {
         let exec_traceparent = exec_span.traceparent();
         let mut task_env = spec.env.clone();
         pod.apply_task_hints(&mut task_env);
+        apply_shard_env(&mut task_env, claim);
         if let Some(ref timings_path) = timings_path_in_ws {
             task_env
                 .entry("TASK_TEST_TIMINGS".into())
@@ -2333,13 +2334,23 @@ impl WorkerContext {
                     .base_branch
                     .as_deref()
                     .map(|branch| (BUNDLE_BASE_REF, branch));
-                Ok(build_bundle_checkout_script(
-                    &prepared.head_ref,
-                    &claim.sha,
-                    base_ref,
-                    warm_base,
-                    pod.checkout_workers(),
-                ))
+                if self.config.git_mode == GitMode::Shallow {
+                    Ok(build_shallow_checkout_script(
+                        &prepared.head_ref,
+                        &claim.sha,
+                        base_ref,
+                        warm_base,
+                        pod.checkout_workers(),
+                    ))
+                } else {
+                    Ok(build_bundle_checkout_script(
+                        &prepared.head_ref,
+                        &claim.sha,
+                        base_ref,
+                        warm_base,
+                        pod.checkout_workers(),
+                    ))
+                }
             }
         }
     }
@@ -2358,6 +2369,7 @@ impl WorkerContext {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string),
             forge_token: self.config.forge_token.clone(),
+            shallow: self.config.git_mode == GitMode::Shallow,
         };
         self.bundle_cache.get_or_build(req, &self.repo_locks).await
     }
@@ -2373,6 +2385,28 @@ impl WorkerContext {
     async fn load_cached_plan(&self, sha: &str) -> Option<Plan> {
         let bytes = self.store.get_plan(sha).await.ok()??;
         decode_plan(&bytes).ok()
+    }
+}
+
+pub(crate) fn claim_task_name(claim: &CheckClaim) -> &str {
+    claim
+        .task_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&claim.check.name)
+}
+
+pub(crate) fn apply_shard_env(env: &mut BTreeMap<String, String>, claim: &CheckClaim) {
+    if let (Some(idx), Some(total)) = (claim.shard_index, claim.shard_total) {
+        if idx >= 1 && total >= 1 {
+            let idx_s = idx.to_string();
+            let total_s = total.to_string();
+            env.insert(String::from("SHARD_INDEX"), idx_s.clone());
+            env.insert(String::from("SHARD_TOTAL"), total_s.clone());
+            env.insert(String::from("TASK_SHARD_INDEX"), idx_s);
+            env.insert(String::from("TASK_SHARD_TOTAL"), total_s);
+        }
     }
 }
 
@@ -2676,6 +2710,45 @@ fn build_bundle_checkout_script(
          git -C \"$WS/repo\" -c checkout.workers={checkout_workers} checkout -q --detach FETCH_HEAD; \
          {base_fetch}rm -f \"$WS/.repo.bundle\"; \
          cd \"$WS/repo\"; \
+         actual=$(git rev-parse HEAD); \
+         [ \"$actual\" = {sha_q} ]"
+    )
+}
+
+pub fn build_shallow_checkout_script(
+    ref_name: &str,
+    sha: &str,
+    base_bundle_ref: Option<(&str, &str)>,
+    warm_base: bool,
+    checkout_workers: i64,
+) -> String {
+    let ref_q = shell_quote(ref_name);
+    let sha_q = shell_quote(sha);
+    let base_update = match base_bundle_ref {
+        Some((bundle_ref, branch)) => {
+            let target_ref_q = shell_quote(&format!("refs/remotes/origin/{branch}"));
+            let src_ref_q = shell_quote(bundle_ref);
+            format!(
+                "git -C \"$WS/repo\" update-ref {target_ref_q} {src_ref_q}; \
+                 git -C \"$WS/repo\" update-ref -d {src_ref_q} || true; "
+            )
+        }
+        None => String::new(),
+    };
+    let prep = if warm_base {
+        r#"rm -rf "$WS/repo/.git"; mkdir -p "$WS/repo/.git""#
+    } else {
+        r#"rm -rf "$WS/repo"; mkdir -p "$WS/repo/.git""#
+    };
+    format!(
+        "set -e; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'; \
+         WS=\"$PWD\"; {prep}; \
+         tar -xf \"$WS/.repo.bundle\" -C \"$WS/repo/.git\"; \
+         rm -f \"$WS/.repo.bundle\"; \
+         git -C \"$WS/repo\" config core.bare false; \
+         git -C \"$WS/repo\" -c checkout.workers={checkout_workers} checkout -f -q --detach {ref_q}; \
+         git -C \"$WS/repo\" update-ref -d {ref_q} || true; \
+         {base_update}cd \"$WS/repo\"; \
          actual=$(git rev-parse HEAD); \
          [ \"$actual\" = {sha_q} ]"
     )

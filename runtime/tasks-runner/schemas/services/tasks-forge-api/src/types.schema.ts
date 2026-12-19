@@ -168,6 +168,16 @@ export abstract class CheckClaim {
   leaseToken: Secret<Validate<string, { minLength: 1; maxLength: 512 }>>;
   traceparent: Nullable<Validate<string, { minLength: 1; maxLength: 256 }>>;
   testTimings: Nullable<Validate<TestTimingHint[], { listMax: 2000 }>>;
+  taskName: Nullable<Validate<Identity.Slug, { maxLength: 128 }>>;
+  shardIndex: Nullable<Validate<Generic.Int64, { min: 1; max: 64 }>>;
+  shardTotal: Nullable<Validate<Generic.Int64, { min: 1; max: 64 }>>;
+}
+
+@strictJSON
+export abstract class ShardingSpec {
+  minShards: Validate<Generic.Int64, { min: 1; max: 64 }>;
+  maxShards: Validate<Generic.Int64, { min: 1; max: 64 }>;
+  targetDurationSeconds: Validate<Temporal.Seconds, { min: 10; max: 86400 }>;
 }
 
 @strictJSON
@@ -245,6 +255,7 @@ export abstract class PlannedTask {
   >;
   uses: Validate<PlannedTaskUse[], { listMax: 256 }>;
   services: Nullable<Validate<ServiceSpec[], { listMax: 32 }>>;
+  sharding: Nullable<ShardingSpec>;
 }
 
 @strictJSON
