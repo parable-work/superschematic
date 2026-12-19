@@ -153,6 +153,60 @@ test("a table's rows are grouped and totalled, by the route and by the request",
   expect((await tools.list()).map(tool => tool.name)).toContain('task_aggregate');
 });
 
+test('a row is looked up by a unique key, by the route, by the request and by the tool', async () => {
+  const host = dev();
+  const model = {
+    name: 'Model',
+    fields: [
+      { name: 'id', typeRef: { name: 'string' }, key: true },
+      { name: 'slug', typeRef: { name: 'string' }, required: true, unique: true },
+      { name: 'source', typeRef: { name: 'string' } },
+      { name: 'externalId', typeRef: { name: 'number' } },
+      { name: 'title', typeRef: { name: 'string' } },
+    ],
+    indexes: [{ keys: ['source', 'externalId'], unique: true }],
+  };
+  const bob: Caller = { subject: 'bob', permissions: ['Model'] };
+  expect((await call(host, bob, 'POST', '/schemas', [JSON_TYPE, model])).status).toBe(200);
+  expect((await call(host, bob, 'POST', '/schemas/Model/publish')).status).toBe(200);
+  for (const [id, slug, externalId] of [
+    ['m1', 'openai/gpt-5', 42],
+    ['m2', 'acme/small', 43],
+  ] as const) {
+    await call(host, bob, 'POST', '/schemas/Model/instances', [JSON_TYPE, { id, data: { slug, source: 'crm', externalId, title: id } }]);
+  }
+  const lookup = (key: unknown) => call(host, bob, 'GET', `/schemas/Model/lookup?key=${encodeURIComponent(JSON.stringify(key))}`);
+
+  // The key is JSON in the query, so a value may hold a slash and a number stays one.
+  const got = await call(host, bob, 'GET', '/schemas/Model/instances/m1');
+  const bySlug = await lookup({ slug: 'openai/gpt-5' });
+  expect(bySlug.status).toBe(200);
+  expect(bySlug.json.data).toEqual(got.json.data);
+  expect(bySlug.headers.get('etag')).toBe('"1"');
+  expect((await lookup({ source: 'crm', externalId: 43 })).json.data.id).toBe('m2');
+  expect((await lookup({ id: 'm2' })).json.data.id).toBe('m2');
+
+  const none = await lookup({ slug: 'acme/large' });
+  expect(none.status).toBe(404);
+  expect(none.json.code).toBe('not_found');
+  const refused = await lookup({ title: 'm1' });
+  expect(refused.status).toBe(400);
+  expect(refused.json.code).toBe('invalid_argument');
+  expect(refused.json.detail).toBe('lookup of Model: a key names the fields of one unique key of Model (id; slug; source and externalId), not title');
+  expect((await lookup({ slug: 7 })).json.detail).toBe('lookup of Model: slug must be a string');
+  expect((await call(host, bob, 'GET', '/schemas/Model/lookup')).status).toBe(400);
+  expect((await call(host, bob, 'GET', '/schemas/Model/lookup?key=acme')).status).toBe(400);
+
+  // The same as a request, typed as a get's answer.
+  const answer = await host.request(bob, { kind: 'lookup', type: 'Model', key: { slug: 'acme/small' } });
+  expect(answer.id).toBe('m2');
+  await expect(host.request(bob, { kind: 'lookup', type: 'Model', key: { slug: 'none' } })).rejects.toBeInstanceOf(RefusalError);
+
+  // The tool MCP lists makes the same request.
+  const tools = host.mcpTools(bob);
+  expect((await tools.list()).map(tool => tool.name)).toContain('model_lookup');
+});
+
 test('a request with no caller is 401, the policy answers 403, another valid namespace routes, and an invalid namespace is 400', async () => {
   const host = dev({ policy: 'permission' });
   const unauthorized = await call(host, undefined, 'GET', '/schemas');

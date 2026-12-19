@@ -16,6 +16,7 @@
 //! | POST | `/namespaces/{namespace}/schemas/{type}/publish` | publish (`?discard=true` deletes the rows it fails) |
 //! | GET | `/namespaces/{namespace}/schemas/{type}/instances` | list |
 //! | GET | `/namespaces/{namespace}/schemas/{type}/aggregate` | aggregate (`groupBy`, `measures`, `timeZone`, a list's filters) |
+//! | GET | `/namespaces/{namespace}/schemas/{type}/lookup` | lookup (#1315): `key`, a JSON object of one unique key's values (`?key={"slug":"a/b"}`) |
 //! | POST | `/namespaces/{namespace}/schemas/{type}/instances` | create (`{id?, data, behaviors?}`) |
 //! | GET, PATCH, DELETE | `/namespaces/{namespace}/schemas/{type}/instances/{id}` | get, update (a merge patch), delete |
 //! | POST | `/namespaces/{namespace}/schemas/{type}/instances/{id}/operations/{operation}` | a use's operation of a row |
@@ -688,6 +689,47 @@ fn aggregate_request(
     })
 }
 
+/// A lookup's query string as its request (#1315): `key`, a JSON object
+/// of the values of one unique key, as the engine's lookup took it. The
+/// key travels in the query, never in the path, so a value may hold a
+/// slash, and as JSON, so a number stays one.
+fn lookup_request(
+    type_name: &str,
+    query: &[(String, String)],
+    request_id: &str,
+) -> Result<Request, HttpResponse> {
+    let mut key = None;
+    for (name, value) in query {
+        match name.as_str() {
+            "key" => match serde_json::from_str::<Value>(value) {
+                Ok(Value::Object(object)) => key = Some(object),
+                _ => {
+                    return Err(bad_request(
+                        "Invalid query parameter key: a JSON object",
+                        request_id,
+                    ))
+                }
+            },
+            other => {
+                return Err(bad_request(
+                    format!("Unknown query parameter {other}"),
+                    request_id,
+                ))
+            }
+        }
+    }
+    let Some(key) = key else {
+        return Err(bad_request(
+            "A lookup needs the query parameter key: a JSON object of one unique key's values",
+            request_id,
+        ));
+    };
+    Ok(Request::Lookup {
+        type_name: type_name.to_owned(),
+        key,
+    })
+}
+
 /// Routes one request. `request_id` is the host's id for it, which a
 /// problem the router answers carries.
 pub fn route(request: &HttpRequest, request_id: &str) -> Routed {
@@ -786,6 +828,9 @@ fn route_inner(request: &HttpRequest, request_id: &str) -> Result<Routed, HttpRe
         }
         ("GET", ["schemas", name, "aggregate"]) => {
             handle(aggregate_request(name, &query, request_id)?, Answer::Data)
+        }
+        ("GET", ["schemas", name, "lookup"]) => {
+            handle(lookup_request(name, &query, request_id)?, Answer::Row)
         }
         ("POST", ["schemas", name, "instances"]) => {
             let given = required_body(request, JSON, request_id)?;

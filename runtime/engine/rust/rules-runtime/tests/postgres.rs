@@ -391,6 +391,93 @@ scenario!(
     common::parity::targeted_behavior_reads_answer_as_development_mode
 );
 
+scenario!(
+    moves_read_a_neighbor_as_development_mode,
+    "neighbor",
+    common::parity::moves_read_a_neighbor_as_development_mode
+);
+
+scenario!(
+    a_lookup_answers_as_development_mode,
+    "lookup",
+    common::parity::lookups_answer_as_development_mode
+);
+
+/// How often each of a table's indexes was scanned, by its name, and how
+/// often the table was scanned whole, once no other session is left to
+/// report its counts: a backend reports them as it exits.
+fn scans(database: &Database, table: &str) -> (i64, BTreeMap<String, i64>) {
+    let mut client = database.client();
+    for _ in 0..200 {
+        let others: i64 = client
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()",
+                &[],
+            )
+            .expect("the sessions")
+            .get(0);
+        if others == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let whole: i64 = client
+        .query_one(
+            "SELECT COALESCE(seq_scan, 0) FROM pg_stat_user_tables WHERE relname = $1",
+            &[&table],
+        )
+        .expect("the table's counts")
+        .get(0);
+    let by_index = client
+        .query(
+            "SELECT indexrelname::text, COALESCE(idx_scan, 0) FROM pg_stat_user_indexes WHERE relname = $1",
+            &[&table],
+        )
+        .expect("the indexes' counts")
+        .iter()
+        .map(|row| (row.get::<_, String>(0), row.get::<_, i64>(1)))
+        .collect();
+    (whole, by_index)
+}
+
+/// A lookup, and the check a write's unique keys are held to, read the
+/// unique index and never the table whole (#1315): each column is compared
+/// as it is, so the planner may use its index. The planner is told not to
+/// prefer a scan of a table this small, which leaves it one only where no
+/// index answers.
+#[test]
+fn a_lookup_reads_the_unique_index_and_not_the_table() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let Some(database) = Database::new("lookup_index") else {
+        return;
+    };
+    database
+        .client()
+        .batch_execute(&format!(
+            "ALTER DATABASE {} SET enable_seqscan = off",
+            database.name
+        ))
+        .expect("the planner's setting");
+    common::parity::catalog_models(&database.open(), &binaries);
+    let (whole_before, indexes_before) = scans(&database, "model");
+    common::parity::catalog_lookups(&database.open(), &binaries);
+    let (whole_after, indexes_after) = scans(&database, "model");
+    assert_eq!(
+        whole_after, whole_before,
+        "a lookup scanned the table: {indexes_before:?} then {indexes_after:?}"
+    );
+    assert!(indexes_after.len() >= 9, "{indexes_after:?}");
+    for (index, after) in &indexes_after {
+        let before = indexes_before.get(index).copied().unwrap_or_default();
+        assert!(
+            *after > before,
+            "{index} answered no lookup: {indexes_before:?} then {indexes_after:?}"
+        );
+    }
+}
+
 #[test]
 fn partial_unique_indexes_and_audit_actors_are_enforced_and_stamped() {
     let Some(binaries) = binaries() else {
@@ -435,4 +522,44 @@ fn a_runtime_database_exports_to_compiled() {
         return;
     };
     common::moves::exports_to_compiled(&database.open(), &binaries, &database.url, "postgres");
+}
+
+/// A move beside a row reads its neighbor by the index on the position
+/// and never the table whole (#1316): the position's column is compared
+/// and ordered as it is laid out, so the planner may use its index, and it
+/// is told not to prefer a scan of a table this small.
+#[test]
+fn a_move_reads_its_neighbor_by_the_positions_index() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let Some(database) = Database::new("neighbor_index") else {
+        return;
+    };
+    database
+        .client()
+        .batch_execute(&format!(
+            "ALTER DATABASE {} SET enable_seqscan = off",
+            database.name
+        ))
+        .expect("the planner's setting");
+    common::parity::sheet_rows(&database.open(), &binaries);
+    let (whole_before, indexes_before) = scans(&database, "row");
+    common::parity::sheet_moves(&database.open(), &binaries);
+    let (whole_after, indexes_after) = scans(&database, "row");
+    assert_eq!(
+        whole_after, whole_before,
+        "a move scanned the table: {indexes_before:?} then {indexes_after:?}"
+    );
+    let by_rank = |indexes: &BTreeMap<String, i64>| -> i64 {
+        indexes
+            .iter()
+            .filter(|(index, _)| index.contains("rank"))
+            .map(|(_, scans)| *scans)
+            .sum()
+    };
+    assert!(
+        by_rank(&indexes_after) >= by_rank(&indexes_before) + 4,
+        "the position's index answered no neighbor read: {indexes_before:?} then {indexes_after:?}"
+    );
 }

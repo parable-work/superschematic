@@ -195,6 +195,26 @@ pub enum StoreRead {
         after: Option<String>,
         limit: usize,
     },
+    /// The row of a type next before or after `value` in the order of its
+    /// use `use_id`'s owned field `field` ([`StoreAnswer::Rows`], one row
+    /// or none, #1316): among the live rows whose own fields match every
+    /// entry of `equal` and whose key is none of `except`, the one whose
+    /// field holds the nearest value strictly on `side`, and of rows that
+    /// hold one value the one whose key comes first. Asked by
+    /// [`Reading::Queries`] alone for `ReadRequest::Neighbor`, of a store
+    /// that reads it by the field's index.
+    Neighbor {
+        #[serde(rename = "type")]
+        type_name: String,
+        use_id: String,
+        field: String,
+        #[serde(default)]
+        equal: Map<String, Value>,
+        value: Value,
+        side: superschematic_rules::Side,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        except: Vec<String>,
+    },
     /// One page of an aggregate's groups ([`StoreAnswer::Groups`]): at
     /// most `limit` of the groups of the rows of a type a filter keeps,
     /// in their keys' order, after a cursor, each with its measures, as

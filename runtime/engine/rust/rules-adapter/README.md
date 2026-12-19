@@ -181,7 +181,15 @@ brief:
    answer it. A field that is no own field of the table, and a use or a
    sub-table the layout lacks, are `internal`, and on SQLite one made under
    a lock is fenced in the unit on the page and on any beside-writing
-   sub-tables requested. A row a
+   sub-tables requested. A `neighbor` read (#1316: Ordered's moveBefore
+   and moveAfter) is answered as a linked read of one row or none: the
+   live row whose use's string field holds the nearest value before or
+   after a value, by the column's bytes (`COLLATE "C"` on Postgres,
+   `COLLATE BINARY` on SQLite), among the rows its `equal` keeps and no key
+   of its `except`, `ORDER BY` that column and then the key, `LIMIT 1`, so
+   the column's index answers it. A field that is no string column is
+   `internal`, and so is one made under a lock on SQLite, which has no
+   check for it. A row a
    change command found gone (`RowWrite::Gone`) is applied in the row
    writes' place with two `NOT EXISTS` deletes: its deadline messages
    unless a live row of the key exists, then its sub-table rows unless any

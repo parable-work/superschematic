@@ -169,6 +169,7 @@ impl Behavior for Toy {
             .operation("mint", true)
             .operation("retitle", true)
             .operation("holding", false)
+            .operation("neighbor", false)
             .table_operation("rows", false)
             .table_operation("touch", true)
             .event("created")
@@ -350,6 +351,39 @@ impl Behavior for Toy {
                     param("after"),
                 )?;
                 Ok(serde_json::to_value(page).unwrap_or_default())
+            }
+            // The row of params' type next to its value in the order of
+            // its use's field, among the rows its equal keeps, its except
+            // aside (#1316), under the lock Stock/s1 with its lock.
+            "neighbor" => {
+                if params.get("lock") == Some(&Value::Bool(true)) {
+                    cx.lock("Stock/s1")?;
+                }
+                let param = |name: &str| params.get(name).and_then(Value::as_str);
+                let equal = params
+                    .get("equal")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                let except: Vec<&str> = params
+                    .get("except")
+                    .and_then(Value::as_array)
+                    .map(|keys| keys.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                let side = match param("side") {
+                    Some("before") => superschematic_rules::Side::Before,
+                    _ => superschematic_rules::Side::After,
+                };
+                let row = cx.read_neighbor(
+                    param("type").unwrap_or_default(),
+                    param("use").unwrap_or_default(),
+                    param("field").unwrap_or_default(),
+                    &equal,
+                    params.get("value").unwrap_or(&Value::Null),
+                    side,
+                    &except,
+                )?;
+                Ok(json!({ "row": row }))
             }
             // An operation of the table as a whole (D104): a page of the
             // live rows of params' type whose own fields hold its equal,
@@ -3344,6 +3378,119 @@ fn a_holding_read_selects_a_page_of_the_live_rows_whose_use_field_holds_the_valu
                 vec![text("wren")],
             ),
         ]]
+    );
+}
+
+/// Runs the toy's neighbor read of Probe from Order's row with `params`.
+fn neighbor(store: &MemoryStore, params: Value) -> Result<Value, Error> {
+    let core = toy();
+    let layout = Layout::new([toy_table(), probe_table()]);
+    let host = Host::new(&core, &layout);
+    block(run::execute(
+        &host,
+        store,
+        "Order",
+        toy_op("neighbor", params),
+        &ExecuteOptions::default(),
+    ))
+    .map(|executed| executed.result)
+}
+
+/// A neighbor read (#1316) is one statement that reads one row: the live
+/// rows the equality keeps, the keys left out aside, whose column is past
+/// the value on the side asked, ordered from the value on by the column's
+/// bytes and then by key. The column is compared as it is, under the
+/// collation an Ordered position's column and its index are laid out with,
+/// so the index answers it. Under a lock on a store that fences its reads
+/// it is refused, since no check holds that no row came between.
+#[test]
+fn a_neighbor_read_selects_the_one_row_past_a_value_in_its_columns_order() {
+    let probe = r#"to_jsonb("id") AS k, to_jsonb("title") AS c0, to_jsonb("at") AS c1, to_jsonb("owner_id") AS c2, to_jsonb("done") AS c3, to_jsonb("data") AS c4, to_jsonb("toy_seen") AS c5, "_version" AS v FROM "probe""#;
+    let store = MemoryStore::new(Dialect::Postgres, Some(draft_row_of_toy()))
+        .responding(&format!("SELECT {probe}"), vec![linked_row(2)]);
+    let found = neighbor(
+        &store,
+        json!({"type": "Probe", "use": "Toy", "field": "seen", "value": "V", "side": "before",
+            "equal": {"title": "Desk", "done": null}, "except": ["1"]}),
+    )
+    .expect("read");
+    let row = json!({"own": {"title": "Desk", "done": false}, "owned": {}, "version": 1});
+    assert_eq!(found, json!({"row": {"key": "2", "row": row}}));
+    assert!(
+        store.queries().contains(&(
+            format!(
+                r#"SELECT {probe} WHERE "title" = $1 AND "done" IS NULL AND "deleted_at" IS NULL AND "toy_seen" COLLATE "C" < $2 AND "id" <> $3 ORDER BY "toy_seen" COLLATE "C" DESC, "id" LIMIT 1"#
+            ),
+            vec![
+                text("Desk"),
+                text("V"),
+                text("00000000-0000-0000-0000-000000000001")
+            ]
+        )),
+        "{:?}",
+        store.queries()
+    );
+
+    // After a value, on SQLite: each column as it is stored, by its bytes.
+    let store = MemoryStore::new(Dialect::Sqlite, Some(draft_row_of_toy()))
+        .responding(r#"SELECT "id" AS k"#, Vec::new());
+    let found = neighbor(
+        &store,
+        json!({"type": "Probe", "use": "Toy", "field": "seen", "value": "V", "side": "after"}),
+    )
+    .expect("read");
+    assert_eq!(found, json!({ "row": null }));
+    assert!(store.queries().iter().any(|(text, _)| text
+        == r#"SELECT "id" AS k, "title" AS c0, "at" AS c1, "owner_id" AS c2, "done" AS c3, "data" AS c4, "toy_seen" AS c5, "_version" AS v FROM "probe" WHERE "deleted_at" IS NULL AND "toy_seen" COLLATE BINARY > ?1 ORDER BY "toy_seen" COLLATE BINARY ASC, "id" LIMIT 1"#),
+        "{:?}", store.queries());
+
+    // A value that is no string is beside no row, and a type the layout
+    // lacks has none: neither reads the table.
+    let store = MemoryStore::new(Dialect::Postgres, Some(draft_row_of_toy()));
+    for params in [
+        json!({"type": "Probe", "use": "Toy", "field": "seen", "value": 7, "side": "after"}),
+        json!({"type": "Ghost", "use": "Toy", "field": "seen", "value": "V", "side": "after"}),
+    ] {
+        assert_eq!(
+            neighbor(&store, params).expect("read"),
+            json!({ "row": null })
+        );
+    }
+    assert!(!store
+        .queries()
+        .iter()
+        .any(|(text, _)| text.contains("COLLATE")));
+    assert_eq!(
+        refusal(neighbor(
+            &store,
+            json!({"type": "Probe", "use": "Toy", "field": "holder", "value": "V", "side": "after"})
+        )),
+        Refusal::internal(
+            "rules: Probe's use Toy (Toy) has no field holder in the behaviors' layout"
+        )
+    );
+
+    // Under a lock, on a store that fences its reads, it is refused.
+    let fenced = MemoryStore::new(Dialect::Sqlite, Some(draft_row_of_toy()))
+        .fenced()
+        .responding(r#"SELECT "id" AS k"#, Vec::new());
+    assert_eq!(
+        refusal(neighbor(
+            &fenced,
+            json!({"type": "Probe", "use": "Toy", "field": "seen", "value": "V", "side": "after", "lock": true})
+        )),
+        Refusal::internal(
+            "rules: a neighbor read under a lock of rows of Probe cannot be checked when the command writes on a store that holds no lock (D103)"
+        )
+    );
+    // With no lock it is read once and held by no check, as on any store.
+    assert_eq!(
+        neighbor(
+            &fenced,
+            json!({"type": "Probe", "use": "Toy", "field": "seen", "value": "V", "side": "after"})
+        )
+        .expect("read"),
+        json!({ "row": null })
     );
 }
 

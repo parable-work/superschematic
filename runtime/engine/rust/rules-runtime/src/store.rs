@@ -1746,6 +1746,30 @@ impl Store for RuntimeStore {
                 }
                 None => StoreAnswer::Rows(Vec::new()),
             },
+            StoreRead::Neighbor {
+                type_name,
+                use_id,
+                field,
+                equal,
+                value,
+                side,
+                except,
+            } => match types.types.get(type_name) {
+                Some(served) => {
+                    let neighbor = query::neighbor(
+                        served,
+                        use_id,
+                        field,
+                        equal,
+                        value,
+                        *side,
+                        except,
+                        self.dialect(),
+                    )?;
+                    StoreAnswer::Rows(self.queried_in_order(served, neighbor)?)
+                }
+                None => StoreAnswer::Rows(Vec::new()),
+            },
             StoreRead::Groups {
                 type_name,
                 filter,

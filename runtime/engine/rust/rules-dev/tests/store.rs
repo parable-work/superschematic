@@ -291,6 +291,16 @@ fn script() -> Vec<Request> {
             limit: None,
             cursor: None,
         },
+        // A lookup (#1315): the project a unique name names, as a get
+        // answers it, and a name no project holds.
+        Request::Lookup {
+            type_name: "Project".into(),
+            key: object(json!({"name": "Plan"})),
+        },
+        Request::Lookup {
+            type_name: "Project".into(),
+            key: object(json!({"name": "Ship"})),
+        },
     ]
 }
 
@@ -348,6 +358,7 @@ fn the_same_requests_answer_alike_over_memory_and_over_sqlite() {
             (25, "not_found"),        // Timers has no operation nothing
             (38, "invalid_instance"), // the approval clears a required title
             (41, "invalid_instance"), // a batch whose second item has no name
+            (45, "not_found"),        // a lookup by the name of p2, which was deleted
         ]
     );
     // A batch answers each item's result in order, and one an item refused
@@ -367,6 +378,9 @@ fn the_same_requests_answer_alike_over_memory_and_over_sqlite() {
             {"key": {"status": "todo", "due": null}, "measures": {"tasks": 1, "points": 13}}
         ], "next": null})
     );
+    // A lookup by a unique name (#1315): the project the batch made, and
+    // none for the name of the one deleted.
+    assert_eq!(over_memory[44]["ok"]["id"], "p3");
     // Numbering's count is the table's: a delete leaves a gap.
     let numbers: Vec<&Value> = [28, 29, 31]
         .iter()

@@ -1088,6 +1088,7 @@ on_each_dialect!(
     a_read_across_a_table_reads_the_live_rows_its_equality_keeps_each_with_its_sub_table_rows
 );
 on_each_dialect!(an_operation_of_the_table_writes_each_row_its_calls_reach_held_to_its_version);
+on_each_dialect!(a_neighbor_read_reads_the_one_row_next_to_a_value_in_a_fields_order);
 
 /// Creates Order o1, titled Desk, at `at`.
 async fn desk(
@@ -3093,6 +3094,140 @@ async fn a_read_across_a_table_reads_the_live_rows_its_equality_keeps_each_with_
         let row = db.read(&host, "Probe", key).await.expect("read");
         assert_eq!(row.map(|row| row.version), Some(version), "{key}");
     }
+}
+
+/// A neighbor read (#1316), through Finder's `neighbor`, an operation of
+/// Job's table as a whole, in the order of Lease's holder, a string
+/// column: the one live row whose holder is nearest below or above a value,
+/// by its bytes (an upper-case letter before every lower-case one, whatever
+/// the database's collation), never a row that holds the value; of rows
+/// that hold one value the first by key; a key in `except` aside; among the
+/// rows `equal` keeps; none where there is none, for a value that is no
+/// string and for a type the layout lacks; and a field that is no string
+/// column, or no field of the use, is internal.
+async fn a_neighbor_read_reads_the_one_row_next_to_a_value_in_a_fields_order(mut db: Db) {
+    for ddl in common::job_ddl(db.postgres()) {
+        db.exec(&ddl, &[]).await;
+    }
+    let core = common::core();
+    let layout = Layout::new([common::job_table(), common::probe_table()]);
+    let host = Host::new(&core, &layout).with_clock(|| 1_000_000);
+    let none = ExecuteOptions::default();
+    let worker = |subject: &str| Caller::new(subject, Vec::<String>::new());
+    // Zed sorts before abe and bob by its bytes; j5 holds no lease.
+    for (key, holder) in [
+        ("j1", Some("abe")),
+        ("j2", Some("abe")),
+        ("j3", Some("Zed")),
+        ("j4", Some("bob")),
+        ("j5", None),
+    ] {
+        let own = json!({"title": key, "revision": 1});
+        db.create(&host, "Job", own, Some(key))
+            .await
+            .expect("created");
+        if let Some(holder) = holder {
+            let lease = ("Lease", "acquire");
+            db.operate_with(
+                &host,
+                "Job",
+                key,
+                lease.0,
+                lease.1,
+                json!({}),
+                worker(holder),
+                &none,
+            )
+            .await
+            .expect("acquired");
+        }
+    }
+    let read = |params: Value| {
+        let mut asked = json!({"type": "Job", "use": "Lease", "field": "holder"});
+        for (name, value) in params.as_object().expect("params") {
+            asked[name] = value.clone();
+        }
+        asked
+    };
+    for (params, found) in [
+        (json!({"value": "abe", "side": "before"}), Some("j3")),
+        (json!({"value": "abe", "side": "after"}), Some("j4")),
+        (json!({"value": "Zed", "side": "after"}), Some("j1")),
+        (
+            json!({"value": "Zed", "side": "after", "except": ["j1"]}),
+            Some("j2"),
+        ),
+        (
+            json!({"value": "Zed", "side": "after", "except": ["j1", "j2"]}),
+            Some("j4"),
+        ),
+        (json!({"value": "bob", "side": "before"}), Some("j1")),
+        (
+            json!({"value": "bob", "side": "before", "equal": {"title": "j2"}}),
+            Some("j2"),
+        ),
+        (
+            json!({"value": "bob", "side": "before", "equal": {"title": "j4"}}),
+            None,
+        ),
+        (json!({"value": "a", "side": "before"}), Some("j3")),
+        (json!({"value": "zz", "side": "before"}), Some("j4")),
+        (json!({"value": "Zed", "side": "before"}), None),
+        (json!({"value": "bob", "side": "after"}), None),
+        (json!({"value": 7, "side": "after"}), None),
+        (
+            json!({"type": "Ghost", "value": "abe", "side": "after"}),
+            None,
+        ),
+    ] {
+        let asked = read(params);
+        let answer = db
+            .operate_table(
+                &host,
+                "Job",
+                "Finder",
+                "neighbor",
+                asked.clone(),
+                alice(),
+                &none,
+            )
+            .await
+            .expect("read");
+        assert_eq!(answer["row"]["key"].as_str(), found, "{asked}: {answer}");
+        if found.is_some() {
+            let held = &answer["row"]["row"]["owned"]["Lease"]["holder"];
+            assert!(held.is_string(), "{asked}: {answer}");
+        }
+    }
+    let refused = db
+        .operate_table(
+            &host,
+            "Job",
+            "Finder",
+            "neighbor",
+            read(json!({"field": "token", "value": "1", "side": "after"})),
+            alice(),
+            &none,
+        )
+        .await;
+    assert_eq!(
+        refusal(refused),
+        Refusal::internal(
+            "rules: the adapter reads a neighbor in the order of a string field alone, and Job.leaseToken is Generic.Int64"
+        )
+    );
+    let refused = db
+        .operate_table(
+            &host,
+            "Job",
+            "Finder",
+            "neighbor",
+            read(json!({"field": "nothing", "value": "1", "side": "after"})),
+            alice(),
+            &none,
+        )
+        .await;
+    assert_eq!(refusal(refused).code, Code::Internal);
 }
 
 /// Jobs j1 and j2 leased by wren and j3 by otto at 1,000,000, each its

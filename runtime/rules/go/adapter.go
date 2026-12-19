@@ -1045,7 +1045,8 @@ func settle(ctx context.Context, host Host, core Core, spec TypeSpec, command Co
 func sameRequest(a, b ReadRequest) bool {
 	if a.Kind != b.Kind || a.Type != b.Type || a.Key != b.Key || a.UseID != b.UseID || a.Table != b.Table ||
 		a.Field != b.Field || a.Value != b.Value || a.After != b.After || a.Limit != b.Limit ||
-		len(a.Equal) != len(b.Equal) || len(a.Where) != len(b.Where) || !slices.Equal(a.Tables, b.Tables) || !slices.Equal(a.Subjects, b.Subjects) || !slices.Equal(a.Agents, b.Agents) {
+		len(a.Equal) != len(b.Equal) || len(a.Where) != len(b.Where) || !slices.Equal(a.Tables, b.Tables) || !slices.Equal(a.Subjects, b.Subjects) || !slices.Equal(a.Agents, b.Agents) ||
+		a.Side != b.Side || !slices.Equal(a.Except, b.Except) {
 		return false
 	}
 	for name, value := range a.Equal {
@@ -1212,6 +1213,16 @@ func answerOf(ctx context.Context, host Host, request ReadRequest) (Answer, *raw
 			capture = &rawSubRowsCapture{page: rawSubRows}
 		}
 		return Answer{Kind: ReadKindLinked, Linked: rows}, capture, nil
+	case ReadKindNeighbor:
+		table := host.Layout.Types[request.Type]
+		if table == nil {
+			return Answer{Kind: ReadKindLinked, Linked: &LinkedRows{Rows: []KeyedRow{}}}, nil, nil
+		}
+		neighbor, err := readNeighbor(ctx, host.Store, table, request)
+		if err != nil {
+			return Answer{}, nil, err
+		}
+		return Answer{Kind: ReadKindLinked, Linked: neighbor}, nil, nil
 	default:
 		return Answer{}, nil, Internal("the adapter answers no read of this kind: %s", jsonText(request))
 	}
@@ -1243,6 +1254,13 @@ func fencesOf(host Host, reads []Answered) ([]Statement, error) {
 			continue
 		}
 		switch {
+		case read.Request.Kind == ReadKindNeighbor:
+			// A neighbor read under a lock would need a check that no row
+			// came between the value and the row read. Nothing asks for one
+			// under a lock (Ordered holds its placements to the version of
+			// its group's ends row), so it is refused rather than left
+			// unchecked (#1316).
+			return nil, Internal("a neighbor read under a lock of rows of %s cannot be checked when the command writes on a store that holds no lock (D103)", table.Type)
 		case read.Request.Kind == ReadKindRow && read.Answer.Kind == ReadKindRow:
 			key, err := keyValue(table, read.Request.Key)
 			if err != nil {

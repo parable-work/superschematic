@@ -946,6 +946,428 @@ pub fn ordered_rows_read_as_development_mode(open: Open<'_>, binaries: &Binaries
     assert_eq!(plan, ["c2", "p1", "p2", "p3", "p4"]);
 }
 
+/// A move beside a row takes the same key in runtime mode, which reads the
+/// row's one neighbor by the position's index, as in development mode,
+/// which finds it among every row (#1316): moves before and after a row in
+/// a sheet whose rows' positions another sheet's lie between, in the rows
+/// of no sheet, beside the first and the last row, many at one place, and
+/// past a row that was deleted. Each move's answer is its position, which
+/// both give alike.
+pub fn moves_read_a_neighbor_as_development_mode(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let documents = vec![sheets()];
+    let mut runtime = host(open, binaries, &clock);
+    runtime
+        .publish(&Publish::of(documents.clone()))
+        .expect("sheets publish");
+    let dev_clock = clock.clone();
+    let mut dev = Dev::memory()
+        .expect("development mode in memory")
+        .with_clock(move || dev_clock.get());
+    for type_name in ["Sheet", "Row"] {
+        let document = type_document(&documents, type_name).expect("a type document");
+        dev.request(&caller(), &Request::Define { document })
+            .expect("defined");
+        dev.request(
+            &caller(),
+            &Request::Publish {
+                type_name: type_name.into(),
+                discard: false,
+                renames: Vec::new(),
+            },
+        )
+        .expect("published");
+    }
+    let mut both = Both { dev, runtime };
+    for (n, name) in [(501, "plan"), (502, "costs")] {
+        both.write(
+            json!({"kind": "create", "type": "Sheet", "data": {"id": uuid(n), "name": name}}),
+        );
+    }
+    // Five rows of each sheet and three of none, made in turn, so the
+    // sheets' positions are the same keys.
+    let plan = [601, 603, 605, 607, 609];
+    let costs = [602, 604, 606, 608, 610];
+    let loose = [611, 612, 613];
+    for at in 0..5 {
+        for (rows, sheet) in [(&plan, 501), (&costs, 502)] {
+            both.write(json!({"kind": "create", "type": "Row", "data": {
+                "id": uuid(rows[at]), "title": format!("r{}", rows[at]), "sheetId": uuid(sheet)
+            }}));
+        }
+    }
+    for n in loose {
+        both.write(json!({"kind": "create", "type": "Row", "data": {"id": uuid(n), "title": format!("r{n}")}}));
+    }
+    let mv = |both: &mut Both, n: u32, name: &str, beside: u32| -> String {
+        let answer = both.write(json!({"kind": "operation", "type": "Row", "id": wire(n), "use": "rank", "operation": name, "params": {"id": wire(beside)}}));
+        answer["position"].as_str().expect("a position").to_owned()
+    };
+    let order = |both: &mut Both, filter: Value| -> Vec<String> {
+        let page = both
+            .same(&json!({"kind": "list", "type": "Row", "filter": filter}))
+            .expect("the rows");
+        page["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|item| item["title"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let of = |sheet: u32| json!({"sheetId": {"eq": uuid(sheet)}});
+
+    // The other sheet's rows take keys between the plan's: a move in the
+    // plan reads none of them as a neighbor.
+    for _ in 0..6 {
+        mv(&mut both, 610, "moveBefore", 604);
+        mv(&mut both, 608, "moveBefore", 604);
+        mv(&mut both, 602, "moveAfter", 606);
+    }
+    let between = mv(&mut both, 609, "moveBefore", 603);
+    assert_eq!(
+        order(&mut both, of(501)),
+        ["r601", "r609", "r603", "r605", "r607"]
+    );
+    // Beside the first row and the last, which have no neighbor on that
+    // side.
+    mv(&mut both, 605, "moveBefore", 601);
+    mv(&mut both, 603, "moveAfter", 607);
+    assert_eq!(
+        order(&mut both, of(501)),
+        ["r605", "r601", "r609", "r607", "r603"]
+    );
+    // Where the row is already, it keeps its position.
+    assert_eq!(mv(&mut both, 609, "moveAfter", 601), between);
+    assert_eq!(mv(&mut both, 609, "moveBefore", 607), between);
+    // Many moves at one place.
+    for _ in 0..25 {
+        mv(&mut both, 601, "moveBefore", 609);
+        mv(&mut both, 607, "moveBefore", 609);
+        mv(&mut both, 605, "moveAfter", 609);
+        mv(&mut both, 603, "moveAfter", 609);
+    }
+    assert_eq!(
+        order(&mut both, of(501)),
+        ["r601", "r607", "r609", "r603", "r605"]
+    );
+    // A deleted row is no neighbor.
+    both.write(json!({"kind": "delete", "type": "Row", "id": wire(607)}));
+    mv(&mut both, 605, "moveBefore", 609);
+    assert_eq!(order(&mut both, of(501)), ["r601", "r605", "r609", "r603"]);
+    // The rows of no sheet are a group of their own.
+    mv(&mut both, 613, "moveBefore", 612);
+    mv(&mut both, 611, "moveAfter", 612);
+    assert_eq!(
+        order(&mut both, json!({"sheetId": {"isNull": true}})),
+        ["r613", "r612", "r611"]
+    );
+    assert_eq!(order(&mut both, of(502)).len(), 5);
+}
+
+/// Publishes the sheets and makes two sheets of rows, on runtime mode
+/// alone: what [`sheet_moves`] moves on a host opened after.
+pub fn sheet_rows(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock);
+    runtime
+        .publish(&Publish::of(vec![sheets()]))
+        .expect("sheets publish");
+    for (n, name) in [(501, "plan"), (502, "costs")] {
+        runtime
+            .answer(
+                &caller(),
+                &json!({"kind": "create", "type": "Sheet", "data": {"id": uuid(n), "name": name}}),
+            )
+            .expect("a sheet");
+    }
+    for n in 601..=640 {
+        runtime
+            .answer(
+                &caller(),
+                &json!({"kind": "create", "type": "Row", "data": {
+                    "id": uuid(n), "title": format!("r{n}"), "sheetId": uuid(501 + n % 2)
+                }}),
+            )
+            .expect("a row");
+    }
+}
+
+/// Moves rows beside others, before and after, on a host opened for it:
+/// the reads a move makes (#1316), each of a row by its key or of its
+/// neighbor by the position's index, and none of the table whole.
+pub fn sheet_moves(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock);
+    for (n, name, beside) in [
+        (639, "moveBefore", 605),
+        (640, "moveAfter", 606),
+        (601, "moveAfter", 621),
+        (602, "moveBefore", 622),
+    ] {
+        runtime
+            .answer(
+                &caller(),
+                &json!({"kind": "operation", "type": "Row", "id": wire(n), "use": "rank", "operation": name, "params": {"id": wire(beside)}}),
+            )
+            .expect("moved");
+    }
+}
+
+/// A catalog (#1315): a Model with a unique field of every kind a lookup
+/// reads by, a unique index over two fields and a Workflow, and a
+/// soft-deletable Tag with a unique code.
+pub fn catalog() -> Value {
+    json!({"name": "catalog-db", "kind": "DB", "scalars": scalars(),
+    "enums": {"Size": {"name": "Size", "values": [{"name": "S"}, {"name": "M"}, {"name": "L"}]}},
+    "types": {
+        "Model": {"name": "Model", "role": "DBTable",
+            "indexes": [{"name": "idx_model_source_external", "keys": ["source", "externalId"], "unique": true}],
+            "behaviors": [{"name": "Workflow", "field": "status", "config": {
+                "states": ["draft", "live"], "transitions": [{"from": "draft", "to": "live"}]}}],
+            "fields": [
+                key(),
+                {"name": "slug", "typeRef": {"name": "string"}, "required": true, "unique": true},
+                {"name": "rank", "typeRef": {"name": "Generic.Int64"}, "unique": true},
+                {"name": "ratio", "typeRef": {"name": "Generic.Float64"}, "unique": true},
+                {"name": "ref", "typeRef": {"name": "Identity.UUID"}, "unique": true},
+                {"name": "at", "typeRef": {"name": "Temporal.DateTime"}, "unique": true},
+                {"name": "day", "typeRef": {"name": "Temporal.Date"}, "unique": true},
+                {"name": "size", "typeRef": {"name": "Size"}, "unique": true},
+                {"name": "source", "typeRef": {"name": "string"}},
+                {"name": "externalId", "typeRef": {"name": "Generic.Int64"}},
+                {"name": "title", "typeRef": {"name": "string"}}
+            ]},
+        "Tag": {"name": "Tag", "role": "DBTable", "fields": [
+            {"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
+            {"name": "code", "typeRef": {"name": "string"}, "required": true, "unique": true},
+            {"name": "deletedAt", "typeRef": {"name": "Temporal.DateTime"}}
+        ]}
+    }})
+}
+
+/// The catalog's models: three, the last holding little beside its slug.
+fn models() -> Vec<Value> {
+    vec![
+        json!({"id": uuid(701), "slug": "openai/gpt-5", "rank": 1, "ratio": 0.5, "ref": uuid(801), "at": "2026-03-01T00:00:00Z", "day": "2026-03-01", "size": "S", "source": "crm", "externalId": 42, "title": "one"}),
+        json!({"id": uuid(702), "slug": "acme/small", "rank": 2, "ratio": 1.25, "ref": uuid(802), "at": "2026-01-15T12:30:00.250Z", "day": "2026-01-03", "size": "M", "source": "crm", "externalId": 43, "title": "two"}),
+        json!({"id": uuid(703), "slug": "Acme/Small", "source": "erp", "externalId": 42, "title": "three"}),
+    ]
+}
+
+/// The lookups a catalog is asked: a key of each unique key of Model, in
+/// the forms a value may be written in, with the model it names (`None`
+/// for a key no model holds).
+fn lookups() -> Vec<(Value, Option<u32>)> {
+    vec![
+        (json!({"slug": "openai/gpt-5"}), Some(701)),
+        (json!({"slug": "acme/small"}), Some(702)),
+        (json!({"slug": "Acme/Small"}), Some(703)),
+        (json!({"slug": "ACME/SMALL"}), None),
+        (json!({"slug": "acme/smal"}), None),
+        (json!({"slug": ""}), None),
+        (json!({"rank": 1}), Some(701)),
+        (json!({"rank": 2.0}), Some(702)),
+        (json!({"rank": 3}), None),
+        (json!({"ratio": 0.5}), Some(701)),
+        (json!({"ratio": 1.25}), Some(702)),
+        (json!({"ratio": 1}), None),
+        (json!({"ref": uuid(801)}), Some(701)),
+        (json!({"ref": uuid(802).to_uppercase()}), Some(702)),
+        (json!({"ref": wire(801)}), Some(701)),
+        (json!({"ref": uuid(803)}), None),
+        (json!({"at": "2026-03-01T00:00:00Z"}), Some(701)),
+        (json!({"at": "2026-03-01T02:00:00+02:00"}), Some(701)),
+        (json!({"at": "2026-01-15T12:30:00.250Z"}), Some(702)),
+        (json!({"at": "2026-01-15T12:30:00Z"}), None),
+        (json!({"day": "2026-03-01"}), Some(701)),
+        (json!({"day": "2026-01-03"}), Some(702)),
+        (json!({"day": "2026-01-04"}), None),
+        (json!({"size": "S"}), Some(701)),
+        (json!({"size": "M"}), Some(702)),
+        (json!({"size": "L"}), None),
+        (json!({"source": "crm", "externalId": 42}), Some(701)),
+        (json!({"externalId": 43, "source": "crm"}), Some(702)),
+        (json!({"source": "erp", "externalId": 42}), Some(703)),
+        (json!({"source": "erp", "externalId": 43}), None),
+        (json!({"id": uuid(701)}), Some(701)),
+        (json!({"id": wire(703)}), Some(703)),
+        (json!({"id": uuid(704)}), None),
+    ]
+}
+
+/// A lookup answered alike by development mode, from every row of the
+/// type, and by runtime mode, from the unique key's holders (#1315): a key
+/// of every unique key, each value in each form it may be written in; the
+/// row a get answers, with its behavior's fields; a key no row holds, a
+/// row an update moved and a row deleted, softly too; and every refusal.
+pub fn lookups_answer_as_development_mode(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let documents = vec![catalog()];
+    let mut runtime = host(open, binaries, &clock);
+    runtime
+        .publish(&Publish::of(documents.clone()))
+        .expect("the catalog publishes");
+    let dev_clock = clock.clone();
+    let mut dev = Dev::memory()
+        .expect("development mode in memory")
+        .with_clock(move || dev_clock.get());
+    for type_name in ["Model", "Tag"] {
+        let document = type_document(&documents, type_name).expect("a type document");
+        dev.request(&caller(), &Request::Define { document })
+            .expect("defined");
+        dev.request(
+            &caller(),
+            &Request::Publish {
+                type_name: type_name.into(),
+                discard: false,
+                renames: Vec::new(),
+            },
+        )
+        .expect("published");
+    }
+    let mut both = Both { dev, runtime };
+    for model in models() {
+        both.write(json!({"kind": "create", "type": "Model", "data": model}));
+    }
+    both.write(json!({"kind": "operation", "type": "Model", "id": wire(702), "use": "status", "operation": "transition", "params": {"to": "live"}}));
+
+    let lookup = |key: &Value| json!({"kind": "lookup", "type": "Model", "key": key});
+    for (key, named) in lookups() {
+        let answer = both.same(&lookup(&key));
+        match named {
+            Some(n) => {
+                let row = answer.unwrap_or_else(|code| panic!("{key} was refused as {code:?}"));
+                assert_eq!(row["id"], wire(n), "{key}");
+                let got = both
+                    .same(&json!({"kind": "get", "type": "Model", "id": wire(n)}))
+                    .expect("a get");
+                assert_eq!(row, got, "{key} answers as a get does");
+            }
+            None => assert_eq!(answer, Err(Code::NotFound), "{key}"),
+        }
+    }
+    assert_eq!(
+        both.same(&lookup(&json!({"rank": 2}))).expect("a row")["status"],
+        "live"
+    );
+
+    // An update moves what a key names.
+    both.write(json!({"kind": "update", "type": "Model", "id": wire(702), "patch": {"slug": "acme/medium", "rank": 7}}));
+    for (key, found) in [
+        (json!({"slug": "acme/medium"}), true),
+        (json!({"slug": "acme/small"}), false),
+        (json!({"rank": 7}), true),
+        (json!({"rank": 2}), false),
+    ] {
+        let answer = both.same(&lookup(&key));
+        assert_eq!(answer.is_ok(), found, "{key}: {answer:?}");
+    }
+    // A delete leaves its keys naming no row.
+    both.write(json!({"kind": "delete", "type": "Model", "id": wire(701)}));
+    for key in [
+        json!({"slug": "openai/gpt-5"}),
+        json!({"source": "crm", "externalId": 42}),
+        json!({"id": wire(701)}),
+    ] {
+        assert_eq!(both.same(&lookup(&key)), Err(Code::NotFound), "{key}");
+    }
+
+    // A key that names no unique key, and a value a write of its field
+    // would refuse, are refused alike.
+    for key in [
+        json!({}),
+        json!({"title": "one"}),
+        json!({"source": "crm"}),
+        json!({"slug": "a", "rank": 1}),
+        json!({"slug": 7}),
+        json!({"slug": null}),
+        json!({"rank": "1"}),
+        json!({"rank": 1.5}),
+        json!({"ratio": "0.5"}),
+        json!({"ref": "not-a-uuid"}),
+        json!({"at": "yesterday"}),
+        json!({"day": "2026-02-30"}),
+        json!({"size": "XL"}),
+        json!({"source": "crm", "externalId": "42"}),
+        json!({"id": 7}),
+    ] {
+        assert_eq!(
+            both.same(&lookup(&key)),
+            Err(Code::InvalidArgument),
+            "{key}"
+        );
+    }
+    assert_eq!(
+        both.same(&json!({"kind": "lookup", "type": "Ghost", "key": {"id": "x"}})),
+        Err(Code::NotFound)
+    );
+
+    // A soft-deletable table's live rows alone: a deleted tag's code names
+    // no row, as development mode's delete leaves none.
+    let tag = |key: Value| json!({"kind": "lookup", "type": "Tag", "key": key});
+    for (id, code) in [("t1", "red"), ("t2", "blue")] {
+        both.write(json!({"kind": "create", "type": "Tag", "data": {"id": id, "code": code}}));
+    }
+    assert_eq!(
+        both.same(&tag(json!({"code": "red"}))).expect("a tag")["id"],
+        "t1"
+    );
+    both.write(json!({"kind": "delete", "type": "Tag", "id": "t1"}));
+    assert_eq!(both.same(&tag(json!({"code": "red"}))), Err(Code::NotFound));
+    assert_eq!(both.same(&tag(json!({"id": "t1"}))), Err(Code::NotFound));
+    assert_eq!(
+        both.same(&tag(json!({"code": "blue"}))).expect("a tag")["id"],
+        "t2"
+    );
+}
+
+/// Publishes the catalog and writes its models, on runtime mode alone:
+/// what [`catalog_lookups`] reads from a host opened after.
+pub fn catalog_models(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock);
+    runtime
+        .publish(&Publish::of(vec![catalog()]))
+        .expect("the catalog publishes");
+    for model in models() {
+        runtime
+            .answer(
+                &caller(),
+                &json!({"kind": "create", "type": "Model", "data": model}),
+            )
+            .expect("a model");
+    }
+}
+
+/// Reads the catalog's models by every unique key of theirs, and writes a
+/// model each unique key but its own refuses, on a host opened for it: the
+/// reads a unique index answers (#1315), and no other of the table.
+pub fn catalog_lookups(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock);
+    for (key, named) in lookups() {
+        let answer = runtime
+            .answer(
+                &caller(),
+                &json!({"kind": "lookup", "type": "Model", "key": key}),
+            )
+            .map(|row| row["id"].clone())
+            .map_err(|refusal| refusal.code);
+        assert_eq!(
+            answer,
+            named.map(|n| json!(wire(n))).ok_or(Code::NotFound),
+            "{key}"
+        );
+    }
+    let taken = runtime
+        .answer(
+            &caller(),
+            &json!({"kind": "create", "type": "Model", "data": {"slug": "fresh", "source": "crm", "externalId": 42}}),
+        )
+        .expect_err("the unique index over two fields holds it");
+    assert_eq!(taken.code, Code::Conflict);
+}
+
 /// A batch (#1317) answers in runtime mode as in development mode: its
 /// items apply in order in the request's transaction, so a row reads the
 /// sheet the batch made and stands after the rows before it, and a batch an

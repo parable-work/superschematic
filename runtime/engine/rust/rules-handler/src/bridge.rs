@@ -195,6 +195,16 @@ fn held_equal(held: Option<&Value>, value: &Value, uuid: bool) -> bool {
     }
 }
 
+// same_key is whether two keys name one row: the same text, or one UUID in
+// its two written forms.
+fn same_key(a: &str, b: &str) -> bool {
+    a == b
+        || matches!(
+            (crate::values::uuid_of(a), crate::values::uuid_of(b)),
+            (Some(a), Some(b)) if a == b
+        )
+}
+
 // page is one page of keyed rows past `after`, at most `limit`, and whether
 // more follow.
 fn page(rows: Vec<KeyedRow>, after: Option<&str>, limit: usize) -> LinkedRows {
@@ -608,6 +618,90 @@ impl Bridge<'_> {
                             return Ok(None);
                         }
                         Some(Answer::Linked(LinkedRows { rows: keyed, more }))
+                    }
+                }
+            }
+            // The row next to a value in an owned field's order (#1316).
+            // Development mode holds no index on an owned field, so it
+            // finds the row among the rows of the type, which it reads to
+            // answer a list too; runtime mode asks its table for the one
+            // row, by the field's index.
+            ReadRequest::Neighbor {
+                type_name,
+                use_id,
+                field,
+                equal,
+                value,
+                side,
+                except,
+            } => {
+                self.check_readable(own, caller, type_name)?;
+                let Some(spec) = self.spec_of(own, type_name) else {
+                    return Ok(Some(Answer::Linked(LinkedRows::default())));
+                };
+                match self.reading {
+                    Reading::Rows => {
+                        let Some(rows) = rows_of(answers, type_name) else {
+                            ask(StoreRead::Rows {
+                                type_name: type_name.clone(),
+                            });
+                            return Ok(None);
+                        };
+                        let uuid_fields: BTreeSet<&str> = spec
+                            .fields
+                            .iter()
+                            .filter(|field| UUID_TYPES.contains(&field.type_name.as_str()))
+                            .map(|field| field.name.as_str())
+                            .collect();
+                        let candidates = rows
+                            .iter()
+                            .filter(|row| {
+                                equal.iter().all(|(field, value)| {
+                                    held_equal(
+                                        row.data.get(field),
+                                        value,
+                                        uuid_fields.contains(field.as_str()),
+                                    )
+                                })
+                            })
+                            .filter(|row| !except.iter().any(|key| same_key(key, &row.id)))
+                            .filter_map(|row| {
+                                let held = row.owned.get(use_id)?.get(field)?;
+                                (!held.is_null()).then_some((row.id.as_str(), held, row))
+                            });
+                        let found = superschematic_rules::nearest(candidates, value, *side);
+                        Some(Answer::Linked(LinkedRows {
+                            rows: found
+                                .map(|row| KeyedRow::new(row.id.clone(), core_row(row)))
+                                .into_iter()
+                                .collect(),
+                            more: false,
+                        }))
+                    }
+                    Reading::Queries => {
+                        let read = StoreRead::Neighbor {
+                            type_name: type_name.clone(),
+                            use_id: use_id.clone(),
+                            field: field.clone(),
+                            equal: equal.clone(),
+                            value: value.clone(),
+                            side: *side,
+                            except: except.clone(),
+                        };
+                        match answers.get(&read) {
+                            Some(StoreAnswer::Rows(rows)) => Some(Answer::Linked(LinkedRows {
+                                rows: rows
+                                    .iter()
+                                    .take(1)
+                                    .map(|row| KeyedRow::new(row.id.clone(), core_row(row)))
+                                    .collect(),
+                                more: false,
+                            })),
+                            _ => {
+                                ask(read);
+                                None
+                            }
+                        }
                     }
                 }
             }

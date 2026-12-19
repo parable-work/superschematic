@@ -263,6 +263,16 @@ fn script() -> Vec<Request> {
             limit: None,
             cursor: None,
         },
+        // A lookup (#1315): the project a unique name names, as a get
+        // answers it, and a name no project holds.
+        Request::Lookup {
+            type_name: "Project".into(),
+            key: object(json!({"name": "Plan"})),
+        },
+        Request::Lookup {
+            type_name: "Project".into(),
+            key: object(json!({"name": "Ship"})),
+        },
     ]
 }
 
@@ -375,6 +385,7 @@ fn the_session_answers_alike_through_the_abi_and_as_recorded() {
             (25, "not_found"),
             (38, "invalid_instance"),
             (41, "invalid_instance"),
+            (45, "not_found"),
         ]
     );
     let session = json!({
