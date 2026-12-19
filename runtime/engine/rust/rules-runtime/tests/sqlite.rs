@@ -448,6 +448,14 @@ fn ordered_rows_read_as_development_mode() {
 }
 
 #[test]
+fn a_lookup_answers_as_development_mode() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::parity::lookups_answer_as_development_mode(&opener(file("lookup")), &binaries);
+}
+
+#[test]
 fn a_batch_answers_as_development_mode() {
     let Some(binaries) = binaries() else {
         return skipped();

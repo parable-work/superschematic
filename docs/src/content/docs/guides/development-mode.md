@@ -188,6 +188,7 @@ they stand. `describe` lists them under `computed`.
 | `publish` | Makes the draft the type's next version. See below. |
 | `describe` | The live version: the key, each field with the filters and sorts it takes, the owned fields, each use with its operations, sub-tables and events. |
 | `get`, `create`, `update`, `delete` | A row. An update is a merge patch. |
+| `lookup` | The one row a unique key's values name. See [Lookups](#lookups). |
 | `list` | A page of rows a filter keeps, in a sort's order. |
 | `operation` | A behavior's operation of a row. With no use named, the one use that declares the operation. |
 | `tableOperation` | A behavior's operation of the table as a whole, such as Pool's `pick`. |
@@ -303,6 +304,7 @@ refused with `400 bad_request`.
 | `POST` | `/namespaces/{namespace}/behaviors/{behavior}/operations/{operation}` | A behavior's operation of the namespace as a whole. |
 | `POST` | `/namespaces/{namespace}/batch` | Several writes of rows as one request: `{ "items": [...] }`. See [Batches](#batches). |
 | `GET` | `/namespaces/{namespace}/schemas/{type}/aggregate` | Groups of rows and their measures. See [Groups and totals](#groups-and-totals). |
+| `GET` | `/namespaces/{namespace}/schemas/{type}/lookup` | The row a unique key's values name: `?key=<JSON>`. See [Lookups](#lookups). |
 | `GET` | `/namespaces/{namespace}/events` | The namespace's event queue, with signals beside it on `signals=1`. |
 | `POST` | `/namespaces/{namespace}/mcp` | The namespace's MCP endpoint. |
 
@@ -457,6 +459,37 @@ whole number below 2<sup>53</sup> is exact.
 
 Development mode folds the rows it read, as it reads every row to answer
 a list. Runtime mode asks the type's table in one `GROUP BY`
+([runtime mode](/superschematic/guides/runtime-mode/#lists-unique-fields-and-relations-in-sql)).
+
+## Lookups
+
+`GET /namespaces/{namespace}/schemas/{type}/lookup` reads the one row a
+unique key's values name (#1315), where a get reads it by its key:
+
+```text
+GET /namespaces/default/schemas/Model/lookup?key={"slug":"acme/small"}
+GET /namespaces/default/schemas/Model/lookup?key={"source":"crm","externalId":42}
+```
+
+- **The key.** `key` is a JSON object, percent-encoded in a URL. It names
+  exactly the fields of one unique key of the type: a field marked
+  `unique`, the fields of a unique index, or the type's own key. A unique
+  index over two fields takes both.
+- **The values.** Each value is one a write of the field takes, and is
+  read as a write stores it: a UUID in either form, an instant in any
+  offset.
+- **The answer.** The row as a get answers it, with its version as its
+  `ETag`. No row that holds the values is `404 not_found`.
+- **Refusals.** A key that names no unique key, a secret field, a field
+  that holds JSON, a unique index with a `where` and a value of the wrong
+  type are `400 invalid_argument`. The message names the field and lists
+  the type's unique keys.
+
+The access policy is asked what it is asked about a get: a caller who may
+not read the type's rows reads none by a unique key.
+
+Development mode finds the row among the rows it read. Runtime mode asks
+the type's table for it by the unique index
 ([runtime mode](/superschematic/guides/runtime-mode/#lists-unique-fields-and-relations-in-sql)).
 
 ## From TypeScript
@@ -715,6 +748,9 @@ the live types of that namespace, as the engine makes its own:
 - `<type>_aggregate`, the type's groups and totals
   ([Groups and totals](#groups-and-totals)), listed for a caller who may
   read the type;
+- `<type>_lookup`, the row a unique key's values name
+  ([Lookups](#lookups)), listed for a type with a unique key beside its
+  own;
 - `list_schemas`, `describe_schema`, `define_schema` and
   `publish_schema`, so an agent can work a schema out with you.
 

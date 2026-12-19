@@ -6,10 +6,10 @@
 //! no key ([`Context`]), answers the reads it asks ([`StoreRead`]), and
 //! applies the unit it returns in the request's transaction ([`Done`]).
 //!
-//! A request is a define, a publish, a describe, a get, a create, an
-//! update, a delete, a list, a behavior's operation of a row or of the
-//! table, or what a host's runner hands it: a due deadline and a write its
-//! change queue holds.
+//! A request is a define, a publish, a describe, a get, a lookup, a
+//! create, an update, a delete, a list, a behavior's operation of a row or
+//! of the table, or what a host's runner hands it: a due deadline and a
+//! write its change queue holds.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,6 +79,16 @@ pub enum Request {
         #[serde(rename = "type")]
         type_name: String,
         id: String,
+    },
+    /// One row by a unique key's values (#1315), as a get answers it: `key`
+    /// names exactly the fields of one unique key of the type, each with
+    /// one value of its kind. A unique key is a field marked `unique`, the
+    /// fields of a unique index with no `where`, or the type's key. No row
+    /// that holds the values is `not_found`.
+    Lookup {
+        #[serde(rename = "type")]
+        type_name: String,
+        key: Map<String, Value>,
     },
     /// A new row: its own fields, its key among them or left to the host,
     /// and each use's create parameters by use id.
@@ -788,6 +798,7 @@ impl<'a> Handler<'a> {
             } => crate::publish::publish(self, context, type_name, *discard, renames, &mut reads),
             Request::Describe { type_name } => self.describe(type_name, &mut reads),
             Request::Get { type_name, id } => self.get(type_name, id, context, &mut reads),
+            Request::Lookup { type_name, key } => self.lookup(type_name, key, context, &mut reads),
             Request::Create {
                 type_name,
                 data,
@@ -1014,6 +1025,79 @@ impl<'a> Handler<'a> {
         };
         let model = live.model(type_name)?;
         let row = row.ok_or_else(|| not_found(type_name, id))?;
+        let Some(views) = self.views(&live, model, &[row], context, reads)? else {
+            return Ok(take(reads).wait());
+        };
+        let view = views.into_iter().next().unwrap_or_default();
+        Ok(done(
+            with_view(filter::render(model, row), view),
+            Vec::new(),
+        ))
+    }
+
+    /// Answers the row a unique key's values name (#1315), as a get
+    /// answers it. The key field reads the row by its id; any other unique
+    /// key reads the type's rows in development mode and the key's holders
+    /// in runtime mode ([`StoreRead::Holders`], the unique index's read),
+    /// each value compared as a list's `eq` compares it.
+    fn lookup(
+        &self,
+        type_name: &str,
+        key: &Map<String, Value>,
+        context: &Context,
+        reads: &mut Reads<'_>,
+    ) -> Result<HandlerStep, Refusal> {
+        let Some(live) = self.live(reads)? else {
+            return Ok(take(reads).wait());
+        };
+        let model = live.model(type_name)?;
+        let by = lookup_key(model, key)?;
+        let found: Option<&StoredRow> = match &by {
+            LookupBy::Id(id) => {
+                let Some(row) = reads.row(type_name, id) else {
+                    return Ok(take(reads).wait());
+                };
+                row
+            }
+            LookupBy::Fields(fields) => match self.reading {
+                Reading::Rows => {
+                    let Some(rows) = reads.rows(type_name) else {
+                        return Ok(take(reads).wait());
+                    };
+                    rows.iter().find(|row| {
+                        fields.iter().all(|(name, kind, value)| {
+                            row.data
+                                .get(name)
+                                .filter(|held| !held.is_null())
+                                .is_some_and(|held| {
+                                    filter::compare(kind, held, value) == Some(Ordering::Equal)
+                                })
+                        })
+                    })
+                }
+                Reading::Queries => {
+                    let Some(rows) = reads.queried(StoreRead::Holders {
+                        type_name: type_name.to_owned(),
+                        values: fields
+                            .iter()
+                            .map(|(name, _, value)| (name.clone(), value.clone()))
+                            .collect(),
+                        predicate: None,
+                        row: Map::new(),
+                    }) else {
+                        return Ok(take(reads).wait());
+                    };
+                    rows.first()
+                }
+            },
+        };
+        let row = found.ok_or_else(|| {
+            let shown: Vec<String> = key
+                .iter()
+                .map(|(name, value)| format!("{name} {value}"))
+                .collect();
+            Refusal::not_found(format!("no {type_name} holds {}", shown.join(" and ")))
+        })?;
         let Some(views) = self.views(&live, model, &[row], context, reads)? else {
             return Ok(take(reads).wait());
         };
@@ -2344,6 +2428,121 @@ fn object_or_empty(params: &Value) -> Value {
 
 fn not_found(type_name: &str, id: &str) -> Refusal {
     Refusal::not_found(format!("{type_name} {id} does not exist"))
+}
+
+/// What a lookup reads a row by: the row's id, for the type's key, or the
+/// values of a unique key's fields, each with its field's kind.
+enum LookupBy {
+    Id(String),
+    Fields(Vec<(String, Kind, Value)>),
+}
+
+/// The unique keys a lookup of a type may name (#1315), each its fields:
+/// the type's key, then each unique key that is no partial index's, whose
+/// values name at most one row, and that holds no secret field.
+pub(crate) fn lookup_keys(model: &Model) -> Vec<Vec<String>> {
+    let mut keys = vec![vec![model.key.name.clone()]];
+    for unique in &model.uniques {
+        let secret = unique
+            .fields
+            .iter()
+            .any(|name| model.field(name).is_some_and(|field| field.secret));
+        if unique.predicate.is_none() && !secret && !keys.contains(&unique.fields) {
+            keys.push(unique.fields.clone());
+        }
+    }
+    keys
+}
+
+/// Reads a lookup's key against a type (#1315): the unique key it names
+/// and each value in the form a write of its field stores. A key that
+/// names the fields of no unique key, a secret field, and a value a write
+/// of its field would refuse (another type's, none) are `invalid_argument`,
+/// each named.
+fn lookup_key(model: &Model, key: &Map<String, Value>) -> Result<LookupBy, Refusal> {
+    let refused =
+        |message: String| Refusal::invalid_argument(format!("lookup of {}: {message}", model.name));
+    // A secret is read by no request, whatever index holds it.
+    if let Some(secret) = key
+        .keys()
+        .find(|name| model.field(name).is_some_and(|field| field.secret))
+    {
+        return Err(refused(format!(
+            "{secret} is secret, and a lookup reads a row by no secret"
+        )));
+    }
+    let keys = lookup_keys(model);
+    let named = keys.iter().find(|fields| {
+        fields.len() == key.len() && fields.iter().all(|name| key.contains_key(name))
+    });
+    let Some(named) = named else {
+        let choices: Vec<String> = keys.iter().map(|fields| fields.join(" and ")).collect();
+        let given: Vec<&str> = key.keys().map(String::as_str).collect();
+        let partial = model.uniques.iter().any(|unique| {
+            unique.predicate.is_some()
+                && unique.fields.len() == key.len()
+                && unique.fields.iter().all(|name| key.contains_key(name))
+        });
+        return Err(refused(if partial {
+            format!(
+                "the unique index on {} holds only the rows its where keeps, so its values name no one row; a key names the fields of one unique key of {} ({})",
+                given.join(" and "),
+                model.name,
+                choices.join("; ")
+            )
+        } else {
+            format!(
+                "a key names the fields of one unique key of {} ({}), not {}",
+                model.name,
+                choices.join("; "),
+                if given.is_empty() {
+                    "none".to_owned()
+                } else {
+                    given.join(", ")
+                }
+            )
+        }));
+    };
+    if named.len() == 1 && named[0] == model.key.name {
+        let name = &model.key.name;
+        let id = match (&model.key.kind, &key[name]) {
+            (Kind::Uuid, Value::String(given)) => uuid_of(given).map(base62),
+            (Kind::Uuid, _) => None,
+            (_, Value::String(given)) if !given.is_empty() => Some(given.clone()),
+            _ => None,
+        };
+        return id.map(LookupBy::Id).ok_or_else(|| {
+            refused(if model.key.kind == Kind::Uuid {
+                format!("{name} must be a UUID, hyphenated or in its base62 form")
+            } else {
+                format!("{name} must be a string")
+            })
+        });
+    }
+    // Each value in the form a write stores it in, held to what a write of
+    // its field is: a value no write would store is held by no row.
+    let mut fields = Vec::new();
+    for name in named {
+        let field = model
+            .field(name)
+            .ok_or_else(|| Refusal::internal(format!("{} has no field {name}", model.name)))?;
+        if matches!(field.kind, Kind::Json | Kind::Object(_)) {
+            return Err(refused(format!(
+                "{name} holds JSON, and a lookup reads a row by no JSON value"
+            )));
+        }
+        let stored =
+            validate::value(field, &key[name], &format!("/key/{name}")).map_err(|issues| {
+                refused(
+                    issues
+                        .first()
+                        .map(|issue| issue.message.clone())
+                        .unwrap_or_default(),
+                )
+            })?;
+        fields.push((name.clone(), field.kind.clone(), stored));
+    }
+    Ok(LookupBy::Fields(fields))
 }
 
 fn check_version(

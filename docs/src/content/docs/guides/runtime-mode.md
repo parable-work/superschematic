@@ -239,6 +239,10 @@ for each, with the same answers:
   wall time in the request's zone, the measures folded by the database,
   and a page as the groups after the cursor's keys. The bucket is the
   handler's own on SQLite, a function the connection registers.
+- A [lookup](/superschematic/guides/development-mode/#lookups) is the
+  read a unique field's check makes: the rows that hold the key's values
+  (#1315). Each column is compared as it is, so the unique index answers
+  it and the table is not scanned.
 
 A value compares as its column does in either database: an instant by its
 time, a UUID by its value, a number by its value, and text by code point,

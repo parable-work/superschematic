@@ -107,6 +107,8 @@ export interface Responses {
   publish: { type: string; version: number; rewritten: number; discarded: { type: string; id: string }[] };
   describe: JsonObject;
   get: Row;
+  /** The row a unique key's values name, as a get answers it (#1315). */
+  lookup: Row;
   create: Row;
   update: Row;
   delete: { deleted: { type: string; id: string }[] };

@@ -119,6 +119,33 @@ impl Statement {
         let bound = self.bind(&operand.kind, value);
         format!("{} = {bound}", self.typed(&operand.kind, column))
     }
+
+    /// Whether a column holds a value as a unique index over it compares
+    /// one (#1315): on Postgres the column as it is and the parameter read
+    /// as the column's own type, so the index answers the read. A cast of
+    /// the column, which [`Statement::equals`] writes so that every column
+    /// of a kind compares one way, would leave the index unused and scan
+    /// the table. A whole number is bound as one, which an integer column
+    /// reads. SQLite's columns compare as they are stored either way.
+    fn held(&mut self, operand: &Operand, column: &str, value: Value) -> String {
+        if self.dialect == Dialect::Sqlite || operand.kind == Kind::Json {
+            return self.equals(operand, column, value);
+        }
+        let value = match (&operand.kind, &value) {
+            (Kind::Integer, Value::Number(number)) if !number.is_i64() && !number.is_u64() => {
+                number
+                    .as_f64()
+                    .filter(|whole| whole.fract() == 0.0)
+                    .map_or(value.clone(), |whole| Value::from(whole as i64))
+            }
+            _ => value,
+        };
+        self.params.push(value);
+        format!(
+            "{column} = {}",
+            placeholder(self.dialect, self.params.len())
+        )
+    }
 }
 
 /// The Postgres type a kind's values compare as.
@@ -571,10 +598,10 @@ pub(crate) fn candidate_matches(
 }
 
 /// The statement of a unique key's holders: at most two live rows whose own
-/// fields hold every one of the values, each compared as its kind
-/// compares it, and matching `predicate` when given for a partial unique
-/// index; `None` when a value compares to none of its kind, which no
-/// row holds.
+/// fields hold every one of the values, each compared as the unique index
+/// over its column compares it ([`Statement::held`]), so the index answers
+/// it, and matching `predicate` when given for a partial unique index;
+/// `None` when a value compares to none of its kind, which no row holds.
 pub(crate) fn holders(
     served: &Served,
     dialect: Dialect,
@@ -602,7 +629,7 @@ pub(crate) fn holders(
         ) else {
             return Ok(None);
         };
-        conditions.push(statement.equals(&operand, &column, value));
+        conditions.push(statement.held(&operand, &column, value));
     }
     if let Some(predicate) = predicate.filter(|predicate| !predicate.trim().is_empty()) {
         conditions.push(format!("({predicate})"));

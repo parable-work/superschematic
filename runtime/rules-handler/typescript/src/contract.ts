@@ -78,13 +78,18 @@ export interface RowChange {
  * `total` are the host loop's, for the one item it hands the handler at a
  * time. An aggregate (#1318) folds the rows a list's filter keeps into
  * groups by up to three fields and answers each group's measures; with no
- * field it answers one group, the totals.
+ * field it answers one group, the totals. A lookup (#1315) answers the one
+ * row a unique key's values name, as a get answers it: `key` names exactly
+ * the fields of one unique key of the type (a field marked `unique`, the
+ * fields of a unique index with no `where`, or the type's key), each with
+ * one value of its type, and no row that holds them is `not_found`.
  */
 export type HandlerRequest =
   | { kind: 'define'; document: Document }
   | { kind: 'publish'; type: string; discard?: boolean; renames?: string[] }
   | { kind: 'describe'; type: string }
   | { kind: 'get'; type: string; id: string }
+  | { kind: 'lookup'; type: string; key: Fields }
   | { kind: 'create'; type: string; data?: Fields; params?: Fields }
   | { kind: 'update'; type: string; id: string; patch: Fields; preconditions?: Fields; expectedVersion?: number }
   | { kind: 'delete'; type: string; id: string; preconditions?: Fields; expectedVersion?: number }
