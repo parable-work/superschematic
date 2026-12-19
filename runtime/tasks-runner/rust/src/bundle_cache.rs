@@ -10,8 +10,8 @@ use tokio::sync::Mutex;
 
 use crate::error::Error;
 use crate::runner::{
-    ensure_commit_in_mirror, resolve_base_commit_in_mirror, run_host_git, run_host_git_vec,
-    BUNDLE_BASE_REF, BUNDLE_HEAD_REF,
+    ensure_commit_in_mirror_with_depth, resolve_base_commit_in_mirror_with_depth, run_host_git,
+    run_host_git_vec, BUNDLE_BASE_REF, BUNDLE_HEAD_REF,
 };
 use crate::store::{hex_encode, sha256_file};
 
@@ -396,38 +396,37 @@ fn build_shallow_git_tar(
         run_host_git(&["init", "--bare", "-q"], Some(&tmp_bare), true)?;
         let bare_str = tmp_bare.to_string_lossy().into_owned();
         let head_refspec = format!("{BUNDLE_HEAD_REF}:{BUNDLE_HEAD_REF}");
-        run_host_git_vec(&[
+        // Fetch head and distinct base in a single upload-pack pass with delta
+        // search disabled (`pack.window=0`) and fast zlib level 1 so shared tree
+        // blobs are emitted once and packing finishes in seconds.
+        let mut fetch_args: Vec<String> = vec![
             "-C".into(),
             bare_str.clone(),
             "fetch".into(),
             "-q".into(),
             "--depth=1".into(),
             "--no-tags".into(),
-            mirror_url.clone(),
+            "--upload-pack=git -c pack.window=0 -c pack.compression=1 upload-pack".into(),
+            mirror_url,
             head_refspec,
-        ])?;
+        ];
+        let mut same_base: Option<&str> = None;
         if let Some(bsha) = resolved_base {
             if bsha == sha {
-                run_host_git_vec(&[
-                    "-C".into(),
-                    bare_str.clone(),
-                    "update-ref".into(),
-                    BUNDLE_BASE_REF.into(),
-                    bsha.to_string(),
-                ])?;
+                same_base = Some(bsha);
             } else {
-                let base_refspec = format!("{BUNDLE_BASE_REF}:{BUNDLE_BASE_REF}");
-                run_host_git_vec(&[
-                    "-C".into(),
-                    bare_str.clone(),
-                    "fetch".into(),
-                    "-q".into(),
-                    "--depth=1".into(),
-                    "--no-tags".into(),
-                    mirror_url,
-                    base_refspec,
-                ])?;
+                fetch_args.push(format!("{BUNDLE_BASE_REF}:{BUNDLE_BASE_REF}"));
             }
+        }
+        run_host_git_vec(&fetch_args)?;
+        if let Some(bsha) = same_base {
+            run_host_git_vec(&[
+                "-C".into(),
+                bare_str.clone(),
+                "update-ref".into(),
+                BUNDLE_BASE_REF.into(),
+                bsha.to_string(),
+            ])?;
         }
         // Pack the shallow bare git directory as an uncompressed tar archive
         // (git packfiles are already zlib-compressed, so gzip wastes CPU).
@@ -460,7 +459,12 @@ fn build_atomic_bundle(
     fs::create_dir_all(&req.git_dir)?;
     fs::create_dir_all(bundles_dir)?;
 
-    let mirror_dir = req.git_dir.join(format!("{}.git", req.repo_slug));
+    let mirror_name = if req.shallow {
+        format!("{}.shallow.git", req.repo_slug)
+    } else {
+        format!("{}.git", req.repo_slug)
+    };
+    let mirror_dir = req.git_dir.join(mirror_name);
     if !mirror_dir.exists() {
         run_host_git(&["init", "--bare", "-q"], Some(&mirror_dir), true)?;
     }
@@ -471,20 +475,22 @@ fn build_atomic_bundle(
         auth_args.push(format!("http.extraHeader=Authorization: Bearer {tok}"));
     }
 
-    ensure_commit_in_mirror(
+    ensure_commit_in_mirror_with_depth(
         &mirror_str,
         &auth_args,
         &req.clone_url,
         &req.sha,
         req.base_sha.as_deref(),
+        req.shallow,
     )?;
 
-    let resolved_base = resolve_base_commit_in_mirror(
+    let resolved_base = resolve_base_commit_in_mirror_with_depth(
         &mirror_str,
         &auth_args,
         &req.clone_url,
         req.base_ref.as_deref(),
         req.base_sha.as_deref(),
+        req.shallow,
     );
     let has_base = resolved_base.is_some();
     let base_branch = if has_base {
