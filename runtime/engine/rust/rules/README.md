@@ -172,7 +172,12 @@ with a fallback arm.
   gave another behavior is a removal and an addition. A config given as
   `{}` and one not given are one config, and a refusal prints each config
   with its members sorted, as the engine printed its canonical document's,
-  however the host ordered them.
+  however the host ordered them. Runtime mode's publish and its plan send
+  it for each type the database holds (#1320).
+- `Core::config_stale(spec, from)` is no command and asks for no read: each
+  use's `config_stale` for a use whose config differs from `from`'s and for
+  one the new version adds, in list order, as `{ use, behavior, fields }`,
+  the uses with nothing stale left out.
 - `Create { id, own, params }`: own fields (the author's), each use's create
   parameters by use id, and the key. An entry names a use whose behavior's
   declaration takes create parameters; an entry for any other use is
@@ -610,6 +615,11 @@ and the hooks it needs, each with a default:
   `cx.has_rows()?` reads whether the type has rows. The default allows only
   an identical config and refuses an added or a removed use on a type with
   rows.
+- `config_stale(before, after)`: the own fields the change of the use's
+  config makes stale on every row the type holds, which a host reports
+  beside a publish's plan (#1320). `before` is `None` for an added use.
+  None by default; Formulas names each field whose formula the config adds
+  or changes.
 - `check_create_params(config, params)` and `check_params(config, operation,
   params)`: issues by JSON pointer, before any guard, as a createParamsSchema
   and a paramsSchema would. The core asks `check_create_params` only of a

@@ -20,8 +20,10 @@
 //! Then the row's value moves to the new name and is held to the new
 //! field as any value is. A behavior's config may change in
 //! any way the core's define check takes, as no behavior's config-change
-//! rule is asked; a row's owned state stays as it was, and its behaviors
-//! answer from it at its next command.
+//! rule is asked here: development mode has no compatibility rule, and
+//! runtime mode's publish is the one that asks it (#1320). A row's owned
+//! state stays as it was, and its behaviors answer from it at its next
+//! command.
 
 use std::collections::{BTreeMap, BTreeSet};
 
