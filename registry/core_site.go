@@ -36,7 +36,7 @@ func siteKind() KindSpec {
 		// lists the generated packages and the [implementation_paths]
 		// templates, depends on the runtime packages and links the
 		// [paths] checkouts of them. The site's schema declares nothing.
-		NamingKeys: []string{"http_runtime_npm_package", "implementation_paths", "npm_scope", "paths", "rules_npm_package", "scalar_npm_package", "versiongraph_npm_package"},
+		NamingKeys: []string{"formulas_npm_package", "http_runtime_npm_package", "implementation_paths", "npm_scope", "paths", "rules_npm_package", "scalar_npm_package", "versiongraph_npm_package"},
 	}
 }
 

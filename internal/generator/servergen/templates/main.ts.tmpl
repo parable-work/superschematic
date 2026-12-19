@@ -267,6 +267,7 @@ async function main(): Promise<void> {
 {{- if .MemoryStores }}
   const memoryStores: readonly MemoryStore[] = [{{ range $i, $m := .MemoryStores }}{{ if $i }}, {{ end }}{{ $m.Var }}{{ end }}];
 {{- end }}
+{{- template "ts-formulas" . }}
 {{- if .SubscriptionBridges }}
 
   // Each database's subscription hub shares the notices of its writes with

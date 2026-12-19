@@ -239,6 +239,17 @@ composes behaviors (`status: Workflow<{ ... }>`, `implements Timers<Ticket,
 in `orm.ts`, which passes the core to the HTTP runtime's adapter, and
 lists the package as a dependency.
 
+### `formulas_npm_package`
+
+Default: `@superschematic/formulas`
+
+npm package name of the formula evaluator (#1314), which runs a Formulas
+field's `source` in a sandbox. A generated TypeScript server whose
+database has a table with such a field lists the package as a dependency,
+makes the evaluator at startup and passes it to the repositories it
+opens, which settle the field in the write's transaction
+([Give a formula its source](/superschematic/guides/formulas/#give-a-formula-its-source)).
+
 ### `versiongraph_pypi_dist`
 
 Default: `superschematic-versiongraph`
@@ -786,6 +797,23 @@ the wasm module in a `rules` stage from the engine's Cargo workspace of
 the checkout the package lies in and emits the package's `dist/`;
 unset, the build writes the server no Dockerfile and says why. Generated
 CI builds the package before it checks such a server.
+
+### `paths.formulas_typescript`
+
+Default: unset. This repository's own file sets
+`runtime/formulas/typescript`.
+
+Directory of the formula evaluator's npm package (`package.json`,
+#1314). A generated TypeScript server, job or worker whose database has a
+formula that [gives its source](/superschematic/guides/formulas/#give-a-formula-its-source)
+depends on `@superschematic/formulas` with `*`; with this key set, the
+output root's Bun workspace overrides that with a `file:` path to the
+checkout, which the install copies from its `dist/`, so build it first
+(`bun install && bun run build` in `runtime/formulas/typescript`). Such a
+server needs the key for its image, whose build stage emits the
+package's `dist/`; unset, the build writes the server no Dockerfile and
+says why. No release publishes the package yet, and generated CI does
+not build it.
 
 ### `paths.ptr`
 

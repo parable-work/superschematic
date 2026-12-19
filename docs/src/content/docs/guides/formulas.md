@@ -375,9 +375,47 @@ class `invalid`.
 A host without an evaluator refuses to define a field that gives its
 source: the Rust development server, runtime mode, and the TypeScript
 host without the `formulas` option. The build refuses a Go or a Rust
-API server over a table with such a field. A generated TypeScript
-server takes one, and its implementation settles it with
-`@superschematic/formulas` and the `pending` and `settle` operations.
+API server over a table with such a field.
+
+A generated TypeScript server takes one and settles it. A server, a job
+or a worker whose database has a formula that gives its source depends
+on `@superschematic/formulas`, makes the evaluator once when it starts,
+and opens its repositories with it:
+
+- A create, an update and a behavior operation that leave a row stale
+  settle the row's sources in the same transaction, so the write answers
+  with the values. On D1 the settle is a second batch.
+- The server settles as `<api>/Formulas`, the subject a behavior worker
+  of the API named `Formulas` would have, holding the permission the
+  config names. Who writes a row needs none.
+- A source that fails settles as the field's error, and the write
+  stands. A settle the core refuses leaves the row stale, and the write
+  stands too.
+- A TypeScript source has its types removed, not checked.
+- A field that names a function is still your implementation's to
+  settle with `pending` and `settle`, and so is a field that waits on
+  one.
+- Nothing computes the rows again when a source changes. A compiled
+  server has no publish. Each row is stale by its hash and settles at
+  its next write. To settle the rows sooner, sweep them from your
+  implementation with `staleFormulas`.
+- The build checks no source. One that does not compile settles as an
+  error of class `compile` at a row's write.
+
+The evaluator's package is not published yet. Set the naming file's
+[`[paths] formulas_typescript`](/superschematic/reference/naming/#pathsformulas_typescript)
+to a checkout's `runtime/formulas/typescript` and build it there with
+`bun install && bun run build`. Without the key the build writes such a
+server no Dockerfile and says why. Generated CI does not build the
+package yet.
+
+A server, a job or a worker that an environment places on Cloudflare
+Workers is refused over such a database: a Workers bundle carries no
+evaluator yet. Run it in a container, or name a function for the field.
+
+Repositories you open yourself take the evaluator the same way:
+`createOrm(pool, { formulas: evaluator })`, with `formulasCaller` for
+who settles.
 
 ## Limits
 

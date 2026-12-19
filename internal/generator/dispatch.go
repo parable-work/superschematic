@@ -923,6 +923,11 @@ func (r run) typeScriptAPI() (*tsrestgen.APIOutput, *envgen.ConfigOutput, error)
 			if keys != nil {
 				tsDeps.ORMFieldKeys = keys.Name
 			}
+			// A table whose Formulas field gives its source (#1314): the
+			// entrypoints make the evaluator and open Deps.orm with it.
+			if table, field, ok := firstFormulaSource(schema); ok {
+				tsDeps.FormulaSource = table + "." + field
+			}
 			// A database that uses the agent orchestration puts its
 			// dispatcher in Deps, over the repositories (D158, D183).
 			if requests := schema.AgentsTable(ir.AgentRequests); requests != nil {

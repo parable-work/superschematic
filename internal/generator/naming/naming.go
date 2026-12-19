@@ -126,6 +126,13 @@ type Naming struct {
 	// HTTP runtime's adapter.
 	RulesNpmPackage string `toml:"rules_npm_package"`
 
+	// FormulasNpmPackage is the formula evaluator (#1314), which runs a
+	// Formulas field's source in a sandbox: a generated TypeScript server
+	// whose database has a table with such a field depends on it, makes
+	// the evaluator and passes it to the repositories it opens, which
+	// settle the field in the write's transaction.
+	FormulasNpmPackage string `toml:"formulas_npm_package"`
+
 	// VersionGraphPyPIDist and VersionGraphPythonModule are the Python
 	// version-graph runtime (D19): the engine, its Postgres adapter and the
 	// facade base, which the generated Python types depend on and import
@@ -914,6 +921,10 @@ type PathsConfig struct {
 	// package.json, D103), which the output root's Bun workspace overrides
 	// the generated types packages' dependency on it with.
 	RulesTypeScript string `toml:"rules_typescript"`
+	// FormulasTypeScript holds the formula evaluator's npm package (its
+	// package.json, #1314), which the output root's Bun workspace
+	// overrides a generated server's dependency on it with.
+	FormulasTypeScript string `toml:"formulas_typescript"`
 	// Ptr holds the ptr Go module when it is a module of its own rather
 	// than a package of the schema runtime.
 	Ptr string `toml:"ptr"`
@@ -947,6 +958,7 @@ type LocalPaths struct {
 	HTTPRuntimeRust        string
 	HTTPRuntimeTypeScript  string
 	RulesTypeScript        string
+	FormulasTypeScript     string
 	Ptr                    string
 	BuildContext           string
 }
@@ -978,6 +990,7 @@ func (n Naming) LocalPaths(repoRoot string) LocalPaths {
 		HTTPRuntimeRust:        resolve(n.Paths.HTTPRuntimeRust),
 		HTTPRuntimeTypeScript:  resolve(n.Paths.HTTPRuntimeTypeScript),
 		RulesTypeScript:        resolve(n.Paths.RulesTypeScript),
+		FormulasTypeScript:     resolve(n.Paths.FormulasTypeScript),
 		Ptr:                    resolve(n.Paths.Ptr),
 		BuildContext:           resolve(n.Paths.BuildContext),
 	}
@@ -1015,6 +1028,7 @@ func (p PathsConfig) checkRelative() error {
 		{"http_runtime_rust", p.HTTPRuntimeRust},
 		{"http_runtime_typescript", p.HTTPRuntimeTypeScript},
 		{"rules_typescript", p.RulesTypeScript},
+		{"formulas_typescript", p.FormulasTypeScript},
 		{"ptr", p.Ptr},
 		{"build_context", p.BuildContext},
 	} {
@@ -1179,6 +1193,7 @@ func Default() Naming {
 		HTTPRuntimeNpmPackage:    "@superschematic/http-runtime",
 		VersionGraphNpmPackage:   "@superschematic/versiongraph",
 		RulesNpmPackage:          "@superschematic/rules",
+		FormulasNpmPackage:       "@superschematic/formulas",
 		VersionGraphPyPIDist:     "superschematic-versiongraph",
 		VersionGraphPythonModule: "superschematic_versiongraph",
 		SchemaLanguage:           "Superschematic",
@@ -1264,6 +1279,7 @@ func (n Naming) OrDefault() Naming {
 	fill(&n.HTTPRuntimeNpmPackage, d.HTTPRuntimeNpmPackage)
 	fill(&n.VersionGraphNpmPackage, d.VersionGraphNpmPackage)
 	fill(&n.RulesNpmPackage, d.RulesNpmPackage)
+	fill(&n.FormulasNpmPackage, d.FormulasNpmPackage)
 	fill(&n.VersionGraphPyPIDist, d.VersionGraphPyPIDist)
 	fill(&n.VersionGraphPythonModule, d.VersionGraphPythonModule)
 	fill(&n.SchemaLanguage, d.SchemaLanguage)

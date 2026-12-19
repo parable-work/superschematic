@@ -118,7 +118,7 @@ func TestTheCoreKindsBoundTheirNamingKeys(t *testing.T) {
 	}
 	for kind, want := range map[string][]string{
 		"Bucket":      EveryBuildNamingKeys,
-		"Site":        union("http_runtime_npm_package", "implementation_paths", "npm_scope", "paths", "rules_npm_package", "scalar_npm_package", "versiongraph_npm_package"),
+		"Site":        union("formulas_npm_package", "http_runtime_npm_package", "implementation_paths", "npm_scope", "paths", "rules_npm_package", "scalar_npm_package", "versiongraph_npm_package"),
 		"DB":          but("cache", "deps", "go_api", "model_input_schema_budget", "python_sdk_module_prefix", "python_sdk_module_suffix", "rust_api", "tool_any_json_null"),
 		"General":     but("cache", "deps", "go_api", "model_input_schema_budget", "python_sdk_module_prefix", "python_sdk_module_suffix", "rust_api", "tool_any_json_null"),
 		"MemoryStore": but("cache", "deps", "go_api", "model_input_schema_budget", "python_sdk_module_prefix", "python_sdk_module_suffix", "rust_api", "tool_any_json_null"),

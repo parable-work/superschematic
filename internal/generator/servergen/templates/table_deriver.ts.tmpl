@@ -76,7 +76,7 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   // The deriver acts as itself through {{ $db.Service }}'s repositories, holding the
   // permission each Derived config names, which the core asks of a pull and
   // a settle.
-  const deriving = {{ $db.ORM }}({{ $db.Var }}{{ if $api.ORMFieldKeys }}, { fieldKeys: {{ $api.ORMFieldKeys }} }{{ end }}).withBehaviorCaller({
+  const deriving = {{ $db.ORM }}({{ $db.Var }}{{ template "ts-orm-options" $api }}).withBehaviorCaller({
     subject: {{ tsQuote .Deriver.Subject }},
     permissions: [{{ range $i, $p := .Deriver.DerivedPermissions }}{{ if $i }}, {{ end }}{{ tsQuote $p }}{{ end }}],
   });

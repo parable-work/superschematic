@@ -93,6 +93,13 @@ type DepsInfo struct {
 	// with (D85): its key. Empty for a database without one.
 	ORMFieldKeys string
 
+	// FormulaSource is the first field of Database's tables whose Formulas
+	// config gives its source (#1314), as Table.field, tables and fields
+	// in name order: the entrypoints make the formula evaluator and open
+	// Deps.orm with it, so the repositories settle such a field in the
+	// write's transaction. Empty for a database with none.
+	FormulaSource string
+
 	// MCPConfirmationKey is the field of the API's env config that holds
 	// the key its MCP endpoint signs confirmations with, which a server's
 	// entrypoint builds the router with (D93): its key, the field
