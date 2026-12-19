@@ -192,8 +192,12 @@ curl 'http://127.0.0.1:8787/namespaces/default/schemas/Note/instances?filter[sta
 ### Unique fields and lookups
 
 A field marked `unique` refuses a second holder with `409 conflict`, as a
-table's unique column does. A route that reads a row by a unique field,
-the engine's lookup, waits; until then a list filters on it.
+table's unique column does. A lookup reads the one row a unique key's
+values name, as the engine's did:
+`GET /namespaces/{namespace}/schemas/{type}/lookup?key={"slug":"acme/small"}`.
+The key names the fields of one unique key: a unique field, a unique
+index's fields, or the type's key
+([Lookups](/superschematic/guides/development-mode/#lookups)).
 
 ## Behaviors
 

@@ -56,6 +56,10 @@ pub struct Memory {
     /// whatever the condition, as a host may: the core keeps those that
     /// meet it.
     pub conditions: Vec<(String, Value)>,
+    /// The reads across a type's rows it answered, in order: a read of the
+    /// rows themselves and a read of one row's neighbor (#1316), which
+    /// tells a rule that reads two rows from one that reads the group.
+    pub across: Vec<ReadRequest>,
 }
 
 impl Source for Memory {
@@ -120,6 +124,7 @@ impl Source for Memory {
                 limit,
                 ..
             } => {
+                self.across.push(request.clone());
                 // A null holds for a field with no value, as a host
                 // answers it.
                 let holds = |row: &Row| {
@@ -174,6 +179,42 @@ impl Source for Memory {
                 Ok(Answer::Linked(LinkedRows {
                     rows: rows.into_iter().take(*limit).collect(),
                     more,
+                }))
+            }
+            // The row of the type next to a value in an owned field's
+            // order (#1316), among `rows`, as the core's own rule finds it
+            // among every row.
+            ReadRequest::Neighbor {
+                type_name,
+                use_id,
+                field,
+                equal,
+                value,
+                side,
+                except,
+            } => {
+                self.across.push(request.clone());
+                let candidates = self
+                    .rows
+                    .iter()
+                    .filter(|_| self.own_type.as_deref() == Some(type_name.as_str()))
+                    .filter(|(key, row)| {
+                        !except.contains(key)
+                            && equal.iter().all(|(field, value)| match row.own.get(field) {
+                                None => value.is_null(),
+                                Some(held) => held == value,
+                            })
+                    })
+                    .filter_map(|(key, row)| {
+                        row.owned(use_id, field)
+                            .map(|held| (key.as_str(), held, (key, row)))
+                    });
+                Ok(Answer::Linked(LinkedRows {
+                    rows: superschematic_rules::nearest(candidates, value, *side)
+                        .map(|(key, row)| KeyedRow::new(key.clone(), row.clone()))
+                        .into_iter()
+                        .collect(),
+                    more: false,
                 }))
             }
             ReadRequest::Permissions { subjects, agents } => Ok(Answer::Permissions(

@@ -126,7 +126,8 @@ A publish does five things:
    models named (`409 conflict`, class `PlanBaselineError`), and a plan
    with a `destructive` or `data-dependent` hazard the publish does not
    allow (`incompatible_change`, class `PlanHazardError`), with each
-   hazard's id.
+   hazard's id. It also asks each behavior whether its config may change
+   (see [A behavior's config](#a-behaviors-config)).
 4. The environment's runner applies the plan, expand and contract back to
    back, never over a serving connection: the Rust runner on a connection
    of its own to a SQLite file, `superschematic-migrate apply --plan -`
@@ -160,6 +161,45 @@ where the compiler is, by a CLI or the platform's own service, and sends
 it with the schemas in `planned`, beside its layout. The publish holds it
 to the database it meets as it holds its own plans.
 
+### A behavior's config
+
+The rows of a table were written under the config its behaviors had. So
+a publish asks each behavior's own rule before it changes that config,
+for every type the database already holds (#1320):
+
+- A behavior whose config the documents change is asked, whether its
+  table holds rows or not.
+- A behavior the documents add to a type, or take off one, is asked only
+  when the table holds a row.
+- A behavior with no rule of its own allows no change of its config, and
+  neither joins nor leaves a table with rows. Checklist, Evidence,
+  ExternalAction, Moderation and Waitlist have none.
+
+[Formulas](/superschematic/guides/formulas/) allows any change.
+[Ordered](/superschematic/guides/ordered/#change-the-config) joins and
+leaves a table with rows, and keeps `within` while the table has rows.
+A [declarative behavior](/superschematic/reference/declarative-behaviors/#a-config-change)
+says its rule in `configChange`.
+
+A change a rule refuses refuses the publish whole
+(`409 incompatible_change`, class `PlanConfigChangeError`), whether its plan
+has steps or none, and nothing is applied. Each change is listed with the
+type, the behavior, both configs and the rule's reason:
+
+```json
+{
+  "code": "incompatible_change",
+  "class": "PlanConfigChangeError",
+  "message": "the publish makes config changes a behavior's rule refuses: behavior Ordered on field rank of type Row cannot change its config from {\"within\":\"sheet\"} to {}: the instances hold positions within sheet, which stays while there are instances: within the whole table two of them may hold one position",
+  "details": { "changes": [{ "path": "Row.behaviors.rank", "message": "behavior Ordered on field rank of type Row cannot change its config from ..." }] }
+}
+```
+
+A plan of the same documents answers the same refusal, so ask for the
+plan to find out before you publish. No hazard id allows such a change.
+[Development mode](/superschematic/guides/development-mode/#publishing-with-no-compatibility-rule)
+asks no behavior: its publish has no compatibility rule.
+
 ### A publish that migrates nothing
 
 A change of what a behavior is configured with changes no table: the
@@ -169,7 +209,8 @@ from the model the database is at to the same model. A server that
 applies its own plans then skips steps 4 and 5. It writes the documents,
 the layout and each type's next version to `superschematic_runtime` in
 one transaction, with no runner, and answers `"migrated": false`. A
-server whose runner is a job still gives it the plan.
+server whose runner is a job still gives it the plan. Each behavior's
+rule for its config is asked first, as it is for a plan with steps.
 
 A plan and a publish also answer what moves besides the tables:
 
@@ -184,9 +225,10 @@ A plan and a publish also answer what moves besides the tables:
 ```
 
 `changed` lists the types whose definition differs from the recorded
-one. `stale` lists, for each recorded type, the formula fields whose
-formula the documents add or change, and how many rows the table holds:
-every one of them holds that field stale after the publish. Ask for the
+one. `stale` lists what each behavior says its config's change makes
+stale, by recorded type and use, and how many rows the table holds.
+Formulas names the formula fields whose formula the documents add or
+change: every row holds such a field stale after the publish. Ask for the
 plan to read the count before you publish.
 
 ## Every server follows a publish
@@ -239,6 +281,10 @@ for each, with the same answers:
   wall time in the request's zone, the measures folded by the database,
   and a page as the groups after the cursor's keys. The bucket is the
   handler's own on SQLite, a function the connection registers.
+- A [lookup](/superschematic/guides/development-mode/#lookups) is the
+  read a unique field's check makes: the rows that hold the key's values
+  (#1315). Each column is compared as it is, so the unique index answers
+  it and the table is not scanned.
 
 A value compares as its column does in either database: an instant by its
 time, a UUID by its value, a number by its value, and text by code point,

@@ -703,6 +703,14 @@ type RowPage struct {
 type SheetFields struct {
 	Id   bool
 	Name bool
+	// RowsNested selects fields for related Row records
+	RowsNested *RowFields
+	// RowsIncludeDeleted includes soft-deleted Row rows when hydrating rows (#664)
+	RowsIncludeDeleted bool
+	// RowsOrderBy orders the hydrated Row rows per parent (#664)
+	RowsOrderBy []RowOrderBy
+	// RowsLimit caps the hydrated Row rows per parent when > 0 (#664)
+	RowsLimit int
 }
 
 // ToStringSlice converts SheetFields to []string for internal use.
@@ -721,6 +729,9 @@ func (f SheetFields) ToStringSlice() []string {
 // IsZero returns true if no fields are selected
 func (f SheetFields) IsZero() bool {
 	if len(f.ToStringSlice()) != 0 {
+		return false
+	}
+	if f.RowsNested != nil {
 		return false
 	}
 	return true
@@ -900,6 +911,231 @@ type SheetPageOptions struct {
 type SheetPage struct {
 	Rows []*types.Sheet
 	Next *SheetPageKey
+}
+
+// TaskFields specifies which Task fields to select
+type TaskFields struct {
+	Id      bool
+	Title   bool
+	Lane    bool
+	Rank    bool
+	Version bool
+}
+
+// ToStringSlice converts TaskFields to []string for internal use.
+// Fields are returned in OrderedMembers order to match scan order.
+func (f TaskFields) ToStringSlice() []string {
+	var fields []string
+	if f.Id {
+		fields = append(fields, "id")
+	}
+	if f.Title {
+		fields = append(fields, "title")
+	}
+	if f.Lane {
+		fields = append(fields, "lane")
+	}
+	if f.Rank {
+		fields = append(fields, "rank")
+	}
+	if f.Version {
+		fields = append(fields, "_version")
+	}
+	return fields
+}
+
+// IsZero returns true if no fields are selected
+func (f TaskFields) IsZero() bool {
+	if len(f.ToStringSlice()) != 0 {
+		return false
+	}
+	return true
+}
+
+// All returns a TaskFields with all fields selected
+func (TaskFields) All() TaskFields {
+	return TaskFields{
+		Id:      true,
+		Title:   true,
+		Lane:    true,
+		Rank:    true,
+		Version: true,
+	}
+}
+
+// Minimal returns commonly needed fields (id and name-like fields)
+func (TaskFields) Minimal() TaskFields {
+	return TaskFields{
+		Id: true,
+	}
+}
+
+// WithoutAudit returns all non-audit fields
+func (TaskFields) WithoutAudit() TaskFields {
+	return TaskFields{
+		Id:      true,
+		Title:   true,
+		Lane:    true,
+		Rank:    true,
+		Version: true,
+	}
+}
+
+// TaskOrderByField represents a field that can be used for ordering
+type TaskOrderByField string
+
+const (
+	TaskOrderById      TaskOrderByField = "id"
+	TaskOrderByTitle   TaskOrderByField = "title"
+	TaskOrderByLane    TaskOrderByField = "lane"
+	TaskOrderByRank    TaskOrderByField = "rank"
+	TaskOrderByVersion TaskOrderByField = "_version"
+)
+
+// TaskOrderBy specifies ordering for Task queries.
+// Set Field to order by a column of Task, or set a to-one relation
+// field to order through that relation (#664).
+type TaskOrderBy struct {
+	Field TaskOrderByField
+	Desc  bool
+}
+
+// TaskGetOptions contains options for Task GetOne operations
+type TaskGetOptions struct {
+	// Fields specifies which fields to select (if zero, selects all fields)
+	Fields TaskFields
+}
+
+// TaskFindOptions contains options for Task Find operations
+type TaskFindOptions struct {
+	// Fields specifies which fields to select (if zero, selects all fields)
+	Fields TaskFields
+	// OrderBy specifies sorting order
+	OrderBy []TaskOrderBy
+	// Limit limits the number of results (default 100)
+	Limit int
+	// Offset skips the first N results (for pagination)
+	Offset int
+	// IncludeDeleted includes soft-deleted records in results (default false)
+	IncludeDeleted bool
+	// SkipCount reads the rows without counting them first: FindMany's
+	// total is then -1 (D89).
+	SkipCount bool
+}
+
+// TaskSortField is a field FindPage orders Task rows by, by its
+// schema name (D60, amended): its primary key, or a column of one value of
+// text, a number or a time.
+type TaskSortField string
+
+const (
+	TaskSortById    TaskSortField = "id"
+	TaskSortByTitle TaskSortField = "title"
+	TaskSortByLane  TaskSortField = "lane"
+	TaskSortByRank  TaskSortField = "rank"
+)
+
+// TaskSort is the order FindPage reads Task rows in: Field,
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
+type TaskSort struct {
+	Field TaskSortField
+	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []TaskSort
+}
+
+// ParseTaskSort reads a sort as a page request writes it, "title",
+// "-title", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Task cannot be sorted by.
+func ParseTaskSort(text string) (TaskSort, error) {
+	parts := strings.Split(text, ",")
+	seen := make(map[TaskSortField]bool, len(parts))
+	terms := make([]TaskSort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return TaskSort{}, fmt.Errorf("orm: Task sorts by id, title, lane and rank, not %q", text)
+		}
+		parsed := TaskSort{Field: TaskSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case TaskSortById, TaskSortByTitle, TaskSortByLane, TaskSortByRank:
+		default:
+			return TaskSort{}, fmt.Errorf("orm: Task sorts by id, title, lane and rank, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return TaskSort{}, fmt.Errorf("orm: Task sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
+	}
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
+}
+
+// TaskUniqueKey names a unique key of Task that UpsertOne and
+// UpsertMany are keyed by (D79, D89): its primary key, a @unique field, or a
+// unique @index, by its fields joined by ",".
+type TaskUniqueKey string
+
+const (
+	TaskUniqueById TaskUniqueKey = "id"
+)
+
+// TaskPageKey is the position of a Task row in a FindPage order: the
+// row's id, as a cursor holds it, {"id": ...}. FindPage reads the row's
+// value of its sort field from the table, so a key is the same in every order
+// and its length is the id's, whatever the row holds (D60, amended).
+type TaskPageKey struct {
+	Id types.IdentityUUID `json:"id"`
+}
+
+// arg is the key's id as the repository writes its column. A key without
+// one is ErrPageKey.
+func (k *TaskPageKey) arg() (any, error) {
+	var zeroKey types.IdentityUUID
+	if k.Id == zeroKey {
+		return nil, fmt.Errorf("%w: the Task key holds no id", ErrPageKey)
+	}
+	return k.Id.ToUUID(), nil
+}
+
+// taskPageKeyOf is row's key: its id.
+func taskPageKeyOf(row *types.Task) *TaskPageKey {
+	key := &TaskPageKey{}
+	if row.Id != nil {
+		key.Id = *row.Id
+	}
+	return key
+}
+
+// TaskPageOptions are FindPage's options.
+type TaskPageOptions struct {
+	// Fields specifies which fields to select, as FindMany's do; zero is an
+	// error. A page reads the id too, which Next holds.
+	Fields TaskFields
+	// Sort is the order the rows are read in.
+	Sort TaskSort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []TaskSort
+	// After is the key of the last row of the page before, nil for the first page.
+	After *TaskPageKey
+	// Limit is the rows a page holds: 1 or more, 100 when 0.
+	Limit int
+	// IncludeDeleted includes soft-deleted records in results (default false)
+	IncludeDeleted bool
+}
+
+// TaskPage is a page of Task rows in FindPage's order: at most
+// Limit rows, and Next, the key of the last of them, when more rows follow.
+type TaskPage struct {
+	Rows []*types.Task
+	Next *TaskPageKey
 }
 
 // ViewFields specifies which View fields to select
@@ -1503,6 +1739,222 @@ func (f *SheetFilter) conditions(args *[]interface{}, paramOffset int) []string 
 		} else {
 			conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (%s)`, probe))
 		}
+	}
+
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
+	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
+	// one's placeholders numbered after the last.
+	for i := range f.AllOf {
+		before := len(*args)
+		conditions = append(conditions, f.AllOf[i].conditions(args, paramNum)...)
+		paramNum += len(*args) - before
+	}
+
+	if len(f.AnyOf) > 0 {
+		start := len(*args)
+		branches := make([]string, 0, len(f.AnyOf))
+		every := false
+		for i := range f.AnyOf {
+			before := len(*args)
+			branch := f.AnyOf[i].conditions(args, paramNum)
+			paramNum += len(*args) - before
+			if len(branch) == 0 {
+				every = true
+				continue
+			}
+			branches = append(branches, "("+strings.Join(branch, " AND ")+")")
+		}
+		if every {
+			// A branch of no condition keeps every row, and so does the
+			// whole: the other branches' parameters go too. AnyOf is the
+			// last condition, so no placeholder follows theirs.
+			*args = (*args)[:start]
+		} else {
+			conditions = append(conditions, "("+strings.Join(branches, " OR ")+")")
+		}
+	}
+
+	return conditions
+}
+
+// TaskFilter provides filtering for Task queries
+type TaskFilter struct {
+	Id      *UUIDFilter
+	Title   *StringFilter
+	Lane    *StringFilter
+	Rank    *StringFilter
+	Version *Int64Filter
+	// AllOf keeps the rows every one of its filters finds, beside the
+	// filter's other conditions (D99): each filter's conditions are ANDed
+	// with them, so two AnyOf groups, each in a filter of its own, must
+	// both hold. A filter of no condition adds none, and so does an empty
+	// AllOf.
+	AllOf []TaskFilter
+	// AnyOf keeps the rows any of its filters finds, each filter's
+	// conditions ANDed and the filters ORed, beside the filter's other
+	// conditions (D90). A filter of no condition keeps every row, and so
+	// does an empty AnyOf.
+	AnyOf []TaskFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *TaskFilter
+}
+
+// TaskUpdate provides fields that can be updated
+type TaskUpdate struct {
+	Title       *string
+	Lane        *string
+	LaneSetNull bool
+	// UpdatedBy is automatically set if not provided and user is in context
+	UpdatedBy *types.IdentityUUID
+}
+
+// NewTaskSnapshotUpdate maps every mutable field from a complete
+// Task value. It is intended for source-of-truth replacement flows;
+// nullable zero values clear their columns instead of leaving stale data.
+func NewTaskSnapshotUpdate(input *types.Task) *TaskUpdate {
+	update := &TaskUpdate{}
+	if input == nil {
+		return update
+	}
+	update.Title = &input.Title
+	var zeroLane string
+	if input.Lane == zeroLane {
+		update.LaneSetNull = true
+	} else {
+		update.Lane = &input.Lane
+	}
+	return update
+}
+
+// ApplyTo writes every set and SetNull field onto row. A nil receiver or row
+// is a no-op. SetNull wins when both a value and SetNull are present.
+func (u *TaskUpdate) ApplyTo(row *types.Task) {
+	if u == nil || row == nil {
+		return
+	}
+	if u.Title != nil {
+		row.Title = *u.Title
+	}
+	if u.LaneSetNull {
+		var zeroLane string
+		row.Lane = zeroLane
+	} else if u.Lane != nil {
+		row.Lane = *u.Lane
+	}
+}
+
+// TaskFilterConditions are the filter's conditions for a query of
+// the caller's own, each column qualified by its table: each value is
+// appended to args, its placeholder numbered after those already there.
+// FindMany's WHERE is them joined by AND. A nil filter has none.
+func TaskFilterConditions(filter *TaskFilter, args *[]any) []string {
+	return filter.conditions(args, len(*args))
+}
+
+// buildWhereClause builds a WHERE clause from a TaskFilter: its
+// conditions joined by AND, or nothing when it has none.
+func (f *TaskFilter) buildWhereClause(args *[]interface{}, paramOffset int) string {
+	conditions := f.conditions(args, paramOffset)
+	if len(conditions) == 0 {
+		return ""
+	}
+	return " WHERE " + strings.Join(conditions, " AND ")
+}
+
+// conditions are the filter's conditions, each value appended to args, its
+// placeholder numbered from paramOffset+1.
+func (f *TaskFilter) conditions(args *[]interface{}, paramOffset int) []string {
+	if f == nil {
+		return nil
+	}
+
+	var conditions []string
+	paramNum := paramOffset
+	if f.Id != nil {
+		if f.Id.Eq != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `task.id = $%d`, f.Id.Eq.ToUUID())
+		}
+		if f.Id.Ne != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `task.id IS DISTINCT FROM $%d`, f.Id.Ne.ToUUID())
+		}
+		if len(f.Id.In) > 0 {
+			placeholders := make([]string, len(f.Id.In))
+			for i, id := range f.Id.In {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, id.ToUUID())
+			}
+			conditions = append(conditions, fmt.Sprintf(`task.id IN (%s)`, strings.Join(placeholders, ", ")))
+		}
+		if len(f.Id.NotIn) > 0 {
+			placeholders := make([]string, len(f.Id.NotIn))
+			for i, id := range f.Id.NotIn {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, id.ToUUID())
+			}
+			conditions = append(conditions, fmt.Sprintf(`(task.id IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
+		}
+		conditions = appendFilterNull(conditions, f.Id.IsNull, `task.id IS NULL`, `task.id IS NOT NULL`)
+	}
+	if f.Title != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `task.title = $%d`, f.Title.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `task.title IS DISTINCT FROM $%d`, f.Title.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `task.title IN (%s)`, f.Title.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(task.title IN (%s)) IS NOT TRUE`, f.Title.NotIn)
+		if f.Title.ILike != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `task.title ILIKE $%d`, "%"+*f.Title.ILike+"%")
+		}
+		conditions = appendFilterNull(conditions, f.Title.IsNull, `task.title IS NULL`, `task.title IS NOT NULL`)
+	}
+	if f.Lane != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `task.lane = $%d`, f.Lane.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `task.lane IS DISTINCT FROM $%d`, f.Lane.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `task.lane IN (%s)`, f.Lane.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(task.lane IN (%s)) IS NOT TRUE`, f.Lane.NotIn)
+		if f.Lane.ILike != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `task.lane ILIKE $%d`, "%"+*f.Lane.ILike+"%")
+		}
+		conditions = appendFilterNull(conditions, f.Lane.IsNull, `task.lane IS NULL`, `task.lane IS NOT NULL`)
+	}
+	if f.Rank != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `task.rank = $%d`, f.Rank.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `task.rank IS DISTINCT FROM $%d`, f.Rank.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `task.rank IN (%s)`, f.Rank.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(task.rank IN (%s)) IS NOT TRUE`, f.Rank.NotIn)
+		if f.Rank.ILike != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `task.rank ILIKE $%d`, "%"+*f.Rank.ILike+"%")
+		}
+		conditions = appendFilterNull(conditions, f.Rank.IsNull, `task.rank IS NULL`, `task.rank IS NOT NULL`)
+	}
+	if f.Version != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `task._version = $%d`, f.Version.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `task._version IS DISTINCT FROM $%d`, f.Version.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `task._version > $%d`, f.Version.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `task._version >= $%d`, f.Version.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `task._version < $%d`, f.Version.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `task._version <= $%d`, f.Version.Lte)
+		if f.Version.Between != nil {
+			conditions = appendFilterBetween(conditions, args, &paramNum, `task._version >= $%d`, `task._version <= $%d`, f.Version.Between.Min, f.Version.Between.Max)
+		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `task._version IN (%s)`, f.Version.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(task._version IN (%s)) IS NOT TRUE`, f.Version.NotIn)
+		conditions = appendFilterNull(conditions, f.Version.IsNull, `task._version IS NULL`, `task._version IS NOT NULL`)
 	}
 
 	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,

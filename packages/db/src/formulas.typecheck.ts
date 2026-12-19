@@ -100,8 +100,23 @@ const sumOfNone: FormulaSetOn = { schema: "OrderLine", link: "order", fold: "sum
 const foldAndFields: FormulaSetOn = { schema: "OrderLine", link: "order", fold: "count", fields: ["amount"] };
 // @ts-expect-error a set is folded or handed as fields
 const neither: FormulaSetOn = { schema: "OrderLine", link: "order" };
-// @ts-expect-error a where holds a string, a number or a boolean
+// @ts-expect-error a where holds a string, a number or a boolean, or the tests of a field
 const whereList: FormulaSetOn = { schema: "OrderLine", link: "order", fold: "count", where: { kind: ["goods"] } };
+// A where's tests are the ORM's filter's (#1315): a bare value is an eq, and a field takes several.
+const whereTests: FormulaSetOn = {
+  schema: "OrderLine",
+  link: "order",
+  fold: "count",
+  where: { kind: { in: ["goods", "fee"] }, amount: { gte: 10, lt: 100 }, quantity: { ne: 0 }, note: { isNull: true }, billable: true },
+};
+// @ts-expect-error between is no test of a where
+const whereUnknownTest: FormulaSetOn = { schema: "OrderLine", link: "order", fold: "count", where: { amount: { between: [1, 2] } } };
+// @ts-expect-error an order is of a number or a string, and a boolean has none
+const whereOrderOfBoolean: FormulaSetOn = { schema: "OrderLine", link: "order", fold: "count", where: { billable: { gt: true } } };
+// @ts-expect-error a field's tests hold one test or more
+const whereNoTest: FormulaSetOn = { schema: "OrderLine", link: "order", fold: "count", where: { amount: {} } };
+// @ts-expect-error isNull takes a boolean
+const whereIsNullText: FormulaSetOn = { schema: "OrderLine", link: "order", fold: "count", where: { note: { isNull: "yes" } } };
 
 export abstract class Unread
   implements

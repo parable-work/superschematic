@@ -758,6 +758,7 @@ pub fn job_table() -> Table {
         operations: vec![
             Operation::new("find", false),
             Operation::of_table("rows", false),
+            Operation::of_table("neighbor", false),
             Operation::of_table("permissions", false),
         ],
         tables: Vec::new(),
@@ -1299,6 +1300,9 @@ impl Behavior for Echo {
 /// operation of the table as a whole, `rows` (D104), answers the page of a
 /// read across a table, `{type, equal, tables, after}`, as Pool's pick
 /// reads its members. Its read-only operation of the table as a whole,
+/// `neighbor` (#1316), answers the row next to a value in the order of a
+/// use's owned field, `{type, use, field, equal, value, side, except}`, as
+/// Ordered's moves read it. Its read-only operation of the table as a whole,
 /// `permissions` (D200), answers the permissions each of `{subjects}`
 /// holds now, as Approvals' recheckPermission reads them, and each of
 /// `{agents}` through its agent role (#625).
@@ -1311,6 +1315,7 @@ impl Behavior for Finder {
         Declaration::new("Finder")
             .operation("find", false)
             .table_operation("rows", false)
+            .table_operation("neighbor", false)
             .table_operation("permissions", false)
     }
 
@@ -1353,6 +1358,34 @@ impl Behavior for Finder {
                 param("after"),
             )?;
             return Ok(serde_json::to_value(page).unwrap_or_default());
+        }
+        // The row next to a value in an owned field's order (#1316), as
+        // Ordered's moves read it: `{row}`, null for none.
+        if name == "neighbor" {
+            let equal = params
+                .get("equal")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let except: Vec<&str> = params
+                .get("except")
+                .and_then(Value::as_array)
+                .map(|keys| keys.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let side = match param("side") {
+                Some("before") => superschematic_rules::Side::Before,
+                _ => superschematic_rules::Side::After,
+            };
+            let row = cx.read_neighbor(
+                param("type").unwrap_or_default(),
+                param("use").unwrap_or_default(),
+                param("field").unwrap_or_default(),
+                &equal,
+                params.get("value").unwrap_or(&Value::Null),
+                side,
+                &except,
+            )?;
+            return Ok(json!({ "row": row }));
         }
         let page = cx.read_holding(
             param("type").unwrap_or_default(),

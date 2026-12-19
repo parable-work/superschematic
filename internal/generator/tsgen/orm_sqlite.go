@@ -65,6 +65,7 @@ func sqliteORMTable(schema *ir.Schema, models []sqlutil.TableModel, t *sqlutil.T
 	}
 	out := table
 	out.Merge, out.HistoryActor = nil, false
+	out.TableOrder = t.SQLiteTableOrderSQL()
 	if table.History != nil {
 		history := *table.History
 		history.KeySQLType = ""

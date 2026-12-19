@@ -70,6 +70,7 @@ func TestSessionIsTheOneRulesDevRuns(t *testing.T) {
 		{25, "not_found"},
 		{38, "invalid_instance"},
 		{41, "invalid_instance"},
+		{45, "not_found"},
 	}
 	if !reflect.DeepEqual(refused, want) {
 		t.Fatalf("refused steps %v, want %v", refused, want)

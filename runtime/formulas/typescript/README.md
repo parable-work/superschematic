@@ -27,7 +27,9 @@ evaluator.evaluate('() => Date.now()', {});
 
 `@superschematic/rules-handler` takes the evaluator as its `formulas`
 option, and then settles a row's source formulas in the transaction of the
-write that made them stale.
+write that made them stale. So do the HTTP runtime's repositories
+(`createOrm(pool, { formulas })`), which a generated TypeScript server
+opens with an evaluator when its database has such a field.
 
 ## What a source may do
 

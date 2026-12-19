@@ -627,6 +627,275 @@ pub fn config_only_publish(open: Open<'_>, binaries: &Binaries) {
     assert_eq!(revision(&mut other), (json!(3), json!("3")));
 }
 
+/// What the config-change scenario's documents hold: Line's formula, how
+/// Row is ordered (`None` for not at all, `Some(None)` for one order over
+/// the table), Provision's lease, and how many columns Project has gained,
+/// each one a step of a plan.
+#[derive(Clone)]
+struct Sheets {
+    formula: Value,
+    within: Option<Option<&'static str>>,
+    lease_ms: i64,
+    columns: usize,
+}
+
+impl Sheets {
+    fn document(&self) -> Value {
+        let mut project = project();
+        if let Some(fields) = project["fields"].as_array_mut() {
+            for column in 1..=self.columns {
+                fields
+                    .push(json!({"name": format!("extra{column}"), "typeRef": {"name": "string"}}));
+            }
+        }
+        let mut row = json!({"name": "Row", "role": "DBTable", "fields": [
+            key(),
+            {"name": "title", "typeRef": {"name": "string"}, "required": true},
+            {"name": "sheet", "typeRef": {"name": "Sheet"}, "relation": {"type": "Sheet"}}
+        ]});
+        if let Some(within) = self.within {
+            let config = within.map_or_else(|| json!({}), |field| json!({"within": field}));
+            row["behaviors"] = json!([{"name": "Ordered", "field": "rank", "config": config}]);
+        }
+        document(json!({
+            "Project": project,
+            "Line": {"name": "Line", "role": "DBTable",
+                "fields": [
+                    key(),
+                    {"name": "quantity", "typeRef": {"name": "number"}, "required": true},
+                    {"name": "subtotal", "typeRef": {"name": "number"}}
+                ],
+                "behaviors": [{"name": "Formulas", "implements": true, "config": {
+                    "permission": "lines.compute", "fields": {"subtotal": self.formula}}}]},
+            "Sheet": {"name": "Sheet", "role": "DBTable", "fields": [
+                key(),
+                {"name": "name", "typeRef": {"name": "string"}, "required": true}
+            ]},
+            "Row": row,
+            "Provision": {"name": "Provision", "role": "DBTable", "fields": [key()],
+                "behaviors": [{"name": "ExternalAction", "implements": true, "config": {
+                    "recovery": "manual", "leaseMs": self.lease_ms,
+                    "requestPermission": "jobs.request", "workerPermission": "jobs.send",
+                    "reviewPermission": "jobs.review"}}]}
+        }))
+    }
+
+    fn publish(&self) -> Publish {
+        Publish::of(vec![self.document()])
+    }
+}
+
+/// Settles every stale Line as a host that computes would: the stale rows
+/// read, each one's subtotal computed, and settled with the basis read.
+/// It answers how many rows were stale.
+fn settle_lines(runtime: &mut Runtime) -> usize {
+    let computer = Caller::new("computer", ["lines.compute"]);
+    let pulled = runtime
+        .answer(
+            &computer,
+            &json!({"kind": "tableOperation", "type": "Line", "use": "Formulas",
+                    "operation": "staleFormulas", "params": {"all": true}}),
+        )
+        .expect("the stale lines");
+    let rows = pulled["items"].as_array().cloned().unwrap_or_default();
+    for row in &rows {
+        let quantity = row["items"][0]["inputs"]["quantity"]
+            .as_f64()
+            .unwrap_or_default();
+        runtime
+            .answer(
+                &computer,
+                &json!({"kind": "operation", "type": "Line", "id": row["id"], "use": "Formulas",
+                        "operation": "settle",
+                        "params": {"basis": row["basis"], "values": {"subtotal": quantity * 2.0}}}),
+            )
+            .expect("the line settles");
+    }
+    rows.len()
+}
+
+/// A publish asks each behavior's config-change rule through the core, and
+/// so does its plan (#1320), whether the plan has no step (the record
+/// written alone) or some (the runner): Formulas allows a change of a
+/// field's function and revision over rows, and names the field stale;
+/// Ordered keeps `within` while its table has rows, changes it freely
+/// before, and leaves and joins a table with rows; ExternalAction, which
+/// has no rule of its own, allows no change. A refused publish applies
+/// nothing.
+pub fn config_change_rules(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock);
+    let formula = |function: &str, revision: &str| json!({"from": ["quantity"], "function": function, "revision": revision});
+    let mut at = Sheets {
+        formula: formula("lines.subtotal", "1"),
+        within: Some(Some("sheet")),
+        lease_ms: 1000,
+        columns: 0,
+    };
+    runtime.publish(&at.publish()).expect("the first publish");
+
+    // With no row, Ordered's within changes, with no step to apply.
+    let whole = Sheets {
+        within: Some(None),
+        ..at.clone()
+    };
+    let plan = runtime.plan(&whole.publish()).expect("the plan of within");
+    assert_eq!(plan["steps"], json!([]), "{plan}");
+    assert_eq!(plan["applies"], true, "{plan}");
+    let published = runtime.publish(&whole.publish()).expect("within moves");
+    assert_eq!(published["migrated"], false, "{published}");
+    let back = runtime.publish(&at.publish()).expect("within moves back");
+    assert_eq!(back["migrated"], false, "{back}");
+
+    for quantity in [2, 3] {
+        create(&mut runtime, "Line", json!({"quantity": quantity}));
+    }
+    let sheet = create(&mut runtime, "Sheet", json!({"name": "Plan"}));
+    for title in ["a", "b"] {
+        create(
+            &mut runtime,
+            "Row",
+            json!({"title": title, "sheetId": sheet["id"]}),
+        );
+    }
+    create(&mut runtime, "Provision", json!({}));
+    assert_eq!(settle_lines(&mut runtime), 2);
+    assert_eq!(settle_lines(&mut runtime), 0, "every line is settled");
+
+    // Formulas, with no step: the function moves over rows, and every row
+    // holds the field stale.
+    at.formula = formula("lines.net", "1");
+    let stale = json!([{"type": "Line", "use": "Formulas", "fields": ["subtotal"], "rows": 2}]);
+    let plan = runtime.plan(&at.publish()).expect("the plan of a function");
+    assert_eq!(plan["steps"], json!([]), "{plan}");
+    assert_eq!(plan["applies"], true, "{plan}");
+    assert_eq!(plan["stale"], stale, "{plan}");
+    let published = runtime.publish(&at.publish()).expect("the function moves");
+    assert_eq!(published["migrated"], false, "{published}");
+    assert_eq!(published["stale"], stale, "{published}");
+    assert_eq!(settle_lines(&mut runtime), 2);
+
+    // Formulas, through the runner: the revision moves beside a column.
+    at.formula = formula("lines.net", "2");
+    at.columns = 1;
+    let plan = runtime.plan(&at.publish()).expect("the plan of a revision");
+    assert_plans(&plan, &["extra1"]);
+    assert_eq!(plan["stale"], stale, "{plan}");
+    let published = runtime.publish(&at.publish()).expect("the revision moves");
+    assert_eq!(published["migrated"], true, "{published}");
+    assert_eq!(published["stale"], stale, "{published}");
+    assert_eq!(settle_lines(&mut runtime), 2);
+
+    // What the database serves, which a refused publish leaves as it was.
+    let serving = |runtime: &mut Runtime| {
+        let mut described = serde_json::Map::new();
+        for type_name in ["Line", "Project", "Provision", "Row"] {
+            let answer = ok(runtime, json!({"kind": "describe", "type": type_name}));
+            described.insert(type_name.to_owned(), answer);
+        }
+        Value::Object(described)
+    };
+    let before = serving(&mut runtime);
+    // A plan and a publish of documents a rule refuses answer one refusal,
+    // with no step (the config alone) and through the runner (a column
+    // beside it), and nothing is applied.
+    let refused = |runtime: &mut Runtime, config: &Sheets, path: &str, says: &[&str]| {
+        let stepped = Sheets {
+            columns: config.columns + 1,
+            ..config.clone()
+        };
+        for documents in [config, &stepped] {
+            let planned = runtime
+                .plan(&documents.publish())
+                .expect_err("a plan a rule refuses");
+            let published = runtime
+                .publish(&documents.publish())
+                .expect_err("a publish a rule refuses");
+            assert_eq!(planned, published);
+            assert_eq!(published.code, Code::IncompatibleChange);
+            assert_eq!(published.status, 409);
+            assert_eq!(published.class, "PlanConfigChangeError");
+            for part in says {
+                assert!(
+                    published.message.contains(part),
+                    "{} lacks {part}",
+                    published.message
+                );
+            }
+            assert_eq!(
+                published
+                    .details
+                    .as_deref()
+                    .map(|details| details["changes"][0]["path"].clone()),
+                Some(json!(path))
+            );
+            assert_eq!(serving(runtime), before, "a refused publish applied");
+        }
+    };
+
+    // Ordered: within stays while the table has rows.
+    let whole = Sheets {
+        within: Some(None),
+        ..at.clone()
+    };
+    refused(
+        &mut runtime,
+        &whole,
+        "Row.behaviors.rank",
+        &[
+            "behavior Ordered on field rank of type Row cannot change its config from {\"within\":\"sheet\"} to {}",
+            "the instances hold positions within sheet, which stays while there are instances",
+        ],
+    );
+    // ExternalAction has no rule of its own, and the default allows no
+    // change of a config.
+    let leased = Sheets {
+        lease_ms: 2000,
+        ..at.clone()
+    };
+    refused(
+        &mut runtime,
+        &leased,
+        "Provision.behaviors.ExternalAction",
+        &[
+            "behavior ExternalAction on type Provision cannot change its config from",
+            ": it allows no config change",
+        ],
+    );
+
+    // Ordered leaves a table with rows, its column dropped as allowed, and
+    // joins it again.
+    at.within = None;
+    let plan = runtime
+        .plan(&at.publish())
+        .expect("the plan without Ordered");
+    let allow: Vec<String> = plan["refused"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect();
+    assert!(!allow.is_empty(), "{plan}");
+    let mut leave = at.publish();
+    leave.allow = allow;
+    let left = runtime.publish(&leave).expect("Ordered leaves");
+    assert_eq!(left["migrated"], true, "{left}");
+    at.within = Some(Some("sheet"));
+    let joined = runtime.publish(&at.publish()).expect("Ordered joins");
+    assert_eq!(joined["migrated"], true, "{joined}");
+    let listed = ok(&mut runtime, json!({"kind": "list", "type": "Row"}));
+    assert_eq!(
+        listed["items"].as_array().map(Vec::len),
+        Some(2),
+        "{listed}"
+    );
+
+    // The same documents again ask nothing.
+    let again = runtime.publish(&at.publish()).expect("the same documents");
+    assert_eq!(again["changed"], json!([]), "{again}");
+    assert_eq!(again["stale"], json!([]), "{again}");
+}
+
 /// A publish whose documents hold a table that declares `@audience` is
 /// refused whole, and so is its plan (D156): the handler holds no row to an
 /// audience. Nothing is applied, so the database then takes another

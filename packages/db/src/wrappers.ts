@@ -1143,9 +1143,9 @@ export interface BlueprintOn<T> {
  */
 export type Blueprint<T, C extends BlueprintOn<T>> = NonNullable<unknown>;
 
-/** One derived field of DerivedOn<T> (D73): the table's own fields it is derived from, never itself or another derived field; what the model is asked; the label of its model; and the states of the table's Workflow it is derived in. */
+/** One derived field of DerivedOn<T> (D73, #650): what it is derived from, each an own field of the table, never itself or another derived field, or a path of to-one relations to a field of the row they reach ("customer.tier"); what the model is asked; the label of its model; and the states of the table's Workflow it is derived in. */
 export interface DerivedFieldOn<T> {
-  readonly from: readonly Extract<keyof T, string>[];
+  readonly from: readonly (Extract<keyof T, string> | `${Extract<keyof T, string>}.${string}`)[];
   /** What the model is asked, given the inputs: 1 to 4000 characters. */
   readonly instruction: string;
   /** A label the deployment maps to a provider's model, which the core only compares. */
@@ -1199,14 +1199,48 @@ export type FormulaFieldOn<T, S extends string = never> = {
     }
 );
 
+/** The tests a set's where takes of a field (#1315), which are the ORM's filter's by the same names: one or more, every one of which a row passes. An order (gt, gte, lt, lte) is of a number or a string field, numbers by value and strings by code point. */
+export type FormulaSetTestsOn =
+  | FormulaSetTest<"eq", string | number | boolean>
+  | FormulaSetTest<"ne", string | number | boolean>
+  | FormulaSetTest<"gt", string | number>
+  | FormulaSetTest<"gte", string | number>
+  | FormulaSetTest<"lt", string | number>
+  | FormulaSetTest<"lte", string | number>
+  | FormulaSetTest<"in", readonly (string | number | boolean)[]>
+  | FormulaSetTest<"isNull", boolean>;
+
+/** The members a set's tests of a field may hold, each with its operand. */
+interface FormulaSetOperands {
+  /** The field has a value equal to this one; numbers compare by value. */
+  readonly eq?: string | number | boolean;
+  /** The field has no value equal to this one: a field with no value passes. */
+  readonly ne?: string | number | boolean;
+  /** The field has a value after this one. */
+  readonly gt?: string | number;
+  /** The field has a value equal to this one or after it. */
+  readonly gte?: string | number;
+  /** The field has a value before this one. */
+  readonly lt?: string | number;
+  /** The field has a value equal to this one or before it. */
+  readonly lte?: string | number;
+  /** The field has a value equal to one of these, at most 64; an empty list filters nothing. */
+  readonly in?: readonly (string | number | boolean)[];
+  /** The field has no value (true), or has one (false). */
+  readonly isNull?: boolean;
+}
+
+/** A set's tests of a field that hold the test K, so that tests with none are refused. */
+type FormulaSetTest<K extends keyof FormulaSetOperands, V> = FormulaSetOperands & { readonly [P in K]-?: V };
+
 /** The rows of a set of FormulasOn<T> (#1315): the table whose rows point at this one, the to-one relation they point through, and what a row holds to be among them. */
 interface FormulaSetSourceOn {
   /** The table whose rows point at this one, which composes a behavior. */
   readonly schema: string;
   /** Its to-one relation to this table. */
   readonly link: string;
-  /** What a row holds to be in the set, by own field of that table: 1 to 8, each a string, a number or a boolean the field equals. */
-  readonly where?: Readonly<Record<string, string | number | boolean>>;
+  /** What a row holds to be in the set, by own field of that table: 1 to 8, each a string, a number or a boolean the field equals, or the tests of the field, every one of which the row passes: `{ kind: "goods"; amount: { gte: 10; lt: 100 } }`. */
+  readonly where?: Readonly<Record<string, string | number | boolean | FormulaSetTestsOn>>;
 }
 
 /**

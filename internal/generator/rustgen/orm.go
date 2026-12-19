@@ -345,26 +345,31 @@ type ormActor struct {
 }
 
 type ormTable struct {
-	Name          string                  `json:"name"`
-	Table         string                  `json:"table"`
-	Key           string                  `json:"key"`
-	Columns       []ormColumn             `json:"columns"`
-	Statements    orderedStrings          `json:"statements"`
-	SoftDelete    bool                    `json:"softDelete,omitempty"`
-	Materialized  bool                    `json:"materialized,omitempty"`
-	HistoryActor  bool                    `json:"historyActor,omitempty"`
-	TenantScoped  bool                    `json:"tenantScoped,omitempty"`
-	TenantColumn  string                  `json:"tenantColumn,omitempty"`
-	StateMachines []string                `json:"stateMachines,omitempty"`
-	Fences        []ormFence              `json:"fences,omitempty"`
-	Search        string                  `json:"search,omitempty"`
-	SearchProbe   string                  `json:"searchProbe,omitempty"`
-	UniqueKeys    map[string]ormUniqueKey `json:"uniqueKeys,omitempty"`
-	ReferencedBy  []ormReference          `json:"referencedBy,omitempty"`
-	Relations     []ormRelation           `json:"relations,omitempty"`
-	Unsupported   string                  `json:"unsupported,omitempty"`
-	Behaviors     *ormBehaviors           `json:"behaviors,omitempty"`
-	Merge         *ormMerge               `json:"merge,omitempty"`
+	Name          string         `json:"name"`
+	Table         string         `json:"table"`
+	Key           string         `json:"key"`
+	Columns       []ormColumn    `json:"columns"`
+	Statements    orderedStrings `json:"statements"`
+	SoftDelete    bool           `json:"softDelete,omitempty"`
+	Materialized  bool           `json:"materialized,omitempty"`
+	HistoryActor  bool           `json:"historyActor,omitempty"`
+	TenantScoped  bool           `json:"tenantScoped,omitempty"`
+	TenantColumn  string         `json:"tenantColumn,omitempty"`
+	StateMachines []string       `json:"stateMachines,omitempty"`
+	Fences        []ormFence     `json:"fences,omitempty"`
+	// TableOrder is the order a person sets the rows of a table that
+	// composes Ordered in (#1316, sqlutil.TableModel.TableOrder), in the
+	// definition's dialect: the terms a find_page that names no sort
+	// orders by, before the key. Empty for every other table.
+	TableOrder   []ormOrderTerm          `json:"tableOrder,omitempty"`
+	Search       string                  `json:"search,omitempty"`
+	SearchProbe  string                  `json:"searchProbe,omitempty"`
+	UniqueKeys   map[string]ormUniqueKey `json:"uniqueKeys,omitempty"`
+	ReferencedBy []ormReference          `json:"referencedBy,omitempty"`
+	Relations    []ormRelation           `json:"relations,omitempty"`
+	Unsupported  string                  `json:"unsupported,omitempty"`
+	Behaviors    *ormBehaviors           `json:"behaviors,omitempty"`
+	Merge        *ormMerge               `json:"merge,omitempty"`
 	// Many are the table's one-to-many relations, which a filter reaches
 	// through, as a row rule's path and a grant's do (D156).
 	Many []ormMany `json:"many,omitempty"`
@@ -401,6 +406,23 @@ type ormTable struct {
 	// Seats is the table's Seats behavior metadata for row-rule filtering
 	// (D104, D108).
 	Seats *ormSeats `json:"seats,omitempty"`
+}
+
+// ormOrderTerm is a term of a table's own order, the runtime's
+// orm::OrderTerm (sqlutil.OrderTermSQL).
+type ormOrderTerm struct {
+	SQL     string `json:"sql"`
+	PageKey string `json:"pageKey"`
+	Nulls   bool   `json:"nulls,omitempty"`
+}
+
+// ormOrderTerms are terms as a definition carries them.
+func ormOrderTerms(terms []sqlutil.OrderTermSQL) []ormOrderTerm {
+	var out []ormOrderTerm
+	for _, term := range terms {
+		out = append(out, ormOrderTerm{SQL: term.SQL, PageKey: term.PageKey, Nulls: term.Nulls})
+	}
+	return out
 }
 
 type ormSeats struct {
@@ -1016,6 +1038,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			postgres.ClearHistoryActor = sqlutil.ClearHistoryActor(opts.Naming.HistoryActorSetting)
 		}
 		onPostgres.Statements = tableStatements(sqlutil.TableStatementsOf(t).AllStatements())
+		onPostgres.TableOrder = ormOrderTerms(t.TableOrderSQL())
 		if t.Access == sqlutil.AccessTeamMembers {
 			if onPostgres.Teams, err = sqlutil.TeamsSQL(*t); err != nil {
 				return nil, err
@@ -1060,6 +1083,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 				info.SQLiteRefused = append(info.SQLiteRefused, ORMRefusal{Type: t.Type, Reason: reason})
 			} else {
 				onSQLite.Statements = tableStatements(sqlutil.SQLiteTableStatementsOf(t).AllStatements())
+				onSQLite.TableOrder = ormOrderTerms(t.SQLiteTableOrderSQL())
 				// A vector, or a list of them, is the JSON text of its
 				// numbers on SQLite (#662): the column's JSON, on this
 				// dialect's copy of the columns alone.

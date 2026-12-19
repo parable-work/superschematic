@@ -66,9 +66,10 @@
 //! (`customer.tier`) reads a field of the row a chain of to-one relations
 //! reaches. A set, declared under `sets` and read by its name, is the rows
 //! of another table that point at the row through a to-one relation, those
-//! that hold what its `where` gives: folded to one number (`count`, or the
-//! `sum`, `min` or `max` of a field) or handed as the fields it names of
-//! each, in key order. Each is in the field's hash and the basis by the
+//! that meet its `where`: folded to one number (`count`, or the `sum`,
+//! `min` or `max` of a field) or handed as the fields it names of each, in
+//! key order. A `where` is a [`Condition`] over the rows' own fields, a
+//! bare value an `eq`, which the core judges on the rows the link read. Each is in the field's hash and the basis by the
 //! name `from` gives it, as an own field is. A set reads at most
 //! [`MAX_SET_READ`] rows and hands at most [`MAX_SET_ROWS`]: past that it
 //! holds no value, and a field that reads it settles with an error, as one
@@ -110,8 +111,8 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use superschematic_rules::{
-    key_of, Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec,
-    GuardRequest, Heard, Hook, Listen, ReadRequest, Refusal, Row, SchemaIssue, SubRow,
+    key_of, Behavior, Change, Condition, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration,
+    FieldSpec, GuardRequest, Heard, Hook, Listen, ReadRequest, Refusal, Row, SchemaIssue, SubRow,
     ValidationIssue, Veto, View,
 };
 
@@ -177,6 +178,14 @@ pub const MAX_SET_READ: usize = MAX_ROLLUP_READ;
 pub const MAX_SET_ROWS: usize = 1000;
 const MAX_SETS: usize = 16;
 const MAX_WHERE: usize = 8;
+const MAX_WHERE_IN: usize = 64;
+/// The tests a set's `where` takes of a field, which are a [`Condition`]'s
+/// (`superschematic_rules::CONDITION_TESTS`), in the order the
+/// configSchema's keys sort.
+const WHERE_TESTS: [&str; 8] = ["eq", "gt", "gte", "in", "isNull", "lt", "lte", "ne"];
+/// The tests among them that order a value against their operand, which
+/// is a number or a string: a boolean has no order.
+const WHERE_ORDERS: [&str; 4] = ["gt", "gte", "lt", "lte"];
 const MAX_SET_FIELDS: usize = 16;
 const SET_NAME_PATTERN: &str = "^[A-Za-z_][A-Za-z0-9_]{0,63}$";
 const SET_SCHEMA_PATTERN: &str = "^[A-Za-z][A-Za-z0-9_-]{0,127}$";
@@ -266,8 +275,8 @@ impl Fold {
 }
 
 /// A set (#1315): the rows of another table that point at the row through
-/// a to-one relation, those that hold what `where` gives, folded to one
-/// number or handed as the fields it names of each.
+/// a to-one relation, those that meet `where`, folded to one number or
+/// handed as the fields it names of each.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FormulaSet {
     /// The set's name, which `from` reads it by.
@@ -276,8 +285,10 @@ pub struct FormulaSet {
     pub schema: String,
     /// That table's to-one relation to this one, by name.
     pub link: String,
-    /// The own fields a row of the set holds, each with its value.
-    pub equal: Vec<(String, Value)>,
+    /// What a row of the set meets, over its own fields: `where`'s tests,
+    /// a bare value the `eq` it stands for. Empty for a set of every row
+    /// that points here.
+    pub condition: Condition,
     /// What the rows are folded to; `None` for a set handed as rows.
     pub fold: Option<Fold>,
     /// The field a sum, a min or a max is taken of.
@@ -292,6 +303,9 @@ pub struct FormulasConfig {
     /// The formula fields in dependency order: each after the fields it
     /// reads, ties in the config's order.
     pub fields: Vec<FormulaField>,
+    /// The formula fields' names in the config's order, which a publish
+    /// lists the fields a config change makes stale in (#1320).
+    pub given: Vec<String>,
     /// The sets the fields read, in the config's order.
     pub sets: Vec<FormulaSet>,
     /// The permission a host needs to read what is pending and to settle.
@@ -470,6 +484,7 @@ impl FormulasConfig {
             ordered(with_across)?;
         }
         Ok(FormulasConfig {
+            given: fields.iter().map(|field| field.name.clone()).collect(),
             fields: ordered(fields)?,
             sets,
             permission: text(raw, "permission"),
@@ -616,27 +631,35 @@ fn sets_of(
             }
             _ => {}
         }
-        let equal = entry
-            .get("where")
-            .and_then(Value::as_object)
-            .map(|held| {
-                js_keys(held)
-                    .into_iter()
-                    .map(|field| (field.to_owned(), held[field].clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let condition = where_of(entry.get("where"));
         sets.push(FormulaSet {
             name: name.to_owned(),
             schema: text(entry, "schema"),
             link: text(entry, "link"),
-            equal,
+            condition,
             fold,
             field,
             fields,
         });
     }
     Ok(sets)
+}
+
+// where_of reads a set's where as the condition its rows meet: each member
+// a field with its tests, a bare value the eq it stands for.
+fn where_of(given: Option<&Value>) -> Condition {
+    let mut condition = Condition::new();
+    for (field, held) in given.and_then(Value::as_object).into_iter().flatten() {
+        match held.as_object() {
+            Some(tests) => {
+                for (test, operand) in tests {
+                    condition = condition.test(field, test, operand.clone());
+                }
+            }
+            None => condition = condition.test(field, "eq", held.clone()),
+        }
+    }
+    condition
 }
 
 // admits_null says whether a field's JSON Schema lets it hold no value: one
@@ -725,6 +748,32 @@ impl Behavior for Formulas {
         _after: Option<&FormulasConfig>,
     ) -> Hook<Option<String>> {
         Ok(None)
+    }
+
+    // The fields the new config adds or gives another formula (#1320): one
+    // the old config lacks, and one whose entry differs in what it reads,
+    // its function, its source, its revision or whether it is overridable,
+    // in the config's order. Each has a new hash on every row, or had none.
+    // A field that reads one of them awaits it at its row's next read, and
+    // is not listed: the list is what the author changed.
+    fn config_stale(&self, before: Option<&FormulasConfig>, after: &FormulasConfig) -> Vec<String> {
+        let same = |was: &FormulaField, now: &FormulaField| {
+            was.from == now.from
+                && was.function == now.function
+                && was.source == now.source
+                && was.revision == now.revision
+                && was.overridable == now.overridable
+        };
+        after
+            .given
+            .iter()
+            .filter(|name| {
+                let was = before.and_then(|config| config.field(name));
+                let now = after.field(name);
+                !matches!((was, now), (Some(was), Some(now)) if same(was, now))
+            })
+            .cloned()
+            .collect()
     }
 
     fn check_params(
@@ -1079,8 +1128,8 @@ fn linked_value(
 }
 
 // set_value reads a set of the row of a key: the rows of its table that
-// point at the row through its link, a page at a time, those that hold what
-// its where gives, folded or as the fields it names of each, in key order.
+// point at the row through its link, a page at a time, those that meet its
+// where, folded or as the fields it names of each, in key order.
 // None past the bound: more than MAX_SET_READ rows read, or more than
 // MAX_SET_ROWS handed as rows. Some(None) for a min or a max of no number.
 // A table no spec names, and a link that does not point at this type, hold
@@ -1116,11 +1165,7 @@ fn set_value(
             }
             for keyed in &page.rows {
                 let own = &keyed.row.own;
-                if !set
-                    .equal
-                    .iter()
-                    .all(|(field, value)| values::equal(own.get(field), Some(value)))
-                {
+                if !set.condition.holds_own(own) {
                     continue;
                 }
                 count += 1;
@@ -1956,16 +2001,91 @@ fn set_issues(at: &str, entry: &Value, issues: &mut Issues) {
                 format!("must NOT have more than {MAX_WHERE} properties"),
             );
         }
-        // oneOf of a string, a number and a boolean: a value that is none
-        // fails each branch, then the oneOf.
         for (field, value) in held {
-            if !(value.is_string() || value.is_number() || value.is_boolean()) {
-                let at = schema::member(&at, field);
-                for kind in ["string", "number", "boolean"] {
-                    issues.push(at.as_str(), "type", format!("must be {kind}"));
+            where_issues(&schema::member(&at, field), value, issues);
+        }
+    }
+}
+
+// scalar_issues lists what a value breaks of a oneOf of the kinds named,
+// as ajv reports it: nothing when it is one of them; else each branch's
+// type, then the oneOf's own.
+fn scalar_issues(at: &str, value: &Value, kinds: &[&str], issues: &mut Issues) {
+    let is = |kind: &str| match kind {
+        "string" => value.is_string(),
+        "number" => value.is_number(),
+        _ => value.is_boolean(),
+    };
+    if kinds.iter().any(|kind| is(kind)) {
+        return;
+    }
+    for kind in kinds {
+        issues.push(at, "type", format!("must be {kind}"));
+    }
+    issues.push(at, "oneOf", "must match exactly one schema in oneOf");
+}
+
+// where_issues lists what one member of a set's where breaks of its oneOf:
+// a string, a number or a boolean the field equals, or the tests of the
+// field. A value that is none fails each branch, the tests' with what it
+// breaks of them, then the oneOf.
+fn where_issues(at: &str, value: &Value, issues: &mut Issues) {
+    if value.is_string() || value.is_number() || value.is_boolean() {
+        return;
+    }
+    let mut tests = Issues::default();
+    tests_issues(at, value, &mut tests);
+    if tests.is_empty() {
+        return;
+    }
+    for kind in ["string", "number", "boolean"] {
+        issues.push(at, "type", format!("must be {kind}"));
+    }
+    issues.extend(tests);
+    issues.push(at, "oneOf", "must match exactly one schema in oneOf");
+}
+
+// tests_issues lists what a value breaks of the tests of a field: an
+// object of one test or more, each of [`WHERE_TESTS`] with the operand a
+// Condition takes for it.
+fn tests_issues(at: &str, value: &Value, issues: &mut Issues) {
+    let Some(tests) = value.as_object() else {
+        issues.push(at, "type", "must be object");
+        return;
+    };
+    unknown_keys(at, tests, &WHERE_TESTS, issues);
+    if tests.is_empty() {
+        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
+    }
+    for (test, operand) in tests {
+        let at = schema::member(at, test);
+        match test.as_str() {
+            "eq" | "ne" => scalar_issues(&at, operand, &["string", "number", "boolean"], issues),
+            "in" => match operand.as_array() {
+                None => issues.push(at, "type", "must be array"),
+                Some(items) => {
+                    if items.len() > MAX_WHERE_IN {
+                        issues.push(
+                            at.as_str(),
+                            "maxItems",
+                            format!("must NOT have more than {MAX_WHERE_IN} items"),
+                        );
+                    }
+                    for (index, item) in items.iter().enumerate() {
+                        scalar_issues(
+                            &format!("{at}/{index}"),
+                            item,
+                            &["string", "number", "boolean"],
+                            issues,
+                        );
+                    }
                 }
-                issues.push(at, "oneOf", "must match exactly one schema in oneOf");
+            },
+            "isNull" => schema::boolean_issues(&at, operand, issues),
+            order if WHERE_ORDERS.contains(&order) => {
+                scalar_issues(&at, operand, &["string", "number"], issues);
             }
+            _ => {}
         }
     }
 }
@@ -2442,10 +2562,134 @@ mod tests {
                 ),
                 (
                     "/sets/lines/where/kind".to_owned(),
+                    "must be object".to_owned()
+                ),
+                (
+                    "/sets/lines/where/kind".to_owned(),
                     "must be string".to_owned()
                 ),
             ]
         );
+    }
+
+    // A where's member is a value the field equals or the tests of the
+    // field (#1315): a Condition's, each with the operand it takes. One
+    // that is neither fails each branch of its oneOf, the tests' with what
+    // it breaks of them.
+    #[test]
+    fn a_wheres_tests_are_held_to_their_schema() {
+        let shape = |held: Value| -> Vec<String> {
+            let parsed = parse(&json!({
+                "permission": "p",
+                "fields": { "subtotal": { "from": ["lines"], "function": "a" } },
+                "sets": { "lines": { "schema": "Part", "link": "line", "fold": "count", "where": held } },
+            }));
+            match parsed {
+                Err(ConfigError::Schema(issues)) => issues
+                    .into_iter()
+                    .map(|issue| {
+                        let at = issue
+                            .path
+                            .strip_prefix("/sets/lines/where")
+                            .unwrap_or(&issue.path)
+                            .to_owned();
+                        format!("{at}: {}", issue.message)
+                    })
+                    .collect(),
+                Ok(_) => Vec::new(),
+                Err(other) => panic!("expected schema issues, got {other:?}"),
+            }
+        };
+        let none: [&str; 0] = [];
+        assert_eq!(
+            shape(json!({
+                "a": 1, "b": { "eq": "x", "ne": true }, "c": { "gt": 1, "lte": "m" },
+                "d": { "in": [] }, "e": { "in": ["x", 2, false] }, "f": { "isNull": false },
+                "g": { "gte": 0, "lt": 10 },
+            })),
+            none
+        );
+        // What a value that is no string, number or boolean fails of its
+        // oneOf's first three branches, with the oneOf's own, in the
+        // order the issues sort: by path, keyword, then message.
+        let one_of = |at: &str, kinds: &[&str]| -> Vec<String> {
+            let mut out = vec![format!("{at}: must match exactly one schema in oneOf")];
+            out.extend(kinds.iter().map(|kind| format!("{at}: must be {kind}")));
+            out
+        };
+        let scalar = ["boolean", "number", "string"];
+        let refused = |before: &[&str], after: Vec<String>| -> Vec<String> {
+            let mut out: Vec<String> = before.iter().map(|issue| (*issue).to_owned()).collect();
+            out.extend(one_of("/a", &scalar));
+            out.extend(after);
+            out
+        };
+        assert_eq!(
+            shape(json!({ "a": { "between": [1, 2] } })),
+            refused(&["/a: unknown key \"between\""], Vec::new())
+        );
+        assert_eq!(
+            shape(json!({ "a": {} })),
+            refused(&["/a: must NOT have fewer than 1 properties"], Vec::new())
+        );
+        assert_eq!(
+            shape(json!({ "a": null })),
+            one_of("/a", &["boolean", "number", "object", "string"])
+        );
+        // An order is of a number or a string: a boolean has none.
+        assert_eq!(
+            shape(json!({ "a": { "gt": true } })),
+            refused(&[], one_of("/a/gt", &["number", "string"]))
+        );
+        assert_eq!(
+            shape(json!({ "a": { "isNull": "yes" } })),
+            refused(&[], vec!["/a/isNull: must be boolean".to_owned()])
+        );
+        assert_eq!(
+            shape(json!({ "a": { "in": "x" } })),
+            refused(&[], vec!["/a/in: must be array".to_owned()])
+        );
+        assert_eq!(
+            shape(json!({ "a": { "in": [1, null] } })),
+            refused(&[], one_of("/a/in/1", &scalar))
+        );
+        let long: Vec<usize> = (0..=MAX_WHERE_IN).collect();
+        assert_eq!(
+            shape(json!({ "a": { "in": long } })),
+            refused(
+                &[],
+                vec!["/a/in: must NOT have more than 64 items".to_owned()]
+            )
+        );
+        assert_eq!(
+            shape(json!({ "a": { "eq": [1] } })),
+            refused(&[], one_of("/a/eq", &scalar))
+        );
+    }
+
+    // A bare value is the eq it stands for, and a member's tests are the
+    // Condition's by the same names.
+    #[test]
+    fn a_where_reads_as_a_condition_over_the_rows_own_fields() {
+        let held = where_of(Some(&json!({
+            "kind": "goods",
+            "amount": { "gte": 10, "lt": 100 },
+            "note": { "isNull": true },
+        })));
+        assert_eq!(
+            held,
+            Condition::new()
+                .test("kind", "eq", json!("goods"))
+                .test("amount", "gte", json!(10))
+                .test("amount", "lt", json!(100))
+                .test("note", "isNull", json!(true))
+        );
+        assert_eq!(held.problem(None, None), None);
+        assert!(held.holds_own(&own(json!({ "kind": "goods", "amount": 10 }))));
+        assert!(!held.holds_own(&own(json!({ "kind": "goods", "amount": 100 }))));
+        assert!(!held.holds_own(&own(json!({ "kind": "goods", "amount": 10, "note": "x" }))));
+        assert!(held.holds_own(&own(json!({ "kind": "goods", "amount": 10, "note": null }))));
+        assert!(where_of(None).is_empty());
     }
 
     #[test]

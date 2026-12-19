@@ -46,6 +46,25 @@ fn canonical_subject(subject: &str) -> String {
     subject.to_owned()
 }
 
+/// The sorts a page reads by, each a field and whether it descends: the
+/// options' terms, or their one sort, or the key; and none for a page that
+/// names no sort of a table with an order of its own (#1316), which reads
+/// by [`Table::table_order`].
+fn page_sorts<'a>(table: &'a Table, options: &'a PageOptions) -> Vec<(&'a str, bool)> {
+    if !options.sorts.is_empty() {
+        return options
+            .sorts
+            .iter()
+            .map(|term| (term.field.as_str(), term.desc))
+            .collect();
+    }
+    match options.sort.as_deref() {
+        Some(field) => vec![(field, options.desc)],
+        None if table.table_order.is_empty() => vec![(table.key.as_str(), options.desc)],
+        None => Vec::new(),
+    }
+}
+
 /// Fills a format string's `%s` and `%d`, in order, with `args`, and `%%`
 /// with `%`, as Go's `fmt.Sprintf` fills the statements `sqlutil` writes.
 /// A format that takes more arguments than it was given, or holds another
@@ -1697,22 +1716,32 @@ impl<'a> Plan<'a> {
             .unwrap_or(self.definition.default_limit);
         let s = &table.statements;
         let c = &self.definition.clauses;
-        let raw_sorts: Vec<(&str, bool)> = if !options.sorts.is_empty() {
-            options
-                .sorts
-                .iter()
-                .map(|term| (term.field.as_str(), term.desc))
-                .collect()
-        } else {
-            vec![(options.sort.as_deref().unwrap_or(&table.key), options.desc)]
-        };
+        let raw_sorts = page_sorts(table, options);
         struct ResolvedTerm<'a> {
-            column: &'a Column,
+            /// The term qualified by the table, as the order and the
+            /// keyset write it, and the field a sort names it by.
+            sql: &'a str,
+            name: &'a str,
             desc: bool,
             nulls: bool,
             page_key: String,
         }
-        let mut resolved = Vec::with_capacity(raw_sorts.len());
+        // A page that names no sort reads the rows of a table that composes
+        // Ordered in the order a person set (#1316), where any other
+        // table's reads them by the key: the table's order, then the key,
+        // which the keyset below appends.
+        let mut resolved: Vec<ResolvedTerm<'_>> = table
+            .table_order
+            .iter()
+            .filter(|_| raw_sorts.is_empty())
+            .map(|term| ResolvedTerm {
+                sql: &term.sql,
+                name: "",
+                desc: options.desc,
+                nulls: term.nulls,
+                page_key: term.page_key.clone(),
+            })
+            .collect();
         let mut key_index = None;
         for (i, (field, desc)) in raw_sorts.into_iter().enumerate() {
             let column = table
@@ -1736,7 +1765,7 @@ impl<'a> Plan<'a> {
                 })?;
             if resolved
                 .iter()
-                .any(|seen: &ResolvedTerm<'_>| seen.column.name == column.name)
+                .any(|seen: &ResolvedTerm<'_>| seen.name == column.name)
             {
                 return Err(invalid(format!(
                     "{} sort repeats field {field}",
@@ -1749,7 +1778,8 @@ impl<'a> Plan<'a> {
             let nulls = !column.key && !column.required;
             let page_key = fill(&c.page_key, &[&column.column])?;
             resolved.push(ResolvedTerm {
-                column,
+                sql: &column.qualified,
+                name: &column.name,
                 desc,
                 nulls,
                 page_key,
@@ -1806,7 +1836,7 @@ impl<'a> Plan<'a> {
                     let mut after_value = fill(
                         &s.page_after,
                         &[
-                            &primary.column.qualified,
+                            &primary.sql,
                             &comparison,
                             &primary.page_key,
                             &placeholder,
@@ -1819,9 +1849,9 @@ impl<'a> Plan<'a> {
                             &[
                                 &primary.page_key,
                                 &placeholder,
-                                &primary.column.qualified,
+                                &primary.sql,
                                 &after_key,
-                                &primary.column.qualified,
+                                &primary.sql,
                                 &after_value,
                             ],
                         )?;
@@ -1837,26 +1867,12 @@ impl<'a> Plan<'a> {
                 let mut keyset_terms: Vec<(&str, &str, bool, bool)> = match key_index {
                     Some(idx) => resolved[..=idx]
                         .iter()
-                        .map(|t| {
-                            (
-                                t.column.qualified.as_str(),
-                                t.page_key.as_str(),
-                                t.nulls,
-                                t.desc,
-                            )
-                        })
+                        .map(|t| (t.sql, t.page_key.as_str(), t.nulls, t.desc))
                         .collect(),
                     None => {
                         let mut v: Vec<(&str, &str, bool, bool)> = resolved
                             .iter()
-                            .map(|t| {
-                                (
-                                    t.column.qualified.as_str(),
-                                    t.page_key.as_str(),
-                                    t.nulls,
-                                    t.desc,
-                                )
-                            })
+                            .map(|t| (t.sql, t.page_key.as_str(), t.nulls, t.desc))
                             .collect();
                         v.push((
                             key.qualified.as_str(),
@@ -1911,7 +1927,7 @@ impl<'a> Plan<'a> {
             } else {
                 &s.page_order
             };
-            let mut order = fill(order_format, &[&primary.column.qualified, &direction])?;
+            let mut order = fill(order_format, &[&primary.sql, &direction])?;
             if !first_is_key {
                 order.push_str(&fill(&s.page_tiebreak, &[&direction])?);
             }
@@ -1922,9 +1938,9 @@ impl<'a> Plan<'a> {
                 .map(|t| {
                     let dir = if t.desc { "DESC" } else { "ASC" };
                     if t.nulls {
-                        format!("{} {dir} NULLS LAST", t.column.qualified)
+                        format!("{} {dir} NULLS LAST", t.sql)
                     } else {
-                        format!("{} {dir}", t.column.qualified)
+                        format!("{} {dir}", t.sql)
                     }
                 })
                 .collect();
@@ -1946,7 +1962,7 @@ impl<'a> Plan<'a> {
                 and: &c.and,
                 conditions: &conditions,
                 page_key_col: &primary.page_key,
-                sort_col: &primary.column.qualified,
+                sort_col: primary.sql,
                 after_placeholder: &after_placeholder,
                 page_key_tenant: &page_key_tenant,
                 comparison,

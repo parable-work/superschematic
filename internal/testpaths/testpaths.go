@@ -73,6 +73,7 @@ func Local(t *testing.T) naming.LocalPaths {
 		HTTPRuntimeRust:        filepath.Join(root, "runtime", "http", "rust"),
 		HTTPRuntimeTypeScript:  filepath.Join(root, "runtime", "http", "typescript"),
 		RulesTypeScript:        filepath.Join(root, "runtime", "rules", "typescript"),
+		FormulasTypeScript:     filepath.Join(root, "runtime", "formulas", "typescript"),
 	}
 }
 

@@ -691,6 +691,7 @@ impl Store for MemoryStore {
             | StoreRead::Linked { .. }
             | StoreRead::Holding { .. }
             | StoreRead::Matching { .. }
+            | StoreRead::Neighbor { .. }
             | StoreRead::Groups { .. } => return Err(crate::store::unqueried(read)),
         })
     }

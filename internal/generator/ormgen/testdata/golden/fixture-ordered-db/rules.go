@@ -157,6 +157,129 @@ const rulesLayoutJSON = `{
         ]
       }
     },
+    "Task": {
+      "type": "Task",
+      "table": "task",
+      "key": {
+        "field": "id",
+        "column": "id",
+        "type": "Identity.UUID"
+      },
+      "version": "_version",
+      "own": [
+        {
+          "field": "title",
+          "column": "title",
+          "type": "string"
+        },
+        {
+          "field": "lane",
+          "column": "lane",
+          "type": "string"
+        }
+      ],
+      "uses": [
+        {
+          "id": "rank",
+          "behavior": "Ordered",
+          "anchor": "rank",
+          "member": "rank",
+          "fields": [
+            {
+              "name": "position",
+              "field": "rank",
+              "column": "rank",
+              "type": "string",
+              "value": true
+            }
+          ],
+          "operations": [
+            {
+              "name": "moveBefore",
+              "writes": true
+            },
+            {
+              "name": "moveAfter",
+              "writes": true
+            },
+            {
+              "name": "moveToStart",
+              "writes": true
+            },
+            {
+              "name": "moveToEnd",
+              "writes": true
+            },
+            {
+              "name": "place",
+              "writes": true
+            },
+            {
+              "name": "arrange",
+              "writes": true,
+              "table": true
+            }
+          ],
+          "shared": [
+            {
+              "name": "ends",
+              "table": "task_rank_ends",
+              "key": {
+                "name": "scope",
+                "field": "scope",
+                "column": "scope",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "first",
+                  "field": "first",
+                  "column": "first",
+                  "type": "string"
+                },
+                {
+                  "name": "last",
+                  "field": "last",
+                  "column": "last",
+                  "type": "string"
+                },
+                {
+                  "name": "moves",
+                  "field": "moves",
+                  "column": "moves",
+                  "type": "Generic.Int64"
+                }
+              ],
+              "version": "_version"
+            }
+          ]
+        }
+      ],
+      "spec": {
+        "name": "Task",
+        "uses": [
+          {
+            "behavior": "Ordered",
+            "config": {
+              "within": "lane"
+            },
+            "anchor": {
+              "field": "rank"
+            }
+          }
+        ],
+        "fields": [
+          {
+            "name": "title",
+            "type": "string"
+          },
+          {
+            "name": "lane",
+            "type": "string"
+          }
+        ]
+      }
+    },
     "View": {
       "type": "View",
       "table": "view",

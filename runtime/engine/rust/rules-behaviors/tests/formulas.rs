@@ -181,6 +181,10 @@ fn the_declaration_owns_its_state_computes_stale_and_errors_and_names_its_operat
 #[test]
 fn the_config_and_parameter_checks_are_the_declarations_schemas() {
     let file: Value = serde_json::from_str(formulas::DECLARATION).expect("it parses");
+    // What a where's eq, ne and in compare a field with, and what its gt,
+    // gte, lt and lte order it against (#1315).
+    let held = json!({"oneOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"}]});
+    let ordered = json!({"oneOf": [{"type": "string"}, {"type": "number"}]});
     assert_eq!(
         undescribed(&file["configSchema"]),
         json!({"additionalProperties": false, "properties": {
@@ -199,7 +203,13 @@ fn the_config_and_parameter_checks_are_the_declarations_schemas() {
                 "fold": {"enum": ["count", "sum", "min", "max"]},
                 "link": {"minLength": 1, "type": "string"},
                 "schema": {"pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "type": "string"},
-                "where": {"additionalProperties": {"oneOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"}]},
+                "where": {"additionalProperties": {"oneOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"},
+                    {"additionalProperties": false, "minProperties": 1, "properties": {
+                        "eq": held, "gt": ordered, "gte": ordered,
+                        "in": {"items": held, "maxItems": 64, "type": "array"},
+                        "isNull": {"type": "boolean"},
+                        "lt": ordered, "lte": ordered, "ne": held},
+                        "type": "object"}]},
                     "maxProperties": 8, "minProperties": 1, "type": "object"}},
                 "required": ["schema", "link"], "type": "object"},
                 "maxProperties": 16, "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"}, "type": "object"}},

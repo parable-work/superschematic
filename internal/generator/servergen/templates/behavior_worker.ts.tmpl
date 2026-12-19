@@ -97,7 +97,7 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
 
   // {{ $api.Service }}'s behavior worker {{ .Worker.Name }}: {{ .Worker.Behavior.Table }}'s queues, run
   // through {{ $db.Service }}'s repositories.
-  const orm = {{ $db.ORM }}({{ $db.Var }}{{ if $api.ORMFieldKeys }}, { fieldKeys: {{ $api.ORMFieldKeys }} }{{ end }});
+  const orm = {{ $db.ORM }}({{ $db.Var }}{{ template "ts-orm-options" $api }});
   const concurrency = workerConcurrency({{ .Worker.Concurrency }});
   // In drain mode, which the platform sets (WORKER_MODE), the worker takes
   // a slot and exits once its queues are empty (D145).

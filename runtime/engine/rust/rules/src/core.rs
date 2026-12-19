@@ -27,7 +27,7 @@ use crate::erased::{Erased, Typed};
 use crate::permissions::{DottedPermissions, PermissionMatcher};
 use crate::reads::{Answer, Answers, LockKey, ReadRequest, Row, SubRow};
 use crate::refusal::Refusal;
-use crate::run::{Run, CONFIG_OF_ANOTHER_TYPE};
+use crate::run::{parse_use, Parsed, Run, CONFIG_OF_ANOTHER_TYPE};
 use crate::spec::TypeSpec;
 
 /// How many times [`Core::drive`] runs a command before it gives up on a
@@ -297,6 +297,47 @@ impl Core {
         Ok(listens)
     }
 
+    /// What a new version of a type makes stale on the rows it holds
+    /// (#1320): each use's [`Behavior::config_stale`], in list order, for a
+    /// use whose config differs from the published version's (`from`) and
+    /// for one the new version adds, the uses with nothing stale left out.
+    /// Uses are matched as the publish check matches them, by id and
+    /// behavior, and a published config its behavior no longer reads
+    /// counts as none: the publish check refuses that change. A type whose
+    /// configs the define check refuses is refused so. It runs no command
+    /// and asks the host for nothing.
+    pub fn config_stale(&self, spec: &TypeSpec, from: &TypeSpec) -> Result<Vec<StaleUse>, Refusal> {
+        let uses = Run::bind(self, spec)?;
+        let mut stale = Vec::new();
+        for bound in &uses {
+            let entry = bound.spec;
+            let earlier = from.uses.iter().position(|earlier| {
+                earlier.id() == entry.id() && earlier.behavior == entry.behavior
+            });
+            if earlier.is_some_and(|at| from.uses[at].config_or_empty() == entry.config_or_empty())
+            {
+                continue;
+            }
+            let before = earlier.and_then(|at| match parse_use(self, bound.registered, from, at) {
+                Parsed::Config(config) => Some(config),
+                Parsed::Missing | Parsed::Refused(_) => None,
+            });
+            let fields = bound
+                .registered
+                .behavior
+                .config_stale(before.as_deref(), &*bound.config)
+                .ok_or_else(|| Refusal::defect(&entry.behavior, CONFIG_OF_ANOTHER_TYPE))?;
+            if !fields.is_empty() {
+                stale.push(StaleUse {
+                    use_id: entry.id().to_owned(),
+                    behavior: entry.behavior.clone(),
+                    fields,
+                });
+            }
+        }
+        Ok(stale)
+    }
+
     /// Runs a command to its outcome, asking a source for every read and
     /// lock: the host loop for reads that return at once. When a step asks
     /// for locks it takes them, and the core asks again for every read
@@ -338,6 +379,20 @@ impl Core {
             spec.name
         )))
     }
+}
+
+/// The own fields one use's config change makes stale
+/// ([`Core::config_stale`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StaleUse {
+    /// The use's id.
+    #[serde(rename = "use")]
+    pub use_id: String,
+    /// The use's behavior.
+    pub behavior: String,
+    /// The fields, in the order the behavior gives them.
+    pub fields: Vec<String>,
 }
 
 /// What answers the core's reads and takes its locks, for [`Core::drive`].

@@ -152,8 +152,9 @@ the row they reach. `customer.tier` reads the customer's tier, and
 set, and a row that is gone, give no value.
 
 A set is the rows of another table that point at this row through a
-to-one relation, `link`. `where` keeps the rows whose fields equal the
-values given. A set is one of two things:
+to-one relation, `link`. `where` keeps the rows that meet a condition
+on their own fields; see [A set's `where`](#a-sets-where). A set is one
+of two things:
 
 | Config | What the function is handed |
 | --- | --- |
@@ -163,6 +164,50 @@ values given. A set is one of two things:
 
 Each is an input under the name `from` gives it, so `pending` answers
 `{ "amounts": 33, "shipping": 5, "customer.tier": "gold" }` for `total`.
+
+### A set's `where`
+
+`where` names own fields of the set's table. A row is in the set when
+every field named passes. A field takes a value, which it must equal,
+or an object of tests, spelled as the ORM's filter spells them:
+
+```ts
+where: { kind: "goods"; amount: { gte: 10; lt: 100 }; note: { isNull: true } }
+```
+
+| Test | A row passes when the field |
+| --- | --- |
+| a bare value, or `eq` | has a value equal to it |
+| `ne` | has no value equal to it; a field with no value passes |
+| `gt`, `gte`, `lt`, `lte` | has a value ordered so against it |
+| `in` | has a value equal to one of a list, of up to 64; an empty list filters nothing |
+| `isNull` | has no value (`true`), or has one (`false`) |
+
+Numbers compare by value, so `1` equals `1.0`. Strings order by code
+point, which puts `"B"` before `"a"`. A field with no value passes no
+`eq`, `in`, `gt`, `gte`, `lt` or `lte`.
+
+A `where` names string, number, boolean and enum fields. `gt`, `gte`,
+`lt` and `lte` take a number or a string field, and an operand of the
+same kind. A boolean and an enum have no order. A date and a date-time
+field are not taken yet.
+
+Each of these is refused, and the refusal names the set, the field and
+the test:
+
+| Mistake | Refused by |
+| --- | --- |
+| A test `where` does not have, an empty object of tests, `gt: true`, an `isNull` that is no boolean, an `in` that is no list | the build, a define and a publish, as the config's shape |
+| `gt`, `gte`, `lt` or `lte` on a boolean or an enum field | the build, and a publish in development mode |
+| `gt`, `gte`, `lt` or `lte` on a number field with a string operand, or on a string field with a number | the build, and a publish in development mode |
+
+A write of a set's row that moves it into or out of the condition makes
+the fields that read the set stale on the row it points at, whichever
+test it crossed. A write that leaves the row on the same side changes
+nothing a set holds, and flags nothing.
+
+A `where` has no `or`, and no condition on a path: it reads the set's
+own rows and nothing they link to.
 
 What makes a field stale depends on which kind of input moved:
 
@@ -180,6 +225,7 @@ a large table.
 The build holds the config to the other tables: a path's relations and
 field exist, a set's `link` is a to-one relation to this table, the
 fields a set reads exist and a `sum`, `min` or `max` reads a number,
+a `where`'s tests fit their fields,
 none is a `Secret<T>` field, and no formulas read one another in a
 circle through another table. A set's table composes at least one
 behavior, so that it keeps a change queue. In development mode a
@@ -284,7 +330,10 @@ build holds each declared type to the record the config gives, a member
 per formula field and none required, and `Generic.JSON` holds either.
 To list the rows with a failed field, filter on the stored `hasError`.
 In development and runtime mode a row's read carries them as
-`formulasErrors` and `formulasOverridden`.
+`formulasErrors` and `formulasOverridden`. The API's generated UI
+package links each formula field of the view's record to these members,
+and reads one cell's state with `formulaCell`
+([A formula field's state](/superschematic/guides/static-sites/#a-formula-fields-state)).
 
 ## Change a function
 
@@ -375,16 +424,55 @@ class `invalid`.
 A host without an evaluator refuses to define a field that gives its
 source: the Rust development server, runtime mode, and the TypeScript
 host without the `formulas` option. The build refuses a Go or a Rust
-API server over a table with such a field. A generated TypeScript
-server takes one, and its implementation settles it with
-`@superschematic/formulas` and the `pending` and `settle` operations.
+API server over a table with such a field.
+
+A generated TypeScript server takes one and settles it. A server, a job
+or a worker whose database has a formula that gives its source depends
+on `@superschematic/formulas`, makes the evaluator once when it starts,
+and opens its repositories with it:
+
+- A create, an update and a behavior operation that leave a row stale
+  settle the row's sources in the same transaction, so the write answers
+  with the values. On D1 the settle is a second batch.
+- The server settles as `<api>/Formulas`, the subject a behavior worker
+  of the API named `Formulas` would have, holding the permission the
+  config names. Who writes a row needs none.
+- A source that fails settles as the field's error, and the write
+  stands. A settle the core refuses leaves the row stale, and the write
+  stands too.
+- A TypeScript source has its types removed, not checked.
+- A field that names a function is still your implementation's to
+  settle with `pending` and `settle`, and so is a field that waits on
+  one.
+- Nothing computes the rows again when a source changes. A compiled
+  server has no publish. Each row is stale by its hash and settles at
+  its next write. To settle the rows sooner, sweep them from your
+  implementation with `staleFormulas`.
+- The build checks no source. One that does not compile settles as an
+  error of class `compile` at a row's write.
+
+The evaluator's package is not published yet. Set the naming file's
+[`[paths] formulas_typescript`](/superschematic/reference/naming/#pathsformulas_typescript)
+to a checkout's `runtime/formulas/typescript` and build it there with
+`bun install && bun run build`. Without the key the build writes such a
+server no Dockerfile and says why. Generated CI does not build the
+package yet.
+
+A server, a job or a worker that an environment places on Cloudflare
+Workers is refused over such a database: a Workers bundle carries no
+evaluator yet. Run it in a container, or name a function for the field.
+
+Repositories you open yourself take the evaluator the same way:
+`createOrm(pool, { formulas: evaluator })`, with `formulasCaller` for
+who settles.
 
 ## Limits
 
 A config holds up to 64 formula fields of up to 16 inputs each, and up
 to 16 sets, each read by at least one field. A set's `where` holds up
-to 8 equalities on string, number and boolean fields; it has no other
-operator. A set reads at most 10,000 rows, and one handed as `fields`
+to 8 fields, each a string, a number, a boolean or an enum, with a
+value or its tests; it has no `or` and no condition on a path.
+A set reads at most 10,000 rows, and one handed as `fields`
 hands at most 1,000 rows of up to 16 fields. Every write of a row
 reads its sets again, so a row with large sets costs more to write.
 A lookup of a row by a field's value and the row before in an order
@@ -399,7 +487,9 @@ command that changed an input, so a row can be read while stale; check
 Run the [simulator](/superschematic/guides/behavior-simulation/) from the
 repository root. The scenario covers a refused write of a formula
 field, a chain settled by one call, a moved basis, a recalculation that
-stops early and a failed function.
+stops early and a failed function. It also covers an order that reads
+its customer through a path and its lines as a set, and a value typed
+over a formula.
 
 ```sh
 cd runtime/engine/rust

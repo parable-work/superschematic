@@ -46,37 +46,12 @@ func readRows(ctx context.Context, store Store, table *Table, request ReadReques
 		values = append(values, value)
 		return placeholder(dialect, len(values))
 	}
-	names := slices.Sorted(maps.Keys(request.Equal))
-	var conditions []string
-	for _, name := range names {
-		var column *Column
-		for i := range table.Own {
-			if table.Own[i].Field == name {
-				column = &table.Own[i]
-			}
-		}
-		if column == nil {
-			return nil, nil, Internal("%s has no own field %s in the behaviors' layout", table.Type, name)
-		}
-		raw := request.Equal[name]
-		if isNull(raw) {
-			conditions = append(conditions, quote(column.Column)+" IS NULL")
-			continue
-		}
-		if uuidTypes[column.Type] && !column.List {
-			var text string
-			if json.Unmarshal(raw, &text) != nil {
-				return &LinkedRows{Rows: []KeyedRow{}}, nil, nil
-			}
-			if _, ok := uuidValue(text); !ok {
-				return &LinkedRows{Rows: []KeyedRow{}}, nil, nil
-			}
-		}
-		value, err := toColumn(raw, *column, table, dialect)
-		if err != nil {
-			return nil, nil, err
-		}
-		conditions = append(conditions, quote(column.Column)+" = "+bind(value))
+	conditions, none, err := equalConditions(table, request.Equal, dialect, bind)
+	if err != nil {
+		return nil, nil, err
+	}
+	if none {
+		return &LinkedRows{Rows: []KeyedRow{}}, nil, nil
 	}
 	if table.Live != nil {
 		conditions = append(conditions, quote(table.Live.Column)+" IS NULL")
@@ -221,4 +196,135 @@ func subTableOf(table *Table, useID, name string) (*Use, *SubTable, error) {
 		}
 	}
 	return nil, nil, Internal("%s's use %s (%s) has no sub-table %s in the behaviors' layout", table.Type, useID, use.Behavior, name)
+}
+
+// equalConditions is the conditions that a row's own fields hold every
+// value equal names, a null as no value, each bound as a command's own
+// value of the field binds, in the fields' name order: what a read across a
+// table (readRows) and a neighbor read (readNeighbor) keep. none is true
+// when a UUID field's value is no UUID, which no row holds. A field that is
+// no own column of the table refuses the command as internal.
+func equalConditions(table *Table, equal map[string]json.RawMessage, dialect Dialect, bind func(any) string) (conditions []string, none bool, err error) {
+	for _, name := range slices.Sorted(maps.Keys(equal)) {
+		var column *Column
+		for i := range table.Own {
+			if table.Own[i].Field == name {
+				column = &table.Own[i]
+			}
+		}
+		if column == nil {
+			return nil, false, Internal("%s has no own field %s in the behaviors' layout", table.Type, name)
+		}
+		raw := equal[name]
+		if isNull(raw) {
+			conditions = append(conditions, quote(column.Column)+" IS NULL")
+			continue
+		}
+		if uuidTypes[column.Type] && !column.List {
+			var text string
+			if json.Unmarshal(raw, &text) != nil {
+				return nil, true, nil
+			}
+			if _, ok := uuidValue(text); !ok {
+				return nil, true, nil
+			}
+		}
+		value, err := toColumn(raw, *column, table, dialect)
+		if err != nil {
+			return nil, false, err
+		}
+		conditions = append(conditions, quote(column.Column)+" = "+bind(value))
+	}
+	return conditions, false, nil
+}
+
+// readNeighbor is the row a neighbor read asks for (#1316): the one live
+// row of table whose own fields hold request.Equal's values, whose key is
+// none of request.Except and whose use's field's column holds the nearest
+// value strictly on request.Side of request.Value, the first by key among
+// rows that hold one value; as a row read gives it, with its key. The
+// column is compared and ordered by its bytes, as the keys an Ordered
+// position holds are made to sort, under the collation the layout gives
+// that column, so the index on it answers the read from the value on and
+// the table is not read for it. The adapter reads a neighbor in the order
+// of a string column alone, which is what asks for one, and refuses any
+// other as internal rather than order it some other way. A value that is no
+// string is beside no row.
+func readNeighbor(ctx context.Context, store Store, table *Table, request ReadRequest) (*LinkedRows, error) {
+	use := useOf(table, request.UseID)
+	if use == nil {
+		return nil, Internal("%s has no use %s in the behaviors' layout", table.Type, request.UseID)
+	}
+	field := fieldOf(use, request.Field)
+	if field == nil {
+		return nil, Internal("%s's use %s (%s) has no field %s in the behaviors' layout", table.Type, request.UseID, use.Behavior, request.Field)
+	}
+	column := field.Column
+	if column.Type != "string" || column.Convert != ConvertNone || column.List {
+		return nil, Internal("the adapter reads a neighbor in the order of a string field alone, and %s.%s is %s", table.Type, column.Field, column.Type)
+	}
+	test, direction := "", ""
+	switch request.Side {
+	case SideBefore:
+		test, direction = "<", "DESC"
+	case SideAfter:
+		test, direction = ">", "ASC"
+	default:
+		return nil, Internal("a neighbor read of %s names the side %q, which is neither %s nor %s", table.Type, request.Side, SideBefore, SideAfter)
+	}
+	none := &LinkedRows{Rows: []KeyedRow{}}
+	var at string
+	if isNull(json.RawMessage(request.Value)) || json.Unmarshal(json.RawMessage(request.Value), &at) != nil {
+		return none, nil
+	}
+	dialect := store.Dialect()
+	var values []any
+	bind := func(value any) string {
+		values = append(values, value)
+		return placeholder(dialect, len(values))
+	}
+	conditions, impossible, err := equalConditions(table, request.Equal, dialect, bind)
+	if err != nil {
+		return nil, err
+	}
+	if impossible {
+		return none, nil
+	}
+	if table.Live != nil {
+		conditions = append(conditions, quote(table.Live.Column)+" IS NULL")
+	}
+	held := quote(column.Column) + ` COLLATE "C"`
+	if dialect == DialectSQLite {
+		held = quote(column.Column) + " COLLATE BINARY"
+	}
+	conditions = append(conditions, held+" "+test+" "+bind(at))
+	for _, key := range request.Except {
+		left, err := keyValue(table, key)
+		if err != nil {
+			return nil, err
+		}
+		conditions = append(conditions, quote(table.Key.Column)+" <> "+bind(left))
+	}
+	selected := append([]string{quote(table.Key.Column) + " AS k"}, rowSelect(table)...)
+	rows, err := store.Query(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE %s ORDER BY %s %s, %s LIMIT 1",
+		strings.Join(selected, ", "), quote(table.Table), strings.Join(conditions, " AND "), held, direction, quote(table.Key.Column)), values...)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return none, nil
+	}
+	cells := rows[0]
+	if len(cells) == 0 || cells[0] == nil {
+		return nil, Internal("a row of %s has no key", table.Table)
+	}
+	key, err := keyOfColumn(table, cells[0])
+	if err != nil {
+		return nil, err
+	}
+	row, err := rowOf(table, cells[1:], key)
+	if err != nil {
+		return nil, err
+	}
+	return &LinkedRows{Rows: []KeyedRow{{Key: key, Row: *row}}}, nil
 }

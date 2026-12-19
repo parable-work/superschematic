@@ -497,6 +497,29 @@ impl Handler<'_> {
                     true,
                     call("get"),
                 ));
+                // A lookup is listed where the type has a unique key
+                // beside its own (#1315), which a get reads by.
+                let keys = crate::handler::lookup_keys(model);
+                if keys.len() > 1 {
+                    let choices: Vec<String> =
+                        keys.iter().map(|fields| fields.join(" and ")).collect();
+                    tools.push(tool(
+                        policy,
+                        format!("{snake}_lookup"),
+                        format!("Look up {name}"),
+                        format!("Reads the one {name} whose unique fields hold a key's values, as a get answers it, or not_found. The key names exactly the fields of one unique key ({}), each with one value of its type.", choices.join("; ")),
+                        input(
+                            json!({"key": {
+                                "type": "object",
+                                "description": "The values of one unique key, by field",
+                                "minProperties": 1,
+                            }}),
+                            &["key"],
+                        ),
+                        true,
+                        call("lookup"),
+                    ));
+                }
                 tools.push(tool(
                     policy,
                     format!("{snake}_list"),
@@ -724,6 +747,17 @@ pub fn request_of(call: &Value, arguments: &Map<String, Value>) -> Result<Reques
         "get" => Request::Get {
             type_name: type_of()?,
             id: text_argument(arguments, "id")?,
+        },
+        "lookup" => Request::Lookup {
+            type_name: type_of()?,
+            key: match argument(arguments, "key") {
+                Some(Value::Object(key)) => key.clone(),
+                _ => {
+                    return Err(Refusal::invalid_argument(
+                        "key is an object of one unique key's values",
+                    ))
+                }
+            },
         },
         "list" => Request::List {
             type_name: type_of()?,

@@ -1,0 +1,2092 @@
+{
+ "name": "core-ordered",
+ "description": "Ordered's position on a table's field, #1316: a create at the end of its group, the group a value of within and the rows that hold none; each move, beside a row and to an end, writing the one row, and one that leaves the row where it is writing nothing; the moves refused beside a row of another group, beside the row itself and beside no row; a caller's write of the position and its place refused; arrange giving new positions to the fewest rows and none to rows in the order they have, held to a group, every row of it and no other; an update that changes within putting the row at the end of the group it joins; a delete leaving its group's ends; a table with no within one order; within held while the table has rows; and the define refusals. Cases written by hand in the recorded format, since no engine implements Ordered. Each answer holds what the replayer compares: a record's id, data and behaviors, an operation's result, and a refusal whole, in the core's words.",
+ "source": "written by hand (#1316): runtime/engine/testdata/rules/scenarios/core-ordered.json",
+ "shared": {},
+ "scenarios": [
+  {
+   "name": "Ordered > a create goes to the end of its group; a move beside a row and to an end writes the one row, and one that leaves the row where it is writes nothing; a move beside a row of another group, beside itself and beside no row, an own write of the position and a caller's place are refused",
+   "behaviors": [
+    "Ordered"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "now": 1772323200000,
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ]
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Row",
+       "types": {
+        "Row": {
+         "name": "Row",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "sheet",
+           "typeRef": {
+            "name": "string"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Ordered",
+           "field": "rank",
+           "config": {
+            "within": "sheet"
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Row",
+      "version": null,
+      "instanceType": "Row"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Row"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Row",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Rent",
+       "sheet": "costs"
+      },
+      {
+       "id": "r1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r1",
+      "data": {
+       "title": "Rent",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Power",
+       "sheet": "costs"
+      },
+      {
+       "id": "r2"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r2",
+      "data": {
+       "title": "Power",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0001"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Launch",
+       "sheet": "plan"
+      },
+      {
+       "id": "p1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "p1",
+      "data": {
+       "title": "Launch",
+       "sheet": "plan"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Water",
+       "sheet": "costs"
+      },
+      {
+       "id": "r3"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r3",
+      "data": {
+       "title": "Water",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0002"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Review",
+       "sheet": "plan"
+      },
+      {
+       "id": "p2"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "p2",
+      "data": {
+       "title": "Review",
+       "sheet": "plan"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0001"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Loose"
+      },
+      {
+       "id": "n1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "n1",
+      "data": {
+       "title": "Loose"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r3",
+      "moveBefore",
+      {
+       "id": "r2"
+      }
+     ],
+     "expect": {
+      "position": "V0000V"
+     },
+     "now": 1772323201000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r3"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r3",
+      "data": {
+       "title": "Water",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0000V"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r3",
+      "moveBefore",
+      {
+       "id": "r2"
+      }
+     ],
+     "expect": {
+      "position": "V0000V"
+     },
+     "now": 1772323202000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r3",
+      "moveAfter",
+      {
+       "id": "r1"
+      }
+     ],
+     "expect": {
+      "position": "V0000V"
+     },
+     "now": 1772323202500
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r1",
+      "moveAfter",
+      {
+       "id": "r3"
+      }
+     ],
+     "expect": {
+      "position": "V0000k"
+     },
+     "now": 1772323203000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r1",
+      "data": {
+       "title": "Rent",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0000k"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r2",
+      "moveToStart",
+      {}
+     ],
+     "expect": {
+      "position": "Uzzzz"
+     },
+     "now": 1772323204000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r2"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r2",
+      "data": {
+       "title": "Power",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "Uzzzz"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r2",
+      "moveToStart",
+      {}
+     ],
+     "expect": {
+      "position": "Uzzzz"
+     },
+     "now": 1772323205000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r3",
+      "moveToEnd",
+      {}
+     ],
+     "expect": {
+      "position": "V0003"
+     },
+     "now": 1772323206000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r3"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r3",
+      "data": {
+       "title": "Water",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0003"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r3",
+      "moveToEnd",
+      {}
+     ],
+     "expect": {
+      "position": "V0003"
+     },
+     "now": 1772323207000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r1",
+      "moveAfter",
+      {
+       "id": "r2"
+      }
+     ],
+     "expect": {
+      "position": "V0000k"
+     },
+     "now": 1772323208000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r1",
+      "data": {
+       "title": "Rent",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0000k"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "p2"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "p2",
+      "data": {
+       "title": "Review",
+       "sheet": "plan"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0001"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "n1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "n1",
+      "data": {
+       "title": "Loose"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r1",
+      "moveBefore",
+      {
+       "id": "p1"
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "invalid_argument",
+      "message": "moveBefore: Row p1 is of another sheet: rows are ordered within one"
+     },
+     "now": 1772323209000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r1",
+      "moveAfter",
+      {
+       "id": "n1"
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "invalid_argument",
+      "message": "moveAfter: Row n1 is of another sheet: rows are ordered within one"
+     },
+     "now": 1772323209100
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r1",
+      "moveBefore",
+      {
+       "id": "r1"
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "invalid_argument",
+      "message": "moveBefore: Row r1 is the row itself"
+     },
+     "now": 1772323209200
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r1",
+      "moveAfter",
+      {
+       "id": "r9"
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "not_found",
+      "message": "Row r9 not found"
+     },
+     "now": 1772323209300
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r1",
+      "moveBefore",
+      {}
+     ],
+     "error": {
+      "class": "OperationParamsError",
+      "code": "invalid_argument",
+      "message": "operation moveBefore of behavior Ordered on field rank: must have required property 'id'",
+      "details": {
+       "use": "rank",
+       "issues": [
+        {
+         "path": "",
+         "message": "must have required property 'id'"
+        }
+       ]
+      }
+     },
+     "now": 1772323209400
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r1",
+      {
+       "rank": "A"
+      }
+     ],
+     "error": {
+      "class": "InstanceValidationError",
+      "code": "invalid_instance",
+      "message": "Row in namespace default (version 1): rank: rank is behavior Ordered's field: only its operations change it",
+      "details": {
+       "issues": [
+        {
+         "path": "rank",
+         "rule": "owned",
+         "message": "rank is behavior Ordered's field: only its operations change it"
+        }
+       ]
+      }
+     },
+     "now": 1772323209500
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r1",
+      {
+       "rank": null
+      }
+     ],
+     "error": {
+      "class": "InstanceValidationError",
+      "code": "invalid_instance",
+      "message": "Row in namespace default (version 1): rank: rank is behavior Ordered's field: only its operations change it",
+      "details": {
+       "issues": [
+        {
+         "path": "rank",
+         "rule": "owned",
+         "message": "rank is behavior Ordered's field: only its operations change it"
+        }
+       ]
+      }
+     },
+     "now": 1772323209550
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Gas",
+       "sheet": "costs",
+       "rank": "A"
+      },
+      {
+       "id": "r4"
+      }
+     ],
+     "error": {
+      "class": "InstanceValidationError",
+      "code": "invalid_instance",
+      "message": "Row in namespace default (version 1): rank: rank is behavior Ordered's field: only its operations change it",
+      "details": {
+       "issues": [
+        {
+         "path": "rank",
+         "rule": "owned",
+         "message": "rank is behavior Ordered's field: only its operations change it"
+        }
+       ]
+      }
+     },
+     "now": 1772323209600
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r1",
+      "place",
+      {
+       "position": "A"
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "invalid_argument",
+      "message": "place is arrange's own: move a row with moveBefore, moveAfter, moveToStart or moveToEnd"
+     },
+     "now": 1772323209700
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r1",
+      "data": {
+       "title": "Rent",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0000k"
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "Ordered > arrange gives new positions to the fewest rows, and none to rows in the order they have; a group, every row of it and no other are held; an update that changes within puts the row at the end of the group it joins, and a delete leaves its group's ends",
+   "behaviors": [
+    "Ordered"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "now": 1772323200000,
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ]
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Row",
+       "types": {
+        "Row": {
+         "name": "Row",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "sheet",
+           "typeRef": {
+            "name": "string"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Ordered",
+           "field": "rank",
+           "config": {
+            "within": "sheet"
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Row",
+      "version": null,
+      "instanceType": "Row"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Row"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Row",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Rent",
+       "sheet": "costs"
+      },
+      {
+       "id": "r1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r1",
+      "data": {
+       "title": "Rent",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Power",
+       "sheet": "costs"
+      },
+      {
+       "id": "r2"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r2",
+      "data": {
+       "title": "Power",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0001"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Water",
+       "sheet": "costs"
+      },
+      {
+       "id": "r3"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r3",
+      "data": {
+       "title": "Water",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0002"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Gas",
+       "sheet": "costs"
+      },
+      {
+       "id": "r4"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r4",
+      "data": {
+       "title": "Gas",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0003"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Launch",
+       "sheet": "plan"
+      },
+      {
+       "id": "p1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "p1",
+      "data": {
+       "title": "Launch",
+       "sheet": "plan"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Loose"
+      },
+      {
+       "id": "n1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "n1",
+      "data": {
+       "title": "Loose"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Spare"
+      },
+      {
+       "id": "n2"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "n2",
+      "data": {
+       "title": "Spare"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0001"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "arrange",
+      {
+       "ids": [
+        "r4",
+        "r1",
+        "r2",
+        "r3"
+       ],
+       "within": "costs"
+      }
+     ],
+     "expect": {
+      "moved": [
+       {
+        "id": "r4",
+        "position": "F"
+       }
+      ]
+     },
+     "now": 1772323201000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r4"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r4",
+      "data": {
+       "title": "Gas",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "F"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r1",
+      "data": {
+       "title": "Rent",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "arrange",
+      {
+       "ids": [
+        "r4",
+        "r1",
+        "r2",
+        "r3"
+       ],
+       "within": "costs"
+      }
+     ],
+     "expect": {
+      "moved": []
+     },
+     "now": 1772323202000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "arrange",
+      {
+       "ids": [
+        "r3",
+        "r2",
+        "r1",
+        "r4"
+       ],
+       "within": "costs"
+      }
+     ],
+     "expect": {
+      "moved": [
+       {
+        "id": "r3",
+        "position": "3"
+       },
+       {
+        "id": "r2",
+        "position": "7"
+       },
+       {
+        "id": "r1",
+        "position": "B"
+       }
+      ]
+     },
+     "now": 1772323203000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r3"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r3",
+      "data": {
+       "title": "Water",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "3"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r2"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r2",
+      "data": {
+       "title": "Power",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "7"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r1",
+      "data": {
+       "title": "Rent",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "B"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r4"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r4",
+      "data": {
+       "title": "Gas",
+       "sheet": "costs"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "F"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "arrange",
+      {
+       "ids": [
+        "n2",
+        "n1"
+       ],
+       "within": null
+      }
+     ],
+     "expect": {
+      "moved": [
+       {
+        "id": "n2",
+        "position": "F"
+       }
+      ]
+     },
+     "now": 1772323204000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "arrange",
+      {
+       "ids": [
+        "r1",
+        "r2",
+        "r3",
+        "r4"
+       ]
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "invalid_argument",
+      "message": "arrange: Row's rows are ordered within sheet, so it takes within, the group to arrange (null for the rows that hold none)"
+     },
+     "now": 1772323205000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "arrange",
+      {
+       "ids": [
+        "r1",
+        "r2",
+        "r3"
+       ],
+       "within": "costs"
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "invalid_argument",
+      "message": "arrange: the group's Row r4 is not listed; ids are every row of the group"
+     },
+     "now": 1772323205100
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "arrange",
+      {
+       "ids": [
+        "r1",
+        "r2",
+        "r3",
+        "r4",
+        "p1"
+       ],
+       "within": "costs"
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "invalid_argument",
+      "message": "arrange: Row p1 is no row of the group"
+     },
+     "now": 1772323205200
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "arrange",
+      {
+       "ids": [
+        "r1",
+        "r2",
+        "r3",
+        "r4",
+        "r1"
+       ],
+       "within": "costs"
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "invalid_argument",
+      "message": "arrange: Row r1 is listed more than once"
+     },
+     "now": 1772323205300
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "arrange",
+      {
+       "ids": [
+        "r1",
+        "r2",
+        "r3",
+        "r9"
+       ],
+       "within": "costs"
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "invalid_argument",
+      "message": "arrange: Row r9 is no row of the group"
+     },
+     "now": 1772323205400
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "arrange",
+      {
+       "within": "costs"
+      }
+     ],
+     "error": {
+      "class": "OperationParamsError",
+      "code": "invalid_argument",
+      "message": "operation arrange of behavior Ordered on field rank: must have required property 'ids'",
+      "details": {
+       "use": "rank",
+       "issues": [
+        {
+         "path": "",
+         "message": "must have required property 'ids'"
+        }
+       ]
+      }
+     },
+     "now": 1772323205500
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r2",
+      {
+       "sheet": "plan"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r2",
+      "data": {
+       "title": "Power",
+       "sheet": "plan"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0001"
+       }
+      }
+     },
+     "now": 1772323206000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r2",
+      {
+       "title": "Power and light"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r2",
+      "data": {
+       "title": "Power and light",
+       "sheet": "plan"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0001"
+       }
+      }
+     },
+     "now": 1772323206100
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r1",
+      {
+       "sheet": null
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r1",
+      "data": {
+       "title": "Rent"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0001"
+       }
+      }
+     },
+     "now": 1772323206200
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "n1",
+      {
+       "sheet": "plan"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "n1",
+      "data": {
+       "title": "Loose",
+       "sheet": "plan"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0002"
+       }
+      }
+     },
+     "now": 1772323206300
+    },
+    {
+     "engine": "e1",
+     "call": "instances.delete",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "n1"
+     ],
+     "expect": true,
+     "now": 1772323206400
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Ship",
+       "sheet": "plan"
+      },
+      {
+       "id": "p3"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "p3",
+      "data": {
+       "title": "Ship",
+       "sheet": "plan"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0003"
+       }
+      }
+     },
+     "now": 1772323206500
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "arrange",
+      {
+       "ids": [
+        "r4",
+        "r3"
+       ],
+       "within": "costs"
+      }
+     ],
+     "expect": {
+      "moved": [
+       {
+        "id": "r4",
+        "position": "1"
+       }
+      ]
+     },
+     "now": 1772323206600
+    }
+   ]
+  },
+  {
+   "name": "Ordered > a table with no within is one order; within stays while the table has rows; with each define refusal",
+   "behaviors": [
+    "Ordered"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "now": 1772323200000,
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ]
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Row",
+       "types": {
+        "Row": {
+         "name": "Row",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Ordered",
+           "field": "rank",
+           "config": {}
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Row",
+      "version": null,
+      "instanceType": "Row"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Row"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Row",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Rent"
+      },
+      {
+       "id": "r1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r1",
+      "data": {
+       "title": "Rent"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Row",
+      {
+       "title": "Power"
+      },
+      {
+       "id": "r2"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Row",
+      "id": "r2",
+      "data": {
+       "title": "Power"
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0001"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "r2",
+      "moveToStart",
+      {}
+     ],
+     "expect": {
+      "position": "Uzzzz"
+     },
+     "now": 1772323201000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "arrange",
+      {
+       "ids": [
+        "r1",
+        "r2"
+       ]
+      }
+     ],
+     "expect": {
+      "moved": [
+       {
+        "id": "r1",
+        "position": "F"
+       }
+      ]
+     },
+     "now": 1772323202000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "alice",
+     "args": [
+      "Row",
+      "arrange",
+      {
+       "ids": [
+        "r1",
+        "r2"
+       ],
+       "within": "costs"
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "invalid_argument",
+      "message": "arrange: Row's rows are ordered in one group, so it takes no within"
+     },
+     "now": 1772323202100
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Row",
+       "types": {
+        "Row": {
+         "name": "Row",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "sheet",
+           "typeRef": {
+            "name": "string"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Ordered",
+           "field": "rank",
+           "config": {
+            "within": "sheet"
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "IncompatibleChangeError",
+      "code": "incompatible_change",
+      "message": "schema Row in namespace default: a new version cannot replace version 1: behavior Ordered on field rank of type Row cannot change its config from {} to {\"within\":\"sheet\"}: the instances hold positions within the whole table, which stays while there are instances: within sheet two of them may hold one position. A new version may only add optional fields and enum values, widen bounds, change documentation and make the behavior changes each behavior allows; publish any other change under a new schema name",
+      "details": {
+       "changes": [
+        {
+         "path": "Row.behaviors.rank",
+         "message": "behavior Ordered on field rank of type Row cannot change its config from {} to {\"within\":\"sheet\"}: the instances hold positions within the whole table, which stays while there are instances: within sheet two of them may hold one position"
+        }
+       ]
+      }
+     },
+     "now": 1772323203000
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Row1",
+       "types": {
+        "Row1": {
+         "name": "Row1",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "sheet",
+           "typeRef": {
+            "name": "string"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Ordered",
+           "field": "rank",
+           "config": {
+            "within": "owner"
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Row1/behaviors/0/config: type Row1: field rank: behavior Ordered config: within owner is no own field and no to-one relation of Row1, so its rows have no group to be ordered in",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Row1/behaviors/0/config",
+         "message": "type Row1: field rank: behavior Ordered config: within owner is no own field and no to-one relation of Row1, so its rows have no group to be ordered in"
+        }
+       ]
+      }
+     },
+     "now": 1772323204000
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Row2",
+       "types": {
+        "Row2": {
+         "name": "Row2",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "sheet",
+           "typeRef": {
+            "name": "string"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Ordered",
+           "field": "rank",
+           "config": {
+            "within": "1st"
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Row2/behaviors/0: must match \"then\" schema; /types/Row2/behaviors/0/config/within: must match pattern \"^[A-Za-z][A-Za-z0-9_]{0,63}$\"",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Row2/behaviors/0",
+         "message": "must match \"then\" schema"
+        },
+        {
+         "path": "/types/Row2/behaviors/0/config/within",
+         "message": "must match pattern \"^[A-Za-z][A-Za-z0-9_]{0,63}$\""
+        }
+       ]
+      }
+     },
+     "now": 1772323204000
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Row3",
+       "types": {
+        "Row3": {
+         "name": "Row3",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Ordered",
+           "field": "rank",
+           "config": {
+            "within": "title",
+            "step": 2
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Row3/behaviors/0: must match \"then\" schema; /types/Row3/behaviors/0/config: unknown key \"step\"",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Row3/behaviors/0",
+         "message": "must match \"then\" schema"
+        },
+        {
+         "path": "/types/Row3/behaviors/0/config",
+         "message": "unknown key \"step\""
+        }
+       ]
+      }
+     },
+     "now": 1772323204000
+    }
+   ]
+  }
+ ]
+}

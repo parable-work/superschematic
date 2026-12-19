@@ -2087,10 +2087,111 @@
                               },
                               {
                                 "type": "boolean"
+                              },
+                              {
+                                "additionalProperties": false,
+                                "minProperties": 1,
+                                "properties": {
+                                  "eq": {
+                                    "description": "The field has a value equal to this one; numbers compare by value.",
+                                    "oneOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "number"
+                                      },
+                                      {
+                                        "type": "boolean"
+                                      }
+                                    ]
+                                  },
+                                  "gt": {
+                                    "description": "The field has a value after this one: numbers by value, strings by code point.",
+                                    "oneOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "number"
+                                      }
+                                    ]
+                                  },
+                                  "gte": {
+                                    "description": "The field has a value equal to this one or after it.",
+                                    "oneOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "number"
+                                      }
+                                    ]
+                                  },
+                                  "in": {
+                                    "description": "The field has a value equal to one of these; an empty list filters nothing.",
+                                    "items": {
+                                      "oneOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "number"
+                                        },
+                                        {
+                                          "type": "boolean"
+                                        }
+                                      ]
+                                    },
+                                    "maxItems": 64,
+                                    "type": "array"
+                                  },
+                                  "isNull": {
+                                    "description": "The field has no value (true), or has one (false).",
+                                    "type": "boolean"
+                                  },
+                                  "lt": {
+                                    "description": "The field has a value before this one: numbers by value, strings by code point.",
+                                    "oneOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "number"
+                                      }
+                                    ]
+                                  },
+                                  "lte": {
+                                    "description": "The field has a value equal to this one or before it.",
+                                    "oneOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "number"
+                                      }
+                                    ]
+                                  },
+                                  "ne": {
+                                    "description": "The field has no value equal to this one: a field with no value passes.",
+                                    "oneOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "number"
+                                      },
+                                      {
+                                        "type": "boolean"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "type": "object"
                               }
                             ]
                           },
-                          "description": "The own fields an instance of the set holds, each with its value; every instance that points here when absent.",
+                          "description": "What an instance holds to be in the set, by own field: the value the field equals, or the tests of the field, every one of which it passes; every instance that points here when absent.",
                           "maxProperties": 8,
                           "minProperties": 1,
                           "type": "object"

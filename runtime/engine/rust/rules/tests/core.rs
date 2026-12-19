@@ -29,8 +29,8 @@ use superschematic_rules::{
     ConfigError, ConfigIssueKind, ConfigTarget, ContractQuery, Cx, DeadlineChange, Declaration,
     FieldSpec, GuardRequest, Heard, Hook, KeyedRow, LinkedRows, Listen, LockKey, NamespaceCx,
     OutboxEvent, Outcome, PermissionMatcher, ReadRequest, Refusal, Row, RowChange, RowImage,
-    RowRef, RowWrite, SchemaIssue, SharedRow, SharedRowChange, SignalAccess, Source, Step, Stop,
-    SubRow, SubRowChange, TableDecl, TableRef, TypeSpec, UseSpec, ValidationIssue,
+    RowRef, RowWrite, SchemaIssue, SharedRow, SharedRowChange, SignalAccess, Source, StaleUse,
+    Step, Stop, SubRow, SubRowChange, TableDecl, TableRef, TypeSpec, UseSpec, ValidationIssue,
     ValidationRequest, Veto, View, WriteKind, LINKED_PAGE,
 };
 
@@ -118,6 +118,15 @@ impl Behavior for Counter {
             }
             (None, _) => Ok(Some("the rows that exist have no count".to_owned())),
             (_, None) => Ok(None),
+        }
+    }
+
+    // A count was held to the old max: under another, or under a first
+    // one, each row's count is to be judged again.
+    fn config_stale(&self, before: Option<&CounterConfig>, after: &CounterConfig) -> Vec<String> {
+        match before {
+            Some(before) if before.max == after.max => Vec::new(),
+            _ => vec!["count".to_owned()],
         }
     }
 
@@ -2836,6 +2845,59 @@ fn a_config_change_reads_whether_rows_exist() {
             .map(|r| r.message.as_str()),
         Some("type Order: behavior Counter cannot be added to type Order, which has instances: the rows that exist have no count")
     );
+}
+
+#[test]
+fn a_config_change_names_the_fields_it_makes_stale() {
+    let core = core();
+    let stale = |use_id: &str| StaleUse {
+        use_id: use_id.to_owned(),
+        behavior: "Counter".to_owned(),
+        fields: vec!["count".to_owned()],
+    };
+    let v1 = counter_spec(json!({"max": 10}));
+
+    // An identical config is not asked, and a change its behavior calls
+    // nothing stale for is left out.
+    assert_eq!(core.config_stale(&v1, &v1), Ok(vec![]));
+    let started = counter_spec(json!({"start": 1, "max": 10}));
+    assert_eq!(core.config_stale(&started, &v1), Ok(vec![]));
+
+    // A changed config and an added use are asked, each by its id, in the
+    // type's order; a behavior with no answer of its own names nothing.
+    assert_eq!(
+        core.config_stale(&counter_spec(json!({"max": 5})), &v1),
+        Ok(vec![stale("Counter")])
+    );
+    let wider = TypeSpec::new("Order")
+        .with(UseSpec::on_field("likes", "Counter", json!({"max": 3})))
+        .with(UseSpec::on_type("Freeze", json!({})))
+        .with(UseSpec::on_type("Counter", json!({"max": 5})));
+    assert_eq!(
+        core.config_stale(&wider, &v1),
+        Ok(vec![stale("likes"), stale("Counter")])
+    );
+    assert_eq!(
+        serde_json::to_value(stale("likes")).unwrap(),
+        json!({
+            "use": "likes", "behavior": "Counter", "fields": ["count"]
+        })
+    );
+
+    // A use whose id another behavior held is an added use, and so is one
+    // whose published config its behavior no longer reads.
+    let held = TypeSpec::new("Order").with(UseSpec::on_field("likes", "Freeze", json!({})));
+    let likes =
+        TypeSpec::new("Order").with(UseSpec::on_field("likes", "Counter", json!({"max": 3})));
+    assert_eq!(core.config_stale(&likes, &held), Ok(vec![stale("likes")]));
+    let unread = TypeSpec::new("Order").with(UseSpec::on_field("likes", "Counter", json!({})));
+    assert_eq!(core.config_stale(&likes, &unread), Ok(vec![stale("likes")]));
+
+    // A new version the define check refuses is refused so.
+    let refusal = core
+        .config_stale(&unread, &likes)
+        .expect_err("a config with no max");
+    assert_eq!(refusal.code, Code::InvalidSchema);
 }
 
 #[test]

@@ -189,6 +189,44 @@ func TestDerivedAndProvenanceConfigsAreHeldToTheTable(t *testing.T) {
 	}
 }
 
+// derivedPathsDBFixture is a database authored with the Derived<T, C>
+// wrapper whose Ticket derives a field from fields of linked rows.
+const derivedPathsDBFixture = "../internal/loader/tsreader/testdata/services/fixture-derived-db"
+
+// TestADerivedPathAuthoredWithTheWrapperLoads: a `from` entry of
+// Derived<T, C> may be a path of to-one relations to a field of the row
+// they reach (#650), one relation or two, and a schema authored with the
+// wrapper loads with it: the wrapper's type takes the path, which the
+// TypeScript reader's compiler holds the config to, the config holds it
+// as written, and the build finds each step a to-one relation and the
+// field at its end.
+func TestADerivedPathAuthoredWithTheWrapperLoads(t *testing.T) {
+	var warnings []string
+	warn := WithWarnings(func(d *verify.Diagnostic) { warnings = append(warnings, d.Msg) })
+	db, err := LoadService(filepath.FromSlash(derivedPathsDBFixture), warn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 0 {
+		t.Errorf("the fixture's warnings =\n%q\nwant none", warnings)
+	}
+	ticket := db.Types["Ticket"]
+	if ticket == nil || len(ticket.Behaviors) != 1 || ticket.Behaviors[0].Name != "Derived" || !ticket.Behaviors[0].Implements {
+		t.Fatalf("Ticket = %s, want a table that implements Derived", marshal(t, ticket))
+	}
+	var config struct {
+		Fields map[string]struct {
+			From []string `json:"from"`
+		} `json:"fields"`
+	}
+	if err := json.Unmarshal(ticket.Behaviors[0].Config, &config); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := config.Fields["urgency"].From, []string{"subject", "customer.tier", "customer.org.region"}; !slices.Equal(got, want) {
+		t.Errorf("urgency is derived from %v, want %v", got, want)
+	}
+}
+
 // derivedProvenanceAPIFixture is the API that serves
 // fixture-derived-provenance-db's Ticket's and Article's behavior
 // operations.

@@ -5,6 +5,7 @@ import { localDateTimeOfDate, wallDateTimeText } from './pgtext.js';
 import { HttpProblem } from './problem.js';
 import type { QueuedBehaviorMessage } from './behavior-wake.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
+import { settleFormulas, staleFormulaRows, type FormulaSettling } from './rules-formulas.js';
 import { readPermissions } from './rules-permissions.js';
 import { quoteIdentifier as quote } from './sql-text.js';
 import { uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
@@ -317,6 +318,26 @@ export type CoreReadRequest =
       readonly tables?: readonly CoreTableRef[];
       readonly after?: string;
       readonly limit: number;
+    }
+  /**
+   * The live row of a type next before or after value in the order of a
+   * use's owned field (#1316), answered as a linked read is, with one row or
+   * none: among the rows whose own fields equal names hold its values and
+   * whose key is none of except, the one whose field holds the nearest value
+   * strictly on side, and of rows that hold one value the first by key.
+   * What Ordered's moveBefore and moveAfter read in place of the group. The
+   * core cannot tell the nearest row from rows it was not answered, so the
+   * adapter answers it whole or refuses it as internal.
+   */
+  | {
+      readonly kind: 'neighbor';
+      readonly type: string;
+      readonly useId: string;
+      readonly field: string;
+      readonly equal?: Readonly<Record<string, unknown>>;
+      readonly value: unknown;
+      readonly side: 'before' | 'after';
+      readonly except?: readonly string[];
     }
   /** The row of a key of a use's shared table, kept for the type's table as a whole (D103's step 4), with its version. */
   | { readonly kind: 'sharedRow'; readonly type: string; readonly useId: string; readonly table: string; readonly key: string }
@@ -1151,6 +1172,18 @@ export interface RulesHost {
    * rollback. Absent, signals are only returned on RulesResult.changes.signals.
    */
   readonly onSignals?: (signals: readonly CoreSignal[]) => void;
+  /**
+   * The host's formula evaluator and the caller it settles as (#1314,
+   * ./rules-formulas): OrmOptions.formulas of the generated repositories.
+   * With it a command whose unit leaves a row with a stale formula settles
+   * the row's sources once the unit has applied, in the store's
+   * transaction, so the write's caller reads the values; on a store with
+   * no transaction of its own (D1) the settle is a second unit after the
+   * write's. A settle the core refuses leaves the row stale, and the
+   * write stands. Absent, a row's sources are the implementation's to
+   * settle, as its named functions are.
+   */
+  readonly formulas?: FormulaSettling;
 }
 
 /** What an applied command came to. */
@@ -1466,11 +1499,25 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
         host.onSignals(changes.signals);
       }
       wakeQueues(host, changes);
+      if (host.formulas !== undefined) await settleStale(host, host.formulas, type, run, changes, reads);
       return { ran: true, result: { changes, result: changes.result ?? null, key: keyOfCommand(run), attempts: attempt } };
     }
     if (queue !== undefined && spending.claim !== undefined && !(await claimHeld(host, queue, spending.claim))) return { ran: false, why: 'claim lost' };
   }
   throw new RulesRefusal(busyRefusal(type, run, MAX_ATTEMPTS));
+}
+
+/**
+ * Settles the sources of the rows an applied command left with a stale
+ * formula (#1314), as the host's settling caller, through execute on the
+ * same store: the transaction of the command's write. The settle's own
+ * commands run on a host with no evaluator, so they settle nothing more.
+ */
+async function settleStale(host: RulesHost, formulas: FormulaSettling, type: string, command: CoreCommand, changes: CoreChangeSet, reads: readonly CoreAnswered[]): Promise<void> {
+  const rows = staleFormulaRows(host.layout, { type, key: keyOfCommand(command) }, changes, reads);
+  if (rows.length === 0) return;
+  const { formulas: _settling, ...alone } = host;
+  await settleFormulas(formulas, host.layout, rows, command.now, (rowType, asked, options) => execute(alone, rowType, asked, options), error => error instanceof RulesRefusal);
 }
 
 /**
@@ -1928,6 +1975,84 @@ export async function readHolding(host: RulesHost, type: string, useId: string, 
 }
 
 /**
+ * Reads the row next before or after a value in the order of a use's owned
+ * field, as the core reads it (ReadRequest::Neighbor, #1316): the one live
+ * row whose own fields hold equal's values, whose key is none of except and
+ * whose field's column holds the nearest value strictly on side of value,
+ * the first by key among rows that hold one value; with its key in its wire
+ * form and converted as a row read converts it. The column is compared and
+ * ordered by its bytes, as the keys an Ordered position holds are made to
+ * sort, under the collation the layout gives that column, so the index on
+ * it answers the read from the value on and the table is not read for it.
+ * The adapter reads a neighbor in the order of a string column alone, which
+ * is what asks for one, and refuses any other as internal rather than order
+ * it some other way. A value that is no string is beside no row, and a
+ * type the layout lacks has none; a use or a field the layout does not give
+ * the type, and a side that is neither, refuse the command as internal.
+ */
+export async function readNeighbor(
+  host: RulesHost,
+  type: string,
+  useId: string,
+  field: string,
+  equal: Readonly<Record<string, unknown>> | undefined,
+  value: unknown,
+  side: 'before' | 'after',
+  except: readonly string[] = []
+): Promise<CoreLinkedRows> {
+  const none: CoreLinkedRows = { rows: [], more: false };
+  const table = host.layout.types[type];
+  if (table === undefined) return none;
+  const use = table.uses.find(u => u.id === useId);
+  if (use === undefined) throw internal(`${type} has no use ${useId} in the behaviors' layout`);
+  const column = use.fields.find(f => f.name === field);
+  if (column === undefined) throw internal(`${type}'s use ${useId} (${use.behavior}) has no field ${field} in the behaviors' layout`);
+  if (column.type !== 'string' || column.convert !== undefined || column.list === true) {
+    throw internal(`the adapter reads a neighbor in the order of a string field alone, and ${type}.${column.field} is ${column.type}`);
+  }
+  if (side !== 'before' && side !== 'after') throw internal(`a neighbor read of ${type} names the side ${JSON.stringify(side)}, which is neither before nor after`);
+  if (typeof value !== 'string') return none;
+  const dialect = host.store.dialect;
+  const values: unknown[] = [];
+  const conditions = equalConditions(table, equal, dialect, values);
+  if (conditions === undefined) return none;
+  if (table.live) conditions.push(`${quote(table.live.column)} IS NULL`);
+  const held = `${quote(column.column)} COLLATE ${dialect === 'postgres' ? '"C"' : 'BINARY'}`;
+  values.push(value);
+  conditions.push(`${held} ${side === 'before' ? '<' : '>'} ${placeholder(dialect, values.length)}`);
+  for (const key of except) {
+    values.push(keyValue(table, key));
+    conditions.push(`${quote(table.key.column)} <> ${placeholder(dialect, values.length)}`);
+  }
+  const text = `SELECT ${quote(table.key.column)} AS k, ${rowList(table)} FROM ${quote(table.table)} WHERE ${conditions.join(' AND ')} ORDER BY ${held} ${side === 'before' ? 'DESC' : 'ASC'}, ${quote(table.key.column)} LIMIT 1`;
+  const found = await host.store.query(text, values);
+  return { rows: found.slice(0, 1).map(row => ({ key: wireKeyOf(table, row.k), row: rowFrom(table, row, dialect) })), more: false };
+}
+
+/**
+ * The conditions that a row's own fields hold every value equal names, a
+ * null as no value, each bound into values as a command's own value of the
+ * field binds: what a read across a table and a neighbor read (#1316) keep.
+ * Undefined when a UUID field's value is no UUID, which no row holds. A
+ * field that is no own column of the type refuses the command as internal.
+ */
+function equalConditions(table: RulesTable, equal: Readonly<Record<string, unknown>> | undefined, dialect: RulesDialect, values: unknown[]): string[] | undefined {
+  const conditions: string[] = [];
+  for (const [field, value] of Object.entries(equal ?? {})) {
+    const column = table.own.find(c => c.field === field);
+    if (column === undefined) throw internal(`${table.type} has no own field ${field} in the behaviors' layout`);
+    if (value === null || value === undefined) {
+      conditions.push(`${quote(column.column)} IS NULL`);
+      continue;
+    }
+    if (UUID_TYPES.has(column.type) && (typeof value !== 'string' || uuidValue(value) === undefined)) return undefined;
+    values.push(toColumn(value, column, table, dialect));
+    conditions.push(`${quote(column.column)} = ${placeholder(dialect, values.length)}`);
+  }
+  return conditions;
+}
+
+/**
  * Reads a page of the live rows of a type, as the core reads them
  * (ReadRequest::Rows, the read across a table, D104): each own field equal
  * names held to its value, bound as a command's own value of the field
@@ -1987,20 +2112,8 @@ async function readRowsWithRaw(
   const dialect = host.store.dialect;
   const subs = (tables ?? []).map(ref => ({ ref, sub: subTableOf(table, ref.useId, ref.table) }));
   const values: unknown[] = [];
-  const conditions: string[] = [];
-  for (const [field, value] of Object.entries(equal ?? {})) {
-    const column = table.own.find(c => c.field === field);
-    if (column === undefined) throw internal(`${type} has no own field ${field} in the behaviors' layout`);
-    if (value === null || value === undefined) {
-      conditions.push(`${quote(column.column)} IS NULL`);
-      continue;
-    }
-    if (UUID_TYPES.has(column.type) && (typeof value !== 'string' || uuidValue(value) === undefined)) {
-      return { page: { rows: [], more: false }, rawSubRows: emptyRaw };
-    }
-    values.push(toColumn(value, column, table, dialect));
-    conditions.push(`${quote(column.column)} = ${placeholder(dialect, values.length)}`);
-  }
+  const conditions = equalConditions(table, equal, dialect, values);
+  if (conditions === undefined) return { page: { rows: [], more: false }, rawSubRows: emptyRaw };
   if (table.live) conditions.push(`${quote(table.live.column)} IS NULL`);
   if (after !== undefined) {
     values.push(keyValue(table, after));
@@ -2402,6 +2515,8 @@ async function answerOf(host: RulesHost, request: CoreReadRequest, ownType?: str
       const { page, rawSubRows } = await readRowsWithRaw(host, request.type, request.equal, request.tables, request.after, request.limit);
       return { answer: { linked: page }, capture: rawSubRows.size > 0 ? { kind: 'page', tables: rawSubRows } : undefined };
     }
+    case 'neighbor':
+      return { answer: { linked: await readNeighbor(host, request.type, request.useId, request.field, request.equal, request.value, request.side, request.except) } };
     case 'sharedRow':
       return { answer: { sharedRow: await readSharedRow(host, request.type, request.useId, request.table, request.key) } };
     case 'composing':
@@ -2664,6 +2779,11 @@ function fencesOf(host: RulesHost, reads: readonly CoreAnswered[], captures?: Re
     if (captures?.get(entry)?.kind === 'member') continue;
     const table = host.layout.types[request.type];
     if (table === undefined) continue;
+    // A neighbor read under a lock would need a check that no row came
+    // between the value and the row read. Nothing asks for one under a lock
+    // (Ordered holds its placements to the version of its group's ends
+    // row), so it is refused rather than left unchecked (#1316).
+    if (request.kind === 'neighbor') throw internal(`a neighbor read under a lock of rows of ${request.type} cannot be checked when the command writes on a store that holds no lock (D103)`);
     if (request.kind === 'row' && 'row' in answer) {
       const row = answer.row;
       // A row read as the caller that answered none says the caller reads

@@ -206,6 +206,7 @@ export const CONTRACT = {
     { kind: 'linked', type: 'Task', field: 'projectId', key: 'p1', after: 't1', limit: 500, asCaller: true },
     { kind: 'holding', type: 'Job', useId: 'Lease', field: 'holder', value: 'alice', after: 'j1', limit: 500 },
     { kind: 'rows', type: 'Order', equal: { status: 'open' }, tables: [tableRef], after: 'o1', limit: 500 },
+    { kind: 'neighbor', type: 'Row', useId: 'rank', field: 'position', equal: { sheetId: 's1' }, value: 'V', side: 'before', except: ['r3'] },
     { kind: 'sharedRow', type: 'Order', useId: 'Numbering', table: 'counts', key: '2026' },
     { kind: 'composing', behavior: 'Approvals' },
     { kind: 'permissions', subjects: ['alice', 'bob'], agents: ['triage'] },

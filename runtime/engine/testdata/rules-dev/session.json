@@ -1866,6 +1866,47 @@
           "next": null
         }
       }
+    },
+    {
+      "request": {
+        "kind": "lookup",
+        "type": "Project",
+        "key": {
+          "name": "Plan"
+        }
+      },
+      "context": {
+        "request": "r44",
+        "id": "00000000-0000-002d-0000-000000000000"
+      },
+      "answer": {
+        "ok": {
+          "id": "p3",
+          "name": "Plan",
+          "_version": 1
+        }
+      }
+    },
+    {
+      "request": {
+        "kind": "lookup",
+        "type": "Project",
+        "key": {
+          "name": "Ship"
+        }
+      },
+      "context": {
+        "request": "r45",
+        "id": "00000000-0000-002e-0000-000000000000"
+      },
+      "answer": {
+        "refused": {
+          "code": "not_found",
+          "status": 404,
+          "class": "EngineError",
+          "message": "no Project holds name \"Ship\""
+        }
+      }
     }
   ]
 }

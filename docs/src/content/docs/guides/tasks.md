@@ -383,7 +383,7 @@ service:
   | Kind | Keys it adds |
   |------|--------------|
   | Tasks, Bucket | none |
-  | Site | `http_runtime_npm_package`, `implementation_paths`, `npm_scope`, `[paths]`, `rules_npm_package`, `scalar_npm_package` and `versiongraph_npm_package` |
+  | Site | `formulas_npm_package`, `http_runtime_npm_package`, `implementation_paths`, `npm_scope`, `[paths]`, `rules_npm_package`, `scalar_npm_package` and `versiongraph_npm_package` |
   | DB, General, MemoryStore | every key but `[cache]`, `[deps]` and the keys only an API's own outputs read: `[go_api]`, `[rust_api]`, `model_input_schema_budget`, `tool_any_json_null`, `python_sdk_module_prefix` and `python_sdk_module_suffix` |
   | API, Stack | every key but `[cache]` and `[deps]` |
 

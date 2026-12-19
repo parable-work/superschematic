@@ -15,7 +15,10 @@
 //!    where the compiler is ([`Planned`]);
 //! 3. refuses a plan whose `from` is not the recorded model, and one with a
 //!    `destructive` or `data-dependent` hazard the publish does not allow,
-//!    with each hazard's id;
+//!    with each hazard's id; and asks the core's publish check of each
+//!    type the database holds, so a change of a behavior's config that its
+//!    `config_change` rule refuses is refused, for a plan with steps and
+//!    for one with none (#1320);
 //! 4. has the environment's runner apply the plan, expand and contract back
 //!    to back: the Rust runner, `superschematic-migrate`'s crate, on a
 //!    connection of its own to a SQLite file, the Go runner's binary,
@@ -866,22 +869,41 @@ impl Runtime {
             .filter_map(|hazard| hazard.get("id").cloned())
             .collect();
         // What the publish moves besides the tables (#1320): the types
-        // whose definition changes, and the formula fields it makes stale
-        // on every row a recorded type holds.
+        // whose definition changes, and the fields each behavior says its
+        // config's change makes stale on every row a recorded type holds.
+        // The core's publish check comes first, so a plan answers the
+        // refusal of a behavior's config-change rule that its publish
+        // would, whether the plan has steps or none.
         let changed = record::changed(
             recorded.as_ref(),
             &record::versions_after(recorded.as_ref(), &publish.documents, &layout),
         );
         let mut stale = Vec::new();
         if let (Some(store), Some(recorded)) = (store, recorded.as_ref()) {
-            for (type_name, fields) in record::stale_formulas(recorded, &publish.documents) {
+            let (core, declarations) = (store.core.clone(), store.declarations.clone());
+            let db = &mut store.db;
+            let mut has_rows = |table: &superschematic_rules_adapter::Table| {
+                let held = db.query(
+                    &format!("SELECT 1 AS n FROM {} LIMIT 1", db::quote(&table.table)),
+                    &[],
+                )?;
+                Ok(!held.is_empty())
+            };
+            let asked = record::config_changes(
+                recorded,
+                &publish.documents,
+                &core,
+                &declarations,
+                &mut has_rows,
+            )?;
+            for (type_name, used) in asked {
                 let Some(table) = recorded.layout.types.get(&type_name) else {
                     continue;
                 };
                 stale.push(json!({
                     "type": type_name,
-                    "use": "Formulas",
-                    "fields": fields,
+                    "use": used.use_id,
+                    "fields": used.fields,
                     "rows": store.count_rows(&table.table)?,
                 }));
             }
@@ -976,8 +998,11 @@ impl Runtime {
     /// applying it: its service, the models it goes from and to, its steps
     /// in order with each one's statements and hazards, every hazard, the
     /// ids of those a publish refuses unless it allows them, the types
-    /// whose definition changes (`changed`), and the formula fields it
-    /// makes stale with the rows each table holds (`stale`).
+    /// whose definition changes (`changed`), and the fields a behavior
+    /// says its config's change makes stale, a formula's say, with the
+    /// rows each table holds (`stale`). A change of a behavior's config
+    /// that its rule refuses is refused here as the publish refuses it
+    /// (`incompatible_change`, class `PlanConfigChangeError`).
     pub fn plan(&mut self, publish: &Publish) -> Result<Value, Refusal> {
         let primary = self.primary_namespace.clone();
         self.plan_in(&primary, publish)
@@ -1000,7 +1025,9 @@ impl Runtime {
     /// plans from the recorded model, refuses what the plan does not allow,
     /// applies the plan through the runner, records the documents and the
     /// layout next to the model, and serves the new layout from the next
-    /// request. A plan with no step from the model the database is at
+    /// request. Each behavior's rule for a change of its config is asked
+    /// first, of every type the database holds, whichever way the plan is
+    /// applied (#1320). A plan with no step from the model the database is at
     /// migrates nothing (#1320): a host that applies its own plans records
     /// the documents alone, and answers `migrated` false.
     pub fn publish(&mut self, publish: &Publish) -> Result<Value, Refusal> {
@@ -1299,13 +1326,13 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "plan",
-            "description": "The plan a publish of the schema documents would apply to the database, without applying it: its steps in order, each with its SQL and its hazards, the ids of the hazards a publish refuses unless it allows them, the types whose definition changes, and the formula fields it makes stale with the rows each table holds.",
+            "description": "The plan a publish of the schema documents would apply to the database, without applying it: its steps in order, each with its SQL and its hazards, the ids of the hazards a publish refuses unless it allows them, the types whose definition changes, and the fields a behavior's config change makes stale, a formula's say, with the rows each table holds. A change of a behavior's config that its rule refuses is refused as the publish would refuse it.",
             "inputSchema": input,
             "annotations": superschematic_rules_handler::tools::annotations(true, false, false),
         }),
         json!({
             "name": "publish",
-            "description": "Publishes the database's schema documents: plans the migration from the model the database recorded, refuses a destructive or data-dependent hazard it does not allow, applies the plan and serves the new tables from the next request. A plan with no step migrates nothing: the documents are recorded alone.",
+            "description": "Publishes the database's schema documents: plans the migration from the model the database recorded, refuses a destructive or data-dependent hazard it does not allow and a change of a behavior's config that its rule refuses, applies the plan and serves the new tables from the next request. A plan with no step migrates nothing: the documents are recorded alone.",
             "inputSchema": input,
             "annotations": superschematic_rules_handler::tools::annotations(false, false, false),
         }),

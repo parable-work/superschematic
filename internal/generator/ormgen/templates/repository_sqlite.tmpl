@@ -1407,6 +1407,16 @@ func (r *{{ $repo }}) Nearest(ctx context.Context, field {{ .TypeName }}VectorFi
 }
 {{- end }}
 
+{{- if and .SQLite.TableOrder (not .OmitFindPage) }}
+
+// {{ lowerFirst .TypeName }}SQLiteTableOrder is the order a person sets {{ .TypeName }}'s rows
+// in (#1316), as {{ lowerFirst .TypeName }}TableOrder is on Postgres, in SQLite's SQL.
+var {{ lowerFirst .TypeName }}SQLiteTableOrder = []pageSortTerm{
+	{{- range .SQLite.TableOrder }}
+	{sql: {{ goRawString .SQL }}, key: {{ goRawString .PageKey }}, nulls: {{ .Nulls }}},
+	{{- end }}
+}
+{{- end }}
 {{- if not .OmitFindPage }}
 
 // FindPage reads a page of the {{ .TypeName }} rows filter finds, in the
@@ -1438,6 +1448,17 @@ func (r *{{ $repo }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	terms := make([]pageSortTerm, 0, len(rawSorts))
 	seen := make(map[{{ .TypeName }}SortField]bool, len(rawSorts))
 	keyIndex := -1
+	{{- if .SQLite.TableOrder }}
+	if len(rawSorts) == 1 && rawSorts[0].Field == "" {
+		// A page that names no sort reads the rows in the order a person
+		// set (#1316), then by the key, as the repository on Postgres does.
+		for _, term := range {{ lowerFirst .TypeName }}SQLiteTableOrder {
+			term.desc = rawSorts[0].Desc
+			terms = append(terms, term)
+		}
+		rawSorts = nil
+	}
+	{{- end }}
 	for i, s := range rawSorts {
 		field := s.Field
 		if field == "" && len(rawSorts) == 1 {

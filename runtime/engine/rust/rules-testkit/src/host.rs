@@ -38,8 +38,8 @@ use serde_json::{Map, Value};
 use superschematic_rules::{
     key_of, merge_patch, Action, Answer, Answers, Caller, ChangeSet, Code, Command, Core,
     DeadlineChange, KeyedRow, LinkedRows, LockKey, OutboxEvent, Outcome, ReadRequest, Refusal, Row,
-    RowChange, RowImage, RowRef, RowWrite, SharedRow, SharedRowChange, Step, SubRow, SubRowChange,
-    TableRef, TypeSpec, WriteKind, MAX_ROUNDS,
+    RowChange, RowImage, RowRef, RowWrite, SharedRow, SharedRowChange, Side, Step, SubRow,
+    SubRowChange, TableRef, TypeSpec, WriteKind, MAX_ROUNDS,
 };
 use superschematic_rules_behaviors::subjects::canonical_subject;
 
@@ -657,6 +657,22 @@ impl Store {
                 after.as_deref(),
                 *limit,
             ))),
+            ReadRequest::Neighbor {
+                type_name,
+                use_id,
+                field,
+                equal,
+                value,
+                side,
+                except,
+            } => Some(Answer::Linked(self.neighbor(
+                type_name,
+                (use_id, field),
+                equal,
+                value,
+                *side,
+                except,
+            ))),
             ReadRequest::SharedRow {
                 type_name,
                 use_id,
@@ -818,6 +834,40 @@ impl Store {
         let more = rows.len() > limit;
         rows.truncate(limit);
         LinkedRows { rows, more }
+    }
+
+    /// The row of a type next before or after a value in the order of a
+    /// use's owned field (`owned`: the use's id and the field), among the
+    /// rows a read across the table keeps for `equal` ([`Self::table_rows`])
+    /// whose key is none of `except`: a neighbor read's answer (#1316), one
+    /// row or none, found among every row as the core's own rule finds it
+    /// ([`superschematic_rules::nearest`]).
+    pub fn neighbor(
+        &self,
+        type_name: &str,
+        owned: (&str, &str),
+        equal: &Map<String, Value>,
+        value: &Value,
+        side: Side,
+        except: &[String],
+    ) -> LinkedRows {
+        let (use_id, field) = owned;
+        let group = self.table_rows(type_name, equal, &[], None, usize::MAX - 1);
+        let candidates = group
+            .rows
+            .iter()
+            .filter(|row| !except.contains(&row.key))
+            .filter_map(|row| {
+                let held = row.row.owned(use_id, field)?;
+                (!held.is_null()).then_some((row.key.as_str(), held, row))
+            });
+        LinkedRows {
+            rows: superschematic_rules::nearest(candidates, value, side)
+                .cloned()
+                .into_iter()
+                .collect(),
+            more: false,
+        }
     }
 
     /// The rows of a type whose use's owned field holds a value, compared

@@ -397,6 +397,20 @@
         "limit": 500
       },
       {
+        "kind": "neighbor",
+        "type": "Row",
+        "useId": "rank",
+        "field": "position",
+        "equal": {
+          "sheetId": "s1"
+        },
+        "value": "V",
+        "side": "before",
+        "except": [
+          "r3"
+        ]
+      },
+      {
         "kind": "sharedRow",
         "type": "Order",
         "useId": "Numbering",

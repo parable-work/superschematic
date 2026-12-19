@@ -2241,9 +2241,22 @@ impl<'r> Run<'r> {
         data: &Map<String, Value>,
         create: bool,
     ) -> Option<Done> {
-        let Expected::Error(_) = cx.expected else {
+        let Expected::Error(error) = cx.expected else {
             return None;
         };
+        // A write of a field anchor's field is the core's to refuse, by its
+        // rule `owned`, and no own field's (#1316, Ordered's position): the
+        // write reaches the core, which answers as the file writes.
+        let owned = error
+            .get("details")
+            .and_then(|details| details.get("issues"))
+            .and_then(Value::as_array)
+            .is_some_and(|issues| {
+                !issues.is_empty() && issues.iter().all(|issue| issue["rule"] == "owned")
+            });
+        if owned {
+            return None;
+        }
         let engine = &self.engines[cx.at];
         let fields = engine.fields.get(type_name)?;
         // A create's member of a field anchor whose behavior takes its value

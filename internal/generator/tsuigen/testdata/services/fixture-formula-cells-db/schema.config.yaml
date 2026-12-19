@@ -1,0 +1,8 @@
+# The database of the formula cells' fixture (#1319): its lines are the
+# table fixture-formula-cells-api's @tableOperations serve, whose Formulas
+# computes two of their fields.
+name: fixture-formula-cells-db
+kind: DB
+outputs:
+  types:
+    typescript: { enabled: true }

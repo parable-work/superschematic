@@ -80,6 +80,21 @@ func (g *generator) recordOf(rec *uimodel.Record) *Record {
 				}
 			}
 		}
+		// A view of a table with Formulas (#1319): the member that holds
+		// a state of the row's formulas says which, and a formula field
+		// names the members that hold its own.
+		if f.FormulaState != "" {
+			add("formulaState", tsutil.Quote(string(f.FormulaState)))
+		}
+		if f.Formula != nil {
+			var members []string
+			for _, state := range uimodel.FormulaStates {
+				if member := f.Formula.Member(state); member != nil {
+					members = append(members, string(state)+": "+tsutil.Quote(member.Def.Name))
+				}
+			}
+			add("formula", "{ "+strings.Join(members, ", ")+" }")
+		}
 		r.Fields = append(r.Fields, "{ "+strings.Join(props, ", ")+" }")
 	}
 	g.pkg.Records = append(g.pkg.Records, r)

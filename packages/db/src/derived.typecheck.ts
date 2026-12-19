@@ -32,7 +32,52 @@ const derived: DerivedOn<Ticket> = {
 };
 const recorded: ProvenanceOn<Ticket> = { fields: ["category"], gates: { assigned: { reviewed: "all" } } };
 
-// A derived field and its inputs are the table's own fields.
+// An input may be a field of a linked row, named by a path of to-one
+// relations from the table (#650), as a formula's may: an invoice whose
+// urgency a model derives from its own subject, its customer's tier and
+// the region of the customer's org.
+export abstract class Org {
+  id: string;
+  region?: string;
+}
+
+export abstract class Customer {
+  id: string;
+  tier?: string;
+  org?: Org;
+}
+
+export abstract class Invoice
+  implements
+    Derived<Invoice, {
+      fields: { urgency: { from: ["subject", "customer.tier", "customer.org.region"]; instruction: "How urgent is it?"; model: "standard" } };
+      permission: "invoices.derive";
+    }>
+{
+  id: string;
+  subject: string;
+  customer?: Customer;
+  urgency?: string;
+}
+
+const linked: DerivedOn<Invoice> = {
+  fields: { urgency: { from: ["customer.tier"], instruction: "How urgent is it?", model: "standard" } },
+  permission: "invoices.derive",
+};
+// @ts-expect-error owner is no field of Invoice, so no path starts at it
+const unknownPath: DerivedOn<Invoice> = { fields: { urgency: { from: ["owner.tier"], instruction: "i", model: "m" } }, permission: "p" };
+
+export abstract class Unlinked
+  implements
+    // @ts-expect-error owner is no field of Unlinked, so no path starts at it
+    Derived<Unlinked, { fields: { urgency: { from: ["owner.tier"]; instruction: "i"; model: "m" } }; permission: "p" }>
+{
+  id: string;
+  urgency?: string;
+}
+
+// A derived field is the table's own field, and so is an input, or the
+// first step of its path.
 // @ts-expect-error title is no field of Ticket
 const unknownField: DerivedOn<Ticket> = { fields: { title: { from: ["body"], instruction: "i", model: "m" } }, permission: "p" };
 // @ts-expect-error notes is no field of Ticket

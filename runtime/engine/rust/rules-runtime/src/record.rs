@@ -8,7 +8,9 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
-use superschematic_rules::{Caller, Code, Refusal};
+use superschematic_rules::{
+    Action, Answer, Caller, Code, Command, Core, Outcome, ReadRequest, Refusal, Source, StaleUse,
+};
 use superschematic_rules_adapter::{Column, Layout, Table};
 use superschematic_rules_handler::document::{self, Field, Model};
 use superschematic_rules_handler::{Context, Declarations, Handler, HandlerStep, Request};
@@ -311,43 +313,125 @@ pub(crate) fn changed(previous: Option<&Record>, versions: &BTreeMap<String, i64
         .collect()
 }
 
-/// A type's Formulas config in documents: the `fields` of its first
-/// Formulas use, by field.
-fn formulas(documents: &[Value], type_name: &str) -> Option<serde_json::Map<String, Value>> {
-    type_document(documents, type_name)?
-        .get("types")?
-        .get(type_name)?
-        .get("behaviors")?
-        .as_array()?
-        .iter()
-        .find(|used| used.get("name").and_then(Value::as_str) == Some("Formulas"))?
-        .get("config")?
-        .get("fields")?
-        .as_object()
-        .cloned()
+/// The class of a publish a behavior's config-change rule refuses.
+const CONFIG_CHANGE_CLASS: &str = "PlanConfigChangeError";
+
+/// What answers the publish check's reads: whether the type's recorded
+/// table holds a row, which is all a config-change rule reads.
+struct HeldRows<'a> {
+    type_name: &'a str,
+    table: &'a Table,
+    has_rows: &'a mut dyn FnMut(&Table) -> Result<bool, Refusal>,
 }
 
-/// The formula fields a publish of `documents` makes stale on every row of
-/// a recorded type (#1320): each field of a type's Formulas config that the
-/// recorded documents lack or give another formula, by type, in name
-/// order. A type the record does not hold has no row to make stale.
-pub(crate) fn stale_formulas(previous: &Record, documents: &[Value]) -> Vec<(String, Vec<String>)> {
-    let mut out = Vec::new();
-    for type_name in previous.layout.types.keys() {
-        let Some(now) = formulas(documents, type_name) else {
-            continue;
-        };
-        let before = formulas(&previous.documents, type_name).unwrap_or_default();
-        let fields: Vec<String> = now
-            .iter()
-            .filter(|(field, formula)| before.get(*field) != Some(*formula))
-            .map(|(field, _)| field.clone())
-            .collect();
-        if !fields.is_empty() {
-            out.push((type_name.clone(), fields));
+impl Source for HeldRows<'_> {
+    fn answer(&mut self, request: &ReadRequest) -> Result<Answer, Refusal> {
+        match request {
+            ReadRequest::HasRows { type_name } if type_name == self.type_name => {
+                Ok(Answer::HasRows((self.has_rows)(self.table)?))
+            }
+            other => Err(crate::values::internal(format!(
+                "the publish check of {} asked for a read a publish does not answer: {other:?}",
+                self.type_name
+            ))),
         }
     }
-    out
+}
+
+/// What the behaviors say of a publish of `documents` over a record
+/// (#1320), for each type the record and the documents both hold whose
+/// definition differs, in name order. First the core's publish check
+/// (`Action::Publish` from the recorded type), which asks each use's
+/// `config_change` rule about a config that changed, and about a use added
+/// to or removed from a table with rows; `has_rows` answers whether a
+/// recorded table holds one. Then what each use's change makes stale on the
+/// rows the table holds (`Core::config_stale`), by type.
+///
+/// The rules' refusals are gathered into one (`incompatible_change`, class
+/// `PlanConfigChangeError`): each change with its path
+/// (`Type.behaviors.<use>`) and the core's message, which names the type,
+/// the use and the rule's reason. Any other refusal of the check, the
+/// define check's of the new type say, is returned as it is.
+pub(crate) fn config_changes(
+    previous: &Record,
+    documents: &[Value],
+    core: &Core,
+    declarations: &Declarations,
+    has_rows: &mut dyn FnMut(&Table) -> Result<bool, Refusal>,
+) -> Result<Vec<(String, StaleUse)>, Refusal> {
+    let entry = |document: &Value, type_name: &str| {
+        document
+            .get("types")
+            .and_then(|types| types.get(type_name))
+            .cloned()
+    };
+    let mut refused: Vec<Value> = Vec::new();
+    let mut stale = Vec::new();
+    for (type_name, table) in &previous.layout.types {
+        let (Some(before), Some(after)) = (
+            type_document(&previous.documents, type_name),
+            type_document(documents, type_name),
+        ) else {
+            continue;
+        };
+        // A type whose own definition stays changes no use's config.
+        if entry(&before, type_name) == entry(&after, type_name) {
+            continue;
+        }
+        let from = document::read(&before, declarations)?.spec();
+        let spec = document::read(&after, declarations)?.spec();
+        let command = Command::new(
+            Caller::new("runtime-publish", Vec::<String>::new()),
+            0,
+            Action::Publish {
+                from: Some(from.clone()),
+            },
+        );
+        let mut rows = HeldRows {
+            type_name,
+            table,
+            has_rows: &mut *has_rows,
+        };
+        match core.drive(&spec, &command, &mut rows) {
+            Outcome::Changed(_) => {}
+            Outcome::Refused(refusal) if refusal.code == Code::IncompatibleChange => {
+                let changes = refusal
+                    .details
+                    .as_deref()
+                    .and_then(|details| details.get("changes"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if changes.is_empty() {
+                    return Err(refusal);
+                }
+                refused.extend(changes);
+                continue;
+            }
+            Outcome::Refused(refusal) => return Err(refusal),
+        }
+        for used in core.config_stale(&spec, &from)? {
+            stale.push((type_name.clone(), used));
+        }
+    }
+    if refused.is_empty() {
+        return Ok(stale);
+    }
+    let listed: Vec<&str> = refused
+        .iter()
+        .filter_map(|change| change.get("message").and_then(Value::as_str))
+        .collect();
+    let message = format!(
+        "the publish makes config changes a behavior's rule refuses: {}",
+        listed.join("; ")
+    );
+    let mut details = Map::new();
+    details.insert("changes".into(), Value::Array(refused));
+    Err(Refusal {
+        class: CONFIG_CHANGE_CLASS.to_owned(),
+        details: Some(Box::new(details)),
+        ..Refusal::new(Code::IncompatibleChange, message)
+    })
 }
 
 /// The DB service the documents are of: each one's `name`, the same in
@@ -436,14 +520,49 @@ mod tests {
         assert!(type_document(&documents, "Invoice").is_none());
     }
 
-    fn lines(formulas: Value) -> Vec<Value> {
-        vec![json!({"name": "shop-db", "kind": "DB", "types": {
-            "Line": {"name": "Line", "fields": [], "behaviors": [
-                {"name": "Workflow", "field": "status", "config": {}},
-                {"name": "Formulas", "implements": true, "config": {"permission": "p", "fields": formulas}}
-            ]},
-            "Order": {"name": "Order", "fields": []}
+    fn key() -> Value {
+        json!({"name": "id", "typeRef": {"name": "Identity.UUID"}, "required": true, "key": true, "autoGenerated": true})
+    }
+
+    /// A service's documents: a Line with a Workflow and the formulas
+    /// given, a Row ordered as given (or not at all), a Provision whose
+    /// ExternalAction has the lease given, and an Order.
+    fn sheets(formulas: Value, ordered: Option<Value>, lease_ms: i64) -> Vec<Value> {
+        let mut row = json!({"name": "Row", "role": "DBTable", "fields": [
+            key(),
+            {"name": "title", "typeRef": {"name": "string"}},
+            {"name": "sheet", "typeRef": {"name": "string"}}
+        ]});
+        if let Some(config) = ordered {
+            row["behaviors"] = json!([{"name": "Ordered", "field": "rank", "config": config}]);
+        }
+        vec![json!({"name": "shop-db", "kind": "DB",
+        "scalars": {"Identity.UUID": {"name": "Identity.UUID", "languagePrimitive": "string", "typeMappings": {"sql": "UUID"}}},
+        "types": {
+            "Line": {"name": "Line", "role": "DBTable",
+                "fields": [
+                    key(),
+                    {"name": "quantity", "typeRef": {"name": "number"}, "required": true},
+                    {"name": "unitPrice", "typeRef": {"name": "number"}},
+                    {"name": "subtotal", "typeRef": {"name": "number"}},
+                    {"name": "total", "typeRef": {"name": "number"}}
+                ],
+                "behaviors": [
+                    {"name": "Workflow", "field": "status", "config": {
+                        "states": ["open", "done"], "transitions": [{"from": "open", "to": "done"}]}},
+                    {"name": "Formulas", "implements": true, "config": {"permission": "p", "fields": formulas}}
+                ]},
+            "Row": row,
+            "Provision": {"name": "Provision", "role": "DBTable", "fields": [key()],
+                "behaviors": [{"name": "ExternalAction", "implements": true, "config": {
+                    "recovery": "manual", "leaseMs": lease_ms, "requestPermission": "jobs.request",
+                    "workerPermission": "jobs.send", "reviewPermission": "jobs.review"}}]},
+            "Order": {"name": "Order", "role": "DBTable", "fields": [key()]}
         }})]
+    }
+
+    fn lines(formulas: Value) -> Vec<Value> {
+        sheets(formulas, Some(json!({"within": "sheet"})), 1000)
     }
 
     fn recorded(documents: Vec<Value>, versions: &[(&str, i64)]) -> Record {
@@ -461,26 +580,56 @@ mod tests {
                 .map(|(name, version)| ((*name).to_owned(), *version))
                 .collect(),
             documents,
-            layout: serde_json::from_value(
-                json!({"types": {"Line": table("Line"), "Order": table("Order")}}),
-            )
+            layout: serde_json::from_value(json!({"types": {
+                "Line": table("Line"), "Order": table("Order"),
+                "Provision": table("Provision"), "Row": table("Row")
+            }}))
             .expect("a layout"),
         }
     }
+
+    /// What the behaviors say of a publish over a record whose tables
+    /// named hold rows: the fields each use makes stale, by type and use,
+    /// or the refusal.
+    fn asked(
+        before: &Record,
+        documents: &[Value],
+        with_rows: &[&str],
+    ) -> Result<Vec<(String, String, Vec<String>)>, Refusal> {
+        let core = superschematic_rules_behaviors::core();
+        let declarations = Declarations::ported();
+        let mut has_rows = |table: &Table| Ok(with_rows.contains(&table.table.as_str()));
+        config_changes(before, documents, &core, &declarations, &mut has_rows).map(|stale| {
+            stale
+                .into_iter()
+                .map(|(type_name, used)| (type_name, used.use_id, used.fields))
+                .collect()
+        })
+    }
+
+    fn stale(type_name: &str, fields: &[&str]) -> (String, String, Vec<String>) {
+        (
+            type_name.to_owned(),
+            "Formulas".to_owned(),
+            fields.iter().map(|field| (*field).to_owned()).collect(),
+        )
+    }
+
+    const EVERY_TABLE: [&str; 4] = ["line", "order", "provision", "row"];
 
     #[test]
     fn a_publish_names_the_types_it_moves_and_the_formulas_it_makes_stale() {
         let subtotal = json!({"from": ["quantity"], "function": "lines.subtotal"});
         let before = recorded(
             lines(json!({"subtotal": subtotal.clone()})),
-            &[("Line", 3), ("Order", 1)],
+            &[("Line", 3), ("Order", 1), ("Provision", 1), ("Row", 1)],
         );
 
         // The same documents move nothing.
         let same = lines(json!({"subtotal": subtotal.clone()}));
         let versions = versions_after(Some(&before), &same, &before.layout);
         assert_eq!(changed(Some(&before), &versions), Vec::<String>::new());
-        assert_eq!(stale_formulas(&before, &same), vec![]);
+        assert_eq!(asked(&before, &same, &EVERY_TABLE), Ok(vec![]));
 
         // A revision moves the type on, and makes the field stale; a field
         // the config adds is stale too, and one it keeps is not.
@@ -491,28 +640,175 @@ mod tests {
         let versions = versions_after(Some(&before), &moved, &before.layout);
         assert_eq!(
             versions,
-            BTreeMap::from([("Line".to_owned(), 4), ("Order".to_owned(), 1)])
+            BTreeMap::from([
+                ("Line".to_owned(), 4),
+                ("Order".to_owned(), 1),
+                ("Provision".to_owned(), 1),
+                ("Row".to_owned(), 1)
+            ])
         );
         assert_eq!(changed(Some(&before), &versions), vec!["Line".to_owned()]);
         assert_eq!(
-            stale_formulas(&before, &moved),
-            vec![(
-                "Line".to_owned(),
-                vec!["subtotal".to_owned(), "total".to_owned()]
-            )]
+            asked(&before, &moved, &EVERY_TABLE),
+            Ok(vec![stale("Line", &["subtotal", "total"])])
         );
         let kept = lines(
             json!({"subtotal": subtotal, "total": {"from": ["subtotal"], "function": "lines.total"}}),
         );
         assert_eq!(
-            stale_formulas(&before, &kept),
-            vec![("Line".to_owned(), vec!["total".to_owned()])]
+            asked(&before, &kept, &EVERY_TABLE),
+            Ok(vec![stale("Line", &["total"])])
         );
 
         // A first publish moves every type, and has no row to make stale.
         assert_eq!(
             changed(None, &versions_after(None, &moved, &before.layout)),
-            vec!["Line".to_owned(), "Order".to_owned()]
+            vec![
+                "Line".to_owned(),
+                "Order".to_owned(),
+                "Provision".to_owned(),
+                "Row".to_owned()
+            ]
+        );
+    }
+
+    /// Formulas says what its config's change makes stale (#1320): a field
+    /// whose function, source, revision, inputs or overridable mark moved,
+    /// in the config's order, whatever order the fields compute in.
+    #[test]
+    fn formulas_names_each_field_whose_formula_moved_in_the_configs_order() {
+        let named = |function: &str| json!({"from": ["quantity"], "function": function});
+        let before = recorded(
+            lines(json!({
+                "total": {"from": ["subtotal"], "function": "lines.total"},
+                "subtotal": named("lines.subtotal")
+            })),
+            &[("Line", 1)],
+        );
+        let moved = |subtotal: Value, total: Value| {
+            asked(
+                &before,
+                &lines(json!({"total": total, "subtotal": subtotal})),
+                &EVERY_TABLE,
+            )
+        };
+        let total = json!({"from": ["subtotal"], "function": "lines.total"});
+        // A function, a source in its place, a revision, another input, and
+        // a field a caller may now write.
+        for subtotal in [
+            named("lines.net"),
+            json!({"from": ["quantity"], "source": "(row) => row.quantity * 2"}),
+            json!({"from": ["quantity"], "function": "lines.subtotal", "revision": "2"}),
+            json!({"from": ["quantity", "unitPrice"], "function": "lines.subtotal"}),
+            json!({"from": ["quantity"], "function": "lines.subtotal", "overridable": true}),
+        ] {
+            assert_eq!(
+                moved(subtotal.clone(), total.clone()),
+                Ok(vec![stale("Line", &["subtotal"])]),
+                "{subtotal}"
+            );
+        }
+        // Both moved: the config lists total first, and subtotal computes
+        // first.
+        assert_eq!(
+            moved(
+                named("lines.net"),
+                json!({"from": ["subtotal"], "function": "lines.gross"})
+            ),
+            Ok(vec![stale("Line", &["total", "subtotal"])])
+        );
+        // An entry that says the same in other words moves nothing, and a
+        // permission is no field's formula.
+        assert_eq!(
+            moved(
+                json!({"function": "lines.subtotal", "from": ["quantity"], "overridable": false}),
+                total
+            ),
+            Ok(vec![])
+        );
+    }
+
+    /// A publish asks each use's config-change rule through the core
+    /// (#1320): Formulas allows any change over rows, Ordered keeps
+    /// `within` while the table has rows and joins and leaves one freely,
+    /// and a behavior with no rule of its own allows no change.
+    #[test]
+    fn a_publish_asks_each_uses_config_change_rule() {
+        let formulas = json!({"subtotal": {"from": ["quantity"], "function": "lines.subtotal"}});
+        let within_sheet = || Some(json!({"within": "sheet"}));
+        let before = recorded(
+            sheets(formulas.clone(), within_sheet(), 1000),
+            &[("Line", 1), ("Order", 1), ("Provision", 1), ("Row", 1)],
+        );
+
+        // Ordered: within stays while the table has rows.
+        let whole_table = sheets(formulas.clone(), Some(json!({})), 1000);
+        assert_eq!(asked(&before, &whole_table, &["line"]), Ok(vec![]));
+        let refused = asked(&before, &whole_table, &["row"]).expect_err("within over rows");
+        assert_eq!(refused.code, Code::IncompatibleChange);
+        assert_eq!(refused.status, 409);
+        assert_eq!(refused.class, "PlanConfigChangeError");
+        assert_eq!(
+            refused.message,
+            "the publish makes config changes a behavior's rule refuses: behavior Ordered on field rank of type Row cannot change its config from {\"within\":\"sheet\"} to {}: the instances hold positions within sheet, which stays while there are instances: within the whole table two of them may hold one position"
+        );
+        assert_eq!(
+            refused
+                .details
+                .as_deref()
+                .map(|details| details["changes"][0]["path"].clone()),
+            Some(json!("Row.behaviors.rank"))
+        );
+
+        // Ordered leaves a table with rows, and joins one.
+        let unordered = sheets(formulas.clone(), None, 1000);
+        assert_eq!(asked(&before, &unordered, &EVERY_TABLE), Ok(vec![]));
+        let bare = recorded(unordered, &[("Row", 1)]);
+        assert_eq!(
+            asked(
+                &bare,
+                &sheets(formulas.clone(), within_sheet(), 1000),
+                &EVERY_TABLE
+            ),
+            Ok(vec![])
+        );
+
+        // ExternalAction has no rule of its own, so the default answers:
+        // no change of its config, rows or none.
+        let leased = sheets(formulas.clone(), within_sheet(), 2000);
+        for with_rows in [&EVERY_TABLE[..], &[]] {
+            let refused = asked(&before, &leased, with_rows).expect_err("a lease moved");
+            assert_eq!(refused.class, "PlanConfigChangeError");
+            assert!(
+                refused.message.contains(
+                    "behavior ExternalAction on type Provision cannot change its config from"
+                ) && refused.message.ends_with(": it allows no config change"),
+                "{}",
+                refused.message
+            );
+        }
+
+        // Every refused change of a publish is listed, by type.
+        let both = sheets(
+            json!({"subtotal": {"from": ["quantity"], "function": "lines.net"}}),
+            Some(json!({})),
+            2000,
+        );
+        let refused = asked(&before, &both, &EVERY_TABLE).expect_err("two rules refuse");
+        let paths: Vec<Value> = refused
+            .details
+            .as_deref()
+            .and_then(|details| details["changes"].as_array())
+            .into_iter()
+            .flatten()
+            .map(|change| change["path"].clone())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                json!("Provision.behaviors.ExternalAction"),
+                json!("Row.behaviors.rank")
+            ]
         );
     }
 }

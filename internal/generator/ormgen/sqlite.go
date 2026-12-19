@@ -34,6 +34,12 @@ type SQLiteTable struct {
 	// Statements are the table's statements on SQLite.
 	Statements sqlutil.TableStatements
 
+	// TableOrder is the table's own order on SQLite, which a FindPage that
+	// names no sort reads the rows of a table that composes Ordered in
+	// (#1316, sqlutil.TableModel.SQLiteTableOrderSQL); empty for every
+	// other table.
+	TableOrder []sqlutil.OrderTermSQL
+
 	// Merge is what MergeInto runs on SQLite (sqlutil.SQLiteMergePlanOf, D147);
 	// nil for a table that does not implement Mergeable.
 	Merge *sqlutil.MergePlan
@@ -267,6 +273,7 @@ func sqliteTableOf(schema *ir.Schema, tables []sqlutil.TableModel, repo *Reposit
 	}
 	if out.Refusal == "" {
 		out.Statements = sqlutil.SQLiteTableStatementsOf(table)
+		out.TableOrder = table.SQLiteTableOrderSQL()
 		if err := out.Statements.CheckFormats(); err != nil {
 			return nil, err
 		}

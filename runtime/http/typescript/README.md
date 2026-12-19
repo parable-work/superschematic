@@ -248,7 +248,11 @@ Its entry points:
   NULL` for a null, a UUID field's value that is no UUID matching none, a
   page at a time in key order, each row with its rows of the sub-tables
   `tables` names, read by one query per sub-table per page), refused under
-  a lock on SQLite and D1 as the linked read is; its `composing` read (D77's
+  a lock on SQLite and D1 as the linked read is; its `neighbor` read
+  (#1316, `readNeighbor`: the one live row whose use's string field holds
+  the nearest value before or after a value, by the column's bytes, among
+  the rows `equal` keeps and no key of `except`, one read on that column's
+  index), refused under a lock on SQLite and D1; its `composing` read (D77's
   primitive 3) from the layout, the types that compose a behavior in name
   order, none left out since a table's API authorizes; `runTableOperation` runs
   an operation of a table as a whole (D104), a command without a row,
@@ -343,6 +347,17 @@ Its entry points:
   route behind a reader Bearer token, `compileLakeSelectSql`, and the
   executors `sqlDatabaseLakeExecutor` and `pgPoolLakeExecutor`
   ([Live data lake](https://parable-work.github.io/superschematic/guides/lake/)).
+- `@superschematic/http-runtime/formulas`, what a host of a Formulas
+  field that gives its source reads (#1314): `stripTypeScriptTypes`, the
+  evaluator's `stripTypes` for a TypeScript source, and `computeFormulas`
+  and `pendingFormulas`, which compute a row's `pending` answer for a
+  settle made by hand. `createOrm(pool, { formulas, formulasCaller })`
+  takes a formula evaluator (`@superschematic/formulas` makes one; the
+  runtime depends on no evaluator) and settles the sources of each row a
+  create, an update or an operation leaves stale, in the write's
+  transaction, or in a second batch on D1, as `formulasCaller` holding
+  the permission the type's config names. A settle the core refuses
+  leaves the row stale, and the write stands.
 
 The main entry, `./hono`, `./openapi`, `./mcp`, `./workers`, `./d1`,
 `./r2`, `./workers-telemetry`, `./providers`, `./builder`, `./keysig`,

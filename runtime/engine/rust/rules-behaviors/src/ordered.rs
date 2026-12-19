@@ -44,9 +44,10 @@
 //! inserting it when there is none, so two placements in one group at once
 //! never take one position: the second's write finds the row moved, and the
 //! host runs it again from fresh state, as Numbering's counts do. A create
-//! and a move to an end read that row alone. A move beside a row reads its
-//! group's rows for the neighbor on the other side, a page at a time, since
-//! no host answers a read in a field's order yet.
+//! and a move to an end read that row alone. A move beside a row reads the
+//! row named and its neighbor on the side the row moves to, one row the
+//! host finds in the position's order (`ReadRequest::Neighbor`), and not
+//! the group. `arrange` reads its group, a page at a time.
 //!
 //! configChange: Ordered can be added to a table with rows, which have no
 //! position until a move or `arrange` gives them one, and a list reads them
@@ -532,17 +533,8 @@ fn beside(cx: &Cx<'_, OrderedConfig>, params: &Value, side: Side) -> Hook<Value>
         )
         .into());
     };
-    // The neighbor of the row named, on the side this row moves to, among
-    // the group's other rows.
-    let (rows, _) = rows_of(cx, &group, usize::MAX)?;
-    let others = rows
-        .iter()
-        .filter(|(key, _)| key != own_key && key != id)
-        .filter_map(|(_, position)| position.as_deref());
-    let neighbor = match side {
-        Side::Before => others.filter(|position| *position < beside).max(),
-        Side::After => others.filter(|position| *position > beside).min(),
-    };
+    let neighbor = neighbor_of(cx, &group, beside, side, own_key)?;
+    let neighbor = neighbor.as_deref();
     let (low, high) = match side {
         Side::Before => (neighbor, Some(beside)),
         Side::After => (Some(beside), neighbor),
@@ -560,6 +552,58 @@ fn beside(cx: &Cx<'_, OrderedConfig>, params: &Value, side: Side) -> Hook<Value>
     note(cx, &group, &[position.as_str()], false)?;
     cx.set(POSITION, position.as_str())?;
     Ok(json!({ "position": position }))
+}
+
+// The position of the neighbor of a position, on one side, among the
+// group's rows other than the row that moves: one row the host reads in the
+// position's order, where the group's rows were read for it before (#1316).
+// A row that holds what is no order key (a write around the core) is no
+// neighbor, as it was none among the group's rows, so the read goes on past
+// it. A row the host answers that is not on the side asked would place the
+// row wrongly, and is refused.
+fn neighbor_of(
+    cx: &Cx<'_, OrderedConfig>,
+    group: &Group,
+    beside: &str,
+    side: Side,
+    own_key: &str,
+) -> Hook<Option<String>> {
+    let (type_name, use_id) = (cx.type_name(), cx.use_id());
+    let toward = match side {
+        Side::Before => superschematic_rules::Side::Before,
+        Side::After => superschematic_rules::Side::After,
+    };
+    let mut from = beside.to_owned();
+    loop {
+        let found = cx.read_neighbor(
+            type_name,
+            use_id,
+            POSITION,
+            &group.equal,
+            &Value::String(from.clone()),
+            toward,
+            &[own_key],
+        )?;
+        let Some(found) = found else {
+            return Ok(None);
+        };
+        let held = found.row.owned(use_id, POSITION).and_then(Value::as_str);
+        let past = held.is_some_and(|held| match side {
+            Side::Before => held < from.as_str(),
+            Side::After => held > from.as_str(),
+        });
+        let Some(held) = held.filter(|_| past && found.key != own_key) else {
+            return Err(Refusal::internal(format!(
+                "{type_name} {}: the row read as the neighbor of position {from} is not on that side of it",
+                found.key
+            ))
+            .into());
+        };
+        if is_order_key(held) {
+            return Ok(Some(held.to_owned()));
+        }
+        from = held.to_owned();
+    }
 }
 
 // arrange: every row of one group in the order wanted, the fewest given a

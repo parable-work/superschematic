@@ -1,0 +1,12 @@
+# The formula cells' fixture (#1319): an API whose views of a table with
+# Formulas show the state of its formula fields, which the record models
+# link each formula field to.
+name: fixture-formula-cells-api
+kind: API
+dependencies:
+  - { name: fixture-formula-cells-db, kind: DB }
+outputs:
+  types:
+    typescript: { enabled: true }
+  sdk:
+    typescript: { enabled: true, ui: true }

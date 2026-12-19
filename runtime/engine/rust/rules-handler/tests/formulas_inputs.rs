@@ -46,6 +46,8 @@ fn line_doc(behaviors: Value) -> Value {
             {"name": "order", "typeRef": {"name": "Order"}, "relation": {"type": "Order"}},
             {"name": "kind", "typeRef": {"name": "string"}},
             {"name": "amount", "typeRef": {"name": "number"}},
+            {"name": "billable", "typeRef": {"name": "boolean"}},
+            {"name": "shipBy", "typeRef": {"name": "Temporal.Date"}},
             {"name": "token", "typeRef": {"name": "string"}, "secret": true},
             {"name": "tags", "typeRef": {"name": "string", "isArray": true}}
         ],
@@ -210,6 +212,63 @@ fn a_write_of_a_line_is_heard_by_its_order() {
     );
 }
 
+/// A set's where takes the tests of the ORM's filter (#1315): a line whose
+/// write moves it across a test's bound is heard by its order as one that
+/// moves an equality is, and one that stays on its side flags nothing.
+#[test]
+fn a_write_that_moves_a_line_across_a_wheres_test_is_heard_by_its_order() {
+    let config = json!({
+        "permission": "orders.compute",
+        "sets": {
+            "wares": {"schema": "Line", "link": "order",
+                "where": {"kind": {"in": ["goods", "gift"]}, "amount": {"gte": 10, "lt": 100}},
+                "fields": ["amount", "kind"]}
+        },
+        "fields": {"goods": {"from": ["wares"], "function": "goods"}}
+    });
+    let mut host = Host::new();
+    host.publish(customer_doc());
+    host.publish(order_doc(config));
+    host.publish(line_doc(json!([])));
+    host.create("Order", json!({"id": "o1", "shipping": 5}))
+        .expect("an order");
+    line(&mut host, "l1", "goods", 10);
+    line(&mut host, "l2", "gift", 100);
+    line(&mut host, "l3", "fee", 50);
+    host.run_due();
+    let pending = compute(&mut host, "o1");
+    assert_eq!(
+        pending["items"][0]["inputs"]["wares"],
+        json!([{"amount": 10, "kind": "goods"}])
+    );
+    let stale = |host: &mut Host| host.get("Order", "o1").expect("get")["formulasHasStale"].clone();
+    assert_eq!(stale(&mut host), json!(false));
+
+    // Under the upper bound: the gift joins the set.
+    host.update("Line", "l2", json!({"amount": 99}))
+        .expect("an update");
+    host.run_due();
+    assert_eq!(stale(&mut host), json!(true));
+    assert_eq!(
+        compute(&mut host, "o1")["items"][0]["inputs"]["wares"],
+        json!([
+            {"amount": 10, "kind": "goods"}, {"amount": 99, "kind": "gift"}
+        ])
+    );
+    // Under the lower bound: the goods leave it.
+    host.update("Line", "l1", json!({"amount": 9}))
+        .expect("an update");
+    host.run_due();
+    assert_eq!(stale(&mut host), json!(true));
+    compute(&mut host, "o1");
+    assert_eq!(host.get("Order", "o1").expect("get")["goods"], json!(99.0));
+    // A fee that moves within the bounds stays outside the in.
+    host.update("Line", "l3", json!({"amount": 60}))
+        .expect("an update");
+    host.run_due();
+    assert_eq!(stale(&mut host), json!(false));
+}
+
 #[test]
 fn a_write_of_the_customer_shows_at_the_orders_next_read() {
     let mut host = host();
@@ -282,6 +341,25 @@ fn a_publish_holds_what_the_formulas_read_on_other_types() {
         (
             set(json!({"schema": "Line", "link": "order", "fields": ["token"]})),
             "sets: lines reads Line's token, which is secret: a secret is in no operation's result",
+        ),
+        // A where's field holds a string, a number or a boolean, and a
+        // test that orders is of a number or a string field and an operand
+        // of its kind (#1315).
+        (
+            set(json!({"schema": "Line", "link": "order", "fold": "count", "where": {"shipBy": {"eq": "2026-01-01"}}})),
+            "sets: lines: where holds a string, a number or a boolean, and Line's shipBy holds a Temporal.Date",
+        ),
+        (
+            set(json!({"schema": "Line", "link": "order", "fold": "count", "where": {"billable": {"gt": 1}}})),
+            "sets: lines: where's gt orders a number or a string field, and Line's billable holds a boolean",
+        ),
+        (
+            set(json!({"schema": "Line", "link": "order", "fold": "count", "where": {"amount": {"gte": 1, "lt": "ten"}}})),
+            "sets: lines: where's lt orders Line's amount, which holds a number, against \"ten\"",
+        ),
+        (
+            set(json!({"schema": "Line", "link": "order", "fold": "count", "where": {"kind": {"lte": 3}}})),
+            "sets: lines: where's lte orders Line's kind, which holds a string, against 3",
         ),
     ] {
         // The order is published first with no input beyond its row, so

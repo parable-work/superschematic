@@ -604,6 +604,16 @@ type Repository struct {
 	// it runs, the sort parser and the page key's argument among them.
 	OmitFindPage bool
 
+	// TableOrder is the order a person sets the rows of a table that
+	// composes Ordered in (#1316, sqlutil.TableModel.TableOrder): the
+	// terms a FindPage that names no sort orders by, before the key, and
+	// TableOrderBy them as an ORDER BY's, the key last, which a read of a
+	// relation's rows under a limit per parent orders by when it names no
+	// order. Empty for every other table, whose default order is the
+	// key's.
+	TableOrder   []sqlutil.OrderTermSQL
+	TableOrderBy string
+
 	// Deadline is how RunDeadline reads a message of DeadlineQueue; nil
 	// for a table without one.
 	Deadline *DeadlineMessage
@@ -2858,6 +2868,8 @@ func attachTable(repo *Repository, table *sqlutil.TableModel) error {
 	repo.Table = table
 	repo.Fences = table.Fences
 	repo.SQL = sqlutil.TableStatementsOf(table)
+	repo.TableOrder = table.TableOrderSQL()
+	repo.TableOrderBy = table.TableOrderBy(repo.TableOrder)
 	repo.LiveRoot = table.LiveRoot != ""
 	if err := repo.SQL.CheckFormats(); err != nil {
 		return err
