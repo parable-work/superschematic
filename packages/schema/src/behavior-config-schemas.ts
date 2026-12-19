@@ -348,8 +348,25 @@ export type FormulasConfigSchema = {
     readonly link: string;
     /** The schema whose instances point at this type's. */
     readonly schema: string;
-    /** The own fields an instance of the set holds, each with its value; every instance that points here when absent. */
-    readonly where?: { readonly [key: string]: string | number | boolean };
+    /** What an instance holds to be in the set, by own field: the value the field equals, or the tests of the field, every one of which it passes; every instance that points here when absent. */
+    readonly where?: { readonly [key: string]: string | number | boolean | {
+      /** The field has a value equal to this one; numbers compare by value. */
+      readonly eq?: string | number | boolean;
+      /** The field has a value after this one: numbers by value, strings by code point. */
+      readonly gt?: string | number;
+      /** The field has a value equal to this one or after it. */
+      readonly gte?: string | number;
+      /** The field has a value equal to one of these; an empty list filters nothing. */
+      readonly in?: ReadonlyArray<string | number | boolean>;
+      /** The field has no value (true), or has one (false). */
+      readonly isNull?: boolean;
+      /** The field has a value before this one: numbers by value, strings by code point. */
+      readonly lt?: string | number;
+      /** The field has a value equal to this one or before it. */
+      readonly lte?: string | number;
+      /** The field has no value equal to this one: a field with no value passes. */
+      readonly ne?: string | number | boolean;
+    } };
   } };
 };
 

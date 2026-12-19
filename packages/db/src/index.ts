@@ -105,6 +105,7 @@ export type {
   FormulaFieldOn,
   FormulaSetNames,
   FormulaSetOn,
+  FormulaSetTestsOn,
   Formulas,
   FormulasOn,
   HasMany,

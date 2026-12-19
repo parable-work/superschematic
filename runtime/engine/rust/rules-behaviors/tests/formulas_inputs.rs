@@ -17,7 +17,7 @@ use superschematic_rules::{
     Action, Caller, FieldSpec, Listen, Outcome, RowChange, TypeSpec, UseSpec, WriteKind,
 };
 use superschematic_rules_behaviors::{core, formulas};
-use support::{changed, result, rule, veto_of};
+use support::{changed, define, result, rule, shape, veto_of};
 use tables::Host;
 
 const T0: i64 = 1_772_323_200_000;
@@ -48,6 +48,9 @@ fn line() -> TypeSpec {
         .with_field(FieldSpec::new("kind", "string"))
         .with_field(FieldSpec::new("amount", "number"))
         .with_field(FieldSpec::new("quantity", "number"))
+        .with_field(FieldSpec::new("note", "string"))
+        .with_field(FieldSpec::new("billable", "boolean"))
+        .with_field(FieldSpec::new("label", "string"))
 }
 
 // An order whose total reads the sum of its lines' amounts, its own
@@ -494,4 +497,311 @@ fn the_inputs_are_held_to_the_type() {
         )),
         "sets: shipping is a field of Order too, and an input's name is one or the other"
     );
+}
+
+/// A where of bare equalities hashes as it did before a where took a test
+/// (#1315), so a row settled then is settled still: the basis and the hash
+/// of the field that reads the set are the ones the core gave at
+/// 913639085, where a where was a list of equalities.
+#[test]
+fn a_where_of_bare_equalities_hashes_as_it_did() {
+    let mut host = opened();
+    let listed = pending(&mut host, "o1");
+    assert_eq!(
+        listed["basis"],
+        "7573c407c9c0ea7a219efed810ad5ec5c2ff1867373481667cabe9f01928030e"
+    );
+    settle_all(&mut host, "o1");
+    let settled = host.owned("Order", "o1", USE, formulas::SETTLED);
+    assert_eq!(
+        settled["units"]["hash"],
+        "f6eec50a52ddc23c3f92c89aef37a73503a69baaec045ab4f5b141026c89de61"
+    );
+    assert_eq!(
+        settled["total"]["hash"],
+        "75d87d8026598f859997ec8ee277ff0235c16a91fd690a569cb9c7d2a40469d6"
+    );
+}
+
+// An order whose picked counts the lines that meet a where.
+fn picking(held: Value) -> Value {
+    json!({
+        "permission": "orders.compute",
+        "sets": {"picked": {"schema": "Line", "link": "order", "fold": "count", "where": held}},
+        "fields": {"units": {"from": ["picked"], "function": "orders.units"}}
+    })
+}
+
+// Each test a where takes (#1315), with a line that meets it and one that
+// does not: the fields that differ from a goods line of 10, once.
+fn where_cases() -> Vec<(Value, Value, Value)> {
+    vec![
+        (json!({"kind": "goods"}), json!({}), json!({"kind": "fee"})),
+        (
+            json!({"kind": {"eq": "goods"}}),
+            json!({}),
+            json!({"kind": "fee"}),
+        ),
+        (
+            json!({"kind": {"ne": "fee"}}),
+            json!({}),
+            json!({"kind": "fee"}),
+        ),
+        // A field with no value is not equal to the operand.
+        (
+            json!({"kind": {"ne": "fee"}}),
+            json!({"kind": null}),
+            json!({"kind": "fee"}),
+        ),
+        (
+            json!({"amount": {"gt": 10}}),
+            json!({"amount": 10.5}),
+            json!({}),
+        ),
+        (
+            json!({"amount": {"gte": 10}}),
+            json!({}),
+            json!({"amount": 9}),
+        ),
+        (
+            json!({"amount": {"lt": 10}}),
+            json!({"amount": 9}),
+            json!({}),
+        ),
+        (
+            json!({"amount": {"lte": 10}}),
+            json!({}),
+            json!({"amount": 11}),
+        ),
+        // Two tests of one field are a range, and a field with no value
+        // holds no order.
+        (
+            json!({"amount": {"gte": 10, "lt": 20}}),
+            json!({}),
+            json!({"amount": 20}),
+        ),
+        (
+            json!({"amount": {"lte": 10}}),
+            json!({}),
+            json!({"amount": null}),
+        ),
+        // Strings order by code point.
+        (
+            json!({"kind": {"gte": "g"}}),
+            json!({}),
+            json!({"kind": "fee"}),
+        ),
+        (
+            json!({"kind": {"in": ["goods", "gift"]}}),
+            json!({"kind": "gift"}),
+            json!({"kind": "fee"}),
+        ),
+        (
+            json!({"quantity": {"in": [1, 2]}}),
+            json!({"quantity": 2.0}),
+            json!({"quantity": 3}),
+        ),
+        (
+            json!({"note": {"isNull": true}}),
+            json!({}),
+            json!({"note": "late"}),
+        ),
+        (
+            json!({"note": {"isNull": false}}),
+            json!({"note": "late"}),
+            json!({}),
+        ),
+        (
+            json!({"billable": true}),
+            json!({"billable": true}),
+            json!({"billable": false}),
+        ),
+        (
+            json!({"billable": {"ne": true}}),
+            json!({}),
+            json!({"billable": true}),
+        ),
+        // Every member is met: a line of goods of 10 or more.
+        (
+            json!({"kind": "goods", "amount": {"gte": 10}}),
+            json!({}),
+            json!({"amount": 9}),
+        ),
+    ]
+}
+
+// A goods line of 10 of the order o1, with what a case gives over it.
+fn line_with(over: &Value) -> Value {
+    let mut own = json!({"orderId": "o1", "kind": "goods", "amount": 10, "quantity": 1});
+    for (field, value) in over.as_object().expect("an object") {
+        own[field] = value.clone();
+    }
+    own
+}
+
+// The patch that makes a line the one a case gives, whatever it was: every
+// field a case moves, as the line holds it.
+fn patch_to(own: &Value) -> Value {
+    let mut patch = json!({"note": null, "billable": null});
+    for (field, value) in own.as_object().expect("an object") {
+        patch[field] = value.clone();
+    }
+    patch
+}
+
+/// A set's where takes each test a Condition does, a bare value an eq: the
+/// set counts the lines that meet it, and a write of a line that moves it
+/// into or out of the where, heard, makes the order that reads the set
+/// stale, as a write that moves an equality does. One that leaves the line
+/// where it was flags nothing.
+#[test]
+fn a_write_that_moves_a_row_across_a_wheres_test_is_heard_for_each_test() {
+    for (held, within, outside) in where_cases() {
+        let (within, outside) = (line_with(&within), line_with(&outside));
+        let mut host = Host::new(
+            core(),
+            [account(), customer(), line(), order(picking(held.clone()))],
+        );
+        changed(host.create("Order", &alice(), T0, "o1", json!({})));
+        changed(host.create("Line", &alice(), T0, "l1", within.clone()));
+        changed(host.create("Line", &alice(), T0, "l2", outside.clone()));
+        let picked = |host: &mut Host| pending(host, "o1")["items"][0]["inputs"]["picked"].clone();
+        assert_eq!(picked(&mut host), json!(1), "{held}: one line meets it");
+        settle_all(&mut host, "o1");
+        assert_eq!(has_stale(&host, "o1"), json!(false), "{held}");
+
+        // Out of the where: the order hears the write and is stale.
+        changed(host.update("Line", &alice(), T0, "l1", patch_to(&outside)));
+        assert_eq!(has_stale(&host, "o1"), json!(false), "{held}");
+        heard(
+            &mut host,
+            "l1",
+            WriteKind::Update,
+            Some(within.clone()),
+            Some(outside.clone()),
+        );
+        assert_eq!(has_stale(&host, "o1"), json!(true), "{held}: a line left");
+        assert_eq!(stale_at_read(&mut host, "o1"), json!(["units"]), "{held}");
+        assert_eq!(picked(&mut host), json!(0), "{held}: no line meets it");
+        settle_all(&mut host, "o1");
+        assert_eq!(has_stale(&host, "o1"), json!(false), "{held}");
+
+        // A write that leaves the line outside the where flags nothing.
+        changed(host.update("Line", &alice(), T0, "l1", json!({"label": "moved"})));
+        let mut labelled = outside.clone();
+        labelled["label"] = json!("moved");
+        heard(
+            &mut host,
+            "l1",
+            WriteKind::Update,
+            Some(outside.clone()),
+            Some(labelled.clone()),
+        );
+        assert_eq!(
+            has_stale(&host, "o1"),
+            json!(false),
+            "{held}: nothing moved"
+        );
+
+        // Into the where again.
+        changed(host.update("Line", &alice(), T0, "l1", patch_to(&within)));
+        let mut back = within.clone();
+        back["label"] = json!("moved");
+        heard(
+            &mut host,
+            "l1",
+            WriteKind::Update,
+            Some(labelled),
+            Some(back),
+        );
+        assert_eq!(has_stale(&host, "o1"), json!(true), "{held}: a line came");
+        assert_eq!(picked(&mut host), json!(1), "{held}: one line meets it");
+    }
+}
+
+/// An empty in filters nothing, as the ORM's filter writes none for it, and
+/// a set whose where no line meets counts none and sums 0.
+#[test]
+fn an_empty_in_filters_nothing_and_a_where_no_row_meets_gives_an_empty_set() {
+    let mut host = Host::new(
+        core(),
+        [
+            account(),
+            customer(),
+            line(),
+            order(picking(json!({"kind": {"in": []}}))),
+        ],
+    );
+    changed(host.create("Order", &alice(), T0, "o1", json!({})));
+    add_line(&mut host, "l1", "o1", "goods", 10, 1);
+    add_line(&mut host, "l2", "o1", "fee", 2, 1);
+    assert_eq!(
+        pending(&mut host, "o1")["items"][0]["inputs"],
+        json!({"picked": 2})
+    );
+    let config = json!({
+        "permission": "orders.compute",
+        "sets": {
+            "dear": {"schema": "Line", "link": "order", "fold": "sum", "field": "amount", "where": {"amount": {"gt": 100}}},
+            "rows": {"schema": "Line", "link": "order", "fields": ["amount"], "where": {"amount": {"gte": 2, "lte": 9}}}
+        },
+        "fields": {"units": {"from": ["dear", "rows"], "function": "orders.units"}}
+    });
+    let mut host = Host::new(core(), [account(), customer(), line(), order(config)]);
+    changed(host.create("Order", &alice(), T0, "o1", json!({})));
+    add_line(&mut host, "l1", "o1", "goods", 10, 1);
+    add_line(&mut host, "l2", "o1", "fee", 2, 1);
+    assert_eq!(
+        pending(&mut host, "o1")["items"][0]["inputs"],
+        json!({"dear": 0, "rows": [{"amount": 2}]})
+    );
+}
+
+/// A where's tests are held to their shape at define, each named by its
+/// place: a test a Condition does not take, an order of a boolean, an
+/// isNull that is no boolean and an in that is no list. A member that is
+/// no value and no tests fails each branch of its oneOf.
+#[test]
+fn a_wheres_tests_are_refused_at_define_by_their_shape() {
+    let core = core();
+    let at = "/config/sets/picked/where/amount";
+    // What the member fails beside its tests: the oneOf and its values.
+    let refused = |held: Value, before: &[String], after: &[String]| {
+        let mut expected = before.to_vec();
+        expected.push(format!("{at}: must match exactly one schema in oneOf"));
+        for kind in ["boolean", "number", "string"] {
+            expected.push(format!("{at}: must be {kind}"));
+        }
+        expected.extend_from_slice(after);
+        assert_eq!(shape(&core, &order(picking(held))), expected);
+    };
+    refused(
+        json!({"amount": {"between": [1, 2]}}),
+        &[format!("{at}: unknown key \"between\"")],
+        &[],
+    );
+    refused(
+        json!({"amount": {"gt": true}}),
+        &[],
+        &[
+            format!("{at}/gt: must match exactly one schema in oneOf"),
+            format!("{at}/gt: must be number"),
+            format!("{at}/gt: must be string"),
+        ],
+    );
+    refused(
+        json!({"amount": {"isNull": 1}}),
+        &[],
+        &[format!("{at}/isNull: must be boolean")],
+    );
+    refused(
+        json!({"amount": {"in": 3}}),
+        &[],
+        &[format!("{at}/in: must be array")],
+    );
+    assert!(define(
+        &core,
+        &order(picking(json!({"amount": {"gt": 1, "lte": 5}})))
+    )
+    .is_ok());
 }

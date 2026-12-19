@@ -376,7 +376,9 @@ func formulaPathProblem(schema *ir.Schema, td *ir.TypeDef, name, input string) s
 // the database that composes a behavior, as a rollup's does, its link that
 // table's to-one relation to td, and each
 // field it reads one of that table, not secret: a number or an integer for
-// a sum, a min and a max, and a string, a number or a boolean for a where.
+// a sum, a min and a max, and a string, a number or a boolean for a where,
+// whose gt, gte, lt and lte take a number or a string field and an operand
+// of its kind.
 func formulaSetProblem(schema *ir.Schema, td *ir.TypeDef, name string, set formulaSet) string {
 	linking := schema.Types[set.Schema]
 	if linking == nil || linking.Role != ir.RoleDBTable || linking.JsonField {
@@ -419,13 +421,45 @@ func formulaSetProblem(schema *ir.Schema, td *ir.TypeDef, name string, set formu
 		if column == nil {
 			continue
 		}
-		scalar := column.Type == "string" || column.Type == "boolean" || slices.Contains(rollupNumbers, column.Type) || schema.Enums[column.Type] != nil
+		number := slices.Contains(rollupNumbers, column.Type)
+		scalar := column.Type == "string" || column.Type == "boolean" || number || schema.Enums[column.Type] != nil
 		if !scalar {
 			return fmt.Sprintf("sets: %s: where holds a string, a number or a boolean, and %s's %s holds %s", name, set.Schema, field, rollupKind(column))
+		}
+		// A test that orders (#1315) is held to a field it can compare and
+		// to an operand of the field's kind: the core orders two numbers
+		// and two strings, and nothing else. A bare value is an eq, and no
+		// object.
+		var tests map[string]json.RawMessage
+		if json.Unmarshal(set.Where[field], &tests) != nil {
+			continue
+		}
+		for _, test := range formulaWhereOrders {
+			operand, given := tests[test]
+			if !given {
+				continue
+			}
+			if column.Type != "string" && !number {
+				return fmt.Sprintf("sets: %s: where's %s orders a number or a string field, and %s's %s holds %s", name, test, set.Schema, field, rollupKind(column))
+			}
+			var value any
+			_ = json.Unmarshal(operand, &value)
+			_, text := value.(string)
+			_, numeric := value.(float64)
+			if (number && !numeric) || (!number && !text) {
+				return fmt.Sprintf("sets: %s: where's %s orders %s's %s, which holds %s, against %s", name, test, set.Schema, field, rollupKind(column), compactJSON(operand))
+			}
 		}
 	}
 	return ""
 }
+
+// formulaWhereOrders are the tests of a set's where that order a field's
+// value against their operand, in the order a refusal names the first that
+// fails: the core's Condition orders numbers by value and strings by code
+// point (superschematic_rules::Condition), and the handler's publish holds
+// them to the same fields (formulas_linked_check_of).
+var formulaWhereOrders = []string{"gt", "gte", "lt", "lte"}
 
 // formulaNode is a formula field of a table.
 type formulaNode struct{ table, field string }
