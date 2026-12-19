@@ -292,6 +292,9 @@ pub struct FormulasConfig {
     /// The formula fields in dependency order: each after the fields it
     /// reads, ties in the config's order.
     pub fields: Vec<FormulaField>,
+    /// The formula fields' names in the config's order, which a publish
+    /// lists the fields a config change makes stale in (#1320).
+    pub given: Vec<String>,
     /// The sets the fields read, in the config's order.
     pub sets: Vec<FormulaSet>,
     /// The permission a host needs to read what is pending and to settle.
@@ -470,6 +473,7 @@ impl FormulasConfig {
             ordered(with_across)?;
         }
         Ok(FormulasConfig {
+            given: fields.iter().map(|field| field.name.clone()).collect(),
             fields: ordered(fields)?,
             sets,
             permission: text(raw, "permission"),
@@ -725,6 +729,32 @@ impl Behavior for Formulas {
         _after: Option<&FormulasConfig>,
     ) -> Hook<Option<String>> {
         Ok(None)
+    }
+
+    // The fields the new config adds or gives another formula (#1320): one
+    // the old config lacks, and one whose entry differs in what it reads,
+    // its function, its source, its revision or whether it is overridable,
+    // in the config's order. Each has a new hash on every row, or had none.
+    // A field that reads one of them awaits it at its row's next read, and
+    // is not listed: the list is what the author changed.
+    fn config_stale(&self, before: Option<&FormulasConfig>, after: &FormulasConfig) -> Vec<String> {
+        let same = |was: &FormulaField, now: &FormulaField| {
+            was.from == now.from
+                && was.function == now.function
+                && was.source == now.source
+                && was.revision == now.revision
+                && was.overridable == now.overridable
+        };
+        after
+            .given
+            .iter()
+            .filter(|name| {
+                let was = before.and_then(|config| config.field(name));
+                let now = after.field(name);
+                !matches!((was, now), (Some(was), Some(now)) if same(was, now))
+            })
+            .cloned()
+            .collect()
     }
 
     fn check_params(

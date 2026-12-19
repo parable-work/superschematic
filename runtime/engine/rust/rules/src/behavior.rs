@@ -1072,6 +1072,19 @@ pub trait Behavior: Send + Sync + 'static {
         ))
     }
 
+    /// The own fields a change of a use's config makes stale on every row
+    /// the type holds (#1320): the fields whose values the old config
+    /// stood behind and the new one does not, until the behavior's own
+    /// rules settle them again, as a formula's function that moved leaves
+    /// each row's value. `before` is `None` for a use the new version adds.
+    /// The core asks it of a use whose config changed and of one added
+    /// ([`crate::Core::config_stale`]), and writes no row for the answer: a
+    /// host reports it beside a publish's plan. None by default.
+    fn config_stale(&self, before: Option<&Self::Config>, after: &Self::Config) -> Vec<String> {
+        let _ = (before, after);
+        Vec::new()
+    }
+
     /// Checks a use's create parameters (its entry of the create's
     /// `params`, `{}` when the create gives none) before any guard, as a
     /// createParamsSchema would: issues, by JSON pointer into the entry,

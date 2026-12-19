@@ -104,7 +104,7 @@ pub use changes::{
 };
 pub use command::{Action, Assurance, Caller, Command, ListOp};
 pub use context::{ConfigCx, Cx, View};
-pub use core::{Core, Outcome, Source, Step, MAX_ROUNDS};
+pub use core::{Core, Outcome, Source, StaleUse, Step, MAX_ROUNDS};
 pub use namespace::{
     is_valid_namespace, NamespaceCx, DEFAULT_NAMESPACE, MAX_NAMESPACE_LEN, NAMESPACE,
 };
