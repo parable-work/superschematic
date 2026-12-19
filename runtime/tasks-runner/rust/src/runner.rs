@@ -805,7 +805,13 @@ impl WorkerContext {
         for attempt in 0..=1u8 {
             let allow_preemption_retry = attempt == 0;
             let ready = self
-                .prepare_workspace(claim, parent_ctx.as_ref(), &pool, &mut active)
+                .prepare_workspace(
+                    claim,
+                    parent_ctx.as_ref(),
+                    &pool,
+                    &mut active,
+                    preemption_retried,
+                )
                 .await;
             let step = match ready {
                 Err(err) => Err(err),
@@ -1048,16 +1054,32 @@ impl WorkerContext {
         traceparent: Option<&str>,
         key: &str,
         deadline: Option<tokio::time::Instant>,
+        preemption_retried: bool,
     ) -> Result<ProvisionedPod, Error> {
         let template_id = self.resolve_template_for_claim(claim).await?;
         let pipeline_run_id = claim.check.pipeline_run_id.clone().unwrap_or_default();
-        let context = HashMap::from([
+        let mut context = HashMap::from([
             (String::from("repository"), claim.repository.clone()),
             (String::from("check_id"), claim.check.id.clone()),
             (String::from("pipeline_run_id"), pipeline_run_id),
             (String::from("sha"), claim.sha.clone()),
             (String::from("task"), claim.check.name.clone()),
         ]);
+        if preemption_retried {
+            context.insert(String::from("preemption_retried"), String::from("true"));
+        } else {
+            let spot_mode = std::env::var("TASKS_RUNNER_SPOT_MODE").unwrap_or_default();
+            let has_services = claim.services.as_ref().is_some_and(|s| !s.is_empty());
+            if spot_eligible_for_claim(
+                &spot_mode,
+                &claim.check.name,
+                claim.check.name == "plan",
+                has_services,
+                preemption_retried,
+            ) {
+                context.insert(String::from("spot_eligible"), String::from("true"));
+            }
+        }
         let labels = HashMap::from([
             (String::from("runner"), self.config.name.clone()),
             (String::from("check"), claim.check.name.clone()),
@@ -1158,6 +1180,7 @@ impl WorkerContext {
         parent_ctx: Option<&TraceContext>,
         pool: &str,
         active: &'a mut Option<ProvisionedPod>,
+        preemption_retried: bool,
     ) -> Result<(&'a ProvisionedPod, Option<i64>, String, f64, f64), Error> {
         // Only fetch after admission. Always finish readiness, even on a Git
         // error, so the caller can delete the active pod (including a replacement).
@@ -1166,7 +1189,13 @@ impl WorkerContext {
             let mut prov_span = self.telemetry.start_span("ci.pod.provision", parent_ctx);
             let prov_traceparent = prov_span.traceparent();
             let ready = self
-                .provision_ready_pod(claim, prov_traceparent.as_deref(), active, accepted)
+                .provision_ready_pod(
+                    claim,
+                    prov_traceparent.as_deref(),
+                    active,
+                    accepted,
+                    preemption_retried,
+                )
                 .await;
             if let Err(ref err) = ready {
                 prov_span.set_error(err.to_string());
@@ -1215,6 +1244,7 @@ impl WorkerContext {
         traceparent: Option<&str>,
         active: &'a mut Option<ProvisionedPod>,
         accepted: tokio::sync::oneshot::Sender<()>,
+        preemption_retried: bool,
     ) -> Result<(&'a ProvisionedPod, Option<i64>), Error> {
         let pods = self.pods()?;
         // A reacquired check keeps its ID, but the earlier Pod can already be
@@ -1228,7 +1258,10 @@ impl WorkerContext {
             u128::from_be_bytes(bytes)
         );
         let id = &active
-            .insert(self.provision_pod(claim, traceparent, &key, None).await?)
+            .insert(
+                self.provision_pod(claim, traceparent, &key, None, preemption_retried)
+                    .await?,
+            )
             .id;
         let _ = accepted.send(());
         let timeout = Duration::from_secs(self.config.pod_ready_timeout_secs);
@@ -1268,6 +1301,7 @@ impl WorkerContext {
                             traceparent,
                             &format!("{key}-replacement"),
                             Some(deadline),
+                            true,
                         )
                         .await?,
                     )
@@ -3439,6 +3473,27 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// Decides whether a check attempt is eligible for Spot/preemptible placement.
+///
+/// Never routes `plan`, checks requiring service sidecars, or preemption replays
+/// onto Spot so replayed checks always finish on On-Demand nodes.
+fn spot_eligible_for_claim(
+    mode: &str,
+    check_name: &str,
+    is_plan: bool,
+    has_services: bool,
+    preemption_retried: bool,
+) -> bool {
+    if is_plan || has_services || preemption_retried {
+        return false;
+    }
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "shards" => check_name.contains("-shard-"),
+        "all_non_plan" | "all" => true,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod restore_script_tests {
     use super::*;
@@ -3551,5 +3606,20 @@ mod restore_script_tests {
             &base("exited", None),
             "workload termination=Preempted"
         ));
+    }
+
+    #[test]
+    fn spot_eligibility_routes_only_stateless_first_attempt_leaves() {
+        assert!(!spot_eligible_for_claim("off", "page-shard-1-of-12", false, false, false));
+        assert!(!spot_eligible_for_claim("", "page-shard-1-of-12", false, false, false));
+        assert!(spot_eligible_for_claim("shards", "page-shard-1-of-12", false, false, false));
+        assert!(!spot_eligible_for_claim("shards", "rust-deps", false, false, false));
+        assert!(!spot_eligible_for_claim("shards", "plan", true, false, false));
+        assert!(!spot_eligible_for_claim("shards", "e2e-shard-1-of-4", false, true, false));
+        // Preemption replay ALWAYS forces On-Demand placement.
+        assert!(!spot_eligible_for_claim("shards", "page-shard-1-of-12", false, false, true));
+        assert!(spot_eligible_for_claim("all_non_plan", "rust-deps", false, false, false));
+        assert!(!spot_eligible_for_claim("all_non_plan", "plan", true, false, false));
+        assert!(!spot_eligible_for_claim("all_non_plan", "rust-deps", false, false, true));
     }
 }
