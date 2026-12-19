@@ -288,6 +288,43 @@ by its label, with no UI library. The models import the types
 package's validators from its root, so a site that imports them loads
 superscalar with them, `lazyValidation` or not.
 
+### A formula field's state
+
+A table that implements
+[Formulas](/superschematic/guides/formulas/) computes three values at a
+read of a row, and a view shows each as a member of its own with
+[`@computed`](/superschematic/guides/formulas/#show-errors-and-overrides-in-a-view):
+`formulas.errors`, `formulas.overridden` and `formulas.stale`. The
+record model of such a view links them to the cells they are about
+(#1319):
+
+```ts
+{ name: 'subtotal', label: 'Subtotal', optional: true, shape: { kind: 'number' },
+  formula: { errors: 'errors', overridden: 'overridden', stale: 'stale' } },
+{ name: 'errors', label: 'Errors', optional: false, shape: { kind: 'json' }, formulaState: 'errors' },
+```
+
+- `formulaState` marks a member that holds one of the three, so a
+  display need not show it as a field of the row.
+- `formula` is on each field a formula computes. It names the members
+  the record holds, and leaves out the ones the view does not show.
+
+`formulaCell` reads one cell's state from a row through that link:
+
+```ts
+import { LineViewRecord, formulaCell, recordField } from "@acme/orders-api-ui";
+
+const cell = formulaCell(recordField(LineViewRecord, "subtotal")!, line);
+// { error?: { class?, message, input? }, overridden?: { by, at }, stale: boolean }
+```
+
+`error` says why the cell is empty, `overridden` who typed over the
+function and when, in milliseconds, and `stale` whether the value is out
+of date, false when the view has no `formulas.stale` member. It answers
+`undefined` for a field no formula computes. A record of a view with
+none of the three members is as it was. The `./react` entry draws no
+mark of its own for a cell's state yet.
+
 ### Resource views
 
 A table the API serves with

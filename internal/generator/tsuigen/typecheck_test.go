@@ -42,62 +42,9 @@ func TestTheGoldenPackageTypeChecksAndRenders(t *testing.T) {
 	if err != nil {
 		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun not available: %v", err))
 	}
-	paths := testpaths.Local(t)
 	f := loadFixture(t)
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// The types packages of the API and of its database, whose table's
-	// @source views the API's re-exports.
-	for _, name := range []string{fixtureDatabase, fixtureService} {
-		schema, deps := f.schema, f.deps
-		if name == fixtureDatabase {
-			schema, deps = f.deps[fixtureDatabase], nil
-		}
-		tsOutput, err := tsgen.Generate(schema, tsgen.Options{SchemaName: name, Clock: fixtureClock, Registry: registry.New(naming.Default()), Dependencies: deps})
-		if err != nil {
-			t.Fatalf("tsgen.Generate %s: %v", name, err)
-		}
-		typesDir := filepath.Join(root, "types", "typescript", name)
-		if err := tsgen.SetScalarLibSpec(tsOutput, paths, typesDir); err != nil {
-			t.Fatal(err)
-		}
-		if err := tsgen.WriteTypes(tsOutput, typesDir); err != nil {
-			t.Fatal(err)
-		}
-	}
-	sdkDir := filepath.Join(root, "sdk", "typescript", fixtureService)
-	if err := sdkgen.WriteSDKWithTools(f.sdk, f.api, sdkDir, fixtureClock); err != nil {
-		t.Fatal(err)
-	}
-	uiDir := filepath.Join(root, "ui", "typescript", fixtureService)
-	if err := f.pkg.Write(uiDir); err != nil {
-		t.Fatal(err)
-	}
-	for name, want := range treeOf(t, filepath.Join("testdata", "golden", fixtureService)) {
-		got, err := os.ReadFile(filepath.Join(uiDir, name))
-		if err != nil || string(got) != string(want) {
-			t.Fatalf("%s is not what the golden pins (%v): regenerate it with -update", name, err)
-		}
-	}
-	if err := (tsgen.WorkspaceRoot{OutputRoot: root, Paths: paths}).Write(); err != nil {
-		t.Fatal(err)
-	}
-	run := func(dir string, args ...string) {
-		t.Helper()
-		cmd := exec.Command(bunPath, args...)
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("bun %v in %s: %v\n%s", args, dir, err, out)
-		}
-	}
-	install := exec.Command(bunPath, "install")
-	install.Dir = root
-	if out, err := install.CombinedOutput(); err != nil {
-		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed (likely offline): %v\n%s", err, out))
-	}
+	uiDir, run := f.workspace(t, bunPath, true)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(uiDir)))
 	run(uiDir, "x", "tsc", "--noEmit", "--pretty", "false", "-p", ".")
 
 	// React and its server renderer, which a site brings, beside the
@@ -133,4 +80,70 @@ func TestTheGoldenPackageTypeChecksAndRenders(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(uiDir, "test", "./ui.test.tsx")
+}
+
+// workspace writes the types packages of the fixture API and of its
+// database, whose table's @source views the API's re-exports, its SDK and
+// its form and record models into one Bun workspace, as a build does, and
+// installs it. With pinned, the models' package is first held to the
+// golden of every file it writes. It answers the models' package's
+// directory, ui/typescript/<service> under the workspace's root, and a
+// run of bun in a directory, which fails the test on an error.
+func (f fixture) workspace(t *testing.T, bunPath string, pinned bool) (uiDir string, run func(dir string, args ...string)) {
+	t.Helper()
+	paths := testpaths.Local(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{f.database, f.service} {
+		schema, deps := f.schema, f.deps
+		if name == f.database {
+			schema, deps = f.deps[f.database], nil
+		}
+		tsOutput, err := tsgen.Generate(schema, tsgen.Options{SchemaName: name, Clock: fixtureClock, Registry: registry.New(naming.Default()), Dependencies: deps})
+		if err != nil {
+			t.Fatalf("tsgen.Generate %s: %v", name, err)
+		}
+		typesDir := filepath.Join(root, "types", "typescript", name)
+		if err := tsgen.SetScalarLibSpec(tsOutput, paths, typesDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := tsgen.WriteTypes(tsOutput, typesDir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sdkDir := filepath.Join(root, "sdk", "typescript", f.service)
+	if err := sdkgen.WriteSDKWithTools(f.sdk, f.api, sdkDir, fixtureClock); err != nil {
+		t.Fatal(err)
+	}
+	uiDir = filepath.Join(root, "ui", "typescript", f.service)
+	if err := f.pkg.Write(uiDir); err != nil {
+		t.Fatal(err)
+	}
+	if pinned {
+		for name, want := range treeOf(t, filepath.Join("testdata", "golden", f.service)) {
+			got, err := os.ReadFile(filepath.Join(uiDir, name))
+			if err != nil || string(got) != string(want) {
+				t.Fatalf("%s is not what the golden pins (%v): regenerate it with -update", name, err)
+			}
+		}
+	}
+	if err := (tsgen.WorkspaceRoot{OutputRoot: root, Paths: paths}).Write(); err != nil {
+		t.Fatal(err)
+	}
+	run = func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command(bunPath, args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("bun %v in %s: %v\n%s", args, dir, err, out)
+		}
+	}
+	install := exec.Command(bunPath, "install")
+	install.Dir = root
+	if out, err := install.CombinedOutput(); err != nil {
+		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed (likely offline): %v\n%s", err, out))
+	}
+	return uiDir, run
 }

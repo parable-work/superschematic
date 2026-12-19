@@ -1,9 +1,10 @@
 // Package uimodel is the one reading of a schema a generated UI applies:
 // how a field is labeled, which control a form gives it and what rules
 // bound it, how a form holds an object type's fields (nested objects,
-// rows, groups of an enum's members), and the @display rules a record's
+// rows, groups of an enum's members), the @display rules a record's
 // components follow (its noun, its title, its summary, an amount's
-// currency). It holds no UI library and writes no code: the Topcoat
+// currency), and where a record holds the state of a formula field
+// (#1319). It holds no UI library and writes no code: the Topcoat
 // extension renders it as a Rust crate, and a Site's build as TypeScript
 // (#699), so the two never read @display or a field's rules apart.
 package uimodel

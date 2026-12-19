@@ -1,0 +1,151 @@
+# The lines of fixture-formula-cells-db, as three views show them. LineView
+# holds every state its table's Formulas computes at a read (#1319): the
+# errors, typed by formula field, who typed over which field, and the
+# names of the stale fields, so its record links subtotal and total to all
+# three. LineFailures holds the errors alone, under a name of its own, and
+# one formula field. LinePlain holds the formula fields and no state, and
+# is the record it would be with no Formulas.
+name: fixture-formula-cells-api
+kind: API
+imports:
+  - package: "@schemas/fixture-formula-cells-db"
+    types: [Line]
+scalars:
+  Identity.UUID:
+    name: Identity.UUID
+    languagePrimitive: string
+  Generic.JSON:
+    name: Generic.JSON
+    languagePrimitive: object
+types:
+  # Why a formula field holds no value.
+  FormulaError:
+    name: FormulaError
+    role: APIView
+    fields:
+      - name: class
+        typeRef: { name: string }
+      - name: message
+        typeRef: { name: string }
+        required: true
+      - name: input
+        typeRef: { name: string }
+  # A line's errors, by formula field.
+  LineErrors:
+    name: LineErrors
+    role: APIView
+    fields:
+      - name: subtotal
+        typeRef: { name: FormulaError }
+      - name: total
+        typeRef: { name: FormulaError }
+  # A line with the state of its formulas.
+  LineView:
+    name: LineView
+    role: APIView
+    source: { target: fixture-formula-cells-db.Line }
+    display:
+      noun: Line
+      titleField: item
+      summaryFields: [item, quantity, subtotal, total]
+    fields:
+      - name: id
+        typeRef: { name: Identity.UUID }
+        required: true
+      - name: item
+        typeRef: { name: string }
+        required: true
+      - name: quantity
+        typeRef: { name: number }
+        required: true
+      - name: unitPrice
+        typeRef: { name: number }
+        required: true
+      - name: subtotal
+        typeRef: { name: number }
+      - name: total
+        typeRef: { name: number }
+      - name: errors
+        typeRef: { name: LineErrors }
+        required: true
+        computed: formulas.errors
+      - name: overridden
+        typeRef: { name: Generic.JSON }
+        required: true
+        computed: formulas.overridden
+      - name: stale
+        typeRef: { name: string, isArray: true }
+        required: true
+        computed: formulas.stale
+  # A line and what failed of it.
+  LineFailures:
+    name: LineFailures
+    role: APIView
+    source: { target: fixture-formula-cells-db.Line }
+    fields:
+      - name: id
+        typeRef: { name: Identity.UUID }
+        required: true
+      - name: total
+        typeRef: { name: number }
+      - name: failures
+        typeRef: { name: Generic.JSON }
+        required: true
+        computed: formulas.errors
+  # A line with no state of its formulas.
+  LinePlain:
+    name: LinePlain
+    role: APIView
+    source: { target: fixture-formula-cells-db.Line }
+    fields:
+      - name: id
+        typeRef: { name: Identity.UUID }
+        required: true
+      - name: subtotal
+        typeRef: { name: number }
+      - name: total
+        typeRef: { name: number }
+operationSets:
+  - name: LineOperations
+    operations:
+      # The lines, twenty to a page unless the caller asks for up to fifty.
+      - name: listLines
+        typeRef: { name: LineView, isArray: true }
+        required: true
+        httpMethod: GET
+        restPath: lines
+        tableOperation: {}
+        page: { defaultLimit: 20, maxLimit: 50 }
+      # One line.
+      - name: getLine
+        typeRef: { name: LineView }
+        required: true
+        httpMethod: GET
+        restPath: "lines/{id}"
+        tableOperation: {}
+        arguments:
+          - name: id
+            typeRef: { name: Identity.UUID }
+            required: true
+      # What failed of one line.
+      - name: getLineFailures
+        typeRef: { name: LineFailures }
+        required: true
+        httpMethod: GET
+        restPath: "lines/{id}/failures"
+        tableOperation: {}
+        arguments:
+          - name: id
+            typeRef: { name: Identity.UUID }
+            required: true
+      # One line, with no state.
+      - name: getLinePlain
+        typeRef: { name: LinePlain }
+        required: true
+        httpMethod: GET
+        restPath: "lines/{id}/plain"
+        tableOperation: {}
+        arguments:
+          - name: id
+            typeRef: { name: Identity.UUID }
+            required: true

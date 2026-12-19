@@ -267,6 +267,60 @@ export interface RecordField {
   readonly shape: Shape;
   /** Where the label of a value that names an item of another list comes from. */
   readonly reference?: ChoiceSource;
+  /**
+   * Set on a member that holds a state of the row's formulas, which its
+   * view computes at a read (`@computed("formulas.errors")`, #1319). It is
+   * no value of the row's own: a display marks the cells with it
+   * (formulaCell).
+   */
+  readonly formulaState?: FormulaStateKind;
+  /**
+   * On a field a formula of the record's table computes: the record's
+   * members that hold the formulas' state, the ones the record has.
+   */
+  readonly formula?: FormulaMembers;
+}
+
+/**
+ * A state of a row's formulas (Formulas, #1319): `errors` is each failed
+ * field's error and `overridden` who typed over each field and when, both
+ * by formula field, and `stale` is the names of the fields that are out of
+ * date.
+ */
+export type FormulaStateKind = 'errors' | 'overridden' | 'stale';
+
+/** The record's members that hold each state of its formulas, by name. */
+export interface FormulaMembers {
+  readonly errors?: string;
+  readonly overridden?: string;
+  readonly stale?: string;
+}
+
+/**
+ * Why a formula field holds no value: its function's failure, `class`
+ * `input` for a field that reads a failed one (`input` names it, or a set
+ * with too many rows) and `invalid` for a value the field's type refuses.
+ */
+export interface FormulaError {
+  readonly class?: string;
+  readonly message: string;
+  readonly input?: string;
+}
+
+/** Who typed a value over a formula field, and when, in milliseconds since the epoch. */
+export interface FormulaOverride {
+  readonly by: string;
+  readonly at: number;
+}
+
+/** The state of one formula field of one row. */
+export interface FormulaCell {
+  /** The field's error, when its function failed: the cell is empty because of it. */
+  readonly error?: FormulaError;
+  /** Set when the value is one a person typed over the function. */
+  readonly overridden?: FormulaOverride;
+  /** Whether the value is out of date; false when the record holds no stale member. */
+  readonly stale: boolean;
 }
 
 /** How a display shows a value of one object type an operation returns. */
@@ -799,6 +853,43 @@ export function showValue(shape: Shape, value: unknown, record?: { readonly [nam
 /** The field of record named name. */
 export function recordField(record: RecordModel, name: string): RecordField | undefined {
   return record.fields.find(field => field.name === name);
+}
+
+/**
+ * The state of field in row, for a field a formula computes (#1319): read
+ * from the members of the row that field.formula names, at the field's own
+ * name. Undefined for a field that is no formula's, and in a record that
+ * holds none of the members. A member the row lacks, or one that holds
+ * something else, gives no state.
+ */
+export function formulaCell(field: RecordField, row: unknown): FormulaCell | undefined {
+  const members = field.formula;
+  if (members === undefined) {
+    return undefined;
+  }
+  const held = (member: string | undefined): unknown =>
+    member !== undefined && row !== null && typeof row === 'object' ? (row as { [name: string]: unknown })[member] : undefined;
+  const entry = (member: string | undefined): { [name: string]: unknown } | undefined => {
+    const byField = held(member);
+    const value = byField !== null && typeof byField === 'object' && !Array.isArray(byField) ? (byField as { [name: string]: unknown })[field.name] : undefined;
+    return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as { [name: string]: unknown }) : undefined;
+  };
+  const failed = entry(members.errors);
+  const written = entry(members.overridden);
+  const stale = held(members.stale);
+  return {
+    ...(failed !== undefined && typeof failed.message === 'string'
+      ? {
+          error: {
+            ...(typeof failed.class === 'string' ? { class: failed.class } : {}),
+            message: failed.message,
+            ...(typeof failed.input === 'string' ? { input: failed.input } : {}),
+          },
+        }
+      : {}),
+    ...(written !== undefined && typeof written.by === 'string' && typeof written.at === 'number' ? { overridden: { by: written.by, at: written.at } } : {}),
+    stale: Array.isArray(stale) && stale.includes(field.name),
+  };
 }
 
 /** A record's title: its title field's value, else its noun. */

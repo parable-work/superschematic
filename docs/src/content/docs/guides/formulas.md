@@ -284,7 +284,10 @@ build holds each declared type to the record the config gives, a member
 per formula field and none required, and `Generic.JSON` holds either.
 To list the rows with a failed field, filter on the stored `hasError`.
 In development and runtime mode a row's read carries them as
-`formulasErrors` and `formulasOverridden`.
+`formulasErrors` and `formulasOverridden`. The API's generated UI
+package links each formula field of the view's record to these members,
+and reads one cell's state with `formulaCell`
+([A formula field's state](/superschematic/guides/static-sites/#a-formula-fields-state)).
 
 ## Change a function
 

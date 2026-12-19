@@ -30,38 +30,49 @@ const (
 
 var fixtureClock = codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 
-// fixture is the fixture's schema, its routes, its SDK and the notes its
+// fixture is a fixture API and its database, by name, and what load
+// builds of them: the API's schema, its routes, its SDK and the notes its
 // models' build wrote, with the package Generate built.
 type fixture struct {
-	schema *ir.Schema
-	deps   map[string]*ir.Schema
-	api    *apigen.APIOutput
-	sdk    *sdkgen.SDKOutput
-	pkg    *Package
-	notes  []string
+	service  string
+	database string
+	schema   *ir.Schema
+	deps     map[string]*ir.Schema
+	api      *apigen.APIOutput
+	sdk      *sdkgen.SDKOutput
+	pkg      *Package
+	notes    []string
 }
 
 // loadFixture builds fixture-ui-api's SDK and its form and record models,
 // after edits to its schema.
 func loadFixture(t *testing.T, edits ...func(*ir.Schema)) fixture {
 	t.Helper()
-	schema, err := loader.LoadService(filepath.Join("testdata", "services", fixtureService))
+	return fixture{service: fixtureService, database: fixtureDatabase}.load(t, edits...)
+}
+
+// load builds the SDK and the form and record models of the fixture API
+// f names, whose database is the fixture f names, after edits to the
+// API's schema.
+func (f fixture) load(t *testing.T, edits ...func(*ir.Schema)) fixture {
+	t.Helper()
+	schema, err := loader.LoadService(filepath.Join("testdata", "services", f.service))
 	if err != nil {
-		t.Fatalf("load %s: %v", fixtureService, err)
+		t.Fatalf("load %s: %v", f.service, err)
 	}
-	db, err := loader.LoadService(filepath.Join("testdata", "services", fixtureDatabase))
+	db, err := loader.LoadService(filepath.Join("testdata", "services", f.database))
 	if err != nil {
-		t.Fatalf("load %s: %v", fixtureDatabase, err)
+		t.Fatalf("load %s: %v", f.database, err)
 	}
-	deps := map[string]*ir.Schema{fixtureDatabase: db}
+	deps := map[string]*ir.Schema{f.database: db}
 	for _, edit := range edits {
 		edit(schema)
 	}
-	api, err := apigen.Generate(schema, apigen.Options{Provider: sessionauth.Provider{}, SchemaName: fixtureService, Clock: fixtureClock})
+	api, err := apigen.Generate(schema, apigen.Options{Provider: sessionauth.Provider{}, SchemaName: f.service, Clock: fixtureClock})
 	if err != nil {
 		t.Fatalf("apigen.Generate: %v", err)
 	}
-	tsOutput, err := tsgen.Generate(schema, tsgen.Options{SchemaName: fixtureService, Clock: fixtureClock, Dependencies: deps})
+	tsOutput, err := tsgen.Generate(schema, tsgen.Options{SchemaName: f.service, Clock: fixtureClock, Dependencies: deps})
 	if err != nil {
 		t.Fatalf("tsgen.Generate: %v", err)
 	}
@@ -69,7 +80,7 @@ func loadFixture(t *testing.T, edits ...func(*ir.Schema)) fixture {
 	if err != nil {
 		t.Fatalf("sdkgen.Generate: %v", err)
 	}
-	f := fixture{schema: schema, deps: deps, api: api, sdk: sdk}
+	f.schema, f.deps, f.api, f.sdk = schema, deps, api, sdk
 	f.pkg, err = Generate(Options{Schema: schema, Dependencies: deps, API: api, SDK: sdk, Naming: naming.Default(), Note: func(note string) { f.notes = append(f.notes, note) }})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)

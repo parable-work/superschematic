@@ -83,6 +83,14 @@ type RecordField struct {
 	// Why is the build log's reason an amount field shows as a number
 	// (CurrencyOf's Why), empty for any other field.
 	Why string
+	// FormulaState is the state of the row's formulas the field holds,
+	// for a member its view computes from its table's Formulas
+	// (@computed("formulas.errors"), #1319); empty for any other field.
+	FormulaState FormulaState
+	// Formula is where the record holds the field's state, for a field
+	// that reads a formula field of the record's table when the record
+	// holds a member of its state (#1319); nil otherwise.
+	Formula *FormulaCell
 }
 
 // Records builds the record of each object type a display shows, once per
@@ -134,6 +142,7 @@ func (b *Records) RecordOf(typeDef *ir.TypeDef) *Record {
 		}
 		f.Shape = b.shapeOf(f.Def.TypeRef, currency)
 	}
+	b.formulaCells(typeDef, rec)
 	if title := TitleField(typeDef); title != nil {
 		if f := held[title]; f != nil && f.Shape.Kind == ShapeText {
 			rec.Title = f
