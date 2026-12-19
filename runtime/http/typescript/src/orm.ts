@@ -26,6 +26,7 @@ import { canonicalJson as fieldCanonicalJson, isFieldKeyring, parseWebFieldKeys,
 import { columnKey, decodeRow, decodeValue, decodeVector, encodeParam, vectorDistance, type RowField } from './pgcodec.js';
 import { queriesOf, type QueryDefinition, type QueryTenantScope } from './queries.js';
 import { HOLDS, SEAT, type SeatFilter } from './row-rule.js';
+import { FORMULAS_CALLER, type FormulaRunner, type FormulaSettling } from './rules-formulas.js';
 import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, tenantRulesStore, runChange, runCreate, runDeadline, runDelete, runTableOperation, runUpdate, spendEvent, RulesRefusal, RulesVersionConflictError, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type PermissionsLookup, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
 import { parseArray } from './pgtext.js';
 import { formatDuration, parseDuration } from './queue-core.js';
@@ -2067,6 +2068,26 @@ export interface OrmOptions {
    */
   readonly permissionsLookup?: PermissionsLookup;
   /**
+   * The host's formula evaluator (#1314, ./rules-formulas):
+   * @superschematic/formulas makes one. With it a write through the
+   * behaviors' core that leaves a row with a stale formula settles the
+   * row's sources in the write's own transaction, so a createOne and an
+   * updateOne resolve to the row with their values, and an operation's
+   * write leaves them settled; on D1, which has no interactive
+   * transaction, the settle is a second batch after the write's. A field
+   * that names its function is the implementation's to settle, and so is
+   * one that awaits it. A settle the core refuses leaves the row stale,
+   * and the write stands. Without it a source is settled by hand, as a
+   * named function is (the Formulas use's pending and settle).
+   */
+  readonly formulas?: FormulaRunner;
+  /**
+   * The caller the repositories settle formulas as (formulas): the host
+   * itself, which each settle gives the permission its table's Formulas
+   * config names. The subject "formulas" unless given.
+   */
+  readonly formulasCaller?: CoreCaller;
+  /**
    * Called once after a transaction has committed, and its connection is
    * back in the pool, with each behavior queue the transaction wrote
    * messages to (#1095, ./behavior-wake's BehaviorWakeHook): the schema
@@ -2309,6 +2330,8 @@ interface Runner {
   readonly sqlite?: OrmSqlite;
   /** What answers the behaviors' core's permissions read (OrmOptions.permissionsLookup); absent for an ORM opened with none. */
   readonly permissionsLookup?: PermissionsLookup;
+  /** What the repositories settle formulas with (OrmOptions.formulas and formulasCaller, #1314); absent for an ORM opened with no evaluator. */
+  readonly formulas?: FormulaSettling;
   /** Whom a committed transaction's behavior queues are reported to, and the schema they are in (OrmOptions.onBehaviorWake). */
   readonly wake?: WakeReport;
   /** The behavior queues the runner's transaction has written messages to; absent outside one. */
@@ -2325,8 +2348,8 @@ interface WakeReport {
   readonly schema?: string;
 }
 
-/** What a transaction's runner keeps of the runner it began on: the types each statement reads with, SQLite's pool (OrmSqlite), the permissions lookup, and what its behavior queues and signals are reported with and collected in. */
-type RunnerBase = Pick<Runner, 'types' | 'sqlite' | 'permissionsLookup' | 'wake' | 'wakes' | 'signalHook' | 'signals'>;
+/** What a transaction's runner keeps of the runner it began on: the types each statement reads with, SQLite's pool (OrmSqlite), the permissions lookup, what formulas are settled with, and what its behavior queues and signals are reported with and collected in. */
+type RunnerBase = Pick<Runner, 'types' | 'sqlite' | 'permissionsLookup' | 'formulas' | 'wake' | 'wakes' | 'signalHook' | 'signals'>;
 
 async function run(runner: Runner, text: string, values: unknown[]): Promise<{ rows: Record<string, unknown>[]; rowCount: number }> {
   const result = await runner.queryable.query(runner.types === undefined ? { text, values } : { text, values, types: runner.types });
@@ -3182,6 +3205,7 @@ class TableRepository implements PlainRepository<Values> {
           types: this.runner.types,
           sqlite: this.runner.sqlite,
           permissionsLookup: this.runner.permissionsLookup,
+          formulas: this.runner.formulas,
           wake: this.runner.wake,
           wakes,
           signalHook: this.runner.signalHook,
@@ -6479,6 +6503,9 @@ class TableRepository implements PlainRepository<Values> {
     // the transaction it runs in, and reported once that has committed (#1095, #697).
     const wakes = this.runner.wakes;
     const signals = this.runner.signals;
+    // The host's evaluator settles the sources a command leaves stale, in
+    // the command's transaction (#1314).
+    const formulas = this.runner.formulas;
     const onSignals = signals
       ? (emitted: readonly { readonly row: { readonly type: string; readonly key?: string | null }; readonly useId: string; readonly name: string; readonly data: unknown }[]) => {
           const layoutTypes = this.orm.rules?.types;
@@ -6508,6 +6535,7 @@ class TableRepository implements PlainRepository<Values> {
         reaches,
         readFilter,
         ...(lookup ? { permissionsLookup: lookup } : {}),
+        ...(formulas ? { formulas } : {}),
         ...(wakes ? { onQueued: messages => wakes.add(messages) } : {}),
         ...(onSignals ? { onSignals } : {}),
       };
@@ -6521,6 +6549,7 @@ class TableRepository implements PlainRepository<Values> {
       reaches,
       readFilter,
       ...(permissionsLookup ? { permissionsLookup } : {}),
+      ...(formulas ? { formulas } : {}),
       ...(wakes ? { onQueued: messages => wakes.add(messages) } : {}),
       ...(onSignals ? { onSignals } : {}),
     };
@@ -7566,15 +7595,17 @@ export function ormOfRuntime<R>(pool: OrmPool, orm: OrmDefinition, runtime: OrmR
   const opened: OpenedRuntime = {
     ...runtime,
     ...(opts.permissionsLookup ? { permissionsLookup: opts.permissionsLookup } : {}),
+    ...(opts.formulas ? { formulas: { evaluator: opts.formulas, caller: opts.formulasCaller ?? FORMULAS_CALLER } } : {}),
     wake: { ...(opts.onBehaviorWake ? { hook: opts.onBehaviorWake } : {}), ...(schema !== undefined ? { schema } : {}) },
     ...(opts.onBehaviorSignals ? { signalHook: opts.onBehaviorSignals } : {}),
   };
   return ormWith<R>(bound, orm, opened, opts.user === undefined ? CALLER : userOf(opts.user), keys, opts.rules, undefined, opts.user === undefined ? CALLER : viewerOf(opts.user));
 }
 
-/** What an ORM was opened with beside its dialect's runtime: the permissions lookup its options name, and what its behavior queues and signals are reported with. */
+/** What an ORM was opened with beside its dialect's runtime: the permissions lookup its options name, what its formulas are settled with, and what its behavior queues and signals are reported with. */
 type OpenedRuntime = OrmRuntime & {
   readonly permissionsLookup?: PermissionsLookup;
+  readonly formulas?: FormulaSettling;
   readonly wake?: WakeReport;
   readonly signalHook?: BehaviorSignalHook;
 };
@@ -7632,6 +7663,7 @@ function ormWith<R>(
     types: runtime.types,
     sqlite: pool.sqlite,
     permissionsLookup: runtime.permissionsLookup,
+    formulas: runtime.formulas,
     wake: runtime.wake,
     signalHook: runtime.signalHook,
   };
@@ -7658,7 +7690,7 @@ function ormWith<R>(
           fn(
             txOf<R>(
               orm,
-              { types: runtime.types, sqlite: pool.sqlite, permissionsLookup: runtime.permissionsLookup, wake: runtime.wake, wakes, signalHook: runtime.signalHook, signals },
+              { types: runtime.types, sqlite: pool.sqlite, permissionsLookup: runtime.permissionsLookup, formulas: runtime.formulas, wake: runtime.wake, wakes, signalHook: runtime.signalHook, signals },
               client,
               acting,
               keys,

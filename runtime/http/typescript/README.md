@@ -347,6 +347,17 @@ Its entry points:
   route behind a reader Bearer token, `compileLakeSelectSql`, and the
   executors `sqlDatabaseLakeExecutor` and `pgPoolLakeExecutor`
   ([Live data lake](https://parable-work.github.io/superschematic/guides/lake/)).
+- `@superschematic/http-runtime/formulas`, what a host of a Formulas
+  field that gives its source reads (#1314): `stripTypeScriptTypes`, the
+  evaluator's `stripTypes` for a TypeScript source, and `computeFormulas`
+  and `pendingFormulas`, which compute a row's `pending` answer for a
+  settle made by hand. `createOrm(pool, { formulas, formulasCaller })`
+  takes a formula evaluator (`@superschematic/formulas` makes one; the
+  runtime depends on no evaluator) and settles the sources of each row a
+  create, an update or an operation leaves stale, in the write's
+  transaction, or in a second batch on D1, as `formulasCaller` holding
+  the permission the type's config names. A settle the core refuses
+  leaves the row stale, and the write stands.
 
 The main entry, `./hono`, `./openapi`, `./mcp`, `./workers`, `./d1`,
 `./r2`, `./workers-telemetry`, `./providers`, `./builder`, `./keysig`,

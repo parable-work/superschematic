@@ -359,6 +359,7 @@ func (w WorkspaceRoot) Manifest() (string, error) {
 		{n.HTTPRuntimeNpmPackage, w.Paths.HTTPRuntimeTypeScript},
 		{n.VersionGraphNpmPackage, w.Paths.VersionGraphTypeScript},
 		{n.RulesNpmPackage, w.Paths.RulesTypeScript},
+		{n.FormulasNpmPackage, w.Paths.FormulasTypeScript},
 	} {
 		rel, err := naming.PhysicalRelPath(w.OutputRoot, local.dir)
 		if err != nil {

@@ -22,7 +22,7 @@ const namingFixtureDir = "testdata/naming"
 // carry: module roots, npm scope, Python module prefixes, crate prefixes,
 // the runtime modules, the scalar library, the history actor setting and
 // the vendor extension prefix.
-var defaultCoordinateRE = regexp.MustCompile(`x-superschematic|superschematic\.history_actor_id|example\.com/schemas|@schemas/|schemas_types_|schemas_[a-z0-9_]+_sdk|schemas-[a-z0-9-]+-(types|sdk|api)|parable-work/superschematic|parable-work/superscalar|superschematic-http-runtime|@superschematic/http-runtime|@superschematic/versiongraph|@superschematic/rules|@superschematic/engine\b|superschematic[-_]versiongraph|\bsuperscalar\b`)
+var defaultCoordinateRE = regexp.MustCompile(`x-superschematic|superschematic\.history_actor_id|example\.com/schemas|@schemas/|schemas_types_|schemas_[a-z0-9_]+_sdk|schemas-[a-z0-9-]+-(types|sdk|api)|parable-work/superschematic|parable-work/superscalar|superschematic-http-runtime|@superschematic/http-runtime|@superschematic/versiongraph|@superschematic/rules|@superschematic/formulas|@superschematic/engine\b|superschematic[-_]versiongraph|\bsuperscalar\b`)
 
 // TestRunWithFixtureNamingEmitsFixtureNames builds the fixture services with
 // a superschematic.toml whose every value differs from the core defaults,

@@ -89,6 +89,10 @@ const (
 	cloudSQLConnectorVersion = "1.12.0"
 )
 
+// formulasBehavior is the behavior whose fields' sources a TypeScript
+// server's formula evaluator runs (#1314).
+const formulasBehavior = "Formulas"
+
 // TelemetryPackages are the OpenTelemetry packages the HTTP runtime's
 // ./telemetry entry imports, which every Bun server, job and worker
 // depends on (D67): the runtime's optional peer dependencies, at the
@@ -364,6 +368,17 @@ type TypeScriptServer struct {
 	// [paths] rules_typescript names, and a checkout's image builds its
 	// WebAssembly module and emits its dist/.
 	Rules bool
+
+	// Formulas is the variable that holds the formula evaluator
+	// (Naming.FormulasNpmPackage) when the entrypoint opens the
+	// repositories of a database one of whose tables gives a Formulas
+	// field its source (#1314): the entrypoint makes it once and opens
+	// each such database's repositories with it, which settle a row's
+	// sources in the write's transaction. The package then depends on the
+	// evaluator's package, which the workspace's root overrides with the
+	// checkout the naming file's [paths] formulas_typescript names. Empty
+	// otherwise.
+	Formulas string
 
 	// VersionGraphPool is the name the entrypoint imports the version-graph
 	// package's pgPool as (Naming.VersionGraphNpmPackage's ./postgres
@@ -704,6 +719,16 @@ type TypeScriptAPI struct {
 	// with (D85); empty for a database without one.
 	ORMFieldKeys string
 
+	// Formulas is the server's formula evaluator, TypeScriptServer.Formulas,
+	// when Database has a table whose Formulas field gives its source
+	// (#1314), which the repositories open with; empty otherwise.
+	// FormulasSubject is who they settle as: the API as a behavior worker
+	// of its is named (ir.BehaviorWorkerSubject), the behavior in the
+	// worker's place, to whom each settle gives the permission its table's
+	// config names.
+	Formulas        string
+	FormulasSubject string
+
 	// Behaviors is true when the API serves a table's behavior operations
 	// (D103) or has an operation marked @tableOperation (D106), which its
 	// router runs through Deps.orm: main.ts hands the router the
@@ -1002,6 +1027,11 @@ type TypeScriptDocker struct {
 	// version-graph core's WebAssembly module from, nil when the server
 	// serves no version graph's operations (D138).
 	VersionGraph *tsVersionGraphDocker
+
+	// Formulas is the formula evaluator's npm package (#1314), whose
+	// dist/ the build stage emits, when the entrypoint makes the
+	// evaluator; empty otherwise.
+	Formulas string
 
 	// Runtime are the directories the image copies from the build stage:
 	// the workspace's root, then every package the server reaches outside
@@ -1461,6 +1491,22 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 					// drain.ts and table_deriver.ts all pass the secret as-is
 					// without importing node:crypto (D85, D182).
 					api.ORMFieldKeys = api.Config + "." + key
+				}
+				if source := o.Deps.FormulaSource; source != "" {
+					// The repositories settle a formula's source with the
+					// host's evaluator (#1314), which a Workers bundle does
+					// not carry: its engine is a WebAssembly module of its
+					// own, and the bundle and a Worker's version hold
+					// superscalar's, the behaviors' core's and the version
+					// graph core's alone.
+					if in.Workers {
+						return nil, fmt.Errorf("stack %s: %s %s of %s opens %s, whose %s gives its formula's source (#1314), which the %s's formula evaluator runs, and a Workers bundle carries no evaluator yet; run the %s in a container, or name a function for the field and settle it from the implementation", in.Stack, s.Kind, in.Server, o.SchemaName, o.Deps.Database, source, s.Kind, s.Kind)
+					}
+					if s.Formulas == "" {
+						s.Formulas = taken.Take("formulaEvaluator")
+					}
+					api.Formulas = s.Formulas
+					api.FormulasSubject = ir.BehaviorWorkerSubject(o.SchemaName, formulasBehavior)
 				}
 				if d.ORM == "" {
 					stem := varStem(d.Service)
@@ -2474,6 +2520,10 @@ func (s *TypeScriptServer) planPackage() {
 		// package's Postgres client (D138).
 		deps[s.Naming.VersionGraphNpmPackage] = "*"
 	}
+	if s.Formulas != "" {
+		// The entrypoint makes the formula evaluator (#1314).
+		deps[s.Naming.FormulasNpmPackage] = "*"
+	}
 	dev := map[string]string{
 		"@types/node": tsrestgen.NodeTypesVersion,
 		"typescript":  tsrestgen.TypeScriptVersion,
@@ -2715,6 +2765,26 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 			d.Include = append(d.Include, rules.Crates...)
 		}
 	}
+	if formulas := in.Paths.FormulasTypeScript; formulas != "" || s.Formulas != "" {
+		if formulas == "" {
+			return nil, fmt.Sprintf("the %s opens the repositories of a database with a Formulas field that gives its source (#1314), which it settles with the formula evaluator, and the naming file's [paths] formulas_typescript, the evaluator's npm package, which no release publishes yet, is unset; set it to a superschematic checkout's runtime/formulas/typescript", s.Kind), nil
+		}
+		f, ok := rel(formulas)
+		if !ok {
+			return nil, outside("the formula evaluator's TypeScript package", formulas), nil
+		}
+		if s.Formulas == "" {
+			// The workspace's root overrides the evaluator's package too,
+			// so an install reads its manifest, though the server does
+			// not import it.
+			d.Include = append(d.Include, f+"/package.json")
+		} else {
+			// The build stage emits the package's dist/, which the
+			// workspace's root overrides the package with.
+			d.Formulas = f
+			d.Include = append(d.Include, f)
+		}
+	}
 	slices.Sort(d.Include)
 	d.Include = slices.Compact(d.Include)
 	slices.Sort(runtime)
@@ -2726,6 +2796,9 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 	}
 	if d.VersionGraph != nil {
 		d.Exclude = append(d.Exclude, d.VersionGraph.TypeScript+"/dist", d.VersionGraph.TypeScript+"/prebuilt")
+	}
+	if d.Formulas != "" {
+		d.Exclude = append(d.Exclude, d.Formulas+"/dist")
 	}
 	return d, "", nil
 }

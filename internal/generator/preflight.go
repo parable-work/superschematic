@@ -130,6 +130,18 @@ func (r run) checkFormulaSources() error {
 	if err != nil || schema == nil {
 		return nil
 	}
+	if table, field, ok := firstFormulaSource(schema); ok {
+		return fmt.Errorf("schema %s: its %s server opens %s, whose %s.%s gives its formula's source (#1314), which a host with an evaluator runs: a %s server has none, so the field would never hold a value; name a function for the field and settle it from the implementation, or serve %s in TypeScript and settle it with @superschematic/formulas",
+			r.Config.Name, language, db, table, field, language, r.Config.Name)
+	}
+	return nil
+}
+
+// firstFormulaSource is the first Formulas field of schema's tables that
+// gives its source (#1314), tables in name order and fields in name order:
+// what a Go or a Rust server is refused for, and what a TypeScript server
+// makes its evaluator for.
+func firstFormulaSource(schema *ir.Schema) (table, field string, ok bool) {
 	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {
 		td := schema.Types[name]
 		if td == nil {
@@ -148,15 +160,13 @@ func (r run) checkFormulaSources() error {
 				continue
 			}
 			for _, field := range slices.Sorted(maps.Keys(config.Fields)) {
-				if config.Fields[field].Source == nil {
-					continue
+				if config.Fields[field].Source != nil {
+					return td.Name, field, true
 				}
-				return fmt.Errorf("schema %s: its %s server opens %s, whose %s.%s gives its formula's source (#1314), which a host with an evaluator runs: a %s server has none, so the field would never hold a value; name a function for the field and settle it from the implementation, or serve %s in TypeScript and settle it with @superschematic/formulas",
-					r.Config.Name, language, db, td.Name, field, language, r.Config.Name)
 			}
 		}
 	}
-	return nil
+	return "", "", false
 }
 
 // checkStack resolves every environment of the stack a Stack service

@@ -110,6 +110,10 @@
       "types": "./dist/d1.d.ts",
       "import": "./dist/d1.js"
     },
+    "./formulas": {
+      "types": "./dist/formulas.d.ts",
+      "import": "./dist/formulas.js"
+    },
     "./hyperdrive": {
       "types": "./dist/hyperdrive.d.ts",
       "import": "./dist/hyperdrive.js"

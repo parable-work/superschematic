@@ -18,9 +18,9 @@ APIs.
 {{- if .SignalHub }}
     // The signals its behaviors send once a write commits go to the streams
     // open on their rows, through the database's hub (#1169).
-    orm: {{ .Database.ORM }}({{ .Database.Var }}, { {{ if .ORMFieldKeys }}fieldKeys: {{ .ORMFieldKeys }}, {{ end }}onBehaviorSignals: behaviorSignalHook({{ .SignalHub }}) }),
+    orm: {{ .Database.ORM }}({{ .Database.Var }}, { {{ if .ORMFieldKeys }}fieldKeys: {{ .ORMFieldKeys }}, {{ end }}{{ if .Formulas }}{{ template "ts-orm-formulas" . }}, {{ end }}onBehaviorSignals: behaviorSignalHook({{ .SignalHub }}) }),
 {{- else }}
-    orm: {{ .Database.ORM }}({{ .Database.Var }}{{ if .ORMFieldKeys }}, { fieldKeys: {{ .ORMFieldKeys }} }{{ end }}),
+    orm: {{ .Database.ORM }}({{ .Database.Var }}{{ template "ts-orm-options" . }}),
 {{- end }}
 {{- end }}
 {{- if .DepsGraphs }}
@@ -109,6 +109,34 @@ APIs.
 {{- end }}
 {{- end }}
 
+{{- /*
+What an API's repositories open with beside their database: the keys of
+its Encrypted<T> fields (D85), and the formula evaluator with who settles
+as (#1314). ts-orm-options is the argument, comma and all, nothing for an
+API with neither; ts-orm-formulas the evaluator's members alone.
+*/ -}}
+{{- define "ts-orm-formulas" -}}
+formulas: {{ .Formulas }}, formulasCaller: { subject: {{ tsQuote .FormulasSubject }} }
+{{- end }}
+
+{{- define "ts-orm-options" -}}
+{{- if and .ORMFieldKeys .Formulas }}, { fieldKeys: {{ .ORMFieldKeys }}, {{ template "ts-orm-formulas" . }} }
+{{- else if .ORMFieldKeys }}, { fieldKeys: {{ .ORMFieldKeys }} }
+{{- else if .Formulas }}, { {{ template "ts-orm-formulas" . }} }
+{{- end }}
+{{- end }}
+
+{{- define "ts-formulas" }}
+{{- if .Formulas }}
+
+  // The evaluator of the Formulas fields that give their source (#1314):
+  // the repositories settle a row's sources with it in the transaction of
+  // the write that left the row stale. A source may be TypeScript, whose
+  // types are taken out and not checked.
+  const {{ .Formulas }} = await openFormulaEvaluator({ stripTypes: stripTypeScriptTypes });
+{{- end }}
+{{- end }}
+
 {{- define "ts-orm-imports" -}}
 {{- range .Databases }}
 {{- if .ORM }}
@@ -127,6 +155,10 @@ import { {{ .Facade }}{{ if ne .Facade .Class }} as {{ .Class }}{{ end }} } from
 {{- end }}
 {{- if .VersionGraphPool }}
 import { pgPool as {{ .VersionGraphPool }} } from '{{ .Naming.VersionGraphNpmPackage }}/postgres';
+{{- end }}
+{{- if .Formulas }}
+import { openFormulaEvaluator } from '{{ .Naming.FormulasNpmPackage }}/node';
+import { stripTypeScriptTypes } from '{{ .Naming.HTTPRuntimeNpmPackage }}/formulas';
 {{- end }}
 {{- end }}
 
@@ -432,6 +464,7 @@ function {{ .Constructor }}(endpoint: Service, fetch: Telemetry['fetch']): {{ .M
 {{- range .MemoryStores }}
   pools.push({ end: () => {{ .Var }}.close() });
 {{- end }}
+{{- template "ts-formulas" . }}
 {{- end }}
 
 {{- define "ts-background-main" }}

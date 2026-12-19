@@ -5,6 +5,7 @@ import { localDateTimeOfDate, wallDateTimeText } from './pgtext.js';
 import { HttpProblem } from './problem.js';
 import type { QueuedBehaviorMessage } from './behavior-wake.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
+import { settleFormulas, staleFormulaRows, type FormulaSettling } from './rules-formulas.js';
 import { readPermissions } from './rules-permissions.js';
 import { quoteIdentifier as quote } from './sql-text.js';
 import { uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
@@ -1171,6 +1172,18 @@ export interface RulesHost {
    * rollback. Absent, signals are only returned on RulesResult.changes.signals.
    */
   readonly onSignals?: (signals: readonly CoreSignal[]) => void;
+  /**
+   * The host's formula evaluator and the caller it settles as (#1314,
+   * ./rules-formulas): OrmOptions.formulas of the generated repositories.
+   * With it a command whose unit leaves a row with a stale formula settles
+   * the row's sources once the unit has applied, in the store's
+   * transaction, so the write's caller reads the values; on a store with
+   * no transaction of its own (D1) the settle is a second unit after the
+   * write's. A settle the core refuses leaves the row stale, and the
+   * write stands. Absent, a row's sources are the implementation's to
+   * settle, as its named functions are.
+   */
+  readonly formulas?: FormulaSettling;
 }
 
 /** What an applied command came to. */
@@ -1486,11 +1499,25 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
         host.onSignals(changes.signals);
       }
       wakeQueues(host, changes);
+      if (host.formulas !== undefined) await settleStale(host, host.formulas, type, run, changes, reads);
       return { ran: true, result: { changes, result: changes.result ?? null, key: keyOfCommand(run), attempts: attempt } };
     }
     if (queue !== undefined && spending.claim !== undefined && !(await claimHeld(host, queue, spending.claim))) return { ran: false, why: 'claim lost' };
   }
   throw new RulesRefusal(busyRefusal(type, run, MAX_ATTEMPTS));
+}
+
+/**
+ * Settles the sources of the rows an applied command left with a stale
+ * formula (#1314), as the host's settling caller, through execute on the
+ * same store: the transaction of the command's write. The settle's own
+ * commands run on a host with no evaluator, so they settle nothing more.
+ */
+async function settleStale(host: RulesHost, formulas: FormulaSettling, type: string, command: CoreCommand, changes: CoreChangeSet, reads: readonly CoreAnswered[]): Promise<void> {
+  const rows = staleFormulaRows(host.layout, { type, key: keyOfCommand(command) }, changes, reads);
+  if (rows.length === 0) return;
+  const { formulas: _settling, ...alone } = host;
+  await settleFormulas(formulas, host.layout, rows, command.now, (rowType, asked, options) => execute(alone, rowType, asked, options), error => error instanceof RulesRefusal);
 }
 
 /**

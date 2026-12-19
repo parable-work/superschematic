@@ -1,0 +1,19 @@
+# fixture-formulas-api in TypeScript on the local target (#1314): its
+# default server serves fixture-formulas-db's Line, whose formulas give
+# their source, and settles them with the formula evaluator in each
+# write's transaction.
+kind: Stack
+types:
+  Lines:
+    name: Lines
+    role: EmbeddedStruct
+    stack:
+      deploy:
+        - { name: fixture-formulas-api, kind: API }
+      expose:
+        - service: { name: fixture-formulas-api, kind: API }
+  Local:
+    name: Local
+    role: EmbeddedStruct
+    environment:
+      target: local

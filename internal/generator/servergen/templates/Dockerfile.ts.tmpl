@@ -72,6 +72,17 @@
 # the build stage emits the package's dist/ with the module in it, which
 # the workspace's root overrides the package with.
 {{- end }}
+{{- with .Docker.Formulas }}
+#
+# The {{ $.Kind }} settles the Formulas fields that give their source (#1314)
+# with the formula evaluator, the npm package the naming file's [paths]
+# formulas_typescript names, which no release publishes yet:
+#
+#   {{ dockerPath . }}
+#
+# The build stage emits the package's dist/, which the workspace's root
+# overrides the package with.
+{{- end }}
 {{- with .Docker.Image }}
 {{- if .Packages }}
 #
@@ -173,6 +184,12 @@ RUN --mount=type=cache,target=/root/.bun/install/cache \
 COPY --from=versiongraph /wasm/{{ dockerPath .Module }} {{ dockerPath .TypeScript }}/dist/
 RUN --mount=type=cache,target=/root/.bun/install/cache \
     cd {{ dockerPath .TypeScript }} \
+    && bun install --frozen-lockfile \
+    && bunx tsc -p tsconfig.json
+{{- end }}
+{{- with .Docker.Formulas }}
+RUN --mount=type=cache,target=/root/.bun/install/cache \
+    cd {{ dockerPath . }} \
     && bun install --frozen-lockfile \
     && bunx tsc -p tsconfig.json
 {{- end }}
