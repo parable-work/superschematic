@@ -800,41 +800,80 @@ impl WorkerContext {
             self.lease_renew_interval,
         );
         let mut active = None;
-        let ready = self
-            .prepare_workspace(claim, parent_ctx.as_ref(), &pool, &mut active)
-            .await;
-        let outcome = match ready {
-            Err(err) => Err(err),
-            Ok((pod, epoch, checkout, _provision_secs, _stage_secs)) if is_plan => self
-                .run_plan_in_pod(
-                    &pod.id,
-                    &checkout,
-                    claim,
-                    start,
-                    &mut lease_guard,
-                    parent_ctx.as_ref(),
-                    epoch,
-                    &pool,
-                )
-                .await
-                .map(|()| CheckResult::Passed),
-            Ok((pod, epoch, checkout, provision_secs, stage_secs)) => {
-                self.run_task_in_pod(
-                    pod,
-                    &checkout,
-                    claim,
-                    start,
-                    provision_secs,
-                    stage_secs,
-                    &mut lease_guard,
-                    parent_ctx.as_ref(),
-                    &mut root_span,
-                    epoch,
-                    &pool,
-                )
-                .await
+        let mut preemption_retried = false;
+        let mut outcome: Result<CheckResult, Error> = Err(Error::Execution("not started".into()));
+        for attempt in 0..=1u8 {
+            let allow_preemption_retry = attempt == 0;
+            let ready = self
+                .prepare_workspace(claim, parent_ctx.as_ref(), &pool, &mut active)
+                .await;
+            let step = match ready {
+                Err(err) => Err(err),
+                Ok((pod, epoch, checkout, _provision_secs, _stage_secs)) if is_plan => self
+                    .run_plan_in_pod(
+                        &pod.id,
+                        &checkout,
+                        claim,
+                        start,
+                        &mut lease_guard,
+                        parent_ctx.as_ref(),
+                        epoch,
+                        &pool,
+                    )
+                    .await
+                    .map(|()| TaskAttemptOutcome::Reported(CheckResult::Passed)),
+                Ok((pod, epoch, checkout, provision_secs, stage_secs)) => {
+                    self.run_task_in_pod(
+                        pod,
+                        &checkout,
+                        claim,
+                        start,
+                        provision_secs,
+                        stage_secs,
+                        &mut lease_guard,
+                        parent_ctx.as_ref(),
+                        &mut root_span,
+                        epoch,
+                        &pool,
+                        allow_preemption_retry,
+                        preemption_retried,
+                    )
+                    .await
+                }
+            };
+            match step {
+                Ok(TaskAttemptOutcome::Preempted { execution_id }) if allow_preemption_retry => {
+                    if let Some(ProvisionedPod { id, .. }) = active.take() {
+                        if let Err(err) = self.pods()?.delete_pod(&id).await {
+                            eprintln!("warning: failed to terminate preempted pod {id}: {err}");
+                        }
+                    }
+                    eprintln!(
+                        "warning: check {} pod preempted/evicted (execution={execution_id}); replaying once on a fresh pod",
+                        claim.check.id
+                    );
+                    root_span.set_bool("ci.check.preemption_retried", true);
+                    preemption_retried = true;
+                    let _ = self
+                        .forge
+                        .heartbeat_check(&claim.check.id, &claim.lease_token)
+                        .await;
+                    continue;
+                }
+                Ok(TaskAttemptOutcome::Reported(res)) => {
+                    outcome = Ok(res);
+                    break;
+                }
+                Ok(TaskAttemptOutcome::Preempted { .. }) => {
+                    outcome = Ok(CheckResult::Errored);
+                    break;
+                }
+                Err(err) => {
+                    outcome = Err(err);
+                    break;
+                }
             }
-        };
+        }
         if let Some(ProvisionedPod { id, .. }) = &active {
             if let Err(err) = self.pods()?.delete_pod(id).await {
                 eprintln!("warning: failed to terminate pod {id}: {err}");
@@ -1420,7 +1459,9 @@ impl WorkerContext {
         root_span: &mut SpanRecorder,
         runtime_epoch: Option<i64>,
         pool: &str,
-    ) -> Result<CheckResult, Error> {
+        allow_preemption_retry: bool,
+        preemption_retried: bool,
+    ) -> Result<TaskAttemptOutcome, Error> {
         let pod_id = pod.id.as_str();
         let pods = self.pods()?;
         let timeout_secs = claim.timeout_seconds.unwrap_or(1800).max(60);
@@ -1525,6 +1566,23 @@ impl WorkerContext {
             }
         };
 
+        if allow_preemption_retry && is_spot_preemption_or_eviction(&exec_status, &logs) {
+            exec_span.set_error(format!(
+                "task pod preempted/evicted (execution={}); scheduling single replay",
+                exec_status.id
+            ));
+            self.telemetry.record_phase_duration(
+                exec_span.elapsed_secs(),
+                "task.execute",
+                pool,
+                false,
+            );
+            exec_span.end();
+            return Ok(TaskAttemptOutcome::Preempted {
+                execution_id: exec_status.id,
+            });
+        }
+
         let mut result = match (exec_status.state.as_str(), exec_status.exit_code) {
             ("exited", Some(0)) => CheckResult::Passed,
             ("exited", _) => CheckResult::Failed,
@@ -1605,6 +1663,13 @@ impl WorkerContext {
             result == CheckResult::Passed,
             rust_cache,
         );
+        if preemption_retried {
+            if let Some(nl) = summary.find('\n') {
+                summary.insert_str(nl, " preemption_retried=true");
+            } else {
+                summary.push_str(" preemption_retried=true");
+            }
+        }
         if let Some(ref eval) = report_eval {
             summary.push('\n');
             summary.push_str(&format_test_report_summary(eval));
@@ -1654,7 +1719,7 @@ impl WorkerContext {
         );
         report_span.end();
         let _ = report_res?;
-        Ok(result)
+        Ok(TaskAttemptOutcome::Reported(result))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3171,6 +3236,20 @@ fn parse_archive_size_marker(logs: &str) -> Option<u64> {
     None
 }
 
+enum TaskAttemptOutcome {
+    Reported(CheckResult),
+    Preempted { execution_id: String },
+}
+
+/// Returns true only when `pods-api` confirmed the workload pod disappeared due
+/// to Kubernetes node preemption or eviction (never OOMKilled, timeout, or
+/// ambiguous network loss), making a single replay safe for CI tasks.
+pub(crate) fn is_spot_preemption_or_eviction(status: &ExecutionView, logs: &str) -> bool {
+    status.state == "lost"
+        && status.oom_killed != Some(true)
+        && (logs.contains("termination=Preempted") || logs.contains("termination=Evicted"))
+}
+
 // Keep terminal metadata ahead of truncated logs, including when the final SSE
 // read fails. Only the sandbox response can establish an OOM, never task text.
 fn execution_diagnostics(status: &ExecutionView, timeout_secs: i64) -> String {
@@ -3433,5 +3512,44 @@ mod restore_script_tests {
             .map(|i| format!(".task-outputs/archive-{i:03}.tar.gz"))
             .collect();
         assert!(build_parallel_restore_script(&many).len() < 8_192);
+    }
+
+    #[test]
+    fn spot_preemption_classifier_only_matches_non_oom_preempted_or_evicted_losses() {
+        let base = |state: &str, oom: Option<bool>| ExecutionView {
+            id: "exec-1".to_owned(),
+            pod_id: None,
+            state: state.to_owned(),
+            exit_code: None,
+            signal: None,
+            oom_killed: oom,
+            attestation: None,
+            cost: None,
+        };
+        assert!(is_spot_preemption_or_eviction(
+            &base("lost", None),
+            "{\"phase\":\"lost\",\"reason\":\"workload termination=Preempted container_exit_code=143\"}"
+        ));
+        assert!(is_spot_preemption_or_eviction(
+            &base("lost", Some(false)),
+            "workload termination=Evicted container_exit_code=137"
+        ));
+        // Never replay OOMKilled, timed_out, exited, or ambiguous lost streams.
+        assert!(!is_spot_preemption_or_eviction(
+            &base("lost", Some(true)),
+            "workload termination=Preempted"
+        ));
+        assert!(!is_spot_preemption_or_eviction(
+            &base("lost", None),
+            "workload termination=Error container_exit_code=137"
+        ));
+        assert!(!is_spot_preemption_or_eviction(
+            &base("timed_out", None),
+            "workload termination=Preempted"
+        ));
+        assert!(!is_spot_preemption_or_eviction(
+            &base("exited", None),
+            "workload termination=Preempted"
+        ));
     }
 }
