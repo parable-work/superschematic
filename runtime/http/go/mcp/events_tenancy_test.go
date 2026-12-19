@@ -49,7 +49,7 @@ var tenantEventTables = mcp.EventTables{
 
 // tenantScopedDDL is ddl with a tenant column on each event table.
 func tenantScopedDDL(ddl, column string) string {
-	for _, table := range []string{"mcp_event_log", "mcp_event_subscription", "mcp_event_delivery_queue"} {
+	for _, table := range []string{"mcp_event_log", "mcp_event_subscription", "mcp_event_delivery_queue", "mcp_task", "mcp_task_work_queue"} {
 		for _, head := range []string{"CREATE TABLE " + table + " (\n", `CREATE TABLE "` + table + `" (` + "\n"} {
 			ddl = strings.Replace(ddl, head, head+"  "+column+",\n", 1)
 		}
@@ -104,7 +104,7 @@ func tenantPostgres(t *testing.T) (tenantDatabase, bool) {
 	schema := fmt.Sprintf("mcp_tenant_%d_%d", time.Now().UnixNano(), seq)
 	role := schema + "_app"
 	ddl := tenantScopedDDL(postgresMCPDDL, "tenant_id UUID NOT NULL")
-	for _, table := range []string{"mcp_event_log", "mcp_event_subscription", "mcp_event_delivery_queue"} {
+	for _, table := range []string{"mcp_event_log", "mcp_event_subscription", "mcp_event_delivery_queue", "mcp_task", "mcp_task_work_queue"} {
 		ddl += fmt.Sprintf(`
 ALTER TABLE %[1]s ENABLE ROW LEVEL SECURITY;
 ALTER TABLE %[1]s FORCE ROW LEVEL SECURITY;
