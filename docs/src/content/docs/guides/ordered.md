@@ -112,13 +112,33 @@ rows.
 
 ## Read the rows in order
 
-In development and runtime mode, a list of the type with no `sort` reads
-its rows in this order: by what `within` holds, then by position, a page
-at a time. A list that gives a `sort` is sorted as it says. Sort or
-filter on the field by its name (`rank`) like any column.
+A list of the type with no `sort` reads its rows in this order: by what
+`within` holds, then by position, then by key, a page at a time. A row
+with no position comes after the rows of its group that have one, and
+the rows whose `within` holds no value come last. A list that gives a
+`sort` is sorted as it says. Sort or filter on the field by its name
+(`rank`) like any column.
 
-A generated API server and a generated repository keep their own default
-order: sort by the field there.
+This holds in development and runtime mode and in a generated API
+server, in Go, TypeScript and Rust, on Postgres and on SQLite. A
+generated list route that declares no `SortBy` reads in this order. One
+that declares a `SortBy` reads in the caller's sort or its `defaultSort`
+([Pages](/superschematic/guides/api-routes/#pages)).
+
+A generated repository does the same: `FindPage` (`findPage`,
+`find_page`) with no sort reads the table's order, where any other
+table's reads by key. So does an include that limits the rows of each
+parent and gives no order, in Go on Postgres and in TypeScript. A text
+or enum `within` is compared by code point, whatever the column's
+collation, so every mode reads one order. `within` orders the page
+without being a sort field: no caller sorts by a relation. `FindMany`
+with no order still returns rows in no set order.
+
+In a generated server the cursor is still the last row's key. In this
+order a cursor whose row was deleted is refused, as in any order by a
+column other than the key. A cursor issued before a deploy that brings
+this order pages in the new order from that row on, so start such a list
+again from its first page.
 
 ## Two moves at once
 
