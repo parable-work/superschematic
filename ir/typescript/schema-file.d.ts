@@ -1561,6 +1561,7 @@ export interface UserSessionsConfig {
 export interface UserTrait {
   apiKey?: IdentityTableNaming;
   credential?: IdentityTableNaming;
+  externalIdentity?: IdentityTableNaming;
   login: string;
   name?: string;
   oauthClient?: IdentityTableNaming;

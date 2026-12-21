@@ -1,0 +1,17 @@
+# people-api on its default server, over people-db, in one environment on
+# the local target.
+kind: Stack
+types:
+  People:
+    name: People
+    role: EmbeddedStruct
+    stack:
+      deploy:
+        - { name: people-api, kind: API }
+      expose:
+        - service: { name: people-api, kind: API }
+  Local:
+    name: Local
+    role: EmbeddedStruct
+    environment:
+      target: local

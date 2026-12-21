@@ -25,8 +25,8 @@ import (
 const OriginIdentity = "identity"
 
 // IdentityTableNaming holds optional SQL table and column name overrides for
-// a table the user model adds (#661): Session, UserCredential, UserApiKey
-// and the OAuth tables on the User trait, UserRoleGrant and
+// a table the user model adds (#661): Session, UserCredential, UserApiKey,
+// the OAuth tables and UserExternalIdentity on the User trait, UserRoleGrant and
 // UserRoleProposal on the UserRole trait. Keys in Columns are schema field
 // names.
 type IdentityTableNaming struct {
@@ -62,6 +62,11 @@ type UserTrait struct {
 	OAuthGrant  *IdentityTableNaming `json:"oauthGrant,omitempty" yaml:"oauthGrant,omitempty"`
 	OAuthCode   *IdentityTableNaming `json:"oauthCode,omitempty" yaml:"oauthCode,omitempty"`
 	OAuthToken  *IdentityTableNaming `json:"oauthToken,omitempty" yaml:"oauthToken,omitempty"`
+
+	// ExternalIdentity overrides the SQL table and column names of the
+	// added UserExternalIdentity table (#1323), which the schema has only
+	// when the project's auth provider signs its users in.
+	ExternalIdentity *IdentityTableNaming `json:"externalIdentity,omitempty" yaml:"externalIdentity,omitempty"`
 }
 
 // TableNaming returns the override the trait holds for table, one of the
@@ -85,6 +90,8 @@ func (t *UserTrait) TableNaming(table string) *IdentityTableNaming {
 		return t.OAuthCode
 	case IdentityOAuthTokenTable:
 		return t.OAuthToken
+	case IdentityExternalIdentityTable:
+		return t.ExternalIdentity
 	}
 	return nil
 }
@@ -179,6 +186,13 @@ const (
 	// IdentityOAuthTokenTable holds one row per access or refresh token a
 	// grant issued (#695).
 	IdentityOAuthTokenTable = "OAuthToken"
+
+	// IdentityExternalIdentityTable holds one row per identity a user has
+	// at an external issuer (#1323): the issuer and the subject its tokens
+	// name the user by. The loader adds it only when the project's auth
+	// provider signs users in over the user model (the oidc provider's
+	// users = "login").
+	IdentityExternalIdentityTable = "UserExternalIdentity"
 )
 
 // The fields of the tables the loader adds. Every table's key is "id", an
@@ -327,6 +341,17 @@ const (
 	IdentityOAuthTokenExpiresAtField = "expiresAt"
 	IdentityOAuthTokenUsedAtField    = "usedAt"
 	IdentityOAuthTokenRevokedAtField = "revokedAt"
+
+	// UserExternalIdentity (#1323): id; user, the User table; issuer, the
+	// verified iss of the tokens the user signs in with; subject, their
+	// sub; createdAt; lastSeenAt, nullable, when the identity last
+	// authenticated a request; a unique index on (issuer, subject) and an
+	// index on user.
+	IdentityExternalIdentityUserField       = "user"
+	IdentityExternalIdentityIssuerField     = "issuer"
+	IdentityExternalIdentitySubjectField    = "subject"
+	IdentityExternalIdentityCreatedAtField  = "createdAt"
+	IdentityExternalIdentityLastSeenAtField = "lastSeenAt"
 )
 
 // The values of OAuthClient.kind and OAuthToken.kind (#695).

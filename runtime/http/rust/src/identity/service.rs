@@ -29,6 +29,7 @@ use super::errors::{
     pending_approval, proposal_not_pending, session_only, store_error, store_failure,
     unauthenticated, FieldErrors, CODE_UNAUTHORIZED,
 };
+use super::external::{ExternalSignIn, ExternalUsers};
 use super::json;
 use super::oauth::{
     ApproveOAuthRequestInput, ConnectedApp, DenyOAuthRequestInput, OAuthDecision, OAuthOptions,
@@ -108,6 +109,8 @@ pub struct Service {
     email_confirmation: Option<EmailConfirmation>,
     verifier: Option<Arc<dyn EmailVerifier>>,
     push_devices: Option<Arc<dyn PushDeviceRevoker>>,
+    sign_in: Option<Arc<dyn ExternalSignIn>>,
+    external_users: Option<Arc<ExternalUsers>>,
 }
 
 /// Reviewed role-edits policy (#625): when configured on a [`Service`],
@@ -197,15 +200,50 @@ pub struct IdentityPrincipal {
     /// (D200); `None` for an API key's or OAuth token's principal, which signs
     /// no one in.
     pub signed_in_at: Option<i64>,
+    /// What the external token that authenticated the request says (#1323),
+    /// when the project's auth provider signs its users in. The permissions
+    /// are then the token's, and the roles and the ids are empty.
+    pub external: Option<ExternalToken>,
 }
+
+/// What an external token says beside whom it is about (#1323).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalToken {
+    /// The token's claims, `sub` among them, which are the principal's.
+    pub claims: Map<String, Value>,
+    /// The issuer's grant the token is of.
+    pub grant: Option<String>,
+}
+
+/// The claim an external caller's principal carries their user's login and
+/// name in, beside the token's own claims.
+const LOCAL_USER_CLAIM: &str = "localUser";
 
 impl IdentityPrincipal {
     /// The router's [`Principal`]: the user's id as its subject, the roles'
     /// permissions, and claims carrying the login, the name, the session
     /// id, the transport and the roles, and for an API key's or OAuth
     /// token's principal its id (`apiKeyId` or `oauthGrantId`) beside an
-    /// empty session id.
+    /// empty session id. The claims of a caller an external issuer signed
+    /// in (#1323) are the token's own, with `localUser` beside them, the
+    /// login and name the user's row has.
     pub fn to_principal(&self) -> Principal {
+        if let Some(external) = &self.external {
+            let mut principal = Principal::new(self.id.clone(), self.permissions.clone())
+                .of_kind(crate::auth::PrincipalKind::User);
+            principal.claims = external.claims.clone();
+            principal.claims.insert(
+                LOCAL_USER_CLAIM.to_owned(),
+                json!({"login": self.login, "name": self.name, "transport": self.transport.as_str()}),
+            );
+            if let Some(grant) = &external.grant {
+                principal = principal.with_credential(crate::auth::Credential {
+                    kind: crate::auth::CredentialKind::OAuth,
+                    id: grant.clone(),
+                });
+            }
+            return principal;
+        }
         let mut claims = Map::new();
         claims.insert("login".to_owned(), Value::from(self.login.clone()));
         claims.insert("name".to_owned(), Value::from(self.name.clone()));
@@ -260,12 +298,31 @@ impl IdentityPrincipal {
             return None;
         }
         let claims = &principal.claims;
+        if let Some(local) = claims.get(LOCAL_USER_CLAIM) {
+            let mut claims = claims.clone();
+            claims.remove(LOCAL_USER_CLAIM);
+            return Some(IdentityPrincipal {
+                id: principal.subject.clone(),
+                login: local.get("login")?.as_str()?.to_owned(),
+                name: local.get("name")?.as_str()?.to_owned(),
+                roles: Vec::new(),
+                permissions: principal.permissions.clone(),
+                session_id: String::new(),
+                api_key_id: String::new(),
+                oauth_grant_id: String::new(),
+                transport: transport_claim(local.get("transport"))?,
+                signed_in_at: None,
+                external: Some(ExternalToken {
+                    claims,
+                    grant: principal
+                        .credential
+                        .as_ref()
+                        .map(|credential| credential.id.clone()),
+                }),
+            });
+        }
         let text = |key: &str| claims.get(key)?.as_str().map(str::to_owned);
-        let transport = match claims.get("transport")?.as_str()? {
-            "bearer" => Transport::Bearer,
-            "cookie" => Transport::Cookie,
-            _ => return None,
-        };
+        let transport = transport_claim(claims.get("transport"))?;
         let roles = claims
             .get("roles")?
             .as_array()?
@@ -303,7 +360,17 @@ impl IdentityPrincipal {
                 .assurance
                 .as_ref()
                 .and_then(|assurance| assurance.signed_in_at),
+            external: None,
         })
+    }
+}
+
+/// The transport a principal's claims name.
+fn transport_claim(value: Option<&Value>) -> Option<Transport> {
+    match value?.as_str()? {
+        "bearer" => Some(Transport::Bearer),
+        "cookie" => Some(Transport::Cookie),
+        _ => None,
     }
 }
 
@@ -926,6 +993,8 @@ impl Service {
             email_confirmation: None,
             verifier: None,
             push_devices: None,
+            sign_in: None,
+            external_users: None,
         })
     }
 
@@ -1045,6 +1114,7 @@ impl Service {
     #[must_use]
     pub fn with_email_confirmation(mut self, mode: EmailConfirmation) -> Service {
         self.email_confirmation = Some(mode);
+        self.bind_external_users();
         self
     }
 
@@ -1119,7 +1189,45 @@ impl Service {
     #[must_use]
     pub fn with_clock(mut self, clock: Clock) -> Service {
         self.clock = clock;
+        self.bind_external_users();
         self
+    }
+
+    /// The service whose users `sign_in` signs in (#1323), which the
+    /// project's auth provider makes. The service then authenticates with
+    /// it alone: it refuses a session, an API key and an OAuth token of its
+    /// own. The store needs the `UserExternalIdentity` table.
+    pub fn with_external_sign_in(
+        mut self,
+        sign_in: Arc<dyn ExternalSignIn>,
+    ) -> Result<Service, ConfigError> {
+        if !self.store.has_external_identities() {
+            return Err(ConfigError(
+                "signing users in with an external issuer needs the UserExternalIdentity table, which the store's identity descriptor does not name"
+                    .to_owned(),
+            ));
+        }
+        self.sign_in = Some(sign_in);
+        self.bind_external_users();
+        Ok(self)
+    }
+
+    /// Makes the external users over what the service is built with so far.
+    fn bind_external_users(&mut self) {
+        self.external_users = self.sign_in.as_ref().map(|sign_in| {
+            Arc::new(ExternalUsers::new(
+                Arc::clone(&self.store),
+                sign_in.link_by_email(),
+                self.identity_trust(),
+                Arc::clone(&self.clock),
+            ))
+        });
+    }
+
+    /// The users an external issuer signs in (#1323), `None` when the
+    /// service's own sessions and keys do.
+    pub fn external_users(&self) -> Option<&Arc<ExternalUsers>> {
+        self.external_users.as_ref()
     }
 
     /// The service with the permission rule capabilities and the
@@ -1384,6 +1492,7 @@ impl Service {
             roles: self.registration.default_roles.clone(),
             first: self.registration.first_user.clone(),
             identity_trust: self.identity_trust(),
+            external: None,
         };
         let user = self
             .create(&input.login, &input.name, &input.password, grants)
@@ -1554,6 +1663,11 @@ impl Service {
         client_ip: Option<String>,
         tenant: Option<&crate::tenancy::TenantContext>,
     ) -> Result<Option<IdentityPrincipal>, ApiError> {
+        if let (Some(sign_in), Some(users)) = (&self.sign_in, &self.external_users) {
+            return self
+                .authenticate_external((sign_in, users), method, host, headers, tenant)
+                .await;
+        }
         let credential = match extract_credential(headers, self.config.cookie_name()) {
             CredentialOutcome::None => return Ok(None),
             CredentialOutcome::Invalid(transport) => {
@@ -1588,6 +1702,68 @@ impl Service {
         .await
         .map(Some)
         .map_err(|err| self.clearing(err, credential.transport))
+    }
+
+    /// The caller of a request whose users an external issuer signs in
+    /// (#1323): the user the token is about, with the token's permissions.
+    /// The user's row is read on every request, so a disabled user is 403
+    /// at their next one, by a bearer token and by a session cookie alike.
+    /// A refused cookie is not cleared: it also holds what a new token is
+    /// asked for with.
+    async fn authenticate_external(
+        &self,
+        (sign_in, users): (&Arc<dyn ExternalSignIn>, &Arc<ExternalUsers>),
+        method: &Method,
+        host: &[u8],
+        headers: &HeaderMap,
+        tenant: Option<&crate::tenancy::TenantContext>,
+    ) -> Result<Option<IdentityPrincipal>, ApiError> {
+        let Some(caller) = sign_in.authenticate(headers).await? else {
+            return Ok(None);
+        };
+        if caller.transport == Transport::Cookie {
+            check_cross_origin(method, host, headers, &self.config.trusted_origins)
+                .map_err(|_| cross_origin())?;
+        }
+        let user = users.resolve(&caller).await?;
+        if let Some(tenant) = tenant {
+            self.require_tenant_member(&user.id, tenant).await?;
+        }
+        Ok(Some(IdentityPrincipal {
+            id: user.id,
+            login: user.login,
+            name: user.name,
+            roles: Vec::new(),
+            permissions: caller.permissions,
+            session_id: String::new(),
+            api_key_id: String::new(),
+            oauth_grant_id: String::new(),
+            transport: caller.transport,
+            signed_in_at: None,
+            external: Some(ExternalToken {
+                claims: caller.claims,
+                grant: caller.grant,
+            }),
+        }))
+    }
+
+    /// Refuses a user who is no member of `tenant`, when the store has
+    /// memberships.
+    async fn require_tenant_member(
+        &self,
+        user_id: &str,
+        tenant: &crate::tenancy::TenantContext,
+    ) -> Result<(), ApiError> {
+        if self.store.has_tenant_members()
+            && !self
+                .store
+                .is_tenant_member(tenant.tenant_id(), user_id)
+                .await
+                .map_err(store_failure)?
+        {
+            return Err(forbidden("Not a member of this tenant"));
+        }
+        Ok(())
     }
 
     /// A refusal of a request's credential: a 401 `unauthorized` of the
@@ -1636,16 +1812,7 @@ impl Service {
     ) -> Result<Vec<Role>, ApiError> {
         match tenant {
             Some(tc) => {
-                if self.store.has_tenant_members() {
-                    let is_member = self
-                        .store
-                        .is_tenant_member(tc.tenant_id(), user_id)
-                        .await
-                        .map_err(store_failure)?;
-                    if !is_member {
-                        return Err(forbidden("Not a member of this tenant"));
-                    }
-                }
+                self.require_tenant_member(user_id, tc).await?;
                 self.store
                     .user_roles_in_tenant(tc.tenant_id(), user_id)
                     .await
@@ -1664,6 +1831,11 @@ impl Service {
         client_ip: Option<&str>,
         tenant: Option<&crate::tenancy::TenantContext>,
     ) -> Result<IdentityPrincipal, ApiError> {
+        // The API's users sign in with an external issuer: no session, API
+        // key or OAuth token of the service's own is one of its credentials.
+        if self.sign_in.is_some() {
+            return Err(unauthenticated());
+        }
         if transport == Transport::Bearer && is_api_key(token.as_bytes()) {
             return self
                 .authenticate_api_key(token, request_origin, client_ip, tenant)
@@ -1722,6 +1894,7 @@ impl Service {
             oauth_grant_id: String::new(),
             transport,
             signed_in_at: Some(epoch_millis(session.created_at)),
+            external: None,
         })
     }
 
@@ -1794,6 +1967,7 @@ impl Service {
             oauth_grant_id: String::new(),
             transport: Transport::Bearer,
             signed_in_at: None,
+            external: None,
         })
     }
 

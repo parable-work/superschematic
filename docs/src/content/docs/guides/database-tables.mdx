@@ -222,7 +222,10 @@ their SQL table and column names from options of its traits, each
 `{ table?: string; columns?: Record<string, string> }` keyed by field
 name: `session`, `credential`, `apiKey`, `oauthClient`, `oauthGrant`,
 `oauthCode` and `oauthToken` on `User<{ ... }>` name `Session`,
-`UserCredential`, `UserApiKey` and the four OAuth tables, and `grant` and
+`UserCredential`, `UserApiKey` and the four OAuth tables,
+`externalIdentity` names `UserExternalIdentity`, which only
+[`users = "login"`](/superschematic/guides/oidc/#keep-the-users-in-your-database)
+adds, and `grant` and
 `proposal` on `UserRole<{ ... }>` name `UserRoleGrant` and
 `UserRoleProposal`, which only `review` adds:
 

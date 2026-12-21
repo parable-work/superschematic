@@ -97,7 +97,17 @@ pub fn store_on_file(
 {{- if .Identity.Registration }}
 /// `register` admits users as `registration` says (D81).
 {{- end }}
-{{- if .Identity.EmailConfirmation }}
+{{- if .Identity.ExternalSignIn }}
+/// The auth provider signs the API's users in (#1323): the service
+/// authenticates every caller with `auth_provider::external_sign_in`, over
+/// the environment's configuration.
+pub fn service(store: Arc<dyn Store>, config: Config) -> Result<Service, ConfigError> {
+    let sign_in = crate::auth_provider::external_sign_in().map_err(ConfigError)?;
+    service_of(store, config)?.with_external_sign_in(sign_in)
+}
+
+fn service_of(store: Arc<dyn Store>, config: Config) -> Result<Service, ConfigError> {
+{{- else if .Identity.EmailConfirmation }}
 /// Its email confirmation routes are on, as `@userSessions({
 /// emailConfirmation })` declares them (#815); the server hands it the
 /// notifier they send their code through (`with_verifier`).

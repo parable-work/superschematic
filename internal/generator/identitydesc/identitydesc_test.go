@@ -290,7 +290,7 @@ func TestDescribeRoleProposal(t *testing.T) {
 	delete(reviewed.Types, ir.IdentityOAuthCodeTable)
 	delete(reviewed.Types, ir.IdentityOAuthTokenTable)
 	delete(reviewed.Types, ir.IdentityRoleGrantTable)
-	identity.Expand(reviewed)
+	identity.Expand(reviewed, identity.Options{})
 
 	d, ok, err = identitydesc.Describe(reviewed)
 	if err != nil || !ok {
@@ -561,7 +561,7 @@ func TestDescribeWithTenancy(t *testing.T) {
 			TenantMembers: &ir.TenantMembersDef{},
 		}
 		tenancy.Expand(schema)
-		identity.Expand(schema)
+		identity.Expand(schema, identity.Options{})
 
 		d := describe(t, schema)
 		if d.Version != 1 {
@@ -616,7 +616,7 @@ func TestDescribeWithTenancy(t *testing.T) {
 			},
 		}
 		tenancy.Expand(schema)
-		identity.Expand(schema)
+		identity.Expand(schema, identity.Options{})
 
 		d := describe(t, schema)
 		if d.Tenancy == nil || d.Tenancy.TenantTable != "tenant" || d.Tenancy.TenantKey != "id" || d.Tenancy.HostColumn != "" || d.Tenancy.Members != nil {
@@ -678,7 +678,7 @@ func TestIdentityExpandedTableNamingOverrides(t *testing.T) {
 			{Name: "permissions", TypeRef: ir.TypeRef{Name: "string", IsArray: true}, Required: true},
 		},
 	}
-	identity.Expand(schema)
+	identity.Expand(schema, identity.Options{})
 
 	d := describe(t, schema)
 	if d.Session.Table != "auth_sessions" || d.Session.Columns.User != "account_id" || d.Session.Columns.TokenHash != "session_token_hash" || d.Session.Columns.RevokedAt != "invalidated_at" {
@@ -751,7 +751,7 @@ func TestIdentityAPIKeyOAuthAndProposalNamingOverrides(t *testing.T) {
 			{Name: "permissions", TypeRef: ir.TypeRef{Name: "string", IsArray: true}, Required: true},
 		},
 	}
-	identity.Expand(schema)
+	identity.Expand(schema, identity.Options{})
 
 	d := describe(t, schema)
 	if d.APIKey == nil || d.APIKey.Table != "auth_api_keys" || d.APIKey.Columns.User != "account_id" || d.APIKey.Columns.TokenHash != "key_hash" {
@@ -939,5 +939,71 @@ func TestLoginRulesVectorsHoldTheBuildsJavaScript(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Fatal("the vectors hold no loginRules case with a pattern")
+	}
+}
+
+// TestDescribeExternalIdentity: the descriptor and the DDL name the
+// UserExternalIdentity table (#1323) where the expansion adds it, by the
+// User trait's externalIdentity where it renames it, and a table a project
+// wrote of the same name is not one.
+func TestDescribeExternalIdentity(t *testing.T) {
+	schema := func() *ir.Schema {
+		schema := ir.NewSchema("auth-db", ir.SchemaKindDB)
+		schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
+		schema.Scalars["Contact.Email"] = &ir.ScalarDef{Name: "Contact.Email", LanguagePrimitive: ir.LanguageString, CaseInsensitive: true, TypeMappings: map[string]string{"sql": "CITEXT"}}
+		schema.Types["Account"] = &ir.TypeDef{
+			Name: "Account", Role: ir.RoleDBTable, User: &ir.UserTrait{Login: "email"},
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+				{Name: "email", TypeRef: ir.TypeRef{Name: "Contact.Email"}, Required: true, Unique: true},
+			},
+		}
+		return schema
+	}
+
+	plain := schema()
+	identity.Expand(plain, identity.Options{})
+	if d := describe(t, plain); d.ExternalIdentity != nil {
+		t.Errorf("externalIdentity = %+v without the table", d.ExternalIdentity)
+	}
+
+	added := schema()
+	identity.Expand(added, identity.Options{ExternalUsers: true})
+	d := describe(t, added)
+	if d.ExternalIdentity == nil {
+		t.Fatal("the descriptor names no externalIdentity")
+	}
+	for _, want := range []string{`"table": "user_external_identity"`, `"issuer": "issuer"`, `"lastSeenAt": "last_seen_at"`} {
+		if text := encode(t, d); !strings.Contains(text, want) {
+			t.Errorf("the descriptor misses %s:\n%s", want, text)
+		}
+	}
+
+	named := schema()
+	named.Types["Account"].User.ExternalIdentity = &ir.IdentityTableNaming{
+		Table:   "auth_identities",
+		Columns: map[string]string{"user": "account_id", "subject": "sub"},
+	}
+	identity.Expand(named, identity.Options{ExternalUsers: true})
+	d = describe(t, named)
+	if x := d.ExternalIdentity; x == nil || x.Table != "auth_identities" || x.Columns.User != "account_id" || x.Columns.Subject != "sub" || x.Columns.Issuer != "issuer" {
+		t.Errorf("externalIdentity = %+v, want the trait's names", x)
+	}
+	ddl, err := sqlgen.Generate(named, sqlgen.Options{SchemaName: "auth-db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := sqlgen.WriteDDL(ddl, dir); err != nil {
+		t.Fatal(err)
+	}
+	create, err := os.ReadFile(filepath.Join(dir, "create.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"auth_identities", "account_id", "(issuer, sub)", "ON DELETE CASCADE"} {
+		if !strings.Contains(string(create), want) {
+			t.Errorf("create.sql misses %q:\n%s", want, create)
+		}
 	}
 }

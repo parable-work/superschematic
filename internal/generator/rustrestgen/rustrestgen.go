@@ -972,6 +972,10 @@ type IdentityInfo struct {
 	// (#815): "Code" or "Trusted", the runtime's EmailConfirmation variant,
 	// or empty for none.
 	EmailConfirmation string
+	// ExternalSignIn reports whether the project's auth provider signs its
+	// users in (#1323, apigen.ExternalUserProvider): the service then
+	// authenticates with auth_provider::external_sign_in alone.
+	ExternalSignIn bool
 }
 
 // IdentityOAuthInfo is what src/identity.rs, src/router.rs, src/mcp.rs and
@@ -1394,6 +1398,9 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 	if api.Auth.User == nil || api.Auth.Identity {
 		if output.Identity, err = identityOf(schema, opts, output.HasAuth, api.Registration, api.RoleReview); err != nil {
 			return nil, err
+		}
+		if output.Identity != nil {
+			output.Identity.ExternalSignIn = apigen.ExternalUsers(api.Provider)
 		}
 	}
 	if rustProvider, ok := api.Provider.(apigen.RustAuthProvider); ok {

@@ -40,6 +40,10 @@
 //!   `PostgresPool`, over the server's pool, with `postgres` too, and
 //!   [`Rusqlite`] with `identity-sqlite`. The store parses logins with the
 //!   scalar catalog the service passes ([`Scalars`]).
+//! - [`ExternalSignIn`] and [`ExternalUsers`] (#1323), for a project whose
+//!   users an OIDC issuer signs in ([`Service::with_external_sign_in`]):
+//!   the service reads the issuer's tokens instead of its own, and each
+//!   caller is the row of the `User` table the token's subject signs in as.
 //! - [`Service`], every session and administration operation, its axum
 //!   handlers ([`Service::handler`], [`Service::routes`]) and the router's
 //!   [`IdentityAuthenticator`], which hands `admit` and the router a
@@ -56,6 +60,7 @@ mod cookie;
 mod cross_origin;
 mod descriptor;
 mod errors;
+mod external;
 mod handlers;
 mod json;
 mod login_rules;
@@ -91,17 +96,20 @@ pub use config::{RateLimitsConfig, MAX_RATE_LIMIT_PER_MINUTE};
 pub use cross_origin::{check_cross_origin, request_host, CrossOriginRefusal};
 pub use descriptor::{
     ApiKeyColumns, ChannelIdentityColumns, CredentialColumns, Descriptor, DescriptorApiKey,
-    DescriptorChannelIdentity, DescriptorCredential, DescriptorOAuth, DescriptorRole,
-    DescriptorRoleGrant, DescriptorRoleProposal, DescriptorSession, DescriptorTenantMembers,
-    DescriptorUser, JavaScriptPattern, LoginRules, OAuthClientColumns, OAuthCodeColumns,
-    OAuthGrantColumns, OAuthTable, OAuthTokenColumns, RoleColumns, RoleGrantColumns,
-    RoleProposalColumns, SessionColumns, TenancyDescriptor, TenantMembersColumns, UserColumns,
-    DESCRIPTOR_VERSION,
+    DescriptorChannelIdentity, DescriptorCredential, DescriptorExternalIdentity, DescriptorOAuth,
+    DescriptorRole, DescriptorRoleGrant, DescriptorRoleProposal, DescriptorSession,
+    DescriptorTenantMembers, DescriptorUser, ExternalIdentityColumns, JavaScriptPattern,
+    LoginRules, OAuthClientColumns, OAuthCodeColumns, OAuthGrantColumns, OAuthTable,
+    OAuthTokenColumns, RoleColumns, RoleGrantColumns, RoleProposalColumns, SessionColumns,
+    TenancyDescriptor, TenantMembersColumns, UserColumns, DESCRIPTOR_VERSION,
 };
 pub use errors::{
     CODE_CONFLICT, CODE_CROSS_ORIGIN, CODE_FORBIDDEN, CODE_INVALID_CREDENTIALS,
     CODE_INVALID_PERMISSION, CODE_NOT_FOUND, CODE_NOT_PENDING, CODE_PENDING_APPROVAL,
     CODE_UNAUTHORIZED,
+};
+pub use external::{
+    ExternalCaller, ExternalSignIn, ExternalUser, ExternalUsers, EXTERNAL_TOUCH_INTERVAL_SECONDS,
 };
 #[cfg(feature = "server")]
 pub use handlers::{Cors, CorsLayer};
@@ -159,12 +167,13 @@ pub use permissions::{
 pub use scalars::{parse_uuid, uuid_to_base62, Scalars};
 pub use service::{
     Capabilities, ChangePasswordInput, Clock, ConfirmEmailInput, CreateApiKeyInput,
-    CreateUserInput, CreatedApiKey, CurrentUser, EmailConfirmation, EmailVerifier, IdentityApiKey,
-    IdentityPrincipal, IdentityRole, IdentityRoleProposal, IdentitySession, IdentityUser, Input,
-    IssuedSession, LoginInput, LoginResult, Permits, PushDeviceRevoker, RegisterInput,
-    RegisterResult, Registered, Registration, RoleInput, RoleRef, RoleReview, Service, SessionUser,
-    SetPasswordInput, API_KEY_MAX_PERMISSIONS, API_KEY_NAME_MAX_LENGTH, DEFAULT_PERMISSION_PREFIX,
-    PERMISSION_ROLES_READ, PERMISSION_ROLES_WRITE, PERMISSION_USERS_READ, PERMISSION_USERS_WRITE,
+    CreateUserInput, CreatedApiKey, CurrentUser, EmailConfirmation, EmailVerifier, ExternalToken,
+    IdentityApiKey, IdentityPrincipal, IdentityRole, IdentityRoleProposal, IdentitySession,
+    IdentityUser, Input, IssuedSession, LoginInput, LoginResult, Permits, PushDeviceRevoker,
+    RegisterInput, RegisterResult, Registered, Registration, RoleInput, RoleRef, RoleReview,
+    Service, SessionUser, SetPasswordInput, API_KEY_MAX_PERMISSIONS, API_KEY_NAME_MAX_LENGTH,
+    DEFAULT_PERMISSION_PREFIX, PERMISSION_ROLES_READ, PERMISSION_ROLES_WRITE,
+    PERMISSION_USERS_READ, PERMISSION_USERS_WRITE,
 };
 #[cfg(all(feature = "identity-postgres", feature = "postgres"))]
 pub use sql::PostgresPool;
@@ -174,11 +183,12 @@ pub use sql::Rusqlite;
 pub use sql::TokioPostgres;
 pub use sql::{Client, ClientError, Conn, Dialect, SqlStore, SqlValue};
 pub use store::{
-    login_address, ApiKey, ApiKeyRecord, FirstUser, LoginIdentity, LoginIdentityTrust, LoginRecord,
-    NewApiKey, NewRoleProposal, NewSession, NewUser, NewUserGrants, Role, RoleProposal, Session,
-    SessionRecord, Store, StoreError, StoreTenantHostLookup, StoreTenantKeyLookup, User,
-    ROLE_PROPOSAL_KIND_GRANT_ROLE, ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED,
-    ROLE_PROPOSAL_STATUS_DENIED, ROLE_PROPOSAL_STATUS_PENDING,
+    login_address, ApiKey, ApiKeyRecord, ExternalSubject, ExternalUserRecord, FirstUser,
+    LoginIdentity, LoginIdentityTrust, LoginRecord, NewApiKey, NewRoleProposal, NewSession,
+    NewUser, NewUserGrants, Role, RoleProposal, Session, SessionRecord, Store, StoreError,
+    StoreTenantHostLookup, StoreTenantKeyLookup, User, ROLE_PROPOSAL_KIND_GRANT_ROLE,
+    ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED, ROLE_PROPOSAL_STATUS_DENIED,
+    ROLE_PROPOSAL_STATUS_PENDING,
 };
 pub use time::{format_rfc3339, format_sqlite, parse_timestamp};
 pub use token::{

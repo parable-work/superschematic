@@ -41,6 +41,10 @@ pub struct Descriptor {
     /// a descriptor written before #815.
     #[serde(default, rename = "channelIdentity")]
     pub channel_identity: Option<DescriptorChannelIdentity>,
+    /// The `UserExternalIdentity` table (#1323), which a schema has when
+    /// the project's auth provider signs its users in.
+    #[serde(default, rename = "externalIdentity")]
+    pub external_identity: Option<DescriptorExternalIdentity>,
     /// The schema's `@tenant` table and optional `@tenantMembers` table.
     #[serde(default)]
     pub tenancy: Option<TenancyDescriptor>,
@@ -378,6 +382,26 @@ pub struct ChannelIdentityColumns {
     pub login_owned: Option<String>,
 }
 
+/// The `UserExternalIdentity` table (#1323): the subjects of external
+/// issuers and the users they sign in as.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DescriptorExternalIdentity {
+    pub table: String,
+    pub columns: ExternalIdentityColumns,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExternalIdentityColumns {
+    pub id: String,
+    pub user: String,
+    pub issuer: String,
+    pub subject: String,
+    pub created_at: String,
+    pub last_seen_at: String,
+}
+
 impl Descriptor {
     /// Reads an identity descriptor. It refuses any version but 1, unknown
     /// members, an empty name, a role table without its grant table or the
@@ -588,6 +612,20 @@ impl Descriptor {
             if let Some(col) = &ci.columns.login_owned {
                 names.push(("channelIdentity.columns.loginOwned", col));
             }
+        }
+        if let Some(x) = &self.external_identity {
+            names.extend([
+                ("externalIdentity.table", x.table.as_str()),
+                ("externalIdentity.columns.id", &x.columns.id),
+                ("externalIdentity.columns.user", &x.columns.user),
+                ("externalIdentity.columns.issuer", &x.columns.issuer),
+                ("externalIdentity.columns.subject", &x.columns.subject),
+                ("externalIdentity.columns.createdAt", &x.columns.created_at),
+                (
+                    "externalIdentity.columns.lastSeenAt",
+                    &x.columns.last_seen_at,
+                ),
+            ]);
         }
         if let Some(t) = &self.tenancy {
             names.extend([

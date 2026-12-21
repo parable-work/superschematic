@@ -31,6 +31,11 @@ pub enum StoreError {
     NoRoleProposals,
     /// The descriptor names no OAuth tables (#695).
     NoOAuth,
+    /// The descriptor names no external identity table (#1323).
+    NoExternalIdentities,
+    /// The issuer's subject is another user's, or the user signs in as
+    /// another subject of the issuer (#1323).
+    ExternalIdentityTaken,
     /// `approve_user` found the user not waiting for approval (D81), or
     /// `approve_role_proposal`/`deny_role_proposal` found a proposal already
     /// decided (#625).
@@ -73,6 +78,12 @@ impl fmt::Display for StoreError {
                 f.write_str("identity: the schema has no role proposals")
             }
             StoreError::NoOAuth => f.write_str("identity: the schema has no OAuth tables"),
+            StoreError::NoExternalIdentities => {
+                f.write_str("identity: the schema has no external identities")
+            }
+            StoreError::ExternalIdentityTaken => {
+                f.write_str("identity: the external identity is another user's")
+            }
             StoreError::NotPending => f.write_str("identity: not pending"),
             StoreError::SelfApproval => {
                 f.write_str("identity: the proposer cannot approve their own role proposal")
@@ -254,6 +265,25 @@ pub struct NewUserGrants {
     /// same transaction, when the descriptor names a channel identity table
     /// and the login is an email address.
     pub identity_trust: LoginIdentityTrust,
+    /// The issuer's subject the user signs in as (#1323), written in the
+    /// same transaction. A subject that has a user is
+    /// [`StoreError::ExternalIdentityTaken`], and no user is created.
+    pub external: Option<ExternalSubject>,
+}
+
+/// Who an external issuer says a caller is (#1323): its `iss` and `sub`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ExternalSubject {
+    pub issuer: String,
+    pub subject: String,
+}
+
+/// The user an external subject signs in as, and when the subject's
+/// `lastSeenAt` was last written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalUserRecord {
+    pub user: User,
+    pub last_seen_at: Option<SystemTime>,
 }
 
 /// The trust a login's email identity is written with (#815): unverified,
@@ -584,6 +614,50 @@ pub trait Store: Send + Sync + 'static {
     /// tables (#695), or `None` when the descriptor names none.
     fn oauth(&self) -> Option<&dyn super::oauth_store::OAuthStore> {
         None
+    }
+
+    /// Whether the descriptor names a `UserExternalIdentity` table (#1323).
+    /// Without one the methods below answer
+    /// [`StoreError::NoExternalIdentities`].
+    fn has_external_identities(&self) -> bool {
+        false
+    }
+    /// The user the issuer's subject signs in as, in one indexed read.
+    /// [`StoreError::NotFound`] for a subject no user has.
+    async fn find_external_user(
+        &self,
+        _external: &ExternalSubject,
+    ) -> Result<ExternalUserRecord, StoreError> {
+        Err(StoreError::NoExternalIdentities)
+    }
+    /// Lets the issuer's subject sign in as the user with `login`. A
+    /// subject that has a user, and a user another subject of the same
+    /// issuer signs in as, are [`StoreError::ExternalIdentityTaken`].
+    async fn link_external_identity(
+        &self,
+        _login: &str,
+        _external: &ExternalSubject,
+        _at: SystemTime,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::NoExternalIdentities)
+    }
+    /// Sets the subject's `lastSeenAt` to `at` when it is null or before
+    /// `stale_before`, so concurrent requests write it once.
+    async fn touch_external_identity(
+        &self,
+        _external: &ExternalSubject,
+        _at: SystemTime,
+        _stale_before: SystemTime,
+    ) -> Result<(), StoreError> {
+        Err(StoreError::NoExternalIdentities)
+    }
+    /// Writes the user's display name and answers it as the name scalar
+    /// parses it. A name the scalar refuses is [`StoreError::InvalidName`].
+    /// A user type whose name is its login keeps it.
+    async fn rename_user(&self, _user_id: &str, _name: &str) -> Result<String, StoreError> {
+        Err(StoreError::database(
+            "the store does not support rename_user",
+        ))
     }
 
     /// Whether the descriptor declares a `@tenant` table.

@@ -175,7 +175,7 @@ export abstract class Account implements User<AccountConfig> ` + table,
 			name:   "an unknown key",
 			kind:   "DB",
 			source: imports + `export abstract class Account implements User<{ login: "email"; display: "email" }> ` + table,
-			want:   []string{`a.schema.ts:3:65: Account: the User trait's config has unknown key "display"; it takes login, name, session, credential, apiKey, oauthClient, oauthGrant, oauthCode and oauthToken`},
+			want:   []string{`a.schema.ts:3:65: Account: the User trait's config has unknown key "display"; it takes login, name, session, credential, apiKey, oauthClient, oauthGrant, oauthCode, oauthToken and externalIdentity`},
 		},
 		{
 			name:   "an optional member",

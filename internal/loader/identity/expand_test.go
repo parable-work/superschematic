@@ -71,7 +71,7 @@ func columnOf(fd *ir.FieldDef) column {
 // identity origin, owned by the User table's file.
 func TestExpandAddsTheContractTables(t *testing.T) {
 	schema := userSchema(true)
-	scalars := Expand(schema)
+	scalars := Expand(schema, Options{})
 
 	id := column{name: "id", typeName: "Identity.UUID", required: true, key: true, auto: true}
 	want := map[string][]column{
@@ -219,7 +219,7 @@ func TestExpandAddsTheContractTables(t *testing.T) {
 		{ir.IdentityOAuthGrantTable, wantSessionIndex[0]}, {ir.IdentityOAuthTokenTable, wantTokenIndex[0]},
 		{ir.IdentityRoleGrantTable, wantIndex[0]},
 	}
-	if got := Indexes(schema); !reflect.DeepEqual(got, wantGenerated) {
+	if got := Indexes(schema, Options{}); !reflect.DeepEqual(got, wantGenerated) {
 		t.Errorf("Indexes = %+v, want the indexes Expand adds, %+v", got, wantGenerated)
 	}
 
@@ -241,14 +241,14 @@ func TestExpandAddsTheContractTables(t *testing.T) {
 // UserRoleGrant.
 func TestExpandWithoutRoles(t *testing.T) {
 	schema := userSchema(false)
-	Expand(schema)
+	Expand(schema, Options{})
 	if schema.Types[ir.IdentitySessionTable] == nil || schema.Types[ir.IdentityCredentialTable] == nil || schema.Types[ir.IdentityAPIKeyTable] == nil {
 		t.Fatal("Expand did not add Session, UserCredential and UserApiKey")
 	}
 	if schema.Types[ir.IdentityRoleGrantTable] != nil {
 		t.Error("Expand added UserRoleGrant to a schema without a UserRole table")
 	}
-	if got := Indexes(schema); len(got) != 4 || got[0].Type != ir.IdentitySessionTable || got[1].Type != ir.IdentityAPIKeyTable ||
+	if got := Indexes(schema, Options{}); len(got) != 4 || got[0].Type != ir.IdentitySessionTable || got[1].Type != ir.IdentityAPIKeyTable ||
 		got[2].Type != ir.IdentityOAuthGrantTable || got[3].Type != ir.IdentityOAuthTokenTable {
 		t.Errorf("Indexes = %+v for a schema without a UserRole table, want Session's, UserApiKey's, OAuthGrant's and OAuthToken's alone", got)
 	}
@@ -264,7 +264,7 @@ func TestExpandWithoutTheTraits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if scalars := Expand(schema); scalars != nil {
+	if scalars := Expand(schema, Options{}); scalars != nil {
 		t.Errorf("Expand returned scalars %v for a schema without a User table", scalars)
 	}
 	after, err := json.Marshal(schema)
@@ -287,7 +287,7 @@ func TestExpandLeavesTheTraitTablesAndIsDeterministic(t *testing.T) {
 	var runs [][]byte
 	for range 2 {
 		schema := userSchema(true)
-		Expand(schema)
+		Expand(schema, Options{})
 		out, err := json.Marshal(schema)
 		if err != nil {
 			t.Fatal(err)
@@ -312,14 +312,14 @@ func TestExpandLeavesTheTraitTablesAndIsDeterministic(t *testing.T) {
 // when UserRole.Review is configured (#625).
 func TestExpandRoleProposal(t *testing.T) {
 	plain := userSchema(true)
-	Expand(plain)
+	Expand(plain, Options{})
 	if plain.Types[ir.IdentityRoleProposalTable] != nil {
 		t.Fatal("Expand added UserRoleProposal without UserRole.Review")
 	}
 
 	reviewed := userSchema(true)
 	reviewed.Types["Role"].UserRole = &ir.UserRoleTrait{Review: &ir.RoleReviewConfig{Permission: "identity.roles.review"}}
-	Expand(reviewed)
+	Expand(reviewed, Options{})
 	proposal := reviewed.Types[ir.IdentityRoleProposalTable]
 	if proposal == nil {
 		t.Fatal("Expand did not add UserRoleProposal when UserRole.Review is set")
@@ -331,7 +331,7 @@ func TestExpandRoleProposal(t *testing.T) {
 		t.Errorf("UserRoleProposal indexes = %+v, want status index", proposal.Indexes)
 	}
 	foundStatusIdx := false
-	for _, idx := range Indexes(reviewed) {
+	for _, idx := range Indexes(reviewed, Options{}) {
 		if idx.Type == ir.IdentityRoleProposalTable && idx.Index.Name == "status" {
 			foundStatusIdx = true
 		}
@@ -348,7 +348,7 @@ func TestExpandRoleProposal(t *testing.T) {
 func TestExpandTenancyScoping(t *testing.T) {
 	nonTenant := userSchema(true)
 	nonTenant.Types["Role"].UserRole = &ir.UserRoleTrait{Review: &ir.RoleReviewConfig{Permission: "identity.roles.review"}}
-	Expand(nonTenant)
+	Expand(nonTenant, Options{})
 	for _, name := range append([]string{"Account"}, Tables...) {
 		td := nonTenant.Types[name]
 		if td.TenantScoped || td.TenantGlobal {
@@ -369,7 +369,7 @@ func TestExpandTenancyScoping(t *testing.T) {
 		Role:          ir.RoleDBTable,
 		TenantMembers: &ir.TenantMembersDef{},
 	}
-	Expand(tenanted)
+	Expand(tenanted, Options{})
 
 	for _, scopedName := range []string{ir.IdentityRoleGrantTable, ir.IdentityRoleProposalTable} {
 		td := tenanted.Types[scopedName]
@@ -391,5 +391,50 @@ func TestExpandTenancyScoping(t *testing.T) {
 		if td.TenantScoped || !td.TenantGlobal {
 			t.Errorf("%s: TenantScoped=%v TenantGlobal=%v, want false/true", globalName, td.TenantScoped, td.TenantGlobal)
 		}
+	}
+}
+
+// TestExpandExternalIdentity: a project whose auth provider signs its users
+// in gets UserExternalIdentity beside the other tables (#1323), global in a
+// schema with tenants, and no other project does.
+func TestExpandExternalIdentity(t *testing.T) {
+	without := userSchema(true)
+	Expand(without, Options{})
+	if without.Types[ir.IdentityExternalIdentityTable] != nil {
+		t.Errorf("%s was added without ExternalUsers", ir.IdentityExternalIdentityTable)
+	}
+
+	schema := userSchema(true)
+	schema.Types["Workspace"] = &ir.TypeDef{
+		Name:   "Workspace",
+		Role:   ir.RoleDBTable,
+		Tenant: &ir.TenantDef{},
+		Fields: []*ir.FieldDef{{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true}},
+	}
+	Expand(schema, Options{ExternalUsers: true})
+	td := schema.Types[ir.IdentityExternalIdentityTable]
+	if td == nil {
+		t.Fatalf("%s was not added", ir.IdentityExternalIdentityTable)
+	}
+	if td.Origin != ir.OriginIdentity || td.Owner != "src/accounts.schema.ts" || td.TenantScoped || !td.TenantGlobal {
+		t.Errorf("origin %q, owner %q, scoped %v, global %v; want the identity's, the User table's file and a global table", td.Origin, td.Owner, td.TenantScoped, td.TenantGlobal)
+	}
+	var got []column
+	for _, fd := range td.Fields {
+		got = append(got, columnOf(fd))
+	}
+	want := []column{
+		{name: "id", typeName: "Identity.UUID", required: true, key: true, auto: true},
+		{name: ir.IdentityExternalIdentityUserField, typeName: "Account", required: true, onDelete: "CASCADE"},
+		{name: ir.IdentityExternalIdentityIssuerField, typeName: "string", required: true},
+		{name: ir.IdentityExternalIdentitySubjectField, typeName: "string", required: true},
+		{name: ir.IdentityExternalIdentityCreatedAtField, typeName: "Temporal.DateTime", required: true},
+		{name: ir.IdentityExternalIdentityLastSeenAtField, typeName: "Temporal.DateTime"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("fields = %+v\nwant %+v", got, want)
+	}
+	if len(td.Indexes) != 2 || !td.Indexes[0].Unique || !slices.Equal(td.Indexes[0].Keys, []string{"issuer", "subject"}) || !slices.Equal(td.Indexes[1].Keys, []string{"user"}) {
+		t.Errorf("indexes = %+v, want a unique (issuer, subject) and one on user", td.Indexes)
 	}
 }

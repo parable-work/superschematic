@@ -202,6 +202,22 @@ export interface IdentityDescriptor {
       };
     };
   };
+  /**
+   * The UserExternalIdentity table (#1323): who a user is to the issuer
+   * they sign in with. Absent unless the project's auth provider signs its
+   * users in.
+   */
+  readonly externalIdentity?: {
+    readonly table: string;
+    readonly columns: {
+      readonly id: string;
+      readonly user: string;
+      readonly issuer: string;
+      readonly subject: string;
+      readonly createdAt: string;
+      readonly lastSeenAt: string;
+    };
+  };
 }
 
 /** A descriptor a store cannot read. */
@@ -279,6 +295,7 @@ const SHAPE: Record<string, Shape> = {
       columns: columns('id', 'tenant', 'user', 'createdAt', 'revokedAt'),
     }),
   },
+  externalIdentity: { table: 'name', columns: columns('id', 'user', 'issuer', 'subject', 'createdAt', 'lastSeenAt') },
 };
 
 function isOptionalShape(shape: Shape): shape is { readonly optional: true; readonly members: { readonly [member: string]: Shape } } {
@@ -348,6 +365,7 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
   const hasOAuth = d.oauth !== undefined && d.oauth !== null;
   const hasChannelIdentity = d.channelIdentity !== undefined && d.channelIdentity !== null;
   const hasTenancy = d.tenancy !== undefined && d.tenancy !== null;
+  const hasExternalIdentity = d.externalIdentity !== undefined && d.externalIdentity !== null;
   for (const member of [
     'user',
     'session',
@@ -358,10 +376,11 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
     ...(hasRoleProposal ? ['roleProposal'] : []),
     ...(hasChannelIdentity ? ['channelIdentity'] : []),
     ...(hasTenancy ? ['tenancy'] : []),
+    ...(hasExternalIdentity ? ['externalIdentity'] : []),
   ]) {
     check(d[member], SHAPE[member]!, member);
   }
-  const { apiKey, oauth, role, roleGrant, roleProposal, channelIdentity, tenancy, ...rest } = d;
+  const { apiKey, oauth, role, roleGrant, roleProposal, channelIdentity, tenancy, externalIdentity, ...rest } = d;
   return {
     ...rest,
     ...(hasApiKey ? { apiKey } : {}),
@@ -370,5 +389,6 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
     ...(hasRoleProposal ? { roleProposal } : {}),
     ...(hasChannelIdentity ? { channelIdentity } : {}),
     ...(hasTenancy ? { tenancy } : {}),
+    ...(hasExternalIdentity ? { externalIdentity } : {}),
   } as unknown as IdentityDescriptor;
 }

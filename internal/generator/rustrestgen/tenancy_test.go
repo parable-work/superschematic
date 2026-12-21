@@ -100,7 +100,7 @@ func multiTenantTestDBSchema() *ir.Schema {
 		},
 	}
 
-	identity.Expand(s)
+	identity.Expand(s, identity.Options{})
 	tenancy.Expand(s)
 	tenancy.ExpandPostVerify(s)
 	return s

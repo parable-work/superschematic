@@ -2333,6 +2333,7 @@ async fn nothing_was_done(h: &Harness, member: &str, key: &str, token: &str) {
         oauth_grant_id: String::new(),
         transport: Transport::Bearer,
         signed_in_at: None,
+        external: None,
     };
     let input = CreateApiKeyInput {
         name: "x".to_owned(),
@@ -3271,6 +3272,7 @@ async fn assert_non_session_callers_refused(h: &Harness, session_auth: &str, ses
         oauth_grant_id: "grant-1".to_owned(),
         transport: Transport::Bearer,
         signed_in_at: None,
+        external: None,
     };
     assert_eq!(
         h.service
@@ -3523,6 +3525,7 @@ async fn api_key_rotate() {
             oauth_grant_id: "grant-1".to_owned(),
             transport: Transport::Bearer,
             signed_in_at: None,
+            external: None,
         };
         assert_eq!(
             h.service

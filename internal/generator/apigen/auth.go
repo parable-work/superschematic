@@ -2,6 +2,7 @@ package apigen
 
 import (
 	"embed"
+	"fmt"
 	"text/template"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -74,6 +75,53 @@ type TypeScriptAuthProvider interface {
 // along with top-level module names (such as "auth_provider") declared in lib.rs.
 type RustAuthProvider interface {
 	RustFiles(output *APIOutput) (files []RenderedFile, modules []string, err error)
+}
+
+// ExternalUserProvider is an optional interface an AuthProvider implements
+// to say that it signs the project's users in with another issuer's tokens
+// while they stay rows of the core user model's User table (#1323). The
+// loader then adds the UserExternalIdentity table beside every User table,
+// a public API's authDb must have one, no API declares a route that takes a
+// password, and a generated server's identity service authenticates with
+// the provider's sign-in alone. Such a provider's Analyze leaves
+// AuthModel.Identity as AnalyzeSessionStores sets it, its TypeScriptFiles
+// export externalSignIn(env) from "./auth-provider", and its RustFiles
+// define auth_provider::external_sign_in().
+type ExternalUserProvider interface {
+	ExternalUsers() bool
+}
+
+// ExternalUsers reports whether provider signs its users in over the core
+// user model (ExternalUserProvider).
+func ExternalUsers(provider AuthProvider) bool {
+	p, ok := provider.(ExternalUserProvider)
+	return ok && p.ExternalUsers()
+}
+
+// checkExternalUsers holds an API to what a provider that signs users in
+// over the user model needs (ExternalUserProvider): a public API's authDb
+// has a User table to find them in, and no route set takes a password,
+// which no such user has. Every generator's API output goes through it.
+func checkExternalUsers(schema *ir.Schema, opts Options, auth AuthModel) error {
+	if !ExternalUsers(opts.Provider) {
+		return nil
+	}
+	name := opts.Provider.Name()
+	if opts.IsPublic && auth.User == nil {
+		if opts.UpstreamIR == nil {
+			return fmt.Errorf("apigen: %s: the auth provider %s signs users in as rows of the User table of the API's authDb, and the API's config names no authDb", opts.SchemaName, name)
+		}
+		return fmt.Errorf("apigen: %s: the auth provider %s signs users in as rows of the User table of the API's authDb, and %s has none: a table that implements User from @superschematic/db", opts.SchemaName, name, opts.UpstreamIR.Name)
+	}
+	for _, set := range schema.OperationSets {
+		if set != nil && set.UserSessions != nil && !set.UserSessions.NoLogin {
+			return fmt.Errorf("apigen: %s: @userSessions of %s has a password login, and the auth provider %s signs users in; set login: false", opts.SchemaName, set.Name, name)
+		}
+		if set != nil && set.UserSessions != nil && set.UserSessions.APIKeys {
+			return fmt.Errorf("apigen: %s: @userSessions of %s makes API keys, and the auth provider %s authenticates every caller, so no key would be accepted; drop apiKeys", opts.SchemaName, set.Name, name)
+		}
+	}
+	return nil
 }
 
 // AuthModel is what AuthProvider.Analyze returns. User and Identity are

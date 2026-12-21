@@ -19,6 +19,8 @@ import {
   type RoleProposalKind,
   type RoleProposalStatus,
   type SessionRecord,
+  type ExternalSubject,
+  type ExternalUserRecord,
   type StoredApiKey,
   type StoredRole,
   type StoredRoleProposal,
@@ -280,6 +282,12 @@ interface Names {
   memberUser: string;
   memberCreatedAt: string;
   memberRevokedAt: string;
+  external: string;
+  externalUser: string;
+  externalIssuer: string;
+  externalSubject: string;
+  externalCreatedAt: string;
+  externalLastSeenAt: string;
 }
 
 /** A role read with the database key of a user who holds it. */
@@ -322,7 +330,7 @@ export class SqlIdentityStore implements IdentityStore {
     this.nameScalar = d.user.nameScalar;
     this.nameIsLogin = d.user.columns.name === d.user.columns.login;
     this.loginRule = compileLoginRules(d.user.loginRules);
-    const { user: u, session: s, credential: c, apiKey: k, role: r, roleGrant: g, roleProposal: p, channelIdentity: ci, tenancy: tn } = d;
+    const { user: u, session: s, credential: c, apiKey: k, role: r, roleGrant: g, roleProposal: p, channelIdentity: ci, tenancy: tn, externalIdentity: ex } = d;
     this.t = {
       user: quote(u.table),
       userKey: quote(u.columns.key),
@@ -397,6 +405,12 @@ export class SqlIdentityStore implements IdentityStore {
       memberUser: tn?.members ? quote(tn.members.columns.user) : '',
       memberCreatedAt: tn?.members ? quote(tn.members.columns.createdAt) : '',
       memberRevokedAt: tn?.members ? quote(tn.members.columns.revokedAt) : '',
+      external: ex ? quote(ex.table) : '',
+      externalUser: ex ? quote(ex.columns.user) : '',
+      externalIssuer: ex ? quote(ex.columns.issuer) : '',
+      externalSubject: ex ? quote(ex.columns.subject) : '',
+      externalCreatedAt: ex ? quote(ex.columns.createdAt) : '',
+      externalLastSeenAt: ex ? quote(ex.columns.lastSeenAt) : '',
     };
     this.oauthStore = d.oauth ? new SqlOAuthStore(runner, d, this.userKey) : undefined;
   }
@@ -451,6 +465,20 @@ export class SqlIdentityStore implements IdentityStore {
     const reason = this.loginRule(parsed);
     if (reason !== null) throw new IdentityStoreError('invalid_login', reason, { cause: new Error(reason) });
     return parsed;
+  }
+
+  /**
+   * The name scalar's parse of a display name the store is about to write.
+   * The name column has its scalar's bounds; a name outside them is the
+   * caller's, not a failed write.
+   */
+  private parseName(name: string): string {
+    if (!VALID_SCALARS.includes(this.nameScalar)) return name;
+    try {
+      return backend.parse(this.nameScalar, name);
+    } catch (error) {
+      throw new IdentityStoreError('invalid_name', `the name is not a ${this.nameScalar}: ${(error as Error).message}`, { cause: error });
+    }
   }
 
   /** Normalises a stored login for equality checks, falling back to trim/lowercase if a legacy row is non-conforming. */
@@ -598,20 +626,17 @@ export class SqlIdentityStore implements IdentityStore {
       return Promise.reject(error);
     }
     const named = user.name !== '' && !this.nameIsLogin;
-    let name = named ? user.name : login;
-    if (named && VALID_SCALARS.includes(this.nameScalar)) {
-      // The name column has its scalar's bounds; a name outside them is the
-      // caller's, not a failed write.
+    let name = login;
+    if (named) {
       try {
-        name = backend.parse(this.nameScalar, name);
+        name = this.parseName(user.name);
       } catch (error) {
-        return Promise.reject(
-          new IdentityStoreError('invalid_name', `the name is not a ${this.nameScalar}: ${(error as Error).message}`, { cause: error })
-        );
+        return Promise.reject(error);
       }
     }
     const roles = user.roles ?? [];
     if ((roles.length > 0 || user.first) && !this.hasRoles()) return Promise.reject(this.noRoles());
+    if (user.external && !this.hasExternalIdentities()) return Promise.reject(this.noExternalIdentities());
     let grantTenant: string | undefined;
     if (roles.length > 0 || user.first) {
       try {
@@ -654,6 +679,10 @@ export class SqlIdentityStore implements IdentityStore {
         );
         const identity = store.loginIdentityStatement(key, login, user.identityTrust ?? 'unverified', user.at);
         if (identity) yield* exec(identity.sql, identity.params);
+        // The subject's row goes in with the user's: when another first
+        // sign-in of the same person wrote it first, the transaction rolls
+        // back and leaves the one user that one created.
+        if (user.external) yield* store.insertExternalIdentity(key, user.external, user.at);
         const granted: { name: string; permissions: readonly string[] }[] = roles.map(role => ({ name: role, permissions: [] }));
         if (candidate && user.first && (yield* store.noGrant(grantTenant))) {
           if (pending) {
@@ -744,6 +773,17 @@ export class SqlIdentityStore implements IdentityStore {
       // was, as every statement after the first is.
       const identity = this.loginIdentityStatement(userKey, login, user.identityTrust ?? 'unverified', user.at, userKey);
       if (identity) stmts.push(identity);
+      if (user.external) {
+        // A subject another first sign-in wrote first breaks the unique
+        // index here, which rolls the whole batch back.
+        stmts.push({
+          kind: 'exec',
+          sql:
+            `INSERT INTO ${t.external} (${t.externalUser}, ${t.externalIssuer}, ${t.externalSubject}, ${t.externalCreatedAt}, ${t.externalLastSeenAt}) ` +
+            `SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM ${t.user} WHERE ${t.userKey} = ?)`,
+          params: [userKey, user.external.issuer, user.external.subject, atParam, atParam, userKey],
+        });
+      }
       for (const roleName of roles) {
         stmts.push({
           kind: 'exec',
@@ -773,7 +813,12 @@ export class SqlIdentityStore implements IdentityStore {
           params: [...grantFilterParams, userKey],
         });
       }
-      const results = await batch(stmts);
+      let results: SqlBatchResult[];
+      try {
+        results = await batch(stmts);
+      } catch (error) {
+        throw await this.externalConflict(error, user.external);
+      }
       if (results[0]!.rows.length === 0) throw new IdentityStoreError('login_taken', 'the login is taken');
       const key = textOf(results[0]!.rows[0]!.user_key);
       const pending = user.first ? results[1]!.rows[0]?.pending_at !== null && results[1]!.rows[0]?.pending_at !== undefined : user.pending === true;
@@ -826,6 +871,15 @@ export class SqlIdentityStore implements IdentityStore {
         params: [user.passwordHash, atParam, pendingParam, login],
       });
     }
+    if (user.external) {
+      stmts.push({
+        kind: 'exec',
+        sql:
+          `INSERT INTO ${t.external} (${t.externalUser}, ${t.externalIssuer}, ${t.externalSubject}, ${t.externalCreatedAt}, ${t.externalLastSeenAt}) ` +
+          `SELECT u.${t.userKey}, ?, ?, ?, ? FROM ${t.user} u WHERE u.${t.userLogin} = ?`,
+        params: [user.external.issuer, user.external.subject, atParam, atParam, login],
+      });
+    }
     for (const roleName of roles) {
       stmts.push({
         kind: 'exec',
@@ -858,12 +912,138 @@ export class SqlIdentityStore implements IdentityStore {
       if (isUniqueConstraintError(error) && (await this.run(() => this.exists(t.user, t.userLogin, login)))) {
         throw new IdentityStoreError('login_taken', 'the login is taken', { cause: error });
       }
-      throw error;
+      throw await this.externalConflict(error, user.external);
     }
     const key = textOf(results[0]!.rows[0]!.user_key);
     const pending = user.first ? results[1]!.rows[0]?.pending_at !== null && results[1]!.rows[0]?.pending_at !== undefined : user.pending === true;
     const held = readsRoles ? sortRoles(results[results.length - 1]!.rows.map(row => this.roleOfRow(row))) : [];
     return { id: this.userKey.toWire(key), login, name, disabled: false, pending, roles: held };
+  }
+
+  hasExternalIdentities(): boolean {
+    return this.descriptor.externalIdentity !== undefined;
+  }
+
+  private noExternalIdentities(): IdentityStoreError {
+    return new IdentityStoreError('no_external_identities', 'the descriptor names no external identity table');
+  }
+
+  private externalTaken(cause?: unknown): IdentityStoreError {
+    return new IdentityStoreError('external_identity_taken', "the issuer's subject is another user's, or the user signs in as another subject of the issuer", { cause });
+  }
+
+  /** Writes the row of a subject that signs in as the user with the database key key, inside a transaction. */
+  private *insertExternalIdentity(key: string, external: ExternalSubject, at: Date): SqlWork<void> {
+    const t = this.t;
+    const written = yield* rows(
+      `INSERT INTO ${t.external} (${t.externalUser}, ${t.externalIssuer}, ${t.externalSubject}, ${t.externalCreatedAt}, ${t.externalLastSeenAt}) VALUES (?, ?, ?, ?, ?) ` +
+        `ON CONFLICT (${t.externalIssuer}, ${t.externalSubject}) DO NOTHING RETURNING ${t.externalSubject} AS "subject"`,
+      [key, external.issuer, external.subject, timeParam(at), timeParam(at)]
+    );
+    if (written.length === 0) throw this.externalTaken();
+  }
+
+  /** What a batch that failed with error is refused as: external_identity_taken when the subject has a row now, else error itself. */
+  private async externalConflict(error: unknown, external: ExternalSubject | undefined): Promise<unknown> {
+    if (!external || !isUniqueConstraintError(error)) return error;
+    const t = this.t;
+    const found = await this.run(() =>
+      rows(`SELECT 1 AS "one" FROM ${t.external} WHERE ${t.externalIssuer} = ? AND ${t.externalSubject} = ?`, [external.issuer, external.subject])
+    );
+    return found.length > 0 ? this.externalTaken(error) : error;
+  }
+
+  findExternalUser(external: ExternalSubject): Promise<ExternalUserRecord> {
+    if (!this.hasExternalIdentities()) return Promise.reject(this.noExternalIdentities());
+    const store = this;
+    const t = this.t;
+    return this.run(function* () {
+      const found = yield* rows(
+        `SELECT x.${t.externalUser} AS "user_key", x.${t.externalLastSeenAt} AS "last_seen_at", u.${t.userLogin} AS "user_login", u.${t.userName} AS "user_name", ` +
+          `c.${t.disabledAt} AS "disabled_at", c.${t.pendingAt} AS "pending_at" ` +
+          `FROM ${t.external} x JOIN ${t.user} u ON u.${t.userKey} = x.${t.externalUser} ` +
+          `LEFT JOIN ${t.credential} c ON c.${t.credentialUser} = x.${t.externalUser} ` +
+          `WHERE x.${t.externalIssuer} = ? AND x.${t.externalSubject} = ?`,
+        [external.issuer, external.subject]
+      );
+      if (found.length === 0) throw store.notFound('user');
+      const row = found[0]!;
+      return { user: store.loginRecordOf(row).user, lastSeenAt: timeOf(row.last_seen_at) };
+    });
+  }
+
+  linkExternalIdentity(login: string, external: ExternalSubject, at: Date): Promise<void> {
+    if (!this.hasExternalIdentities()) return Promise.reject(this.noExternalIdentities());
+    let parsed: string;
+    try {
+      parsed = this.parseLogin(login);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    const store = this;
+    const t = this.t;
+    if (this.runner.batch) {
+      // One statement, which D1 runs alone: the user, the check that they
+      // sign in as no other subject of the issuer, and the row.
+      return this.run(function* () {
+        const written = yield* rows(
+          `INSERT INTO ${t.external} (${t.externalUser}, ${t.externalIssuer}, ${t.externalSubject}, ${t.externalCreatedAt}, ${t.externalLastSeenAt}) ` +
+            `SELECT u.${t.userKey}, ?, ?, ?, ? FROM ${t.user} u WHERE u.${t.userLogin} = ? ` +
+            `AND NOT EXISTS (SELECT 1 FROM ${t.external} x WHERE x.${t.externalUser} = u.${t.userKey} AND x.${t.externalIssuer} = ?) ` +
+            `ON CONFLICT (${t.externalIssuer}, ${t.externalSubject}) DO NOTHING RETURNING ${t.externalSubject} AS "subject"`,
+          [external.issuer, external.subject, timeParam(at), timeParam(at), parsed, external.issuer]
+        );
+        if (written.length > 0) return;
+        if (!(yield* store.exists(t.user, t.userLogin, parsed))) throw store.notFound('user');
+        throw store.externalTaken();
+      });
+    }
+    return this.run(function* () {
+      // The lock makes a second link of the same user wait and then find
+      // the first's row; a SQLite transaction holds the database's one
+      // write lock from its BEGIN IMMEDIATE.
+      const found = yield* rows(
+        `SELECT ${t.userKey} AS "user_key" FROM ${t.user} WHERE ${t.userLogin} = ?${store.dialect === 'postgres' ? ' FOR UPDATE' : ''}`,
+        [parsed]
+      );
+      if (found.length === 0) throw store.notFound('user');
+      const key = textOf(found[0]!.user_key);
+      const linked = yield* rows(`SELECT 1 AS "one" FROM ${t.external} WHERE ${t.externalUser} = ? AND ${t.externalIssuer} = ?`, [key, external.issuer]);
+      if (linked.length > 0) throw store.externalTaken();
+      yield* store.insertExternalIdentity(key, external, at);
+    }, true);
+  }
+
+  touchExternalIdentity(external: ExternalSubject, at: Date, staleBefore: Date): Promise<void> {
+    if (!this.hasExternalIdentities()) return Promise.reject(this.noExternalIdentities());
+    const t = this.t;
+    return this.run(function* () {
+      yield* exec(
+        `UPDATE ${t.external} SET ${t.externalLastSeenAt} = ? WHERE ${t.externalIssuer} = ? AND ${t.externalSubject} = ? AND (${t.externalLastSeenAt} IS NULL OR ${t.externalLastSeenAt} < ?)`,
+        [timeParam(at), external.issuer, external.subject, timeParam(staleBefore)]
+      );
+    });
+  }
+
+  renameUser(userId: string, name: string): Promise<string> {
+    const key = this.userKey.toDB(userId);
+    if (key === undefined) return Promise.reject(this.notFound('user'));
+    let parsed = name;
+    if (!this.nameIsLogin) {
+      try {
+        parsed = this.parseName(name);
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    }
+    const store = this;
+    const t = this.t;
+    return this.run(function* () {
+      if (store.nameIsLogin) return (yield* store.findUser(t.userKey, key)).user.name;
+      const written = yield* rows(`UPDATE ${t.user} SET ${t.userName} = ? WHERE ${t.userKey} = ? RETURNING ${t.userKey} AS "user_key"`, [parsed, key]);
+      if (written.length === 0) throw store.notFound('user');
+      return parsed;
+    });
   }
 
   /** Whether no role grant exists. */

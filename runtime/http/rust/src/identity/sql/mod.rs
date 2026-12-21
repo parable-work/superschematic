@@ -29,11 +29,11 @@ use super::descriptor::{quote, Descriptor};
 use super::login_rules::CompiledLoginRules;
 use super::scalars::{KeyCodec, Scalars};
 use super::store::{
-    login_address, ApiKey, ApiKeyRecord, LoginIdentity, LoginIdentityTrust, LoginRecord, NewApiKey,
-    NewRoleProposal, NewSession, NewUser, NewUserGrants, Role, RoleProposal, Session,
-    SessionRecord, Store, StoreError, User, ROLE_PROPOSAL_KIND_GRANT_ROLE,
-    ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED, ROLE_PROPOSAL_STATUS_DENIED,
-    ROLE_PROPOSAL_STATUS_PENDING,
+    login_address, ApiKey, ApiKeyRecord, ExternalSubject, ExternalUserRecord, LoginIdentity,
+    LoginIdentityTrust, LoginRecord, NewApiKey, NewRoleProposal, NewSession, NewUser,
+    NewUserGrants, Role, RoleProposal, Session, SessionRecord, Store, StoreError, User,
+    ROLE_PROPOSAL_KIND_GRANT_ROLE, ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED,
+    ROLE_PROPOSAL_STATUS_DENIED, ROLE_PROPOSAL_STATUS_PENDING,
 };
 use super::time::{format_sqlite, parse_timestamp};
 
@@ -135,6 +135,12 @@ struct Names {
     identity_created_at: String,
     identity_revoked_at: String,
     identity_login_owned: Option<String>,
+    external: String,
+    external_user: String,
+    external_issuer: String,
+    external_subject: String,
+    external_created_at: String,
+    external_last_seen_at: String,
 }
 
 fn db(err: ClientError) -> StoreError {
@@ -380,6 +386,14 @@ impl SqlStore {
             t.identity_revoked_at = quote(&ci.columns.revoked_at);
             t.identity_login_owned = ci.columns.login_owned.as_deref().map(quote);
         }
+        if let Some(x) = &descriptor.external_identity {
+            t.external = quote(&x.table);
+            t.external_user = quote(&x.columns.user);
+            t.external_issuer = quote(&x.columns.issuer);
+            t.external_subject = quote(&x.columns.subject);
+            t.external_created_at = quote(&x.columns.created_at);
+            t.external_last_seen_at = quote(&x.columns.last_seen_at);
+        }
         if let Some(tenancy) = &descriptor.tenancy {
             t.tenant_table = Some(quote(&tenancy.tenant_table));
             t.tenant_key = Some(quote(&tenancy.tenant_key));
@@ -538,6 +552,21 @@ impl SqlStore {
                 reason,
             }),
             None => Ok(parsed),
+        }
+    }
+
+    /// The name scalar's parse of a display name the store is about to
+    /// write. The name column has its scalar's bounds; a name outside them
+    /// is the caller's, not a failed write.
+    fn parse_name(&self, name: &str) -> Result<String, StoreError> {
+        let scalar = &self.descriptor.user.name_scalar;
+        match self.scalars.parse(scalar, name) {
+            Some(Err(reason)) => Err(StoreError::InvalidName {
+                scalar: scalar.clone(),
+                reason,
+            }),
+            Some(Ok(parsed)) => Ok(parsed),
+            None => Ok(name.to_owned()),
         }
     }
 
@@ -1273,6 +1302,79 @@ impl SqlStore {
         Ok(updated)
     }
 
+    /// Writes the row of a subject that signs in as the user with the
+    /// database key `key`, in `q`, a transaction.
+    async fn insert_external_identity_in(
+        &self,
+        q: &mut dyn Run,
+        key: &str,
+        external: &ExternalSubject,
+        at: SystemTime,
+    ) -> Result<(), StoreError> {
+        let t = &self.t;
+        let query = format!(
+            "INSERT INTO {} ({}, {}, {}, {}, {}) VALUES (?, ?, ?, ?, ?) ON CONFLICT ({}, {}) DO NOTHING RETURNING {}",
+            t.external,
+            t.external_user,
+            t.external_issuer,
+            t.external_subject,
+            t.external_created_at,
+            t.external_last_seen_at,
+            t.external_issuer,
+            t.external_subject,
+            t.external_subject
+        );
+        let written = q
+            .rows(
+                &self.sql(&query),
+                &[
+                    key.into(),
+                    external.issuer.as_str().into(),
+                    external.subject.as_str().into(),
+                    self.time_arg(at),
+                    self.time_arg(at),
+                ],
+            )
+            .await?;
+        if written.is_empty() {
+            return Err(StoreError::ExternalIdentityTaken);
+        }
+        Ok(())
+    }
+
+    async fn link_external_identity_in(
+        &self,
+        q: &mut dyn Run,
+        login: &str,
+        external: &ExternalSubject,
+        at: SystemTime,
+    ) -> Result<(), StoreError> {
+        let t = &self.t;
+        // The lock makes a second link of the same user wait and then find
+        // the first's row; a SQLite transaction holds the database's one
+        // write lock from its BEGIN IMMEDIATE.
+        let lock = match self.dialect {
+            Dialect::Postgres => " FOR UPDATE",
+            Dialect::Sqlite => "",
+        };
+        let find = format!(
+            "SELECT {} FROM {} WHERE {} = ?{lock}",
+            t.user_key, t.user, t.user_login
+        );
+        let rows = q.rows(&self.sql(&find), &[login.into()]).await?;
+        let key = text(rows.first().ok_or(StoreError::NotFound)?, 0)?;
+        let linked = format!(
+            "SELECT 1 FROM {} WHERE {} = ? AND {} = ?",
+            t.external, t.external_user, t.external_issuer
+        );
+        let args = [key.as_str().into(), external.issuer.as_str().into()];
+        if !q.rows(&self.sql(&linked), &args).await?.is_empty() {
+            return Err(StoreError::ExternalIdentityTaken);
+        }
+        self.insert_external_identity_in(q, &key, external, at)
+            .await
+    }
+
     /// Whether no role grant exists.
     async fn no_grant(&self, q: &mut dyn Run) -> Result<bool, StoreError> {
         let query = format!("SELECT 1 FROM {} LIMIT 1", self.t.grant);
@@ -1306,6 +1408,13 @@ impl SqlStore {
             .await?;
         self.write_login_identity_in(q, &key, login, grants.identity_trust, new.at)
             .await?;
+        // The subject's row goes in with the user's: when another first
+        // sign-in of the same person wrote it first, the transaction rolls
+        // back and leaves the one user that one created.
+        if let Some(external) = &grants.external {
+            self.insert_external_identity_in(q, &key, external, new.at)
+                .await?;
+        }
         let mut pending = grants.pending;
         let mut roles: Vec<(&str, &[String])> = grants
             .roles
@@ -1857,20 +1966,11 @@ impl Store for SqlStore {
         let name = if new.name.is_empty() || self.name_is_login {
             login.clone()
         } else {
-            let scalar = &self.descriptor.user.name_scalar;
-            match self.scalars.parse(scalar, &new.name) {
-                // The name column has its scalar's bounds; a name outside
-                // them is the caller's, not a failed write.
-                Some(Err(reason)) => {
-                    return Err(StoreError::InvalidName {
-                        scalar: scalar.clone(),
-                        reason,
-                    });
-                }
-                Some(Ok(parsed)) => parsed,
-                None => new.name.clone(),
-            }
+            self.parse_name(&new.name)?
         };
+        if grants.external.is_some() && !self.has_external_identities() {
+            return Err(StoreError::NoExternalIdentities);
+        }
         if (!grants.roles.is_empty() || grants.first.is_some()) && !self.has_roles() {
             return Err(StoreError::NoRoles);
         }
@@ -2652,6 +2752,126 @@ impl Store for SqlStore {
         self.oauth
             .as_ref()
             .map(|_| self as &dyn super::oauth_store::OAuthStore)
+    }
+
+    fn has_external_identities(&self) -> bool {
+        self.descriptor.external_identity.is_some()
+    }
+
+    async fn find_external_user(
+        &self,
+        external: &ExternalSubject,
+    ) -> Result<ExternalUserRecord, StoreError> {
+        if !self.has_external_identities() {
+            return Err(StoreError::NoExternalIdentities);
+        }
+        let t = &self.t;
+        let query = format!(
+            "SELECT x.{}, u.{}, u.{}, c.{}, c.{}, x.{} FROM {} x JOIN {} u ON u.{} = x.{} LEFT JOIN {} c ON c.{} = x.{} WHERE x.{} = ? AND x.{} = ?",
+            t.external_user,
+            t.user_login,
+            t.user_name,
+            t.disabled,
+            t.pending,
+            t.external_last_seen_at,
+            t.external,
+            t.user,
+            t.user_key,
+            t.external_user,
+            t.credential,
+            t.credential_user,
+            t.external_user,
+            t.external_issuer,
+            t.external_subject
+        );
+        let args = [
+            external.issuer.as_str().into(),
+            external.subject.as_str().into(),
+        ];
+        let rows = self.direct().rows(&self.sql(&query), &args).await?;
+        let row = rows.first().ok_or(StoreError::NotFound)?;
+        Ok(ExternalUserRecord {
+            user: User {
+                id: self.user_key.to_wire(&text(row, 0)?),
+                login: text(row, 1)?,
+                name: text(row, 2)?,
+                disabled: optional_time(row, 3)?.is_some(),
+                pending: optional_time(row, 4)?.is_some(),
+                roles: Vec::new(),
+            },
+            last_seen_at: optional_time(row, 5)?,
+        })
+    }
+
+    async fn link_external_identity(
+        &self,
+        login: &str,
+        external: &ExternalSubject,
+        at: SystemTime,
+    ) -> Result<(), StoreError> {
+        if !self.has_external_identities() {
+            return Err(StoreError::NoExternalIdentities);
+        }
+        let login = self.parse_login(login)?;
+        let mut tx = self.begin().await?;
+        let result = self
+            .link_external_identity_in(&mut tx, &login, external, at)
+            .await;
+        finish(tx, result).await
+    }
+
+    async fn touch_external_identity(
+        &self,
+        external: &ExternalSubject,
+        at: SystemTime,
+        stale_before: SystemTime,
+    ) -> Result<(), StoreError> {
+        if !self.has_external_identities() {
+            return Err(StoreError::NoExternalIdentities);
+        }
+        let t = &self.t;
+        let query = format!(
+            "UPDATE {} SET {} = ? WHERE {} = ? AND {} = ? AND ({} IS NULL OR {} < ?)",
+            t.external,
+            t.external_last_seen_at,
+            t.external_issuer,
+            t.external_subject,
+            t.external_last_seen_at,
+            t.external_last_seen_at
+        );
+        self.direct()
+            .run(
+                &self.sql(&query),
+                &[
+                    self.time_arg(at),
+                    external.issuer.as_str().into(),
+                    external.subject.as_str().into(),
+                    self.time_arg(stale_before),
+                ],
+            )
+            .await
+            .map(drop)
+    }
+
+    async fn rename_user(&self, user_id: &str, name: &str) -> Result<String, StoreError> {
+        let key = self.user_key(user_id)?;
+        let t = &self.t;
+        if self.name_is_login {
+            return Ok(self.find_user(&t.user_key, key).await?.user.name);
+        }
+        let parsed = self.parse_name(name)?;
+        let query = format!(
+            "UPDATE {} SET {} = ? WHERE {} = ?",
+            t.user, t.user_name, t.user_key
+        );
+        let written = self
+            .direct()
+            .run(&self.sql(&query), &[parsed.as_str().into(), key.into()])
+            .await?;
+        if written == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(parsed)
     }
 
     fn has_tenancy(&self) -> bool {

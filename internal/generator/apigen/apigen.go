@@ -1210,6 +1210,9 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 	if err != nil {
 		return nil, fmt.Errorf("apigen: auth provider %s: %w", opts.Provider.Name(), err)
 	}
+	if err := checkExternalUsers(schema, opts, auth); err != nil {
+		return nil, err
+	}
 	output.Auth = auth
 
 	types := newTypeMapper(schema, opts.Dependencies, codegen.GoOptionalShapes{KeepZero: opts.Naming.Go.KeepsOptionalZero()})

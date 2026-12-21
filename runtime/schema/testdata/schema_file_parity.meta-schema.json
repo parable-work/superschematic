@@ -11084,6 +11084,9 @@
         "credential": {
           "$ref": "#/$defs/IdentityTableNaming"
         },
+        "externalIdentity": {
+          "$ref": "#/$defs/IdentityTableNaming"
+        },
         "login": {
           "type": "string"
         },

@@ -1,7 +1,8 @@
 //! Standard OIDC / OAuth 2.1 ES256 JWT verifier, AES-256-GCM encrypted
 //! HTTP-only session cookie cipher, `Authenticator` implementation, and
 //! optional Axum BFF auth routes (`/login`, `/callback`, `/refresh`, `/logout`,
-//! `/me`).
+//! `/me`). With the `identity` feature, [`OidcSignIn`] signs the token's
+//! subjects in as users of the project's own (#1323).
 //!
 //! Reuses `crate::jws` (`Jws`, `JwsAlgorithm::Es256`, `PublicKey`), `crate::jwt`
 //! (`KeyFetcher`, with `HttpFetcher` + cluster CA support under `http-client`),
@@ -11,6 +12,8 @@
 use crate::auth::{
     bearer_token, Authenticator, Credential, CredentialKind, Principal, PrincipalKind,
 };
+#[cfg(feature = "identity")]
+use crate::identity::{ExternalCaller, ExternalSignIn, ExternalSubject, ExternalUsers, Transport};
 use crate::jws::{self, Jws, JwsAlgorithm, PublicKey};
 use crate::jwt::KeyFetcher;
 use crate::ApiError;
@@ -20,6 +23,8 @@ use aws_lc_rs::digest;
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine;
+#[cfg(feature = "identity")]
+use http::header::AUTHORIZATION;
 use http::header::COOKIE;
 use http::request::Parts;
 use http::{HeaderMap, StatusCode};
@@ -818,6 +823,152 @@ impl Authenticator for OidcAuthenticator {
     }
 }
 
+/// What a token calls the person: its name, or the given and family names
+/// it has.
+#[cfg(feature = "identity")]
+fn person_name(claims: &OidcClaims) -> Option<String> {
+    let name = claims.name.clone().unwrap_or_else(|| {
+        ["given_name", "family_name"]
+            .into_iter()
+            .filter_map(|key| str_claim(&claims.raw, key))
+            .collect::<Vec<_>>()
+            .join(" ")
+    });
+    (!name.trim().is_empty()).then_some(name)
+}
+
+/// The caller verified access token claims are about, as the identity
+/// service takes one. An access token without an `email` claim takes the
+/// address, and whether it is verified, from the ID token of the same
+/// sign-in; only one about the same subject counts. A token whose subject
+/// is the client it was issued to is the client's own (RFC 9068, section
+/// 2.2), not a person's.
+#[cfg(feature = "identity")]
+fn external_caller(
+    verifier: &OidcVerifier,
+    claims: &OidcClaims,
+    transport: Transport,
+    id_claims: Option<&OidcClaims>,
+) -> ExternalCaller {
+    let profile = id_claims.filter(|id| id.sub == claims.sub);
+    let addressed = if claims.email.is_some() {
+        Some(claims)
+    } else {
+        profile
+    };
+    let subject = Some(claims.sub.as_str());
+    ExternalCaller {
+        external: ExternalSubject {
+            issuer: claims.iss.clone(),
+            subject: claims.sub.clone(),
+        },
+        email: addressed.and_then(|c| c.email.clone()),
+        // The boolean alone: some issuers write the string "true" for an
+        // address they were only told.
+        email_verified: addressed
+            .is_some_and(|c| c.raw.get("email_verified") == Some(&Value::Bool(true))),
+        name: person_name(claims).or_else(|| profile.and_then(person_name)),
+        issued_at: claims.iat,
+        permissions: verifier.to_principal(claims).permissions,
+        claims: claims.raw.clone(),
+        grant: claims.grant.clone(),
+        client: subject == claims.client_id.as_deref()
+            || subject == claims.raw.get("azp").and_then(Value::as_str),
+        transport,
+    }
+}
+
+/// The ID token's claims, or `None` for one that does not verify now: past
+/// its expiry it says nothing about the caller.
+#[cfg(feature = "identity")]
+async fn id_token_claims(verifier: &OidcVerifier, id_token: Option<&str>) -> Option<OidcClaims> {
+    verifier.verify_id_token(id_token?, None).await.ok()
+}
+
+/// What an identity service signs its users in with when they are the
+/// issuer's (#1323): [`crate::identity::Service::with_external_sign_in`].
+/// It reads what [`OidcAuthenticator`] reads, `Authorization: Bearer
+/// <token>` and, with a `session_secret`, the encrypted HTTP-only BFF
+/// session cookie, and the service finds or creates the user the token is
+/// about.
+#[cfg(feature = "identity")]
+pub struct OidcSignIn {
+    verifier: Arc<OidcVerifier>,
+    cipher: Option<OidcSessionCipher>,
+    session_cookie_name: String,
+    link_by_email: bool,
+}
+
+#[cfg(feature = "identity")]
+impl OidcSignIn {
+    pub fn new(config: &OidcConfig, verifier: Arc<OidcVerifier>) -> Result<Self, String> {
+        Ok(Self {
+            verifier,
+            cipher: config
+                .session_secret
+                .as_deref()
+                .map(OidcSessionCipher::new)
+                .transpose()?,
+            session_cookie_name: config.session_cookie_name.clone(),
+            link_by_email: false,
+        })
+    }
+
+    /// Whether a first sign-in whose email address is the login of a user
+    /// of the project's already signs in as that user, when the token's
+    /// `email_verified` is `true`. Without it, such a sign-in is refused.
+    #[must_use]
+    pub fn with_link_by_email(mut self, link_by_email: bool) -> Self {
+        self.link_by_email = link_by_email;
+        self
+    }
+}
+
+#[cfg(feature = "identity")]
+#[async_trait]
+impl ExternalSignIn for OidcSignIn {
+    fn link_by_email(&self) -> bool {
+        self.link_by_email
+    }
+
+    async fn authenticate(&self, headers: &HeaderMap) -> Result<Option<ExternalCaller>, ApiError> {
+        if headers.contains_key(AUTHORIZATION) {
+            let one = headers.get_all(AUTHORIZATION).iter().count() == 1;
+            let token = bearer_token(headers)
+                .filter(|_| one)
+                .ok_or_else(|| ApiError::unauthorized("Malformed Authorization header"))?;
+            let claims = self.verifier.verify_access_token(token).await?;
+            return Ok(Some(external_caller(
+                &self.verifier,
+                &claims,
+                Transport::Bearer,
+                None,
+            )));
+        }
+        let session = self.cipher.as_ref().and_then(|cipher| {
+            cipher.open::<OidcSession>(&read_cookie(headers, &self.session_cookie_name)?)
+        });
+        let Some(session) = session.filter(|session| !session.access_token.is_empty()) else {
+            return Ok(None);
+        };
+        let claims = self
+            .verifier
+            .verify_access_token(&session.access_token)
+            .await?;
+        let id_claims = if claims.email.is_none() {
+            id_token_claims(&self.verifier, session.id_token.as_deref()).await
+        } else {
+            None
+        };
+        Ok(Some(external_caller(
+            &self.verifier,
+            &claims,
+            Transport::Cookie,
+            id_claims.as_ref(),
+        )))
+    }
+}
+
 /// Token endpoint response from `/token`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct TokenResponse {
@@ -959,6 +1110,17 @@ pub struct OidcBff {
     cipher: Arc<OidcSessionCipher>,
     token_client: Arc<dyn OidcTokenClient>,
     clock: Clock,
+    #[cfg(feature = "identity")]
+    users: Option<Arc<ExternalUsers>>,
+}
+
+/// Whether claims came from the `Authorization` header or the session
+/// cookie, with the cookie's ID token, which only a project's users
+/// (`identity`) are looked up by.
+#[cfg_attr(not(feature = "identity"), allow(dead_code))]
+enum ClaimsFrom {
+    Bearer,
+    Cookie(Option<String>),
 }
 
 impl OidcBff {
@@ -987,7 +1149,57 @@ impl OidcBff {
             cipher,
             token_client,
             clock: Arc::new(SystemTime::now),
+            #[cfg(feature = "identity")]
+            users: None,
         })
+    }
+
+    /// Signs the callback's user in as a row of the project's `User` table
+    /// (#1323), with the identity service's
+    /// [`crate::identity::Service::external_users`]. The callback then finds
+    /// or creates the user before it answers the cookie, `/me` and
+    /// `/refresh` answer their id, and each answers 403 for one the service
+    /// refuses. Without it, the user's first request to the API does what
+    /// the callback would.
+    #[cfg(feature = "identity")]
+    #[must_use]
+    pub fn with_users(mut self, users: Arc<ExternalUsers>) -> Self {
+        self.users = Some(users);
+        self
+    }
+
+    /// The id of the project's user the claims are about, `None` without
+    /// [`OidcBff::with_users`], and 403 `access_denied` for one the service
+    /// refuses.
+    async fn local_user(
+        &self,
+        claims: &OidcClaims,
+        from: &ClaimsFrom,
+    ) -> Result<Option<String>, ApiError> {
+        #[cfg(feature = "identity")]
+        if let Some(users) = &self.users {
+            let (transport, id_token) = match from {
+                ClaimsFrom::Bearer => (Transport::Bearer, None),
+                ClaimsFrom::Cookie(id_token) => (Transport::Cookie, id_token.as_deref()),
+            };
+            let id_claims = if claims.email.is_none() {
+                id_token_claims(&self.verifier, id_token).await
+            } else {
+                None
+            };
+            let caller = external_caller(&self.verifier, claims, transport, id_claims.as_ref());
+            return match users.resolve(&caller).await {
+                Ok(user) => Ok(Some(user.id)),
+                Err(err) if err.status == StatusCode::FORBIDDEN => Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "access_denied",
+                    err.message,
+                )),
+                Err(err) => Err(err),
+            };
+        }
+        let _ = (claims, from);
+        Ok(None)
     }
 
     #[must_use]
@@ -1089,6 +1301,8 @@ impl OidcBff {
     /// Completes the OAuth callback: verifies `state`, exchanges `code` + PKCE
     /// verifier, validates the ES256 access token and ID token `nonce`, and
     /// returns `(return_to_path, set_session_cookie_header, clear_tx_cookie_header)`.
+    /// A user the project refuses ([`OidcBff::with_users`]) is 403
+    /// `access_denied`.
     pub async fn finish_callback(
         &self,
         headers: &HeaderMap,
@@ -1137,6 +1351,8 @@ impl OidcBff {
                 .verify_id_token(id_token, Some(&tx.nonce))
                 .await?;
         }
+        self.local_user(&claims, &ClaimsFrom::Cookie(tok.id_token.clone()))
+            .await?;
 
         let session = OidcSession {
             access_token: tok.access_token,
@@ -1166,6 +1382,15 @@ impl OidcBff {
         &self,
         headers: &HeaderMap,
     ) -> Result<(OidcClaims, String), ApiError> {
+        let (claims, cookie, _) = self.rotate_session(headers).await?;
+        Ok((claims, cookie))
+    }
+
+    /// [`OidcBff::refresh_session`], with the new session's ID token.
+    async fn rotate_session(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(OidcClaims, String, Option<String>), ApiError> {
         let raw = read_cookie(headers, &self.config.session_cookie_name)
             .ok_or_else(|| ApiError::unauthorized("Authentication required"))?;
         let session: OidcSession = self
@@ -1212,7 +1437,7 @@ impl OidcBff {
             &sealed,
             SESSION_COOKIE_MAX_AGE_SECS,
         );
-        Ok((claims, cookie))
+        Ok((claims, cookie, next.id_token))
     }
 
     /// Revokes the session's refresh token (best-effort) and returns the
@@ -1249,9 +1474,18 @@ impl OidcBff {
         &self,
         headers: &HeaderMap,
     ) -> Result<(OidcClaims, Option<String>), ApiError> {
+        let (claims, cookie, _) = self.current_claims(headers).await?;
+        Ok((claims, cookie))
+    }
+
+    /// [`OidcBff::current_user`], with where the claims came from.
+    async fn current_claims(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(OidcClaims, Option<String>, ClaimsFrom), ApiError> {
         if let Some(tok) = bearer_token(headers) {
             let claims = self.verifier.verify_access_token(tok).await?;
-            return Ok((claims, None));
+            return Ok((claims, None, ClaimsFrom::Bearer));
         }
         let raw = read_cookie(headers, &self.config.session_cookie_name)
             .ok_or_else(|| ApiError::unauthorized("Authentication required"))?;
@@ -1264,10 +1498,10 @@ impl OidcBff {
             .verify_access_token(&session.access_token)
             .await
         {
-            Ok(claims) => Ok((claims, None)),
+            Ok(claims) => Ok((claims, None, ClaimsFrom::Cookie(session.id_token))),
             Err(_) if session.refresh_token.is_some() => {
-                let (claims, rotated_cookie) = self.refresh_session(headers).await?;
-                Ok((claims, Some(rotated_cookie)))
+                let (claims, cookie, id_token) = self.rotate_session(headers).await?;
+                Ok((claims, Some(cookie), ClaimsFrom::Cookie(id_token)))
             }
             Err(err) => Err(err),
         }
@@ -1296,6 +1530,29 @@ pub fn oidc_router(bff: Arc<OidcBff>) -> axum::Router {
         state: Option<String>,
         error: Option<String>,
         error_description: Option<String>,
+    }
+
+    /// The answer of `/me` and `/refresh`: the claims' profile, with the id
+    /// of the project's user they are about, or why the project refuses them.
+    async fn profile(bff: &OidcBff, claims: &OidcClaims, from: &ClaimsFrom) -> Response {
+        match bff.local_user(claims, from).await {
+            Ok(id) => {
+                let mut body = user_json(claims);
+                if let Some(id) = id {
+                    body["user"]["id"] = Value::from(id);
+                }
+                (StatusCode::OK, Json(body)).into_response()
+            }
+            Err(err) => (
+                err.status,
+                Json(serde_json::json!({
+                    "authenticated": false,
+                    "error": err.code,
+                    "error_description": err.message,
+                })),
+            )
+                .into_response(),
+        }
     }
 
     fn user_json(claims: &OidcClaims) -> Value {
@@ -1385,9 +1642,9 @@ pub fn oidc_router(bff: Arc<OidcBff>) -> axum::Router {
     }
 
     async fn refresh_handler(State(bff): State<Arc<OidcBff>>, headers: HeaderMap) -> Response {
-        match bff.refresh_session(&headers).await {
-            Ok((claims, cookie)) => {
-                let mut res = (StatusCode::OK, Json(user_json(&claims))).into_response();
+        match bff.rotate_session(&headers).await {
+            Ok((claims, cookie, id_token)) => {
+                let mut res = profile(&bff, &claims, &ClaimsFrom::Cookie(id_token)).await;
                 if let Ok(sc) = http::HeaderValue::from_str(&cookie) {
                     res.headers_mut().append(SET_COOKIE, sc);
                 }
@@ -1416,9 +1673,9 @@ pub fn oidc_router(bff: Arc<OidcBff>) -> axum::Router {
     }
 
     async fn me_handler(State(bff): State<Arc<OidcBff>>, headers: HeaderMap) -> Response {
-        match bff.current_user(&headers).await {
-            Ok((claims, maybe_cookie)) => {
-                let mut res = (StatusCode::OK, Json(user_json(&claims))).into_response();
+        match bff.current_claims(&headers).await {
+            Ok((claims, maybe_cookie, from)) => {
+                let mut res = profile(&bff, &claims, &from).await;
                 if let Some(cookie) = maybe_cookie {
                     if let Ok(sc) = http::HeaderValue::from_str(&cookie) {
                         res.headers_mut().append(SET_COOKIE, sc);

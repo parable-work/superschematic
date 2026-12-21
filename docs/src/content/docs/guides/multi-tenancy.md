@@ -132,7 +132,7 @@ export default defineConfig({
 With `defaultScoped: true`, every plain DB table becomes `@tenantScoped()`
 unless it is marked `@tenantGlobal()`, `@tenant`, `@tenantMembers`, or belongs
 to the global identity tables (`User`, `Session`, `UserCredential`,
-`UserApiKey`, `UserRole`, and OAuth tables). Queues also default to
+`UserApiKey`, `UserExternalIdentity`, `UserRole`, and OAuth tables). Queues also default to
 tenant-scoped when `defaultScoped: true` unless marked `@tenantGlobal()`.
 
 A table that `@seedRows` seeds holds rows of the deployment, which the

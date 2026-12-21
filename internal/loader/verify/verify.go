@@ -348,7 +348,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkRuntimeFields(schema, r)
 	checkVersioned(schema, r)
 	checkVersionGraphs(schema, r)
-	checkIdentity(schema, r)
+	checkIdentity(schema, in, r)
 	checkMergeable(schema, r)
 	checkIdentityRoutes(schema, in, r)
 	checkIdempotency(schema, in, r)

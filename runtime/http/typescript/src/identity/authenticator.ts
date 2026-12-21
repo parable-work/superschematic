@@ -19,6 +19,11 @@ An API key in that header authenticates as a session token does (D114):
 its principal has an empty session id, and its permissions and roles are
 the ones the key holds, narrowed to those it names. identityPrincipalOf
 answers the key's id.
+
+A service whose users an external issuer signs in (#1323) authenticates the
+issuer's tokens instead: the subject is still the user's id, the permissions
+are the token's, and the claims are the token's own, sub among them, with
+localUser beside them, the login and name the user's row has.
 */
 
 const identityPrincipals = new WeakMap<Principal, IdentityPrincipal>();
@@ -28,18 +33,22 @@ export function principalOf(p: IdentityPrincipal): Principal {
   const principal: Principal = {
     subject: p.id,
     permissions: [...p.permissions],
-    claims: {
-      sessionId: p.sessionId,
-      login: p.login,
-      name: p.name,
-      transport: p.transport,
-      roles: p.roles.map(role => ({ id: role.id, name: role.name, permissions: [...role.permissions] })),
-    },
+    claims: p.external
+      ? { ...p.external.claims, localUser: { login: p.login, name: p.name, transport: p.transport } }
+      : {
+          sessionId: p.sessionId,
+          login: p.login,
+          name: p.name,
+          transport: p.transport,
+          roles: p.roles.map(role => ({ id: role.id, name: role.name, permissions: [...role.permissions] })),
+        },
     // A user, and the key it called with, which the access log records (D114, D156).
     kind: 'user',
     ...((p.apiKeyId ?? '') !== '' ? { credential: { kind: 'apiKey' as const, id: p.apiKeyId } } : {}),
     // An OAuth access token's grant (#695), which the access log records as an API key's.
     ...((p.oauthGrantId ?? '') !== '' ? { credential: { kind: 'oauth' as const, id: p.oauthGrantId! } } : {}),
+    // The issuer's grant an external token is of (#1323).
+    ...(p.external?.credential ? { credential: p.external.credential } : {}),
     // When the session signed in, which an Approvals requirement's
     // recent-sign-in proof reads (D200); an API key proves none.
     ...(p.signedInAt !== undefined ? { assurance: { signedInAt: p.signedInAt } } : {}),
@@ -57,7 +66,10 @@ export function identityPrincipalOf(principal: Principal | null | undefined): Id
  * The user a subject names as the identity store holds it now, as a
  * principal with the roles the user holds now (in the active tenant, for a
  * role granted in one): null for a subject that names none. A user since
- * disabled, or waiting for approval, is refused.
+ * disabled, or waiting for approval, is refused. The permissions of a user
+ * an external issuer signs in (#1323) are their token's, which the store
+ * does not hold, so such a user passes the checks as null too, which keeps
+ * what was recorded of them.
  */
 function userNow(service: { readonly store: IdentityStore }, check?: (userId: string, subject: string) => Promise<void>): (caller: string, recorded?: { readonly subject: string | null }) => Promise<Principal | null> {
   return async (caller, recorded) => {
@@ -75,6 +87,7 @@ function userNow(service: { readonly store: IdentityStore }, check?: (userId: st
     if (user.disabled) throw new Error(`user ${subject} is disabled`);
     if (user.pending) throw new Error(`user ${subject} waits for approval`);
     await check?.(user.id, subject);
+    if (service.store.hasExternalIdentities?.()) return null;
     return principalOf({
       id: user.id,
       login: user.login,
@@ -144,6 +157,10 @@ export function identityEventSubscriberPrincipal(service: { readonly store: Iden
  */
 export function identityAuthenticator(service: IdentityService): Authenticator {
   const authenticate = async (ctx: RequestContext): Promise<Principal | null> => {
+    if (service.signIn) {
+      const caller = await service.authenticateExternal({ method: ctx.method, host: requestHost(ctx.raw), headers: ctx.headers });
+      return caller && principalOf(caller);
+    }
     if (extractCredential(ctx.headers, service.cookieName).outcome === 'none') return null;
     const clientIp = ctx.clientIp ?? ctx.remoteAddress;
     return principalOf(

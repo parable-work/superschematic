@@ -54,6 +54,28 @@ type Descriptor struct {
 	// Tenancy describes the schema's @tenant table and optional @tenantMembers
 	// membership table (#923). Nil when the schema declares no @tenant table.
 	Tenancy *Tenancy `json:"tenancy,omitempty"`
+	// ExternalIdentity is the UserExternalIdentity table (#1323). Nil
+	// unless the project's auth provider signs its users in, which is what
+	// adds the table.
+	ExternalIdentity *ExternalIdentity `json:"externalIdentity,omitempty"`
+}
+
+// ExternalIdentity is the UserExternalIdentity table the loader adds when
+// the project's auth provider signs its users in (#1323).
+type ExternalIdentity struct {
+	Table   string                  `json:"table"`
+	Columns ExternalIdentityColumns `json:"columns"`
+}
+
+// ExternalIdentityColumns are every column of the UserExternalIdentity
+// table.
+type ExternalIdentityColumns struct {
+	ID         string `json:"id"`
+	User       string `json:"user"`
+	Issuer     string `json:"issuer"`
+	Subject    string `json:"subject"`
+	CreatedAt  string `json:"createdAt"`
+	LastSeenAt string `json:"lastSeenAt"`
 }
 
 // Tenancy describes a DB schema's @tenant table and optional @tenantMembers
@@ -354,6 +376,36 @@ type OAuthTokenColumns struct {
 	RevokedAt string `json:"revokedAt"`
 }
 
+// describeExternalIdentity describes the UserExternalIdentity table, or
+// nothing when the loader added none (#1323): a type of that name the
+// schema declares itself, which it may when no auth provider signs its
+// users in, is not it.
+func describeExternalIdentity(schema *ir.Schema, userTable *ir.TypeDef) (*ExternalIdentity, error) {
+	if td := schema.Types[ir.IdentityExternalIdentityTable]; td == nil || td.Origin != ir.OriginIdentity {
+		return nil, nil
+	}
+	table, err := added(schema, ir.IdentityExternalIdentityTable)
+	if err != nil {
+		return nil, err
+	}
+	external := columnsOf(schema, table)
+	out := &ExternalIdentity{
+		Table: sqlutil.TableName(table),
+		Columns: ExternalIdentityColumns{
+			ID:         external.column(external.key()),
+			User:       external.relation(ir.IdentityExternalIdentityUserField, userTable),
+			Issuer:     external.column(external.field(ir.IdentityExternalIdentityIssuerField)),
+			Subject:    external.column(external.field(ir.IdentityExternalIdentitySubjectField)),
+			CreatedAt:  external.column(external.field(ir.IdentityExternalIdentityCreatedAtField)),
+			LastSeenAt: external.column(external.field(ir.IdentityExternalIdentityLastSeenAtField)),
+		},
+	}
+	if external.err != nil {
+		return nil, external.err
+	}
+	return out, nil
+}
+
 // JSON is the descriptor as written to identity/<schema>.json and into the
 // types' constants: two-space indented, with a trailing newline. A
 // backtick, which a login pattern can hold, is written as its escape, so
@@ -508,6 +560,9 @@ func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, 
 		return Descriptor{}, err
 	}
 	if d.Tenancy, err = describeTenancy(schema, userTable); err != nil {
+		return Descriptor{}, err
+	}
+	if d.ExternalIdentity, err = describeExternalIdentity(schema, userTable); err != nil {
 		return Descriptor{}, err
 	}
 

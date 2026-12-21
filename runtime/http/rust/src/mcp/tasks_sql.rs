@@ -1781,6 +1781,11 @@ pub trait McpTaskPermissions: Send + Sync {
 /// that tenant, as a request at the tenant's host is. A tenant that is
 /// gone, and a user who is no longer its member, are errors too: the task
 /// fails with the reason and runs nothing.
+///
+/// The permissions of a user an external issuer signs in (#1323) are their
+/// token's, which the store does not hold: their task runs with the ones
+/// its call held, once the user is neither gone, disabled nor waiting for
+/// approval, and still a member of the task's tenant.
 #[cfg(feature = "identity")]
 #[derive(Clone)]
 pub struct IdentityTaskPermissions {
@@ -1807,6 +1812,21 @@ impl std::fmt::Debug for IdentityTaskPermissions {
 #[async_trait]
 impl McpTaskPermissions for IdentityTaskPermissions {
     async fn current(&self, subject: &str) -> Result<Option<Vec<String>>, crate::BoxError> {
+        let external = self.store.has_external_identities();
+        if external {
+            let user = self
+                .store
+                .find_credential(subject)
+                .await
+                .map_err(|err| format!("the user {subject}: {err}"))?
+                .user;
+            if user.disabled {
+                return Err(format!("the user {subject} is disabled").into());
+            }
+            if user.pending {
+                return Err(format!("the user {subject} waits for approval").into());
+            }
+        }
         let roles = match crate::tenancy::current_tenant() {
             // The task's tenant, as authentication resolves a request's
             // caller in one: its membership, then its roles there.
@@ -1832,11 +1852,15 @@ impl McpTaskPermissions for IdentityTaskPermissions {
                     )
                     .into());
                 }
+                if external {
+                    return Ok(None);
+                }
                 self.store
                     .user_roles_in_tenant(tenant, subject)
                     .await
                     .map_err(|err| format!("the roles of {subject}: {err}"))?
             }
+            _ if external => return Ok(None),
             _ => self
                 .store
                 .user_roles(subject)

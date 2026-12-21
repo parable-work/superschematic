@@ -1575,6 +1575,7 @@ impl OAuthServer {
             oauth_grant_id: grant.id.clone(),
             transport: Transport::Bearer,
             signed_in_at: None,
+            external: None,
         })
     }
 

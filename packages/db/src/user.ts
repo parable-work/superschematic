@@ -17,6 +17,8 @@ export interface IdentityTableNaming {
  * `oauthGrant`, `oauthCode` and `oauthToken` override the SQL table and
  * column names of the added `Session`, `UserCredential`, `UserApiKey`,
  * `OAuthClient`, `OAuthGrant`, `OAuthCode` and `OAuthToken` tables (#661).
+ * `externalIdentity` does for `UserExternalIdentity`, which the schema has
+ * when the oidc auth provider's `users` is `"login"` (#1323).
  */
 export interface UserConfig {
   readonly login: string;
@@ -28,6 +30,7 @@ export interface UserConfig {
   readonly oauthGrant?: IdentityTableNaming;
   readonly oauthCode?: IdentityTableNaming;
   readonly oauthToken?: IdentityTableNaming;
+  readonly externalIdentity?: IdentityTableNaming;
 }
 
 /**

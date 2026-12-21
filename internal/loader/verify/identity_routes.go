@@ -91,6 +91,12 @@ func checkIdentityRoutes(schema *ir.Schema, in Input, r *Result) {
 			r.errorf("", "%s: a class takes @userSessions or @userAdministration, not both", set.Name)
 		}
 		if cfg := set.UserSessions; cfg != nil {
+			if !cfg.NoLogin && in.Registry.ExternalUsers() {
+				r.errorf("", "%s: @userSessions has a password login, and the auth provider %s signs the API's users in; set login: false", set.Name, in.Naming.OrDefault().AuthProvider)
+			}
+			if cfg.APIKeys && in.Registry.ExternalUsers() {
+				r.errorf("", "%s: @userSessions makes API keys, and the auth provider %s authenticates every caller, so no key would be accepted; drop apiKeys", set.Name, in.Naming.OrDefault().AuthProvider)
+			}
 			if cfg.NoLogin && cfg.Register {
 				r.errorf("", "%s: @userSessions: register needs the login; drop register: true or login: false", set.Name)
 			}

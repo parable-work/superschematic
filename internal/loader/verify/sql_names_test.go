@@ -283,8 +283,8 @@ func TestIdentityExpandedTableNamingOverrides(t *testing.T) {
 
 	verifyAll := func(s *ir.Schema) []string {
 		r := &Result{}
-		checkIdentity(s, r)
-		identity.Expand(s)
+		checkIdentity(s, Input{}, r)
+		identity.Expand(s, identity.Options{})
 		checkSQLNames(s, r)
 		return errorStrings(r)
 	}
@@ -380,8 +380,8 @@ func TestIdentityAPIKeyOAuthAndProposalNamingOverrides(t *testing.T) {
 	}
 	verifyAll := func(s *ir.Schema) []string {
 		r := &Result{}
-		checkIdentity(s, r)
-		identity.Expand(s)
+		checkIdentity(s, Input{}, r)
+		identity.Expand(s, identity.Options{})
 		checkSQLNames(s, r)
 		return errorStrings(r)
 	}

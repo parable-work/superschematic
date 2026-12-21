@@ -16,7 +16,10 @@ the same way. [Auth and permissions](/superschematic/guides/auth-and-permissions
 covers what a route requires; this page covers who the caller is. A
 project whose users sign in at an external OpenID Connect issuer instead
 selects the [`oidc` auth provider](/superschematic/guides/oidc/), which
-turns this model's runtime off.
+turns this model's runtime off, or, with
+[`users = "login"`](/superschematic/guides/oidc/#keep-the-users-in-your-database),
+keeps the users in this model's tables and drops its passwords, sessions
+and keys.
 [D50](https://github.com/parable-work/superschematic/blob/e8e685a5149a8897001153fb6cca1100ac90d0c0/docs/DECISIONS.md)
 records the design.
 
@@ -92,6 +95,7 @@ through the DDL, the ORM, the types and migrations like any other table:
 | `UserApiKey` | `id`, `user`, `name`, `tokenHash` (the SHA-256 of the key's token, never the token), `tokenHint` (the token's last four characters), `permissions` (the subset the key was made with, null for all), `allowedOrigins` and `allowedAddresses` (null for any), `createdAt`, `expiresAt`, `lastUsedAt`, `revokedAt`; indexed on `user` ([API keys](#api-keys)) |
 | `UserRoleGrant`, with a `UserRole` table | `id`, `user`, `role`, `grantedAt`; unique on `user` and `role` |
 | `UserRoleProposal`, with a `UserRole` table that declares `review` | `id`, `kind`, `status`, `role`, `user`, `roleName`, `permissions`, `proposedBy`, `proposedAt`, `decidedBy`, `decidedAt` ([Review role edits](#review-role-edits)) |
+| `UserExternalIdentity`, when the `oidc` provider has `users = "login"` | `id`, `user`, `issuer`, `subject`, `createdAt`, `lastSeenAt`; unique on `issuer` and `subject`, indexed on `user` ([OpenID Connect sign-in](/superschematic/guides/oidc/#keep-the-users-in-your-database)) |
 
 A role grant raises an event as any write does: the `UserRole` class
 declares an `@enqueueOnChange` of its grants with `of: "grants"`, whose
@@ -110,8 +114,8 @@ role's rename or a change of its permissions.
 
 Each of these tables takes a table name and column names of your own
 from an option of the trait that adds it: `session`, `credential`,
-`apiKey`, `oauthClient`, `oauthGrant`, `oauthCode` and `oauthToken` on
-`User`, `grant` and `proposal` on `UserRole`
+`apiKey`, `oauthClient`, `oauthGrant`, `oauthCode`, `oauthToken` and
+`externalIdentity` on `User`, `grant` and `proposal` on `UserRole`
 ([Table and column names](/superschematic/guides/database-tables/#table-and-column-names)).
 
 It also writes the identity descriptor, `identity/<schema>.json` beside the

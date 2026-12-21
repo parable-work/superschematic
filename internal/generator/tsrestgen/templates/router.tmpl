@@ -706,6 +706,12 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * The API is its own OAuth authorization server, as identityOAuth says
  * (#695); options.oauth adds to it, a metadata fetcher for one.
 {{- end }}
+{{- if .Identity.ExternalSignIn }}
+ *
+ * The auth provider signs the API's users in (#1323): options.signIn is
+ * what it authenticates every caller with, externalSignIn(env) of this
+ * package.
+{{- end }}
 {{- if .Identity.EmailConfirmation }}
  *
  * A caller confirms the email address that is their login, as
@@ -713,7 +719,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * sends and checks the code.
 {{- end }}
  */
-export function identityService(options: Omit<IdentityServiceOptions, 'routes'{{ if .Identity.Registration }} | 'registration'{{ end }}{{ if .Identity.RoleReview }} | 'roleReview'{{ end }}{{ if .Identity.EmailConfirmation }} | 'emailConfirmation'{{ end }}>): IdentityService {
+export function identityService(options: Omit<IdentityServiceOptions, 'routes'{{ if .Identity.Registration }} | 'registration'{{ end }}{{ if .Identity.RoleReview }} | 'roleReview'{{ end }}{{ if .Identity.EmailConfirmation }} | 'emailConfirmation'{{ end }}{{ if .Identity.ExternalSignIn }} | 'signIn'> & Required<Pick<IdentityServiceOptions, 'signIn'>{{ end }}>): IdentityService {
   return new IdentityService({
     ...options,
     routes: routesOf(operationSpecs),

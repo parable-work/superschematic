@@ -143,14 +143,14 @@ func (w *walker) userTraitConfig(class string, t *astNode, typeArgs []*astNode) 
 			} else {
 				out.Name = value
 			}
-		case "session", "credential", "apiKey", "oauthClient", "oauthGrant", "oauthCode", "oauthToken":
+		case "session", "credential", "apiKey", "oauthClient", "oauthGrant", "oauthCode", "oauthToken", "externalIdentity":
 			naming, serr := w.identityTableNamingFromTypeNode(class, "User", key, sig.Type)
 			if serr != nil {
 				return nil, serr
 			}
 			*userTableNaming(out, key) = naming
 		default:
-			return nil, errorAtNode(m, "%s: the User trait's config has unknown key %q; it takes login, name, session, credential, apiKey, oauthClient, oauthGrant, oauthCode and oauthToken", class, key)
+			return nil, errorAtNode(m, "%s: the User trait's config has unknown key %q; it takes login, name, session, credential, apiKey, oauthClient, oauthGrant, oauthCode, oauthToken and externalIdentity", class, key)
 		}
 	}
 	if !hasLogin {
@@ -175,8 +175,10 @@ func userTableNaming(cfg *ir.UserTrait, key string) **ir.IdentityTableNaming {
 		return &cfg.OAuthGrant
 	case "oauthCode":
 		return &cfg.OAuthCode
-	default:
+	case "oauthToken":
 		return &cfg.OAuthToken
+	default:
+		return &cfg.ExternalIdentity
 	}
 }
 

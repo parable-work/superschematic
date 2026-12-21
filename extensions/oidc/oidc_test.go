@@ -76,6 +76,9 @@ auth_route_prefix = "/oidc/"
 		{"negative-leeway", "auth_provider = \"oidc\"\n[extension.oidc]\nleeway_seconds = -5\n"},
 		{"bad-route-prefix", "auth_provider = \"oidc\"\n[extension.oidc]\nauth_route_prefix = \"auth\"\n"},
 		{"empty-cookie-name", "auth_provider = \"oidc\"\n[extension.oidc]\nsession_cookie_name = \"   \"\n"},
+		{"unknown-users", "auth_provider = \"oidc\"\n[extension.oidc]\nusers = \"all\"\n"},
+		{"users-not-a-string", "auth_provider = \"oidc\"\n[extension.oidc]\nusers = true\n"},
+		{"link-by-email-not-a-boolean", "auth_provider = \"oidc\"\n[extension.oidc]\nusers = \"login\"\nlink_by_email = \"yes\"\n"},
 	}
 	for _, tc := range badCases {
 		naming, err := registry.ParseNaming([]byte(tc.toml), "superschematic.toml")

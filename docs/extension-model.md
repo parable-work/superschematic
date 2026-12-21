@@ -2272,7 +2272,22 @@ The official `keyauth` extension (`extensions/keyauth`) uses these hooks to emit
 provider-neutral `keysig` runtime modules, while leaving `session`-provider
 projects untouched. The official `oidc` extension (`extensions/oidc`) does the
 same over the `oidc` and `perceptions` runtime modules, with
-`[extension.oidc]`'s values, and its `Analyze` turns the identity runtime off.
+`[extension.oidc]`'s values, and its `Analyze` turns the identity runtime off
+unless `users = "login"`.
+
+A provider whose issuer signs the project's users in may implement
+`registry.ExternalUserProvider` (`ExternalUsers() bool`, #1323). While it
+answers true:
+
+- the loader adds `UserExternalIdentity` beside the `User` table, and holds
+  that table to what a first sign-in can fill: a login that is a
+  `Contact.Email`, and no other required field without a default;
+- an API may declare `@userAdministration` and `@userSessions({ login: false })`,
+  and a set with a password login or `apiKeys` fails the load;
+- the provider's `Analyze` keeps `AuthModel.Identity`, and its TypeScript
+  file exports `externalSignIn(env)` and its Rust one `external_sign_in()`,
+  which the generated identity service authenticates with;
+- the Go server refuses the API, having no such sign-in.
 D15 records the core/runtime split.
 
 ## 9. What the core registers
