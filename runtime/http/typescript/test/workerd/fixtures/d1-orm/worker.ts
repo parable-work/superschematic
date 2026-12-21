@@ -347,13 +347,20 @@ async function records(db: SqlDatabase, rules: ReturnType<typeof initSync>): Pro
   }
 }
 
+/** weekday on a day every month has: a monthly rule from the 29th, 30th or 31st has no occurrence in a shorter month. */
+function everyMonthDay(daysFromNow: number): string {
+  let start = weekday(daysFromNow);
+  while (start.slice(8, 10) > '28') start = weekday(++daysFromNow);
+  return start;
+}
+
 /** fixture-recurrence-db's Recurrence and calendar on D1 (D152, D186). */
 async function filings(db: SqlDatabase, rules: ReturnType<typeof initSync>): Promise<void> {
   await db.exec(filingsSQL);
   const orm = createFilings(db, { rules });
   const system = orm.asSystem();
   const manager: CoreCaller = { subject: ALICE, permissions: ['filings.manage', 'filings.work'] };
-  const start = weekday(40);
+  const start = everyMonthDay(40);
   // The first due day is a holiday of the east calendar: it moves.
   await orm.holiday.createOne({ calendar: 'east', date: start.slice(0, 10), name: 'Closed' } as never);
   const filing = (await orm.filing.createOne({ title: 'Quarterly return', holidayCalendar: 'east' } as never)).id as string;
@@ -389,7 +396,7 @@ async function filings(db: SqlDatabase, rules: ReturnType<typeof initSync>): Pro
   // contract's end date, in start order.
   const ends = weekday(20).slice(0, 10);
   const contract = (await orm.contract.createOne({ title: 'Lease', endsOn: ends } as never)).id as string;
-  const read = await readCalendar(orm, { subject: ALICE, permissions: ['filings.manage', 'filings.work'] }, { from: new Date(), to: new Date(Date.now() + 45 * DAY) });
+  const read = await readCalendar(orm, { subject: ALICE, permissions: ['filings.manage', 'filings.work'] }, { from: new Date(), to: new Date(Date.now() + 50 * DAY) });
   check(read.entries.some(entry => entry.source === 'contract' && entry.key === contract && entry.start === ends && entry.allDay === true), `the calendar shows the contract's end: ${JSON.stringify(read.entries)}`);
   const deadline = read.entries.find(entry => entry.source === 'filing' && entry.key === filing);
   check(deadline?.occurrence?.key === start && deadline.kind === 'deadline' && deadline.title === 'Quarterly return', `the calendar shows the filing's occurrence: ${JSON.stringify(deadline)}`);

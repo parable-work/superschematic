@@ -136,6 +136,17 @@ func londonDay(days int) string {
 	return at.Format("2006-01-02") + "T09:00"
 }
 
+// everyMonthDay is londonDay on a day every month has: a monthly rule from
+// the 29th, 30th or 31st has no occurrence in a shorter month.
+func everyMonthDay(days int) string {
+	for {
+		if start := londonDay(days); start[8:10] <= "28" {
+			return start
+		}
+		days++
+	}
+}
+
 // occurrence is a row of a filing's occurrences.
 type occurrence struct {
 	Key                                           string
@@ -332,7 +343,7 @@ func TestRecurrence(t *testing.T) {
 	}
 
 	t.Run("setRecurrence plans the occurrences up to the horizon, moved off the row calendar holidays, and arms the open, remind and overdue deadlines", func(t *testing.T) {
-		start := londonDay(40)
+		start := everyMonthDay(40)
 		// The first due day is a holiday of the east calendar: it moves to
 		// the next business day.
 		holiday(t, "east", start[:10])

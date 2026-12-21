@@ -120,6 +120,12 @@ fn london_day(days_from_now: i64) -> String {
     format!("{}T09:00", date(at))
 }
 
+/// `london_day` on a day every month has: a monthly rule from the 29th, 30th
+/// or 31st has no occurrence in a shorter month.
+fn every_month_day(days_from_now: i64) -> String {
+    (days_from_now..).map(london_day).find(|start| &start[8..10] <= "28").unwrap()
+}
+
 /// The caller the credential names, `<subject>:<permissions>`.
 struct Bearer;
 
@@ -418,7 +424,7 @@ async fn recurrence_on_postgres() {
 
     case("setRecurrence plans the occurrences up to the horizon, moved off the row calendar holidays, and arms the open, remind and overdue deadlines");
     {
-        let start = london_day(40);
+        let start = every_month_day(40);
         // The first due day is a holiday of the east calendar: it moves to
         // the next business day.
         app.create("Holiday", json!({ "calendar": "east", "date": &start[..10], "name": "Closed" })).await;
