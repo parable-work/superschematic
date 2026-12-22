@@ -1,0 +1,174 @@
+---
+title: Build linked, collaborative pages
+description: A small wiki from schema to editor. Pages people write together, links that become backlinks, comments on words, a block of your own, and search.
+sidebar:
+  order: 5.76
+---
+
+import Snippet from '../../../components/Snippet.astro';
+
+This guide builds a small wiki. Two people write one page at once. A page
+links to other pages, and lists the pages that link to it. People comment on
+the words of a page, and a search finds pages by their text.
+
+The code is [`examples/linked-pages`](https://github.com/parable-work/superschematic/tree/main/examples/linked-pages).
+Every snippet here is read from it. From a checkout that `make setup` has
+prepared, build it and start it:
+
+```sh
+examples/linked-pages/scripts/check.sh
+cd examples/linked-pages
+bun server/server.ts
+```
+
+Open `http://127.0.0.1:4180/?as=ann` in one window and
+`http://127.0.0.1:4180/?as=bob` in another.
+
+## Declare a page
+
+<Snippet example="linked-pages" file="schemas/services/wiki-db/src/wiki.schema.ts" />
+
+One class says what a page is and what people do with it:
+
+- `body` is a [`RichText`](/superschematic/guides/rich-text/) field: a
+  document of paragraphs, headings, lists and links to rows, which every
+  language checks the same way.
+- `PageCard` is a block of the wiki's own. A document holds its attributes,
+  which are the fields of the class. `page` holds the id of a page.
+- [`Collaborative`](/superschematic/guides/collaborative/) gives each page
+  a draft that several people edit at once. The row takes each edit that
+  leaves the page valid.
+- [`@references`](/superschematic/guides/database-tables/#references-and-backlinks)
+  keeps the pages that a page points at. The build reads them out of the
+  body: words linked to a page, mentions of one and cards of one.
+- `Comments` gives each page a conversation.
+- [`@searchable`](/superschematic/guides/database-tables/#search-across-tables)
+  indexes the title and the body's text. `SearchIndexing` is the queue that
+  a changed page is put on.
+
+## Declare the API
+
+The API has no code of its own. The build serves every operation:
+
+<Snippet example="linked-pages" file="schemas/services/wiki-api/src/wiki.schema.ts" from="// A page's own operations" to="export abstract class PageLinks {}" />
+
+`Pages` lists, reads, makes and renames pages. `PageActions` serves what the
+page's behaviors do: the draft, its stream and the comments. `PageLinks`
+serves the pages that a page links to and those that link to it.
+
+`superschematic build-all schemas/services` writes the tables, the
+repositories, the router and a TypeScript SDK.
+
+## Serve it
+
+The server opens a SQLite file and mounts the generated router on it:
+
+<Snippet example="linked-pages" file="server/server.ts" from="// The streams of the drafts" to="buildRouter({}, { authenticate, orm, subscriptions })" />
+
+Three things run beside the router:
+
+- The hub tells the open streams of a page's draft that someone wrote in it.
+- The worker takes the pages whose text changed and indexes them.
+- The search route answers `GET /api/search`.
+
+This server is short so that you can read it.
+[A stack](/superschematic/guides/stacks/) writes one for you, with its
+configuration, health checks and shutdown.
+
+## Open a page in an editor
+
+The editor is [Tiptap](https://tiptap.dev/), which builds on ProseMirror.
+`@superschematic/richtext` keeps it in step with the page's draft:
+
+<Snippet example="linked-pages" file="web/src/editor.ts" from="let binding: RichTextBinding | undefined;" to="const editor = new Editor(" />
+
+The session comes from the generated SDK. It reads the draft, sends what
+this person types, and takes in what others type. When the line drops it
+keeps the edits and sends them later.
+
+The order matters:
+
+1. Connect the session. Connecting gives it the server's document.
+2. Bind the field. `spec` is the field's own schema, which the types package
+   exports. It tells the editor about `PageCard`.
+3. Make the editor with `richTextExtensions(binding)`. They stand in for
+   Tiptap's StarterKit, so leave that out.
+
+The session calls `onReset` when the server refuses an edit or someone
+discards the draft. The binding then shows the server's document.
+
+`user` and `sendPresence` show each person's cursor to the others.
+
+## Link to a page
+
+A link holds the table and the id of a row, not an address. So a page that
+is renamed keeps its links.
+
+<Snippet example="linked-pages" file="web/src/editor.ts" symbol={['linkTo', 'addCard']} />
+
+`rowLink` is a mark on words. `mention` stands in the text by itself.
+`PageCard` is a block. All three are edits like any other: the others see
+them at once, and undo takes them back.
+
+A document holds an id and no title, so the project draws the rest. A node
+view shows a mention and a card with the page's title, and a click opens the
+page:
+
+<Snippet example="linked-pages" file="web/src/editor.ts" symbol="linkedPages" />
+
+## Show the pages that link here
+
+The references of a page follow its body. When Ann links Launch to
+Checklist, Checklist lists Launch as soon as the edit is in the row. When
+she takes the link out, the entry goes too. The web page asks the SDK:
+
+<Snippet example="linked-pages" file="web/src/wiki.ts" from="/** The pages that link to a page" to="return Promise.all" />
+
+A page may link to another more than once, in its words and in a card, so
+the list keeps each page once.
+
+## Comment on some words
+
+A comment is two calls: a message in the page's conversation, and a mark
+that hangs the message's thread on the words.
+
+<Snippet example="linked-pages" file="web/src/editor.ts" symbol={['commentOn', 'resolveThread']} />
+
+`selectedPhrase()` gives the blocks and offsets of the selection, and the
+words. The server marks them if they still read the same, and refuses with
+`quote_changed` if someone rewrote them first. From then on the mark is part
+of the document. It stays on its words while people write around it.
+
+`commentRanges(editor.state.doc)` lists the marked words in the editor, which the sidebar
+puts beside the messages.
+
+`annotate` needs the level `comment` and not `edit`. The wiki lets everyone
+do both. Give `Page` an [`@audience`](/superschematic/guides/api-routes/#per-record-access)
+with levels, and a reader may comment on a page they cannot change.
+
+## Search
+
+<Snippet example="linked-pages" file="web/src/wiki.ts" from="async search(q" to="data.items;" />
+
+A hit has the page's title and a snippet in parts, each match marked. The
+page puts the parts in as text, so nothing in a document reaches it as HTML.
+The worker indexes a page a moment after an edit.
+
+## Test it without a browser
+
+The test opens the web page's own editor twice, over a DOM in JavaScript,
+and talks to the real server:
+
+<Snippet example="linked-pages" file="test/wiki.test.ts" from="test('two people write one page'" to="the row holding it" />
+
+## Before it is an app
+
+- `server/people.ts` names a person by a token anyone can read. Put your
+  own sign-in in `callerOf`.
+- The server makes the tables of a new file. Once there is data to keep,
+  [plan migrations](/superschematic/reference/migrations/).
+- A cursor's name comes from the other person's browser. Do not take it as
+  proof of who is typing.
+
+[Rich text](/superschematic/guides/rich-text/#in-the-browser) says what the
+editor does and where its limits are.

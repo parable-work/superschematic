@@ -2,6 +2,7 @@ package generator
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,9 +24,20 @@ import (
 // API's server then runs on.
 func richTypeBuild(t *testing.T, outputRoot, language, dialect string) {
 	t.Helper()
+	richTypeBuildOf(t, richtypetest.DB, richtypetest.API, outputRoot, language, dialect)
+}
+
+// richTypeBuildOf is richTypeBuild of the fixtures named database and api.
+func richTypeBuildOf(t *testing.T, database, api, outputRoot, language, dialect string) {
+	t.Helper()
 	configure := func(service string, cfg *schemaconfig.SchemaConfig) {
-		if service == richtypetest.API {
-			cfg.Outputs["api"] = map[string]any{"enabled": true, "language": language}
+		if service == api {
+			output := map[string]any{"enabled": true}
+			if configured, ok := cfg.Outputs["api"].(map[string]any); ok {
+				output = maps.Clone(configured)
+			}
+			output["language"] = language
+			cfg.Outputs["api"] = output
 			return
 		}
 		dialects := []any{"postgres", "sqlite"}
@@ -34,7 +46,7 @@ func richTypeBuild(t *testing.T, outputRoot, language, dialect string) {
 		}
 		cfg.Outputs["sql"] = map[string]any{"dialects": dialects}
 	}
-	for _, service := range []string{richtypetest.DB, richtypetest.API} {
+	for _, service := range []string{database, api} {
 		schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, service))
 		if err != nil {
 			t.Fatalf("load %s: %v", service, err)

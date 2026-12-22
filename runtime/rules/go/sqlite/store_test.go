@@ -3,6 +3,7 @@ package sqlite_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 
@@ -142,6 +143,10 @@ func TestAUnitWithAFailedStatementRollsBackAndReturnsTheError(t *testing.T) {
 		_, err := store.Apply(ctx, []rules.Statement{update("a", 1), {Text: `INSERT INTO t (id, v) VALUES ('b', 0)`, Expect: 1}})
 		if err == nil || !strings.Contains(err.Error(), "UNIQUE") || !strings.HasPrefix(err.Error(), "rules: ") {
 			t.Fatalf("err = %v, want the unique violation, wrapped", err)
+		}
+		var refused *rules.ConstraintError
+		if !errors.As(err, &refused) || !strings.Contains(refused.Message, "UNIQUE") {
+			t.Errorf("err = %#v, want it told as a constraint's refusal", err)
 		}
 		want(t, rec.statements, "SAVEPOINT rules_apply", `UPDATE t SET v = ?1 WHERE id = ?2`, `INSERT INTO t (id, v) VALUES ('b', 0)`, "ROLLBACK TO SAVEPOINT rules_apply", "RELEASE SAVEPOINT rules_apply")
 		if _, err := tx.Exec(ctx, `UPDATE t SET v = 5 WHERE id = 'b'`); err != nil {

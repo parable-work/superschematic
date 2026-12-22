@@ -55,13 +55,20 @@ BEGIN SELECT RAISE(ABORT, 'a document is no JSON object'); END;
 // it applies makes anew.
 func Postgres(t testing.TB, dsn, schema, createSQL string) []string {
 	t.Helper()
+	return PostgresOf(t, dsn, schema, createSQL, postgresChecks)
+}
+
+// PostgresOf is Postgres of another fixture's tables, with checks applied
+// after createSQL.
+func PostgresOf(t testing.TB, dsn, schema, createSQL, checks string) []string {
+	t.Helper()
 	prepared := filepath.Join(t.TempDir(), "create.sql")
 	pgtest.WriteCreateSQL(t, createSQL, prepared)
 	sql, err := os.ReadFile(prepared)
 	if err != nil {
 		t.Fatal(err)
 	}
-	made := "DROP SCHEMA IF EXISTS " + schema + " CASCADE;\nCREATE SCHEMA " + schema + ";\n" + string(sql) + postgresChecks
+	made := "DROP SCHEMA IF EXISTS " + schema + " CASCADE;\nCREATE SCHEMA " + schema + ";\n" + string(sql) + checks
 	if err := os.WriteFile(prepared, []byte(made), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -79,13 +86,20 @@ func Postgres(t testing.TB, dsn, schema, createSQL string) []string {
 // tables of createSQL.
 func SQLite(t testing.TB, createSQL string) []string {
 	t.Helper()
+	return SQLiteOf(t, createSQL, sqliteChecks)
+}
+
+// SQLiteOf is SQLite of another fixture's tables, with checks applied after
+// createSQL.
+func SQLiteOf(t testing.TB, createSQL, checks string) []string {
+	t.Helper()
 	sql, err := os.ReadFile(createSQL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
 	prepared := filepath.Join(dir, "create.sql")
-	if err := os.WriteFile(prepared, append(sql, sqliteChecks...), 0o644); err != nil {
+	if err := os.WriteFile(prepared, append(sql, checks...), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return []string{DatabaseEnv + "=" + filepath.Join(dir, "pages.sqlite"), CreateEnv + "=" + prepared}

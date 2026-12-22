@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/ir/richtext"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/schema/go/validate"
@@ -191,6 +192,20 @@ func Respond(w http.ResponseWriter, logger *zap.Logger, err error) {
 		}
 		logger.Warn("write refused: erasure root is fenced", zap.Error(err))
 		response.Error(w, http.StatusForbidden, "root is fenced for erasure", ir.ErasureCodeRootFenced)
+		return
+	}
+
+	// A document its RichText field may not hold, which a repository refused
+	// in an operation the implementation writes: the 400 the body's own check
+	// answers (#1348).
+	var document *richtext.Error
+	if errors.As(err, &document) {
+		refused := validate.NewValidationErrors()
+		for _, message := range richtext.Messages(document.Problems) {
+			refused.AddFieldError(document.Field, "richText", message)
+		}
+		logger.Warn("a RichText field refused its document", zap.Error(err))
+		response.ValidationErrors(w, refused)
 		return
 	}
 

@@ -853,6 +853,22 @@ function httpExceptionResponse(error: HTTPException, requestId: string): Respons
   return problemResponse(problemFromHttpException(error), requestId);
 }
 
+/**
+ * The 400 of a write whose value its column refuses, such as a document a
+ * RichText field may not hold (InvalidValueError), for an operation the
+ * implementation writes, or undefined for any other error. It names the
+ * field as the body's own check does (#1348).
+ */
+function refusedValue(error: unknown): HttpProblem | undefined {
+  if (!(error instanceof Error) || error.name !== 'InvalidValueError') return undefined;
+  const { field, reasons } = error as Error & { field: string; reasons: readonly string[] };
+  return badRequest('A value does not fit its field', {
+    cause: error,
+    details: { reason: 'validation failed' },
+    extensions: { errors: { [field]: reasons.map(message => ({ validator: 'richText', message })) } },
+  });
+}
+
 async function failureResponse(error: unknown, ctx: RequestContext, options: RouterRuntimeOptions): Promise<Response> {
   if (error instanceof HTTPException) {
     return httpExceptionResponse(error, ctx.requestId);
@@ -871,6 +887,8 @@ async function failureResponse(error: unknown, ctx: RequestContext, options: Rou
     if (mapped instanceof Response) return mapped;
     if (mapped instanceof HttpProblem) return problemResponse(mapped, ctx.requestId);
   }
+  const refused = refusedValue(error);
+  if (refused) return problemResponse(refused, ctx.requestId);
   logInternalError(options.logger, failureSiteOf(ctx), error);
   return problemResponse(internal(undefined, { cause: error }), ctx.requestId);
 }
@@ -1445,6 +1463,8 @@ export function errorHandler<E extends Env>(
     const mapped = map?.(error, requestId);
     if (mapped instanceof Response) return mapped;
     if (mapped instanceof HttpProblem) return problemResponse(mapped, requestId);
+    const refused = refusedValue(error);
+    if (refused) return problemResponse(refused, requestId);
     logInternalError(options.logger, { requestId, method: c.req.method, path: c.req.path }, error);
     return problemResponse(internal(undefined, { cause: error }), requestId);
   };

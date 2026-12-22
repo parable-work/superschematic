@@ -15,7 +15,7 @@ export function readRichText(blocks: unknown): RichText {
   return {
     blocks: (Array.isArray(blocks) ? blocks : []).filter(isObject).map((block) => ({
       name: text(block.name),
-      content: text(block.content),
+      content: block.content === 'blocks' ? 'blocks' : 'none',
       attrs: isObject(block.attrs) ? block.attrs : {},
       refs: (Array.isArray(block.refs) ? block.refs : [])
         .filter(isObject)

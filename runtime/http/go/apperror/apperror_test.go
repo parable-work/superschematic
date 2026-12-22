@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/parable-work/superschematic/ir/richtext"
 	"github.com/parable-work/superschematic/runtime/http/go/apperror"
 	"github.com/parable-work/superschematic/runtime/schema/go/validate"
 	"github.com/stretchr/testify/assert"
@@ -270,6 +271,24 @@ func TestRespond_ValidationError(t *testing.T) {
 			assert.Len(t, errorsMap, len(tc.wantFieldKeys))
 		})
 	}
+}
+
+// A document a repository refuses in an operation the implementation writes
+// is a 400 at its field, not a 500 (#1348).
+func TestRespond_RefusedDocument(t *testing.T) {
+	field := richtext.NewField("body", `{"type":"object","x-rich-text":{"blocks":[]}}`)
+	refused := field.Refuse(richtext.Document(`{"type":"doc","content":[{"type":"banner"}]}`))
+	require.Error(t, refused)
+
+	w := httptest.NewRecorder()
+	apperror.Respond(w, zap.NewNop(), fmt.Errorf("create the page: %w", refused))
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	var body struct {
+		Errors map[string][]struct{ Validator, Message string } `json:"errors"`
+	}
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
+	assert.Equal(t, []struct{ Validator, Message string }{{"richText", "/content/0: unknown_type"}}, body.Errors["body"])
 }
 
 func TestRespond_NilLogger(t *testing.T) {

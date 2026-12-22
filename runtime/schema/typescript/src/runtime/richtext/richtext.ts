@@ -222,7 +222,7 @@ export function richTextMessages(problems: readonly RichTextProblem[]): string[]
 /** One of a field's own blocks, as the x-rich-text keyword lists it. */
 export interface RichTextBlockSpec {
   name: string;
-  content: string;
+  content: 'none' | 'blocks';
   attrs: Record<string, unknown>;
   refs?: readonly { attr: string; table: string }[];
 }
