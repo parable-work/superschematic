@@ -9,6 +9,7 @@
 // a body that holds the word "forbidden", with a check the schema knows
 // nothing of.
 import assert from 'node:assert/strict';
+import { undo } from 'prosemirror-history';
 import { LoroDoc } from 'loro-crdt';
 import { EditorState, TextSelection } from 'prosemirror-state';
 
@@ -375,6 +376,34 @@ const cases: Record<string, () => Promise<void>> = {
     await signals.take('draftUpdate', 'draftCommitted');
     signals.close();
     open.close();
+  },
+
+  async 'undo of a deletion the server has since purged'() {
+    const page = await newPage('Purged', 'gone', 'count 0');
+    const [ada, ed] = [await new Writer('ada', page.id).open(), await new Writer('ed', page.id).open()];
+    const block = ada.view.state.doc.child(0);
+    ada.view.dispatch(ada.view.state.tr.delete(0, block.nodeSize));
+    await ada.sent();
+    // The history is cut every hundred commits, and a cut deletes the blocks
+    // that had left before the one before it. The last edit here is the
+    // two hundredth commit, so nothing after the purge tells of it.
+    for (let i = 1; i <= 199; i++) {
+      await draft('ed').editDocument(page.id, { field: 'body', edits: [{ replaceText: `count ${i - 1}`, with: `count ${i}` }] });
+    }
+    const server = new LoroDoc();
+    server.import(api.decodeBase64((await draft('ada').readDraft(page.id, { includeSnapshot: true })).snapshot));
+    const kept = (doc: LoroDoc) => doc.getTree('body').getNodes({ withDeleted: false }).length;
+    assert.equal(kept(server), 1);
+    await until('the open pages letting go of the block', () => [ada, ed].every(one => one.text === 'count 199' && kept(one.session.doc) === 1));
+    assert.ok(undo(ada.view.state, tr => ada.view.dispatch(tr)));
+    assert.equal(ada.text, 'gone\ncount 199');
+    assert.notEqual(ada.view.state.doc.child(0).attrs['id'], block.attrs['id']);
+    await ada.sent();
+    await until('the other page showing it', () => ed.text === ada.text);
+    assert.deepEqual(lines((await row(page.id)).body), ['gone', 'count 199']);
+    assert.deepEqual([...ada.resets, ...ed.resets], []);
+    ada.close();
+    ed.close();
   },
 
   async 'cursors reach the other person'() {

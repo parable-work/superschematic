@@ -260,6 +260,11 @@ function lacksEdits(imported: unknown): boolean {
   return pending instanceof Map ? pending.size > 0 : Object.keys(pending).length > 0;
 }
 
+interface Restart {
+  readonly reason: CollaborativeResetReason;
+  readonly error?: unknown;
+}
+
 /**
  * Live collaborative CRDT session over a single row (#697):
  * - Hydrates a local LoroDoc from the server's authoritative snapshot.
@@ -272,7 +277,8 @@ function lacksEdits(imported: unknown): boolean {
  * - Queues local binary Loro updates while offline and flushes them in order on
  *   reconnect with exponential backoff.
  * - Resets the local LoroDoc from the server snapshot whenever the server
- *   refuses an update (403, stale_base, size/rate limits) or discards the draft.
+ *   refuses an update (403, stale_base, size/rate limits) or discards the draft,
+ *   and sends nothing until that is done, however often the read fails.
  */
 export class CollaborativeSession<
   TDoc extends LoroDocLike,
@@ -298,8 +304,15 @@ export class CollaborativeSession<
   private heardSeq = 0;
   /** Updates the local document has above heldSeq. */
   private readonly ahead = new Set<number>();
+  /** The sequence number of the draft the local document started from. */
+  private startSeq = 0;
+  /** Whether only the whole draft has what the local document lacks. */
+  private wantsWhole = false;
+  /** Why the local document is to start over from the server's, until it has. */
+  private restart: Restart | undefined;
+  private discarding: Promise<unknown> | undefined;
   private catchUpTimer: ReturnType<typeof setTimeout> | undefined;
-  private catchingUp = false;
+  private catchingUp: Promise<void> | undefined;
   private catchUpAgain = false;
   private catchUpAttempt = 0;
   private lastPresenceSentAt = 0;
@@ -361,8 +374,9 @@ export class CollaborativeSession<
       throw new Error('CollaborativeSession is closed');
     }
     this.setState({ status: 'connecting', lastError: undefined });
-    const draft = await this.transport.readDraft({ includeSnapshot: true });
+    const draft = await this.readWhole();
     this.hydrateFromDraft(draft, true);
+    this.restart = undefined;
     // The new document has no edit the server has not acknowledged yet.
     for (const bytes of this.queue) this.importRemoteBytes(bytes);
     this.setState({ status: 'synced' });
@@ -401,9 +415,13 @@ export class CollaborativeSession<
     }
   }
 
+  private isClosed(): boolean {
+    return this.state.status === 'closed';
+  }
+
   /** Whether the session sends nothing: it is closed, or takes the server's document again. */
   private halted(): boolean {
-    return this.state.status === 'closed' || this.state.status === 'resetting';
+    return this.isClosed() || this.restart !== undefined || this.discarding !== undefined;
   }
 
   /** Flushes queued local updates to the server in FIFO order. */
@@ -425,11 +443,17 @@ export class CollaborativeSession<
         };
         try {
           const res = await this.transport.applyUpdate(payload);
-          this.queue.shift();
           this.flushAttempt = 0;
+          // A reset or a discard meanwhile emptied the queue: its head was
+          // typed since, and the new document may lack what was sent.
+          if (this.queue[0] !== next) {
+            this.hear(res.seq, false);
+            continue;
+          }
+          this.queue.shift();
           this.hear(res.seq, true);
           this.setState({
-            status: 'synced',
+            status: this.halted() ? this.state.status : 'synced',
             draftSeq: Math.max(this.state.draftSeq, res.seq),
             committedSeq: Math.max(this.state.committedSeq, res.committedSeq),
             pending: res.pending,
@@ -441,11 +465,12 @@ export class CollaborativeSession<
             lastError: undefined,
           });
         } catch (error) {
+          if (this.isClosed() || this.queue[0] !== next) continue;
           const resetReason = extractRefusalReason(error);
           if (resetReason !== null) {
             this.options.onError?.(error);
-            await this.resetFromServer(resetReason, error);
-            return;
+            await this.reset(resetReason, error);
+            continue;
           }
           // Transient / offline error: keep queued update at head and schedule backoff retry.
           this.setState({ status: 'offline', lastError: error });
@@ -477,19 +502,36 @@ export class CollaborativeSession<
 
   /** Discards uncommitted draft changes and resets the local LoroDoc to the committed snapshot. */
   public async discard(): Promise<CollaborativeDiscardResult<TValues>> {
-    this.queue.length = 0;
-    const res = await this.transport.discardDraft();
+    const dropped = this.queue.splice(0);
+    const discarding = this.transport.discardDraft();
+    this.discarding = discarding;
+    let res: CollaborativeDiscardResult<TValues>;
+    try {
+      res = await discarding;
+    } catch (error) {
+      // The document still has them, so they are still to be sent.
+      this.queue.unshift(...dropped);
+      this.discarding = undefined;
+      this.setState({ queuedUpdates: this.queue.length });
+      void this.flush();
+      throw error;
+    }
+    this.discarding = undefined;
+    this.restart = undefined;
     this.recreateDocWithSnapshot(res.snapshot, res.seq);
+    this.keepTyped();
     this.setState({
+      status: this.state.status === 'resetting' ? 'synced' : this.state.status,
       draftSeq: res.seq,
       committedSeq: res.seq,
       pending: false,
       pendingReasons: [],
       contributors: [],
       values: res.values,
-      queuedUpdates: 0,
+      queuedUpdates: this.queue.length,
     });
     this.options.onReset?.({ reason: 'draft_discarded', doc: this.currentDoc });
+    void this.flush();
     return res;
   }
 
@@ -521,25 +563,27 @@ export class CollaborativeSession<
     }
   }
 
-  /** Drops queued edits and re-hydrates a fresh LoroDoc from the server snapshot. */
+  /**
+   * Drops queued edits and re-hydrates a fresh LoroDoc from the server
+   * snapshot. When the read fails this throws, and the session stays
+   * `resetting` and tries again until it has the server's document.
+   */
   public async resetFromServer(reason: CollaborativeResetReason = 'manual', error?: unknown): Promise<TDoc> {
+    await this.reset(reason, error);
+    if (this.restart !== undefined) throw this.state.lastError;
+    return this.currentDoc;
+  }
+
+  private async reset(reason: CollaborativeResetReason, error?: unknown): Promise<void> {
+    if (this.isClosed()) return;
     this.queue.length = 0;
     if (this.flushTimer !== undefined) {
       clearTimeout(this.flushTimer);
       this.flushTimer = undefined;
     }
+    this.restart = { reason, error };
     this.setState({ status: 'resetting', queuedUpdates: 0, lastError: error });
-    try {
-      const draft = await this.transport.readDraft({ includeSnapshot: true });
-      this.hydrateFromDraft(draft, true);
-      this.setState({ status: 'synced', lastError: undefined });
-      this.options.onReset?.({ reason, doc: this.currentDoc, error });
-      return this.currentDoc;
-    } catch (resetErr) {
-      this.setState({ status: 'offline', lastError: resetErr });
-      this.options.onError?.(resetErr);
-      throw resetErr;
-    }
+    await this.catchUpFromServer();
   }
 
   private startStream(): void {
@@ -574,7 +618,7 @@ export class CollaborativeSession<
           this.options.onError?.(error);
           return;
         }
-        this.setState({ status: 'offline', lastError: error });
+        this.setState({ status: this.restart ? 'resetting' : 'offline', lastError: error });
         this.options.onError?.(error);
       }
     })();
@@ -590,7 +634,10 @@ export class CollaborativeSession<
         return;
       }
       case 'draftDiscarded': {
-        await this.resetFromServer('draft_discarded');
+        // The session's own discard answers with the document to start from.
+        await this.discarding?.catch(() => undefined);
+        if (typeof data.seq === 'number' && data.seq <= this.startSeq) return;
+        await this.reset('draft_discarded');
         return;
       }
       case 'draftCommitted': {
@@ -619,17 +666,17 @@ export class CollaborativeSession<
         if (fromSelf) {
           // The acknowledgement says that the document has it.
           this.hear(seq, false);
-        } else if (seq > this.heldSeq) {
-          let imported = false;
-          if (typeof data.update === 'string' && data.update.length > 0) {
-            try {
-              imported = this.importRemoteBytes(decodeBase64(data.update));
-            } catch {
-              // Read from the server below, as an update too large for a signal is.
-            }
-          }
+        } else {
+          // Whatever its seq: the deletion of blocks that left a document long
+          // ago comes with the seq of the commit before it (#1348).
+          const update = typeof data.update === 'string' ? data.update : '';
+          const imported = update !== '' && this.importRemoteBytes(update);
+          const missing = !imported && seq > this.heldSeq;
+          // The document should have all that this one builds on.
+          if (!imported && !missing && update !== '') this.wantsWhole = true;
           this.hear(seq, imported);
-          if (!imported) await this.catchUpFromServer();
+          // An update too large for a signal is read from the server.
+          if (missing || this.wantsWhole) await this.catchUpFromServer();
         }
         this.setState({
           draftSeq: Math.max(this.state.draftSeq, seq),
@@ -653,7 +700,7 @@ export class CollaborativeSession<
     this.heardSeq = Math.max(this.heardSeq, seq);
     if (has && seq > this.heldSeq) this.ahead.add(seq);
     while (this.ahead.delete(this.heldSeq + 1)) this.heldSeq += 1;
-    if (this.heardSeq > this.heldSeq) this.scheduleCatchUp(GAP_WAIT_MS);
+    if (this.isBehind()) this.scheduleCatchUp(GAP_WAIT_MS);
   }
 
   /** Notes that the local document has everything up to seq. */
@@ -665,50 +712,89 @@ export class CollaborativeSession<
     this.hear(this.heldSeq, true);
   }
 
+  private isBehind(): boolean {
+    return this.heardSeq > this.heldSeq || this.wantsWhole || this.restart !== undefined;
+  }
+
   private scheduleCatchUp(delay: number): void {
     if (this.catchUpTimer !== undefined || this.state.status === 'closed') return;
     this.catchUpTimer = setTimeout(() => {
       this.catchUpTimer = undefined;
-      if (this.heardSeq > this.heldSeq) void this.catchUpFromServer();
+      if (this.isBehind()) void this.catchUpFromServer();
     }, delay);
   }
 
-  /** Reads the updates the local document lacks, one read at a time. */
-  private async catchUpFromServer(): Promise<void> {
+  /**
+   * Reads the whole draft, which says how far its sequence goes: a number
+   * heard before, and above it, is of a draft the server lost to a restore.
+   */
+  private readWhole(): Promise<CollaborativeDraftPayload<TValues>> {
+    this.heardSeq = 0;
+    return this.transport.readDraft({ includeSnapshot: true });
+  }
+
+  /** Reads what the local document lacks, or all of it to start over, one read at a time. */
+  private catchUpFromServer(): Promise<void> {
     this.catchUpAgain = true;
-    if (this.catchingUp) return;
-    this.catchingUp = true;
+    this.catchingUp ??= this.readMissing();
+    return this.catchingUp;
+  }
+
+  private async readMissing(): Promise<void> {
     try {
       while (this.catchUpAgain && this.state.status !== 'closed') {
         this.catchUpAgain = false;
-        const doc = this.currentDoc;
-        const draft = await this.transport.readDraft({ sinceSeq: this.heldSeq });
-        // A reset meanwhile has read the draft anew.
-        if (this.currentDoc !== doc) continue;
-        if (!this.hydrateFromDraft(draft, false)) {
-          // The updates build on one from before heldSeq, which only the
-          // whole draft has.
-          const whole = await this.transport.readDraft({ includeSnapshot: true });
-          if (this.currentDoc === doc) this.hydrateFromDraft(whole, false);
+        const { currentDoc: doc, heldSeq: held, heardSeq: heard, restart } = this;
+        if (restart === undefined && !this.wantsWhole) {
+          const draft = await this.transport.readDraft({ sinceSeq: held });
+          // A reset meanwhile has read the draft anew.
+          if (this.currentDoc !== doc) continue;
+          if (draft.draftSeq >= heard && this.hydrateFromDraft(draft, false)) continue;
+          // The updates build on one from before heldSeq, or the sequence
+          // went back, which only the whole draft settles.
         }
+        this.wantsWhole = true;
+        const whole = await this.readWhole();
+        if (this.isClosed() || this.currentDoc !== doc) continue;
+        if (this.restart === restart) this.restart = undefined;
+        if (restart !== undefined || whole.draftSeq < held || !this.hydrateFromDraft(whole, false)) {
+          this.startOver(whole, restart ?? { reason: 'stale_base' });
+        }
+        this.wantsWhole = false;
       }
       this.catchUpAttempt = 0;
     } catch (error) {
+      if (this.restart !== undefined) this.setState({ lastError: error });
       this.options.onError?.(error);
       this.scheduleCatchUp(Math.min(this.maxRetryDelayMs, this.retryDelayMs * Math.pow(2, this.catchUpAttempt++)));
     } finally {
-      this.catchingUp = false;
+      this.catchingUp = undefined;
     }
+  }
+
+  /** Takes the server's document in place of the local one. */
+  private startOver(draft: CollaborativeDraftPayload<TValues>, { reason, error }: Restart): void {
+    this.hydrateFromDraft(draft, true);
+    this.keepTyped();
+    this.setState({
+      status: this.restart ? 'resetting' : 'synced',
+      queuedUpdates: this.queue.length,
+      lastError: undefined,
+    });
+    this.options.onReset?.({ reason, doc: this.currentDoc, error });
+    void this.flush();
+  }
+
+  /** Keeps the queued edits a document that started over can take, and drops those built on what is gone. */
+  private keepTyped(): void {
+    const typed = this.queue.splice(0);
+    this.queue.push(...typed.filter(bytes => this.importRemoteBytes(bytes)));
   }
 
   private reconcileDraftFrame(draft: CollaborativeDraftPayload<TValues>): void {
     if (draft.draftSeq > this.heldSeq) {
-      if (draft.snapshot) {
-        this.importRemoteBytes(decodeBase64(draft.snapshot));
-        this.hold(draft.draftSeq);
-      } else {
-        this.hear(draft.draftSeq, false);
-      }
+      if (draft.snapshot && this.importRemoteBytes(draft.snapshot)) this.hold(draft.draftSeq);
+      else this.hear(draft.draftSeq, false);
     }
     this.setState({
       draftSeq: Math.max(this.state.draftSeq, draft.draftSeq),
@@ -728,17 +814,18 @@ export class CollaborativeSession<
       this.recreateDocWithSnapshot(draft.snapshot, draft.draftSeq);
     } else {
       if (draft.snapshot) {
-        whole = this.importRemoteBytes(decodeBase64(draft.snapshot));
+        whole = this.importRemoteBytes(draft.snapshot);
       }
       for (const entry of draft.updates ?? []) {
         if (entry.data) {
-          whole = this.importRemoteBytes(decodeBase64(entry.data)) && whole;
+          whole = this.importRemoteBytes(entry.data) && whole;
         }
       }
-      this.hold(draft.draftSeq);
+      if (whole) this.hold(draft.draftSeq);
+      else this.hear(draft.draftSeq, false);
     }
     // A read may answer after signals of later updates.
-    const stale = !replaceDoc && draft.draftSeq < this.state.draftSeq;
+    const stale = !replaceDoc && draft.draftSeq < this.heardSeq;
     if (!stale) {
       this.setState({
         draftSeq: draft.draftSeq,
@@ -768,17 +855,22 @@ export class CollaborativeSession<
     this.currentDoc = fresh;
     this.attachLocalListener(fresh);
     this.ahead.clear();
+    this.startSeq = seq;
     this.heldSeq = seq;
+    this.wantsWhole = false;
     // An edit acknowledged while the snapshot was on its way is not in it.
     this.hear(seq, true);
   }
 
-  /** Imports bytes, and answers whether the document now shows all they hold. */
-  private importRemoteBytes(bytes: Uint8Array): boolean {
-    if (bytes.byteLength === 0) return true;
+  /** Imports bytes, or their base64, and answers whether the document now shows all they hold. */
+  private importRemoteBytes(from: Uint8Array | string): boolean {
+    if (from.length === 0) return true;
     this.applyingRemote = true;
     try {
-      return !lacksEdits(this.currentDoc.import(bytes));
+      return !lacksEdits(this.currentDoc.import(typeof from === 'string' ? decodeBase64(from) : from));
+    } catch {
+      // Loro throws when the history the two share was cut away.
+      return false;
     } finally {
       this.applyingRemote = false;
     }

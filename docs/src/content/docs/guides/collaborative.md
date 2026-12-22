@@ -142,7 +142,7 @@ You can also create or update the row with a document. The core checks it and re
 
 ### Blocks that leave
 
-A block that somebody deletes stays in the draft, hidden and empty. If another person was typing in it at that moment, their words show as a paragraph instead of being lost. When the history is cut (`shallowAfterCommits`), the server deletes up to 32 hidden blocks that had left before the cut before that one.
+A block that somebody deletes stays in the draft, hidden and empty. If another person was typing in it at that moment, their words show as a paragraph instead of being lost. When the history is cut (`shallowAfterCommits`), the server deletes up to 32 hidden blocks that had left before the cut before that one. Open editors get that as a `draftUpdate` signal with the same `seq` as the commit's own. Undoing the deletion after that makes a new block, with a new id.
 
 ## Expose HTTP routes and live streams
 
@@ -246,9 +246,9 @@ session.disconnect();
 ### Offline queue and reset on refusal
 
 - **Local-echo deduplication**: Each session tags outbound updates with a `clientId` and ignores its own echoed `draftUpdate` signals.
-- **Lost signals**: A session that misses a `draftUpdate` notices the gap at the next one, or at the stream's next frame, and reads what it lacks from the server. The stream does not have to reconnect.
+- **Lost signals**: A session that misses a `draftUpdate` notices the gap at the next one, or at the stream's next frame, and reads what it lacks from the server. The stream does not have to reconnect. If the server no longer has the history the local document builds on, or that read finds a draft older than the local document, as after a restore, the session starts over from the server's document and calls `onReset` with the reason `stale_base`.
 - **Offline queue**: Local binary updates queue in FIFO order while offline or experiencing transient 5xx failures and drain automatically with exponential backoff once connectivity returns.
-- **Reset on refusal**: If the server refuses an update with `403`, `404`, `stale_base`, `invalid_update`, `update_too_large`, `document_too_large`, or `rate_limited` — or emits `draftDiscarded` — the session drops its rejected queue, fetches the authoritative snapshot from `readDraft`, recreates its local `LoroDoc`, and invokes `onReset` so editors rebind cleanly.
+- **Reset on refusal**: If the server refuses an update with `403`, `404`, `stale_base`, `invalid_update`, `update_too_large`, `document_too_large`, or `rate_limited` — or emits `draftDiscarded` — the session drops its rejected queue, fetches the authoritative snapshot from `readDraft`, recreates its local `LoroDoc`, and invokes `onReset` so editors rebind cleanly. What was typed meanwhile is kept unless it builds on a refused edit. If the read fails, the status stays `resetting`, and the session sends nothing and tries again until it has the snapshot.
 
 ## Compaction, shallow snapshots, and limits
 
