@@ -1375,6 +1375,9 @@ func (a *Attachments) File(ctx context.Context, in FileInput) (Attachment, error
 	if a == nil {
 		return Attachment{}, ErrNoDatabase
 	}
+	if err := appRole(in.Role); err != nil {
+		return Attachment{}, err
+	}
 	to, err := a.holderOf(in.To.Table)
 	if err != nil {
 		return Attachment{}, err

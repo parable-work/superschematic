@@ -28,7 +28,9 @@ which apply the caller's audience and grants as any read of theirs does
 (D156): a reference to a row the caller cannot read is left out entirely,
 and referencedBy answers only the owner of a private row how many rows it
 cannot see point at it. A target's delete clears the references to it, a
-trigger's work, whatever deletes it.
+trigger's work, whatever deletes it. The references of a row's documents
+(#1348) are a trigger's too, under DOCUMENT_ROLE, which add, file and remove
+leave to it.
 
 An attachment is a row of an @attachments table's sub-table: a file in a
 bucket, its name, media type, size, SHA-256, caption, uploader and time, and
@@ -50,6 +52,14 @@ on SQLite holds the database's one write lock from its BEGIN IMMEDIATE, and
 D1 runs each statement alone. A row's time reads back as its text there,
 which the members read as a Date.
 */
+
+/**
+ * The role of the references a row's RichText documents hold (#1348): the
+ * rows they link to, mention and hold in their blocks, which the database
+ * keeps with each write of a document. An app adds and removes references
+ * of any other role.
+ */
+export const DOCUMENT_ROLE = '@document';
 
 /** A row of a table, by its type's name and its key in its wire form (a UUID in base62). */
 export interface RowRef {
@@ -251,7 +261,7 @@ export interface AttachmentBlock {
 export interface References {
   /** Makes from point at to with role ("" unless given), once per target and role; answers the reference, the one there when it was there. */
   add(input: { readonly from: RowRef; readonly to: RowRef; readonly role?: string }): Promise<Reference>;
-  /** Stops from pointing at to with role, or with any role when role is absent; answers how many it removed. */
+  /** Stops from pointing at to with role, or with any role but DOCUMENT_ROLE when role is absent; answers how many it removed. */
   remove(input: { readonly from: RowRef; readonly to: RowRef; readonly role?: string }): Promise<number>;
   /** The references row holds, oldest first, each to a row the reader can read. */
   of(row: RowRef): Promise<Reference[]>;
@@ -615,6 +625,13 @@ function tenantForWrite(host: RowFeatureHost, def: { readonly table: string; rea
 
 // ---- references ----
 
+/** Refuses the role of the references the database keeps itself (#1348). */
+function appRole(role: string | undefined): void {
+  if (role === DOCUMENT_ROLE) {
+    throw new RowFeatureError('invalid', `the role ${DOCUMENT_ROLE} is of the references a row's documents hold, which change with the document`);
+  }
+}
+
 function referencesOf(host: RowFeatureHost): References {
   const definition = host.references!;
   const sql = sqlOf(host);
@@ -653,6 +670,7 @@ function referencesOf(host: RowFeatureHost): References {
         throw new RowFeatureError('table_not_allowed', `${from.table} points only at ${holder.tables.join(', ')}, and not at ${to.table}`, { table: to.table, allowed: holder.tables });
       }
       if (typeof role !== 'string' || role.length > 128) throw new RowFeatureError('invalid', 'a reference\'s role is a string of at most 128 characters');
+      appRole(role);
       const fromKey = dbKey(holder.uuid, from.key);
       const toKey = dbKey(target.uuid, to.key);
       const holderTenant = tenantForWrite(host, holder);
@@ -680,7 +698,7 @@ function referencesOf(host: RowFeatureHost): References {
         const held = await h.query(`SELECT ${columns(holder)} FROM ${holder.table} WHERE ${heldWhere}`, heldArgs);
         if (held.rows[0]) return reference(from, holder, held.rows[0]);
         const countArgs: unknown[] = [fromKey];
-        let countWhere = `${holder.row} = $1`;
+        let countWhere = `${holder.row} = $1 AND "role" <> '${DOCUMENT_ROLE}'`;
         if (holderTenant) {
           countArgs.push(holderTenant.tenantId);
           countWhere += ` AND ${tenantColQuoted(holder)} = $${countArgs.length}`;
@@ -706,6 +724,7 @@ function referencesOf(host: RowFeatureHost): References {
     },
 
     async remove({ from, to, role }) {
+      appRole(role);
       const holder = holderOf(from.table);
       const target = targetOf(to.table);
       const fromKey = dbKey(holder.uuid, from.key);
@@ -718,6 +737,8 @@ function referencesOf(host: RowFeatureHost): References {
         if (role !== undefined) {
           values.push(role);
           extraWhere += ` AND "role" = $${values.length}`;
+        } else {
+          extraWhere += ` AND "role" <> '${DOCUMENT_ROLE}'`;
         }
         if (holderTenant) {
           values.push(holderTenant.tenantId);
@@ -1525,6 +1546,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
     },
 
     async file(input) {
+      appRole(input.role);
       const to = holderOf(input.to.table);
       const toTenant = tenantForWrite(host, to);
       let fromQueue: string | undefined;
