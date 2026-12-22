@@ -1,0 +1,38 @@
+[package]
+name = "superschematic-rules-document"
+description = "A RichText field's document (#1348): its blocks and marks, the check of a value, its plain text and references, its tree in a Collaborative draft, and its Markdown, with no I/O"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Like the core, nothing here does I/O (D103), so the crate builds for
+# wasm32-unknown-unknown and the module it is linked into imports nothing.
+#
+# The Markdown parser is this crate's own (src/markdown/). The text form puts
+# Markdown inside tags (`<callout>` around a list), and a tag's line has to
+# close the list and the paragraph above it. A CommonMark parser reads such a
+# line as raw HTML inside the paragraph, and pulldown-cmark, the maintained
+# pure-Rust one, takes no block of a caller's. It is the tests' oracle for
+# the Markdown the two share.
+[dependencies]
+loro = { version = "1.20.0", default-features = false }
+# The engine's JSON features (D58): a number keeps its text, an object its
+# members' order.
+serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve_order"] }
+
+# As rules-behaviors has it: Loro's transitive getrandom draws nothing from a
+# host on wasm32-unknown-unknown.
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten"), not(target_os = "wasi")))'.dependencies]
+getrandom = { version = "0.2", features = ["custom"] }
+
+[dev-dependencies]
+base64 = "0.22.1"
+# The oracle of the Markdown both read (CommonMark's blocks and inlines, task
+# lists and strikethrough). A test's alone: MIT.
+pulldown-cmark = { version = "0.13.4", default-features = false }
+
+[lints]
+workspace = true

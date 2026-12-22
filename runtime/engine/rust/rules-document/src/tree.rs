@@ -1,0 +1,821 @@
+//! A document in a draft: a movable tree of blocks (#1348).
+//!
+//! Each block is a node for life. Its data map holds its `type`, each
+//! attribute under `a:<name>`, and its `text`, a `LoroText` made with the
+//! node so that two people never make it at once. A block that leaves the
+//! page is marked `gone` and emptied, and its node stays, so what another
+//! person adds to it meanwhile still shows.
+//!
+//! Reading takes any tree and writes nothing: a block found where it does not
+//! belong is wrapped or lifted, never dropped. The browser's package reads by
+//! the same rules, which `runtime/engine/testdata/richtext/tree.json` records
+//! for both. Writing is the smallest edit that makes the tree read as a
+//! document: it compares with what is shown, so what a reader leaves out (an
+//! attribute of a later version) is left as it is.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use loro::{
+    Container, ExpandType, LoroDoc, LoroMap, LoroResult, LoroText, LoroTree, LoroValue,
+    StyleConfig, StyleConfigMap, TextDelta, TreeID, TreeParentId, ValueOrContainer,
+};
+use serde_json::{Map, Value};
+
+use crate::check::shown_attrs;
+use crate::diff;
+use crate::model::{self, Block, Body, Doc, Inline, MarkKey, Marks, Piece};
+use crate::vocab::{self, Holds, Spec, ATOM};
+
+const TYPE: &str = "type";
+const TEXT: &str = "text";
+const GONE: &str = "gone";
+const ATTR: &str = "a:";
+const ATOM_MARK: &str = "atom";
+
+/// How deep in the tree a block is still shown inside its parent. A valid
+/// document is half as deep; below it a hostile tree's blocks show one after
+/// another, so nothing walks as deep as an update can nest them.
+const DEEPEST: usize = 64;
+
+/// A value of the draft as JSON.
+pub fn from_loro(value: &LoroValue) -> Value {
+    let json = match value {
+        LoroValue::Null | LoroValue::Container(_) | LoroValue::Binary(_) => Value::Null,
+        LoroValue::Bool(flag) => Value::Bool(*flag),
+        LoroValue::I64(whole) => Value::from(*whole),
+        LoroValue::Double(float) => {
+            serde_json::Number::from_f64(*float).map_or(Value::Null, Value::Number)
+        }
+        LoroValue::String(text) => Value::from(text.as_str()),
+        LoroValue::List(items) => Value::Array(items.iter().map(from_loro).collect()),
+        LoroValue::Map(members) => {
+            let sorted: BTreeMap<&String, &LoroValue> = members.iter().collect();
+            Value::Object(
+                sorted
+                    .into_iter()
+                    .map(|(name, value)| (name.clone(), from_loro(value)))
+                    .collect(),
+            )
+        }
+    };
+    // A browser writes every number as a double.
+    match json {
+        Value::Number(_) => model::canonical(&json),
+        other => other,
+    }
+}
+
+/// A JSON value as the draft holds it.
+pub fn to_loro(value: &Value) -> LoroValue {
+    match value {
+        Value::Null => LoroValue::Null,
+        Value::Bool(flag) => LoroValue::Bool(*flag),
+        Value::Number(number) => match number.as_i64().or_else(|| vocab::whole(value)) {
+            Some(whole) => LoroValue::I64(whole),
+            None => LoroValue::Double(number.as_f64().unwrap_or(0.0)),
+        },
+        Value::String(text) => LoroValue::from(text.as_str()),
+        Value::Array(items) => LoroValue::from(items.iter().map(to_loro).collect::<Vec<_>>()),
+        Value::Object(members) => LoroValue::from(
+            members
+                .iter()
+                .map(|(name, value)| (name.clone(), to_loro(value)))
+                .collect::<HashMap<_, _>>(),
+        ),
+    }
+}
+
+/// Tells a draft how each mark grows when someone types at its edge: bold,
+/// italic, underline and strike take the letters typed after them, and no
+/// other mark does. A draft that is written to needs it first.
+pub fn style(doc: &LoroDoc) {
+    let mut styles = StyleConfigMap::new();
+    for (mark, expand) in [
+        ("bold", ExpandType::After),
+        ("italic", ExpandType::After),
+        ("underline", ExpandType::After),
+        ("strike", ExpandType::After),
+        ("code", ExpandType::None),
+        ("link", ExpandType::None),
+        ("rowLink", ExpandType::None),
+        ("comment", ExpandType::None),
+        (ATOM_MARK, ExpandType::None),
+    ] {
+        styles.insert(mark.into(), StyleConfig { expand });
+    }
+    doc.config_text_style(styles);
+}
+
+/// A run of a node's text as the draft holds it, every mark with it.
+struct Run {
+    text: String,
+    marks: BTreeMap<String, Value>,
+}
+
+/// A node as the draft holds it.
+#[derive(Default)]
+struct Node {
+    kind: String,
+    gone: bool,
+    attrs: Map<String, Value>,
+    text: Vec<Run>,
+    parent: Option<TreeID>,
+    children: Vec<TreeID>,
+}
+
+/// One character of a block's text as it is shown.
+#[derive(Clone, Debug, PartialEq)]
+enum Unit {
+    Char(char),
+    Atom(Piece),
+}
+
+struct Shown {
+    unit: Unit,
+    /// Its place in the text the draft holds, which may hold more.
+    at: usize,
+    run: usize,
+}
+
+fn runs_of(text: &LoroText) -> Vec<Run> {
+    text.to_delta()
+        .into_iter()
+        .filter_map(|delta| match delta {
+            TextDelta::Insert { insert, attributes } => Some(Run {
+                text: insert,
+                marks: attributes
+                    .into_iter()
+                    .flatten()
+                    .map(|(key, value)| (key.to_string(), from_loro(&value)))
+                    .filter(|(_, value)| !value.is_null())
+                    .collect(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+impl Run {
+    // marks_shown is the marks a text of this kind shows of the run's.
+    fn marks_shown(&self, holds: Holds) -> Marks {
+        self.marks
+            .iter()
+            .filter_map(|(key, attrs)| MarkKey::of_loro(key, attrs))
+            .filter(|(key, _)| holds != Holds::Code || matches!(key, MarkKey::Comment(_)))
+            .collect()
+    }
+
+    // atom_shown is the atom the run's own character stands for; `None` when
+    // it stands for none, or for one this vocabulary has not.
+    fn atom_shown(&self, holds: Holds) -> Option<Unit> {
+        let value = self.marks.get(ATOM_MARK)?;
+        let kind = value.get("type").and_then(Value::as_str)?;
+        let piece = model::atom(kind, value.get("attrs").unwrap_or(&Value::Null))?;
+        if holds != Holds::Code {
+            return Some(Unit::Atom(piece));
+        }
+        // Code holds no atom: a line break there is its newline.
+        (kind == "hardBreak").then_some(Unit::Char('\n'))
+    }
+}
+
+// shown_units is a text's characters as a block of this kind shows them, and
+// each run's marks.
+fn shown_units(text: &[Run], holds: Holds) -> (Vec<Shown>, Vec<Marks>) {
+    let mut units = Vec::new();
+    let mut at = 0;
+    for (run, held) in text.iter().enumerate() {
+        let atom = held.atom_shown(holds);
+        for c in held.text.chars() {
+            let unit = match (c, &atom) {
+                (ATOM, Some(atom)) => Some(atom.clone()),
+                (ATOM, None) => None,
+                (c, _) => Some(Unit::Char(c)),
+            };
+            units.extend(unit.map(|unit| Shown { unit, at, run }));
+            at += 1;
+        }
+    }
+    let marks = text.iter().map(|run| run.marks_shown(holds)).collect();
+    (units, marks)
+}
+
+fn shown_runs(text: &[Run], holds: Holds) -> Vec<Inline> {
+    let mut out = Vec::new();
+    for run in text {
+        let marks = run.marks_shown(holds);
+        if !run.text.contains(ATOM) {
+            model::push_text(&mut out, &run.text, &marks);
+            continue;
+        }
+        let atom = run.atom_shown(holds);
+        let mut buffer = [0; 4];
+        for c in run.text.chars() {
+            match &atom {
+                Some(Unit::Atom(piece)) if c == ATOM => out.push(Inline {
+                    piece: piece.clone(),
+                    marks: marks.clone(),
+                }),
+                Some(Unit::Char(shown)) if c == ATOM => {
+                    model::push_text(&mut out, shown.encode_utf8(&mut buffer), &marks);
+                }
+                _ => model::push_text(&mut out, c.encode_utf8(&mut buffer), &marks),
+            }
+        }
+    }
+    out
+}
+
+/// A field's tree, read once.
+struct Tree {
+    nodes: HashMap<TreeID, Node>,
+    roots: Vec<TreeID>,
+}
+
+impl Tree {
+    fn load(tree: &LoroTree) -> Self {
+        let listed = tree.get_nodes(false);
+        let mut nodes: HashMap<TreeID, Node> = HashMap::with_capacity(listed.len());
+        let mut roots: Vec<(usize, TreeID)> = Vec::new();
+        let mut children: HashMap<TreeID, Vec<(usize, TreeID)>> = HashMap::new();
+        for listed in &listed {
+            match listed.parent {
+                TreeParentId::Node(parent) => children
+                    .entry(parent)
+                    .or_default()
+                    .push((listed.index, listed.id)),
+                _ => roots.push((listed.index, listed.id)),
+            }
+            let data = tree.get_meta(listed.id).map(|data| Node::load(&data));
+            let node = Node {
+                parent: listed.parent.tree_id(),
+                ..data.unwrap_or_default()
+            };
+            nodes.insert(listed.id, node);
+        }
+        let in_order = |mut listed: Vec<(usize, TreeID)>| -> Vec<TreeID> {
+            listed.sort_by_key(|(index, _)| *index);
+            listed.into_iter().map(|(_, id)| id).collect()
+        };
+        for (parent, listed) in children {
+            if let Some(node) = nodes.get_mut(&parent) {
+                node.children = in_order(listed);
+            }
+        }
+        Tree {
+            nodes,
+            roots: in_order(roots),
+        }
+    }
+
+    fn doc(&self, spec: &Spec) -> Doc {
+        let mut blocks = Vec::new();
+        for root in &self.roots {
+            self.show(*root, spec, 1, &mut blocks);
+        }
+        Doc {
+            blocks: fit(None, blocks),
+        }
+    }
+
+    // show adds what a node shows where it stands: one block, or several, or
+    // none.
+    fn show(&self, id: TreeID, spec: &Spec, depth: usize, out: &mut Vec<Block>) {
+        if depth <= DEEPEST {
+            let mut inside = Vec::new();
+            for child in self.children(id) {
+                self.show(*child, spec, depth + 1, &mut inside);
+            }
+            return self.place(id, spec, inside, out);
+        }
+        let mut open = vec![id];
+        while let Some(id) = open.pop() {
+            self.place(id, spec, Vec::new(), out);
+            open.extend(self.children(id).iter().rev());
+        }
+    }
+
+    fn children(&self, id: TreeID) -> &[TreeID] {
+        self.nodes.get(&id).map_or(&[], |node| &node.children)
+    }
+
+    fn place(&self, id: TreeID, spec: &Spec, inside: Vec<Block>, out: &mut Vec<Block>) {
+        let Some(node) = self.nodes.get(&id) else {
+            return out.extend(inside);
+        };
+        // Its text as a paragraph, which has the block's id when it is all
+        // the block shows as.
+        let paragraph = |named: bool| {
+            let mut block = Block::paragraph(shown_runs(&node.text, Holds::Inline));
+            block.id = named.then(|| id.to_string());
+            block
+        };
+        let empty = |block: &Block| block.runs().is_empty();
+        if node.gone {
+            out.extend(Some(paragraph(true)).filter(|block| !empty(block)));
+            return out.extend(inside);
+        }
+        let Some(holds) = spec.holds(&node.kind) else {
+            out.push(paragraph(true));
+            return out.extend(inside);
+        };
+        let mut block = Block {
+            id: Some(id.to_string()),
+            kind: node.kind.clone(),
+            attrs: shown_attrs(&node.kind, &node.attrs, spec),
+            body: Body::Nothing,
+        };
+        match holds {
+            Holds::Inline | Holds::Code => {
+                block.body = Body::Text(shown_runs(&node.text, holds));
+                out.push(block);
+                out.extend(inside);
+            }
+            Holds::Nothing => {
+                out.push(block);
+                out.extend(Some(paragraph(false)).filter(|block| !empty(block)));
+                out.extend(inside);
+            }
+            Holds::Blocks | Holds::Items(_) => {
+                let mut held: Vec<Block> = Some(paragraph(false))
+                    .filter(|block| !empty(block))
+                    .into_iter()
+                    .collect();
+                held.extend(inside);
+                let item = match holds {
+                    Holds::Items(item) => Some(item),
+                    _ => None,
+                };
+                block.body = Body::Blocks(fit(item, held));
+                out.push(block);
+            }
+        }
+    }
+}
+
+// fit is a list of blocks as their parent takes them. An item outside its own
+// list shows its content in its place; any other block straight inside a list
+// is wrapped in an item, which has no id.
+fn fit(item: Option<&str>, blocks: Vec<Block>) -> Vec<Block> {
+    let fits = |block: &Block| match item {
+        Some(item) => block.kind == item,
+        None => !vocab::is_item(&block.kind),
+    };
+    if blocks.iter().all(fits) {
+        return blocks;
+    }
+    let wrapped = |block: Block| match item {
+        Some(item) => Block::new(item, Body::Blocks(vec![block])),
+        None => block,
+    };
+    let mut out = Vec::new();
+    for block in blocks {
+        if fits(&block) {
+            out.push(block);
+        } else if !vocab::is_item(&block.kind) {
+            out.push(wrapped(block));
+        } else if let Body::Blocks(held) = block.body {
+            // An item's content was fitted to the item, so it holds none.
+            out.extend(held.into_iter().map(wrapped));
+        }
+    }
+    out
+}
+
+impl Node {
+    fn load(data: &LoroMap) -> Self {
+        let mut node = Node::default();
+        data.for_each(|key, value| match (key, value) {
+            (TEXT, ValueOrContainer::Container(Container::Text(text))) => {
+                node.text = runs_of(&text);
+            }
+            (TYPE, ValueOrContainer::Value(LoroValue::String(kind))) => {
+                node.kind = kind.as_str().to_owned();
+            }
+            (GONE, ValueOrContainer::Value(LoroValue::Bool(gone))) => node.gone = gone,
+            (key, ValueOrContainer::Value(value)) => {
+                if let (Some(name), false) = (key.strip_prefix(ATTR), value.is_null()) {
+                    node.attrs.insert(name.to_owned(), from_loro(&value));
+                }
+            }
+            _ => {}
+        });
+        node
+    }
+}
+
+/// What a field's tree reads as.
+pub fn read(tree: &LoroTree, spec: &Spec) -> Doc {
+    Tree::load(tree).doc(spec)
+}
+
+/// Whether anyone wrote the field's tree at all, blocks that left it
+/// included.
+pub fn is_untouched(tree: &LoroTree) -> bool {
+    tree.nodes().is_empty()
+}
+
+/// Makes the tree read as a document, by the smallest edit. A block is the
+/// one its id names; one with no id, or whose id the tree has not, is new:
+/// a document written without ids adopts the draft's first ([`Doc::adopt`]).
+pub fn write(tree: &LoroTree, want: &Doc, spec: &Spec) -> LoroResult<()> {
+    let held = Tree::load(tree);
+    let have = held.doc(spec);
+    if have == *want {
+        return Ok(());
+    }
+    tree.enable_fractional_index(0);
+    let mut shown = HashMap::new();
+    have.walk(&mut |block| {
+        if let Some(id) = block.id.as_deref().and_then(tree_id) {
+            shown.insert(id, block);
+        }
+    });
+    let mut writer = Writer {
+        tree,
+        spec,
+        held,
+        shown,
+        seen: HashSet::new(),
+    };
+    writer.list(None, Some(&have.blocks), &want.blocks)?;
+    // What the document no longer has: emptied and marked, in its place.
+    let mut left: Vec<TreeID> = writer.shown.keys().copied().collect();
+    left.retain(|id| !writer.seen.contains(id));
+    left.sort();
+    for id in left {
+        let data = tree.get_meta(id)?;
+        if !writer.held.nodes.get(&id).is_some_and(|node| node.gone) {
+            data.insert(GONE, true)?;
+        }
+        writer.empty(id)?;
+    }
+    Ok(())
+}
+
+fn tree_id(text: &str) -> Option<TreeID> {
+    TreeID::try_from(text).ok()
+}
+
+struct Writer<'w> {
+    tree: &'w LoroTree,
+    spec: &'w Spec,
+    /// The tree as it stands: its shape moves as blocks do.
+    held: Tree,
+    /// Each block as it was shown before the write.
+    shown: HashMap<TreeID, &'w Block>,
+    /// The blocks the document has.
+    seen: HashSet<TreeID>,
+}
+
+impl Writer<'_> {
+    // named is the node a block's id names, once in a document.
+    fn named(&mut self, block: &Block) -> Option<TreeID> {
+        let id = block.id.as_deref().and_then(tree_id)?;
+        (self.held.nodes.contains_key(&id) && self.seen.insert(id)).then_some(id)
+    }
+
+    // list makes a parent's blocks the ones the document gives it. A list
+    // that shows the same blocks already is left as it is, however the tree
+    // holds them; any other is laid out under its parent, block by block.
+    fn list(
+        &mut self,
+        parent: Option<TreeID>,
+        have: Option<&[Block]>,
+        want: &[Block],
+    ) -> LoroResult<()> {
+        let stays = have.is_some_and(|have| {
+            have.len() == want.len()
+                && have.iter().zip(want).all(|(have, want)| match &have.id {
+                    Some(_) => have.id == want.id,
+                    None => have == want,
+                })
+        });
+        if stays {
+            for block in want {
+                match self.named(block) {
+                    Some(id) => self.block(id, block, false)?,
+                    None => block.walk(&mut |inner| {
+                        self.seen.extend(inner.id.as_deref().and_then(tree_id));
+                    }),
+                }
+            }
+            return Ok(());
+        }
+        let ids: Vec<Option<TreeID>> = want.iter().map(|block| self.named(block)).collect();
+        let ids = self.lay_out(parent, want, &ids)?;
+        for (id, block) in ids.into_iter().zip(want) {
+            self.block(id, block, true)?;
+        }
+        match parent {
+            Some(parent) => self.empty(parent),
+            None => Ok(()),
+        }
+    }
+
+    // lay_out puts the blocks under their parent in order: a block moves only
+    // when it stands under another parent or out of its order, and a new one
+    // is made after the block before it.
+    fn lay_out(
+        &mut self,
+        parent: Option<TreeID>,
+        want: &[Block],
+        ids: &[Option<TreeID>],
+    ) -> LoroResult<Vec<TreeID>> {
+        let under = parent.map_or(TreeParentId::Root, TreeParentId::Node);
+        let mut now = std::mem::take(self.siblings(parent));
+        let places: HashMap<TreeID, usize> =
+            now.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        let here: Vec<(TreeID, usize)> = ids
+            .iter()
+            .flatten()
+            .filter_map(|id| Some((*id, *places.get(id)?)))
+            .collect();
+        let order: Vec<usize> = here.iter().map(|(_, place)| *place).collect();
+        let stay: HashSet<TreeID> = diff::rising(&order).iter().map(|&i| here[i].0).collect();
+        let mut out = Vec::with_capacity(want.len());
+        let mut at = 0;
+        for (block, id) in want.iter().zip(ids) {
+            let id = match id {
+                Some(id) if stay.contains(id) => {
+                    while now.get(at).is_some_and(|other| other != id) {
+                        at += 1;
+                    }
+                    *id
+                }
+                Some(id) => {
+                    if places.contains_key(id) {
+                        let from = now.iter().position(|other| other == id);
+                        if let Some(from) = from {
+                            now.remove(from);
+                            at -= usize::from(from < at);
+                        }
+                    }
+                    self.tree.mov_to(*id, under, at)?;
+                    self.leave(*id, parent);
+                    now.insert(at, *id);
+                    *id
+                }
+                None => {
+                    let id = self.tree.create_at(under, at)?;
+                    self.start(id, parent, block)?;
+                    now.insert(at, id);
+                    id
+                }
+            };
+            out.push(id);
+            at += 1;
+        }
+        *self.siblings(parent) = now;
+        Ok(out)
+    }
+
+    fn siblings(&mut self, parent: Option<TreeID>) -> &mut Vec<TreeID> {
+        match parent {
+            Some(parent) => &mut self.held.nodes.entry(parent).or_default().children,
+            None => &mut self.held.roots,
+        }
+    }
+
+    // leave takes a node out of the list it stood in, for another parent's.
+    // The list being laid out is out of the tree meanwhile.
+    fn leave(&mut self, id: TreeID, parent: Option<TreeID>) {
+        let Some(node) = self.held.nodes.get_mut(&id) else {
+            return;
+        };
+        let before = std::mem::replace(&mut node.parent, parent);
+        let siblings = self.siblings(before);
+        if let Some(at) = siblings.iter().position(|sibling| *sibling == id) {
+            siblings.remove(at);
+        }
+    }
+
+    // start gives a new node its type and its text, which every node has from
+    // the start.
+    fn start(&mut self, id: TreeID, parent: Option<TreeID>, block: &Block) -> LoroResult<()> {
+        let data = self.tree.get_meta(id)?;
+        data.insert(TYPE, block.kind.as_str())?;
+        data.insert_container(TEXT, LoroText::new())?;
+        self.seen.insert(id);
+        self.held.nodes.insert(
+            id,
+            Node {
+                kind: block.kind.clone(),
+                parent,
+                ..Node::default()
+            },
+        );
+        Ok(())
+    }
+
+    // block makes a node read as a block. `laid` says its list was laid out
+    // anew, so what a block that holds nothing showed after itself is a block
+    // of the document's now.
+    fn block(&mut self, id: TreeID, want: &Block, laid: bool) -> LoroResult<()> {
+        let data = self.tree.get_meta(id)?;
+        let shown = self.shown.get(&id).copied();
+        let (gone, kind) = match self.held.nodes.get(&id) {
+            Some(node) => (node.gone, node.kind.clone()),
+            None => (false, String::new()),
+        };
+        // A block that left the page while someone typed in it shows as a
+        // paragraph; until it is made more than that, it stays so.
+        let plain = want.kind == "paragraph" && !want.runs().is_empty();
+        if gone && !(plain && shown.is_some()) {
+            data.delete(GONE)?;
+        }
+        if !gone || !(plain && shown.is_some()) {
+            let now = match self.spec.holds(&kind) {
+                Some(_) => kind.as_str(),
+                None => "paragraph",
+            };
+            if now != want.kind {
+                data.insert(TYPE, want.kind.as_str())?;
+            }
+            self.attrs(id, want, &data)?;
+        }
+        match (&want.body, self.spec.holds(&want.kind)) {
+            (Body::Text(runs), Some(holds)) => self.text(id, holds, runs),
+            (Body::Blocks(children), _) => {
+                let have = shown.and_then(|block| match &block.body {
+                    Body::Blocks(children) => Some(children.as_slice()),
+                    _ => None,
+                });
+                self.list(Some(id), have, children)
+            }
+            _ if laid => self.empty(id),
+            _ => Ok(()),
+        }
+    }
+
+    fn attrs(&mut self, id: TreeID, want: &Block, data: &LoroMap) -> LoroResult<()> {
+        let none = Map::new();
+        let stored = self.held.nodes.get(&id).map_or(&none, |node| &node.attrs);
+        let shown = Block {
+            id: None,
+            kind: want.kind.clone(),
+            attrs: shown_attrs(&want.kind, stored, self.spec),
+            body: Body::Nothing,
+        };
+        for name in self.spec.attr_names(&want.kind) {
+            if shown.attr(name, self.spec) == want.attr(name, self.spec) {
+                continue;
+            }
+            let key = format!("{ATTR}{name}");
+            match want.attrs.get(name) {
+                Some(value) => data.insert(&key, to_loro(value))?,
+                None => data.delete(&key)?,
+            }
+        }
+        Ok(())
+    }
+
+    // empty clears a node's text, which its document shows elsewhere or not
+    // at all.
+    fn empty(&self, id: TreeID) -> LoroResult<()> {
+        let held = self.held.nodes.get(&id).map_or(&[][..], |node| &node.text);
+        if held.iter().all(|run| run.text.is_empty()) {
+            return Ok(());
+        }
+        let text = text_of(&self.tree.get_meta(id)?)?;
+        text.delete(0, text.len_unicode())
+    }
+
+    // text makes a block's text the runs the document gives it: the letters
+    // by a diff, then the marks where they differ.
+    fn text(&self, id: TreeID, holds: Holds, want: &[Inline]) -> LoroResult<()> {
+        let held = self.held.nodes.get(&id).map_or(&[][..], |node| &node.text);
+        if shown_runs(held, holds) == want {
+            return Ok(());
+        }
+        let text = text_of(&self.tree.get_meta(id)?)?;
+        let mut wanted: Vec<Unit> = Vec::new();
+        let mut marks: Vec<&Marks> = Vec::new();
+        for run in want {
+            match &run.piece {
+                Piece::Text(text) => wanted.extend(text.chars().map(Unit::Char)),
+                atom => wanted.push(Unit::Atom(atom.clone())),
+            }
+            marks.resize(wanted.len(), &run.marks);
+        }
+        let (now, _) = shown_units(held, holds);
+        letters(&text, &now, &wanted)?;
+        let held = runs_of(&text);
+        let (now, run_marks) = shown_units(&held, holds);
+        if now.len() != wanted.len() {
+            return Ok(());
+        }
+        let keys: std::collections::BTreeSet<&MarkKey> = run_marks
+            .iter()
+            .chain(want.iter().map(|run| &run.marks))
+            .flat_map(BTreeMap::keys)
+            .collect();
+        for key in keys {
+            let mut i = 0;
+            while i < now.len() {
+                let have = run_marks[now[i].run].get(key);
+                let want = marks[i].get(key);
+                if have == want {
+                    i += 1;
+                    continue;
+                }
+                let from = i;
+                while i < now.len()
+                    && marks[i].get(key) == want
+                    && run_marks[now[i].run].get(key) != want
+                {
+                    i += 1;
+                }
+                let range = now[from].at..now[i - 1].at + 1;
+                match want {
+                    Some(attrs) => {
+                        text.mark(range, &key.loro(), to_loro(&Value::Object(attrs.clone())))?;
+                    }
+                    None => text.unmark(range, &key.loro())?,
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn text_of(data: &LoroMap) -> LoroResult<LoroText> {
+    match data.get(TEXT) {
+        Some(ValueOrContainer::Container(Container::Text(text))) => Ok(text),
+        _ => data.insert_container(TEXT, LoroText::new()),
+    }
+}
+
+// letters makes a text's characters the ones given, from the last change to
+// the first, so an earlier place stays where it was.
+fn letters(text: &LoroText, now: &[Shown], want: &[Unit]) -> LoroResult<()> {
+    let shown: Vec<Unit> = now.iter().map(|shown| shown.unit.clone()).collect();
+    let word = |unit: &Unit| matches!(unit, Unit::Char(c) if c.is_alphanumeric());
+    for change in diff::text_changes(&shown, want, word).iter().rev() {
+        let at = match change.old.start.checked_sub(1) {
+            _ if !change.old.is_empty() => now[change.old.start].at,
+            Some(before) => now[before].at + 1,
+            None => 0,
+        };
+        // What the text holds and does not show between them stays.
+        let mut end = change.old.end;
+        while end > change.old.start {
+            let mut start = end - 1;
+            while start > change.old.start && now[start - 1].at + 1 == now[start].at {
+                start -= 1;
+            }
+            text.delete(now[start].at, end - start)?;
+            end = start;
+        }
+        let units = &want[change.new.clone()];
+        if units.is_empty() {
+            continue;
+        }
+        let written: String = units
+            .iter()
+            .map(|unit| match unit {
+                Unit::Char(c) => *c,
+                Unit::Atom(_) => ATOM,
+            })
+            .collect();
+        text.insert(at, &written)?;
+        for (i, unit) in units.iter().enumerate() {
+            if let Unit::Atom(Piece::Atom { kind, attrs }) = unit {
+                let value = serde_json::json!({ "type": kind, "attrs": attrs });
+                text.mark(at + i..at + i + 1, ATOM_MARK, to_loro(&value))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Deletes blocks that left the document for good: gone, empty, and with no
+/// block inside that stays. It answers how many. Only the server does this,
+/// when it cuts a draft's history, for no edit based on a time before the cut
+/// is taken after it (#1348).
+pub fn purge(tree: &LoroTree, most: usize) -> LoroResult<usize> {
+    let held = Tree::load(tree);
+    // A parent is listed before what it holds, so the last come first.
+    let mut deleted: HashSet<TreeID> = HashSet::new();
+    let mut order: Vec<TreeID> = Vec::with_capacity(held.nodes.len());
+    let mut open: Vec<TreeID> = held.roots.clone();
+    while let Some(id) = open.pop() {
+        order.push(id);
+        open.extend(held.children(id));
+    }
+    for id in order.into_iter().rev() {
+        if deleted.len() >= most {
+            break;
+        }
+        let Some(node) = held.nodes.get(&id) else {
+            continue;
+        };
+        let bare = node.text.iter().all(|run| run.text.is_empty())
+            && node.children.iter().all(|child| deleted.contains(child));
+        if node.gone && bare {
+            tree.delete(id)?;
+            deleted.insert(id);
+        }
+    }
+    Ok(deleted.len())
+}
