@@ -103,6 +103,67 @@ func richHostScenario(t *testing.T, bun, sdk, base string) {
 	}
 }
 
+// TestRichHostSDKTypes checks the generated SDK's types as a project's page
+// meets them (#1348): its session over an SDK's own member and a document of
+// loro-crdt, and the field's blocks in the binding. The scenario takes the
+// SDK untyped.
+func TestRichHostSDKTypes(t *testing.T) {
+	outputRoot := testpaths.TempDir(t)
+	richTypeBuildOf(t, richHostDB, richHostAPI, outputRoot, APILanguageTypeScript, "sqlite")
+	bun, _ := richHostLink(t, outputRoot)
+	modules := filepath.Join(richHostPackage(t), "node_modules")
+	for name, dir := range map[string]string{
+		"@schemas/fixture-rich-host-api-sdk": filepath.Join(outputRoot, "sdk", "typescript", richHostAPI),
+		"@superschematic/richtext":           richHostPackage(t),
+		"loro-crdt":                          filepath.Join(modules, "loro-crdt"),
+	} {
+		link := filepath.Join(outputRoot, "node_modules", filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(dir, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, content := range map[string]string{
+		"page.ts": richHostTypedPage,
+		"tsconfig.json": `{"compilerOptions": {"target": "ES2022", "lib": ["ES2022", "DOM", "DOM.Iterable", "DOM.AsyncIterable"], "module": "ESNext",
+  "moduleResolution": "Bundler", "strict": true, "noEmit": true, "skipLibCheck": true, "types": []}, "files": ["page.ts"]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(outputRoot, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := exec.Command(bun, filepath.Join(modules, "typescript", "bin", "tsc"), "-p", "tsconfig.json")
+	check.Dir = outputRoot
+	if out, err := check.CombinedOutput(); err != nil {
+		t.Fatalf("a page over the generated SDK does not type-check: %v\n%s", err, out)
+	}
+}
+
+const richHostTypedPage = `import { LoroDoc } from 'loro-crdt';
+import { bindRichText, type RichTextBinding } from '@superschematic/richtext';
+import { FixtureRichHostApiSDK, bindCollaborativeRow, createCollaborativeSession } from '@schemas/fixture-rich-host-api-sdk';
+import { HostPageViewBodyRichText } from '@schemas/fixture-rich-host-api-types/validators';
+
+export async function open(sdk: FixtureRichHostApiSDK, id: string): Promise<RichTextBinding> {
+  let binding: RichTextBinding | undefined;
+  const session = createCollaborativeSession(bindCollaborativeRow(sdk.hostPage.collaborative, id), {
+    createDoc: () => new LoroDoc(),
+    onPresence: event => binding?.receivePresence(event),
+    onReset: ({ doc }) => binding?.rebind(doc),
+  });
+  await session.connect();
+  binding = bindRichText({
+    doc: session.doc,
+    field: 'body',
+    spec: HostPageViewBodyRichText['x-rich-text'],
+    sendPresence: state => session.sendPresence(state),
+  });
+  return binding;
+}
+`
+
 // TestRichHostTypeScriptServer edits documents through the generated
 // TypeScript server of fixture-rich-host-api as an editor in the browser
 // does (#1348): the generated SDK's session, a Loro document, the binding
