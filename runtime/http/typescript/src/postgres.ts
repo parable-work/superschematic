@@ -340,7 +340,7 @@ export type { Revealable } from './secret.js';
 
 // The generated repositories (D79): the tables a DB's types package
 // describes in its ./orm entry, whose createOrm calls ormOf over a pool.
-export { ImportForbiddenError, ListLimitError, MergeError, NoUserError, NotFoundError, ORM_MEMBERS, PageKeyError, READ_METHODS, TooManyRowsError, VersionConflictError, fill, isIdListUpdate, ormDialect, ormOfRuntime, ormTenantScope } from './orm.js';
+export { ImportForbiddenError, InvalidValueError, ListLimitError, MergeError, NoUserError, NotFoundError, ORM_MEMBERS, PageKeyError, READ_METHODS, TooManyRowsError, VersionConflictError, fill, isIdListUpdate, ormDialect, ormOfRuntime, ormTenantScope } from './orm.js';
 export { NoTenantError, TenantContext, currentTenant, isSystemBypass, isTenantContext, restoreWorkerTenantContext, withSystemBypass, withTenant, type TenantResolvedFrom } from './tenancy.js';
 export { ormOf, POSTGRES_ORM_RUNTIME } from './orm-postgres.js';
 // What a committed transaction left a behavior worker (#1095):

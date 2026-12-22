@@ -109,6 +109,10 @@ type FieldInfo struct {
 	// on each value after the field's other checks; nil without any.
 	Digits *codegen.DigitRules
 
+	// RichText is what a RichText field's document may hold (#1348), nil
+	// for any other field.
+	RichText *codegen.RichTextInfo
+
 	// IsArrayOfArrays marks T[][]: IsArray is also set, TSType is T[][] and
 	// Type is the innermost element type. Validators check every innermost
 	// element, list bounds apply to the outer list, and an inner list must
@@ -534,6 +538,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		PrimitiveMapper: tsTypes.InferType,
 		FieldTypeMapper: tsTypes.FieldType,
 		FieldNameMapper: func(name string) string { return name },
+		RichTextType:    richTextType,
 		ScalarPostProcessor: func(scalar *codegen.ScalarInfo, _ *ir.ScalarDef) {
 			if scalar.Traits.IsDateTimeLike {
 				scalar.TargetType = "JSDate"
@@ -871,6 +876,7 @@ func convertFields(codegenFields []codegen.FieldInfo, scalarMap map[string]*Scal
 			ScalarInfo:       scalarInfo,
 			Validations:      f.Validations,
 			Digits:           f.Digits,
+			RichText:         f.RichText,
 			IsUnion:          !f.IsScalar && (f.IsUnion || unionNames[f.Type]),
 		}
 

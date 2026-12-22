@@ -20,6 +20,9 @@ export * from './enums';
 {{if .Unions}}
 export * from './unions';
 {{end}}
+{{if .RichTextFields}}
+export * from './richtext';
+{{end}}
 {{if .Types}}
 export * from './types';
 export { ParseError } from './errors';

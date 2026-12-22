@@ -269,6 +269,8 @@ export interface TableColumn extends RowField {
   readonly dimensions?: number;
   /** The format, of the column or a value %s, an upsert only if changed compares its values as, when not the value itself: a point's text (D89). */
   readonly compare?: string;
+  /** Why the column may not hold a value, a message for each reason, none when it may: a RichText field's document (#1348). A create and an update of a value it refuses throw InvalidValueError, and null is SQL NULL. */
+  readonly refuse?: (value: unknown) => readonly string[];
 }
 
 /** A table's statements on Postgres, sqlutil.TableStatements: format strings of %s and %d alone. */
@@ -1226,6 +1228,18 @@ export class TooManyRowsError extends Error {
   constructor(message = 'the query read more than one row') {
     super(message);
     this.name = 'TooManyRowsError';
+  }
+}
+
+/** A write of a value its column refuses (TableColumn.refuse), such as a document a RichText field may not hold (#1348). */
+export class InvalidValueError extends Error {
+  constructor(
+    readonly table: string,
+    readonly field: string,
+    readonly reasons: readonly string[]
+  ) {
+    super(`orm: ${table}.${field}: ${reasons.join('; ')}`);
+    this.name = 'InvalidValueError';
   }
 }
 
@@ -3640,6 +3654,10 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   private encode(value: unknown, column: TableColumn, what: string): unknown {
+    if (column.refuse && (what === 'create' || what === 'update')) {
+      const reasons = column.refuse(value);
+      if (reasons.length > 0) throw new InvalidValueError(this.def.name, column.name, reasons);
+    }
     try {
       // A duration on SQLite is the scalar core's canonical text, as the Go
       // and Rust repositories write it there, not Postgres's INTERVAL text
@@ -7507,7 +7525,7 @@ class TableRepository implements PlainRepository<Values> {
 
 /** Whether null is a value of the column: the JSON null, in a JSON column that may not be SQL NULL. */
 function jsonNull(column: TableColumn): boolean {
-  return Boolean((column.json || column.jsonText) && column.required);
+  return Boolean((column.json || column.jsonText) && column.required && !column.refuse);
 }
 
 /** Whether update sets a field of a table of columns, a column an update sets (setClauses'): any but the key, the audit fields and internal metadata. */

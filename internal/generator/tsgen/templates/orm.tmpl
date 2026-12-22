@@ -113,6 +113,9 @@ export { NoTenantError, TenantContext, currentTenant, withTenant } from '{{$.Nam
 {{- if .UsesTypes}}
 import type * as T from './types';
 {{- end}}
+{{- with .RichTextConsts}}
+import { richTextProblems, {{join . ", "}} } from './validators/richtext';
+{{- end}}
 
 {{- range .Tables}}
 {{- $t := .}}

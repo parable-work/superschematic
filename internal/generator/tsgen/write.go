@@ -166,6 +166,10 @@ func WriteTypesWithProfile(output *ModuleOutput, outputDir string, prof *profile
 		return err
 	}
 
+	if err := writeRichText(output, typesDir); err != nil {
+		return err
+	}
+
 	scalarTasks := make([]func() error, 0, len(output.Scalars))
 	for i := range output.Scalars {
 		scalar := &output.Scalars[i]
@@ -298,6 +302,7 @@ func WriteTypesWithProfile(output *ModuleOutput, outputDir string, prof *profile
 		{Condition: hasScalars, Template: "validators_scalars_index.tmpl", Filename: filepath.Join("scalars", "index.ts")},
 		{Condition: hasEnums, Template: "validator_enums.tmpl", Filename: "enums.ts"},
 		{Condition: hasUnions, Template: "validator_unions.tmpl", Filename: "unions.ts"},
+		{Condition: len(output.RichTextFields()) > 0, Template: "validators_richtext.tmpl", Filename: RichTextFile},
 		{Condition: len(output.Types) > 0 || output.UnionModules, Template: "validators_types_index.tmpl", Filename: filepath.Join("types", "index.ts")},
 		{Condition: len(output.Types) > 0, Template: "validator_errors.tmpl", Filename: "errors.ts"},
 		{Condition: len(output.Types) > 0 && output.Naming.TypeScript.WritesYAMLModule(), Template: "validators_yaml.tmpl", Filename: "yaml.ts"},
