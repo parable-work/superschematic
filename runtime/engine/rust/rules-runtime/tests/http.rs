@@ -843,6 +843,7 @@ fn assert_namespace_signals_and_mcp_isolated(
             data: json!({"text": "Alpha signal"}),
             from: "admin-a".into(),
             at: 1_767_225_600_000,
+            readers: None,
         },
         superschematic_rules_handler::HostSignal {
             namespace: "tenant-b".into(),
@@ -854,6 +855,7 @@ fn assert_namespace_signals_and_mcp_isolated(
             data: json!({"text": "Beta signal"}),
             from: "admin-b".into(),
             at: 1_767_225_600_001,
+            readers: None,
         },
     ]);
     let signals_a = sub_a.drain();

@@ -10,14 +10,17 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Caller, Refusal};
-use superschematic_rules_handler::access::{is_valid_namespace, Action as AccessAction};
+use superschematic_rules_handler::access::{
+    is_valid_namespace, Action as AccessAction, ACT_FOR_PERMISSION,
+};
+use superschematic_rules_handler::audience::Reader;
 use superschematic_rules_handler::events::EventsQuery;
 use superschematic_rules_handler::http::{
     caller_with_acting_for, decode_segment, problem, refusal_problem, respond, route, unauthorized,
     Answer, HttpRequest, HttpResponse, Routed, JSON,
 };
 use superschematic_rules_handler::{
-    serve_publishing, tools, Context, Handler, MemoryStore, QueuedEvent, Reading, Request, Store,
+    serve_publishing, tools, Context, Handler, MemoryStore, QueuedEvent, Reading, Request,
 };
 
 use crate::{publish_of, record, Publish, Runtime};
@@ -321,13 +324,21 @@ impl Runtime {
         if let Routed::Answer(response) = routed {
             return Served::Response(response);
         }
-        let Some(caller) = caller else {
+        let Some(given) = caller else {
             return Served::Response(unauthorized(request_id));
         };
-        let caller = match caller_with_acting_for(caller, request, request_id) {
+        let caller = match caller_with_acting_for(given, request, request_id) {
             Ok(caller) => caller,
             Err(response) => return Served::Response(response),
         };
+        let namespace = match &routed {
+            Routed::Handle { namespace, .. } | Routed::Mcp { namespace } => namespace.clone(),
+            Routed::Events(query) => query.namespace().to_owned(),
+            Routed::Answer(_) => String::new(),
+        };
+        if let Err(refusal) = self.hold_acting(&namespace, given, &caller) {
+            return Served::Response(refusal_problem(&refusal, request_id));
+        }
         match routed {
             Routed::Handle {
                 namespace,
@@ -354,6 +365,35 @@ impl Runtime {
         }
     }
 
+    // hold_acting holds an agent run that names whom it acts for in its
+    // `Acting-For` header (D77) to `actFor`, where a type of the namespace
+    // declares an audience: the run reads what that subject may (D156), so
+    // it names one its host did not only with leave to.
+    fn hold_acting(
+        &mut self,
+        namespace: &str,
+        given: &Caller,
+        acting: &Caller,
+    ) -> Result<(), Refusal> {
+        if acting.kind.as_deref() != Some("agent")
+            || acting.acting_for == given.acting_for
+            || acting.holds(self.core.matcher(), ACT_FOR_PERMISSION)
+        {
+            return Ok(());
+        }
+        let Some(store) = self.store_for_mut(namespace, false)? else {
+            return Ok(());
+        };
+        store.refresh()?;
+        if !store.holds_audiences() {
+            return Ok(());
+        }
+        Err(Refusal::forbidden(format!(
+            "{} may not name whom it acts for: an agent run needs {ACT_FOR_PERMISSION} to, where a type declares an audience",
+            acting.subject
+        )))
+    }
+
     /// The last cursor the event queue holds in the primary namespace; 0 for none.
     pub fn events_head(&mut self) -> Result<i64, Refusal> {
         let primary = self.primary_namespace.clone();
@@ -362,22 +402,39 @@ impl Runtime {
 
     /// The last cursor the event queue holds in `namespace`; 0 for none.
     pub fn events_head_in(&mut self, namespace: &str) -> Result<i64, Refusal> {
+        self.head_for(namespace, None)
+    }
+
+    /// The last cursor a caller may read in `namespace` (D156), where its
+    /// stream after `head` starts; 0 for none.
+    pub fn events_head_as(&mut self, namespace: &str, caller: &Caller) -> Result<i64, Refusal> {
+        self.head_for(namespace, Reader::of(caller).as_ref())
+    }
+
+    fn head_for(&mut self, namespace: &str, reader: Option<&Reader>) -> Result<i64, Refusal> {
         let Some(store) = self.store_for_mut(namespace, false)? else {
             return Ok(0);
         };
         store.refresh()?;
-        Ok(store.events(0)?.last().map_or(0, |event| event.seq))
+        Ok(store
+            .events_for(0, reader)?
+            .last()
+            .map_or(0, |event| event.seq))
     }
 
     /// A page of the event queue as the caller may read it.
     pub fn events_page(&mut self, caller: &Caller, query: &EventsQuery) -> Result<Value, Refusal> {
         let ns = query.namespace().to_owned();
+        let reader = Reader::of(caller);
         let (events, head) = match self.store_for_mut(&ns, false)? {
             Some(store) => {
                 store.refresh()?;
-                let head = store.events(0)?.last().map_or(0, |event| event.seq);
+                let head = store
+                    .events_for(0, reader.as_ref())?
+                    .last()
+                    .map_or(0, |event| event.seq);
                 let start = query.start(head);
-                let events = store.events(start)?;
+                let events = store.events_for(start, reader.as_ref())?;
                 (events, head)
             }
             None => (Vec::new(), 0),
@@ -398,7 +455,7 @@ impl Runtime {
         let events = match self.store_for_mut(&ns, false)? {
             Some(store) => {
                 store.refresh()?;
-                store.events(cursor)?
+                store.events_for(cursor, Reader::of(caller).as_ref())?
             }
             None => Vec::new(),
         };

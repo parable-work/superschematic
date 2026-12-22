@@ -126,6 +126,10 @@ pub enum StoreRead {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<String>,
         limit: usize,
+        /// Who reads: the rows its audience admits, and no other, of the
+        /// type and of each type the read's filter reaches (D156).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reader: Option<crate::audience::Reader>,
     },
     /// The rows of a type whose own fields hold every one of the values,
     /// each compared as a unique index compares it: a unique key's
@@ -141,6 +145,8 @@ pub enum StoreRead {
         predicate: Option<String>,
         #[serde(default, skip_serializing_if = "Map::is_empty")]
         row: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reader: Option<crate::audience::Reader>,
     },
     /// The rows of a referring type that a delete of a row of `target`
     /// reaches through one relation, `member`: the ones whose member holds
@@ -167,6 +173,8 @@ pub enum StoreRead {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
         limit: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reader: Option<crate::audience::Reader>,
     },
     /// One page of the rows of a type whose use `use_id`'s owned field
     /// `field` holds `value`, in key order after `after`, at most `limit`
@@ -181,6 +189,8 @@ pub enum StoreRead {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
         limit: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reader: Option<crate::audience::Reader>,
     },
     /// One page of the rows of a type whose own fields match every
     /// `(field, value)` entry in `equal`, in key order after `after`, at
@@ -194,6 +204,8 @@ pub enum StoreRead {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
         limit: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reader: Option<crate::audience::Reader>,
     },
     /// The row of a type next before or after `value` in the order of its
     /// use `use_id`'s owned field `field` ([`StoreAnswer::Rows`], one row
@@ -214,6 +226,8 @@ pub enum StoreRead {
         side: superschematic_rules::Side,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         except: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reader: Option<crate::audience::Reader>,
     },
     /// One page of an aggregate's groups ([`StoreAnswer::Groups`]): at
     /// most `limit` of the groups of the rows of a type a filter keeps,
@@ -235,6 +249,8 @@ pub enum StoreRead {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<String>,
         limit: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reader: Option<crate::audience::Reader>,
     },
 }
 
@@ -495,6 +511,56 @@ pub struct Unit {
     pub writes: Vec<StoreWrite>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signals: Vec<crate::signals::HostSignal>,
+    /// The rows of the response whose kept fields the store resolves as it
+    /// writes them, which the host reads again once the unit applied
+    /// ([`Fresh`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fresh: Vec<Fresh>,
+}
+
+/// A row a unit writes that its response shows, some of whose fields the
+/// database sets at the write (an audience's resolved columns, which a
+/// trigger keeps): the host reads the row once the unit applied and puts
+/// each field's value in the response, at the row's pointer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fresh {
+    #[serde(rename = "type")]
+    pub type_name: String,
+    pub id: String,
+    /// The JSON pointer of the row in the response.
+    #[serde(default)]
+    pub at: String,
+    pub fields: Vec<String>,
+}
+
+impl Fresh {
+    /// Puts the stored row's fields in a response, a field with no value
+    /// absent, as a read of the row gives them.
+    pub fn put(&self, response: &mut Value, row: Option<&StoredRow>) {
+        let (Some(row), Some(Value::Object(shown))) = (row, response.pointer_mut(&self.at)) else {
+            return;
+        };
+        // A trigger that sets them on SQLite is a write of its own, which
+        // moves the row's version on.
+        let version = shown
+            .shift_remove("_version")
+            .map(|_| Value::from(row.version));
+        for name in &self.fields {
+            match row.data.get(name).filter(|value| !value.is_null()) {
+                Some(value) => {
+                    shown.insert(name.clone(), value.clone());
+                }
+                None => {
+                    shown.shift_remove(name);
+                }
+            }
+        }
+        // The version stays last, as a response writes it.
+        if let Some(version) = version {
+            shown.insert("_version".to_owned(), version);
+        }
+    }
 }
 
 impl Unit {
@@ -502,7 +568,7 @@ impl Unit {
     pub fn of(writes: Vec<StoreWrite>) -> Self {
         Unit {
             writes,
-            signals: Vec::new(),
+            ..Unit::default()
         }
     }
 

@@ -141,6 +141,7 @@ fn event(dev: &Arc<Mutex<Dev>>, id: &str) {
     store
         .apply(&Unit {
             signals: Vec::new(),
+            fresh: Vec::new(),
             writes: vec![StoreWrite::Event {
                 type_name: "Task".into(),
                 id: id.into(),

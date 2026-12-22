@@ -301,6 +301,14 @@ fn script() -> Vec<Request> {
             type_name: "Project".into(),
             key: object(json!({"name": "Ship"})),
         },
+        // A type that declares an audience (#1325), which development mode
+        // holds no row to and so takes none of.
+        Request::Define {
+            document: json!({"name": "Diary", "audience": {"owner": "owner", "default": "private"}, "fields": [
+                {"name": "id", "typeRef": {"name": "string"}, "key": true},
+                {"name": "owner", "typeRef": {"name": "Identity.UUID"}, "required": true}
+            ]}),
+        },
     ]
 }
 
@@ -359,6 +367,7 @@ fn the_same_requests_answer_alike_over_memory_and_over_sqlite() {
             (38, "invalid_instance"), // the approval clears a required title
             (41, "invalid_instance"), // a batch whose second item has no name
             (45, "not_found"),        // a lookup by the name of p2, which was deleted
+            (46, "invalid_schema"),   // an audience, which development mode holds no row to
         ]
     );
     // A batch answers each item's result in order, and one an item refused
@@ -518,6 +527,7 @@ fn a_unit_whose_fence_does_not_hold_applies_nothing() {
     store.begin().expect("begun");
     let insert = Unit {
         signals: Vec::new(),
+        fresh: Vec::new(),
         writes: vec![StoreWrite::Insert {
             type_name: "Note".into(),
             id: "n1".into(),
@@ -531,6 +541,7 @@ fn a_unit_whose_fence_does_not_hold_applies_nothing() {
     assert_eq!(again.code, Code::Conflict);
     let stale = Unit {
         signals: Vec::new(),
+        fresh: Vec::new(),
         writes: vec![
             StoreWrite::Arm {
                 type_name: "Note".into(),
@@ -592,6 +603,7 @@ fn shared_rows_are_held_to_their_version<S: Store>(store: &mut S) {
     assert_eq!(held(store), Value::Null);
     let insert = Unit {
         signals: Vec::new(),
+        fresh: Vec::new(),
         writes: vec![write(
             json!({"kind": "insert", "values": {"last": 1, "counting": null}}),
         )],
@@ -604,6 +616,7 @@ fn shared_rows_are_held_to_their_version<S: Store>(store: &mut S) {
     assert!(!store.apply(&insert).expect("a racing first insert moves"));
     let update = |expected: i64, last: i64| Unit {
         signals: Vec::new(),
+        fresh: Vec::new(),
         writes: vec![write(
             json!({"kind": "update", "expectedVersion": expected, "values": {"last": last}}),
         )],
@@ -612,6 +625,7 @@ fn shared_rows_are_held_to_their_version<S: Store>(store: &mut S) {
     // A unit whose shared row moved applies none of its writes.
     let stale = Unit {
         signals: Vec::new(),
+        fresh: Vec::new(),
         writes: [
             update(1, 9).writes,
             vec![StoreWrite::Insert {
@@ -641,6 +655,7 @@ fn shared_rows_are_held_to_their_version<S: Store>(store: &mut S) {
     );
     let dropped = Unit {
         signals: Vec::new(),
+        fresh: Vec::new(),
         writes: vec![StoreWrite::DropUse {
             type_name: "Invoice".into(),
             behavior: "Numbering".into(),

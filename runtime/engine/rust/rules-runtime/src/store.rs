@@ -26,6 +26,7 @@ use superschematic_rules::{
     Code, Refusal, RowChange, RowImage, SharedRow, SharedRowChange, SubRow, SubRowChange, WriteKind,
 };
 use superschematic_rules_adapter::{SharedTable, SubTable};
+use superschematic_rules_handler::audience::Reader;
 use superschematic_rules_handler::document::{Field, Kind};
 use superschematic_rules_handler::values::uuid_of;
 use superschematic_rules_handler::{
@@ -1380,6 +1381,91 @@ fn millis(value: Option<&Value>) -> i64 {
         .unwrap_or_default()
 }
 
+impl RuntimeStore {
+    /// Whether a type it serves declares an audience (D156).
+    pub(crate) fn holds_audiences(&self) -> bool {
+        self.types
+            .models
+            .values()
+            .any(|model| model.audience.is_some())
+    }
+
+    /// The events after a cursor, about the rows a reader's audience admits
+    /// it to: every one for `None`. Each event's cursor is its place among
+    /// all of them, so a reader's cursor stays its own as audiences change.
+    /// An event of a row that is gone is no reader's, for no audience is
+    /// left to say whose it was.
+    pub(crate) fn events_for(
+        &mut self,
+        after: i64,
+        reader: Option<&Reader>,
+    ) -> Result<Vec<QueuedEvent>, Refusal> {
+        let types = self.types.clone();
+        let dialect = self.dialect();
+        let mut found: Vec<(i64, i64, bool, QueuedEvent)> = Vec::new();
+        for (type_name, served) in &types.types {
+            let Some(queue) = &served.table.events else {
+                continue;
+            };
+            let row_key = format!("q.{}", quote(&queue.row_key));
+            let (readable, params) = match reader {
+                Some(reader) => query::readable(served, dialect, &row_key, reader)?,
+                None => None,
+            }
+            .unwrap_or_else(|| ("(1 = 1)".to_owned(), Vec::new()));
+            let rows = self.db.query(
+                &format!(
+                    "SELECT {} AS row_key, {} AS use_id, {} AS kind, {} AS at, {} AS payload, \"created_at\" AS created_at, CASE WHEN {readable} THEN 1 ELSE 0 END AS readable FROM {} AS q",
+                    quote(&queue.row_key),
+                    quote(&queue.use_id),
+                    quote(&queue.kind),
+                    quote(&queue.at),
+                    quote(&queue.payload),
+                    quote(&queue.table)
+                ),
+                &params,
+            )?;
+            for row in rows {
+                let key = row.get("row_key").unwrap_or(&Value::Null);
+                let text = |name: &str| {
+                    row.get(name)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                let at = row.get("at").and_then(Value::as_i64).unwrap_or_default();
+                found.push((
+                    at,
+                    millis(row.get("created_at")),
+                    row.get("readable").and_then(Value::as_i64) == Some(1),
+                    QueuedEvent {
+                        seq: 0,
+                        type_name: type_name.clone(),
+                        id: key_of(&served.model.key.kind, key, &queue.table)?,
+                        use_id: text("use_id"),
+                        kind: text("kind"),
+                        at,
+                        payload: json_value(dialect, row.get("payload")),
+                    },
+                ));
+            }
+        }
+        // The queues hold no number of their own across tables: each
+        // event's is its place in the order written.
+        found.sort_by_key(|a| (a.0, a.1));
+        Ok(found
+            .into_iter()
+            .enumerate()
+            .map(|(i, (_, _, readable, mut event))| {
+                event.seq = i as i64 + 1;
+                (readable, event)
+            })
+            .filter(|(readable, event)| *readable && event.seq > after)
+            .map(|(_, event)| event)
+            .collect())
+    }
+}
+
 impl Store for RuntimeStore {
     fn namespace(&self) -> &str {
         &self.namespace
@@ -1516,61 +1602,7 @@ impl Store for RuntimeStore {
     }
 
     fn events(&mut self, after: i64) -> Result<Vec<QueuedEvent>, Refusal> {
-        let types = self.types.clone();
-        let dialect = self.dialect();
-        let mut found: Vec<(i64, i64, QueuedEvent)> = Vec::new();
-        for (type_name, served) in &types.types {
-            let Some(queue) = &served.table.events else {
-                continue;
-            };
-            let rows = self.db.query(
-                &format!(
-                    "SELECT {} AS row_key, {} AS use_id, {} AS kind, {} AS at, {} AS payload, \"created_at\" AS created_at FROM {}",
-                    quote(&queue.row_key),
-                    quote(&queue.use_id),
-                    quote(&queue.kind),
-                    quote(&queue.at),
-                    quote(&queue.payload),
-                    quote(&queue.table)
-                ),
-                &[],
-            )?;
-            for row in rows {
-                let key = row.get("row_key").unwrap_or(&Value::Null);
-                let text = |name: &str| {
-                    row.get(name)
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned()
-                };
-                let at = row.get("at").and_then(Value::as_i64).unwrap_or_default();
-                found.push((
-                    at,
-                    millis(row.get("created_at")),
-                    QueuedEvent {
-                        seq: 0,
-                        type_name: type_name.clone(),
-                        id: key_of(&served.model.key.kind, key, &queue.table)?,
-                        use_id: text("use_id"),
-                        kind: text("kind"),
-                        at,
-                        payload: json_value(dialect, row.get("payload")),
-                    },
-                ));
-            }
-        }
-        // The queues hold no number of their own across tables: each
-        // event's is its place in the order written.
-        found.sort_by_key(|a| (a.0, a.1));
-        Ok(found
-            .into_iter()
-            .enumerate()
-            .map(|(i, (_, _, mut event))| {
-                event.seq = i as i64 + 1;
-                event
-            })
-            .filter(|event| event.seq > after)
-            .collect())
+        self.events_for(after, None)
     }
 
     fn begin(&mut self) -> Result<(), Refusal> {
@@ -1649,6 +1681,7 @@ impl Store for RuntimeStore {
                 sort,
                 cursor,
                 limit,
+                reader,
             } => {
                 let served = types.get(type_name)?;
                 let page = query::page(
@@ -1656,6 +1689,7 @@ impl Store for RuntimeStore {
                     served,
                     self.dialect(),
                     (filter, sort, cursor.as_deref(), *limit),
+                    reader.as_ref(),
                 )?;
                 let rows = self.queried(served, Some(page))?;
                 StoreAnswer::Rows(query::sorted(&served.model, sort, rows)?)
@@ -1665,6 +1699,7 @@ impl Store for RuntimeStore {
                 values,
                 predicate,
                 row,
+                reader,
             } => {
                 let served = types.get(type_name)?;
                 if let Some(predicate) = predicate.as_deref() {
@@ -1678,7 +1713,13 @@ impl Store for RuntimeStore {
                         }
                     }
                 }
-                let holders = query::holders(served, self.dialect(), values, predicate.as_deref())?;
+                let holders = query::holders(
+                    served,
+                    self.dialect(),
+                    values,
+                    predicate.as_deref(),
+                    reader.as_ref(),
+                )?;
                 StoreAnswer::Rows(self.queried(served, holders)?)
             }
             StoreRead::Reached {
@@ -1697,6 +1738,7 @@ impl Store for RuntimeStore {
                 key,
                 after,
                 limit,
+                reader,
             } => match types.types.get(type_name) {
                 Some(served) => {
                     let linked = query::linked(
@@ -1706,6 +1748,7 @@ impl Store for RuntimeStore {
                         after.as_deref(),
                         *limit,
                         self.dialect(),
+                        reader.as_ref(),
                     )?;
                     StoreAnswer::Rows(self.queried_in_order(served, linked)?)
                 }
@@ -1718,6 +1761,7 @@ impl Store for RuntimeStore {
                 value,
                 after,
                 limit,
+                reader,
             } => match types.types.get(type_name) {
                 Some(served) => {
                     let holding = query::holding(
@@ -1728,6 +1772,7 @@ impl Store for RuntimeStore {
                         after.as_deref(),
                         *limit,
                         self.dialect(),
+                        reader.as_ref(),
                     )?;
                     StoreAnswer::Rows(self.queried_in_order(served, holding)?)
                 }
@@ -1738,10 +1783,17 @@ impl Store for RuntimeStore {
                 equal,
                 after,
                 limit,
+                reader,
             } => match types.types.get(type_name) {
                 Some(served) => {
-                    let matching =
-                        query::matching(served, equal, after.as_deref(), *limit, self.dialect())?;
+                    let matching = query::matching(
+                        served,
+                        equal,
+                        after.as_deref(),
+                        *limit,
+                        self.dialect(),
+                        reader.as_ref(),
+                    )?;
                     StoreAnswer::Rows(self.queried_in_order(served, matching)?)
                 }
                 None => StoreAnswer::Rows(Vec::new()),
@@ -1754,6 +1806,7 @@ impl Store for RuntimeStore {
                 value,
                 side,
                 except,
+                reader,
             } => match types.types.get(type_name) {
                 Some(served) => {
                     let neighbor = query::neighbor(
@@ -1765,6 +1818,7 @@ impl Store for RuntimeStore {
                         *side,
                         except,
                         self.dialect(),
+                        reader.as_ref(),
                     )?;
                     StoreAnswer::Rows(self.queried_in_order(served, neighbor)?)
                 }
@@ -1778,6 +1832,7 @@ impl Store for RuntimeStore {
                 time_zone,
                 cursor,
                 limit,
+                reader,
             } => {
                 let served = types.get(type_name)?;
                 let plan = superschematic_rules_handler::aggregate::compile(
@@ -1792,6 +1847,7 @@ impl Store for RuntimeStore {
                     self.dialect(),
                     &plan,
                     (filter, cursor.as_deref(), *limit),
+                    reader.as_ref(),
                 )?;
                 let rows = self.db.query(&sql, &params)?;
                 StoreAnswer::Groups(query::grouped(&plan, self.dialect(), &rows)?)

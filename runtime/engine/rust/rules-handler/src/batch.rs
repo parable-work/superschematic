@@ -31,7 +31,7 @@ use serde_json::{json, Map, Value};
 use superschematic_rules::Refusal;
 
 use crate::handler::{refused, Context, Done, Handler, HandlerStep, Request};
-use crate::store::{StoreAnswers, StoreRead, StoreWrite, Unit};
+use crate::store::{Fresh, StoreAnswers, StoreRead, StoreWrite, Unit};
 use crate::values::uuid_of;
 
 /// The most items a batch holds.
@@ -117,6 +117,11 @@ impl Handler<'_> {
                     }
                     unit.writes.extend(wrote.writes);
                     unit.signals.extend(wrote.signals);
+                    unit.fresh
+                        .extend(wrote.fresh.into_iter().map(|fresh| Fresh {
+                            at: format!("/results/{at}{}", fresh.at),
+                            ..fresh
+                        }));
                 }
             }
         }

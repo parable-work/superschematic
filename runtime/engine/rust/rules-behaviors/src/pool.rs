@@ -747,6 +747,14 @@ fn visible_to_caller(config: &PoolConfig, caller: &Caller, row: &KeyedRow) -> bo
                     subjects.push(canonical_subject(acting_for));
                 }
             }
+            // The teams the host says the caller belongs to (#735).
+            subjects.extend(
+                caller
+                    .teams
+                    .iter()
+                    .filter(|team| !team.is_empty())
+                    .map(|team| canonical_subject(team)),
+            );
             audience.iter().any(|entry| {
                 entry
                     .as_str()

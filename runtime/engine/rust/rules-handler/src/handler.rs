@@ -19,18 +19,20 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Action, Caller, Code, Command, Core, Outcome, Refusal, RowChange, RowWrite, Step, TypeSpec,
-    ValidationIssue,
+    Action, Caller, Code, Command, Core, Outcome, Refusal, RowChange, RowWrite, SignalAccess, Step,
+    TypeSpec, ValidationIssue,
 };
 
 use crate::access::{Action as AccessAction, Policy, ALLOW_ALL};
 use crate::aggregate::{self, GroupBy, Measure};
-use crate::bridge::{self, row_of, rows_of, Bridge, Ran};
+use crate::audience::{self, Need, Reach, Reader};
+use crate::bridge::{self, row_of, rows_of, Bridge, Held, Holds, Ran};
 use crate::declarations::Declarations;
 use crate::document::{self, document_refusal, Kind, Model, OnDelete};
 use crate::filter::{self, Sort};
 use crate::store::{
-    Draft, Reading, StoreAnswer, StoreAnswers, StoreRead, StoreWrite, StoredRow, Unit, Version,
+    Draft, Fresh, Reading, StoreAnswer, StoreAnswers, StoreRead, StoreWrite, StoredRow, Unit,
+    Version,
 };
 use crate::validate::{self, Mode};
 use crate::values::{base62, uuid_of};
@@ -478,6 +480,7 @@ impl<'a> Reads<'a> {
                         values,
                         predicate,
                         row,
+                        reader: None,
                     })
                 }
                 None => Some(&[][..]),
@@ -503,13 +506,49 @@ pub(crate) struct Live {
     pub versions: BTreeMap<String, i64>,
     pub specs: BTreeMap<String, TypeSpec>,
     pub hearing: BTreeSet<String>,
+    /// A type whose version declares an audience the store holds no row to
+    /// ([`Reading::Rows`]): one an earlier release published in development
+    /// mode. No request about a row is answered while one is live.
+    pub unheld: Option<String>,
 }
 
 impl Live {
+    /// A type's version, for a request about its rows.
     pub fn model(&self, type_name: &str) -> Result<&Model, Refusal> {
+        self.held()?;
+        self.published(type_name)
+    }
+
+    /// A type's version, for what reads no row for a caller: a describe, a
+    /// publish, and the background's own runs.
+    pub fn published(&self, type_name: &str) -> Result<&Model, Refusal> {
         self.models
             .get(type_name)
             .ok_or_else(|| Refusal::not_found(format!("type {type_name} has no published version")))
+    }
+
+    /// The refusal of a request about rows while a live type declares an
+    /// audience this store holds no row to.
+    pub fn held(&self) -> Result<(), Refusal> {
+        match &self.unheld {
+            None => Ok(()),
+            Some(type_name) => Err(Refusal::new(
+                Code::Conflict,
+                format!(
+                    "{type_name}'s published version declares an audience (@audience), which development mode holds no row to: publish a version of it without the audience, or serve its document in runtime mode"
+                ),
+            )),
+        }
+    }
+
+    /// Who a caller is to the audiences of the live types (D156): `None`
+    /// when none declares one, and for the background `system` caller.
+    pub fn reader(&self, caller: &Caller) -> Option<Reader> {
+        self.models
+            .values()
+            .any(|model| model.audience.is_some())
+            .then(|| Reader::of(caller))
+            .flatten()
     }
 
     /// Puts a model in, its relations' keys resolved and the hearing types
@@ -859,6 +898,7 @@ impl<'a> Handler<'a> {
                 filter,
                 (group_by, measures, time_zone.as_deref()),
                 (*limit, cursor.as_deref()),
+                context,
                 &mut reads,
             ),
             Request::Operation {
@@ -944,13 +984,27 @@ impl<'a> Handler<'a> {
         };
         let mut live = Live::default();
         for version in versions {
-            let model =
-                document::read(&version.document, self.declarations).map_err(|refusal| {
-                    Refusal::internal(format!(
-                        "the stored version {} of {} no longer reads: {}",
-                        version.version, version.type_name, refusal.message
-                    ))
-                })?;
+            // A store that holds no row to an audience reads the version as
+            // it reads its rows, and says so (Live::held).
+            let stripped = match self.reading {
+                Reading::Rows => document::without_audience(&version.document),
+                Reading::Queries => None,
+            };
+            let document = stripped.as_ref().unwrap_or(&version.document);
+            let model = document::read(document, self.declarations).map_err(|refusal| {
+                Refusal::internal(format!(
+                    "the stored version {} of {} no longer reads: {}",
+                    version.version, version.type_name, refusal.message
+                ))
+            })?;
+            if stripped.is_some()
+                && version
+                    .document
+                    .pointer(&format!("{}/audience", model.at))
+                    .is_some_and(|audience| !audience.is_null())
+            {
+                live.unheld = Some(version.type_name.clone());
+            }
             live.versions
                 .insert(version.type_name.clone(), version.version);
             live.models.insert(version.type_name.clone(), model);
@@ -961,6 +1015,15 @@ impl<'a> Handler<'a> {
 
     /// The core's define check of a type's uses and configs.
     pub(crate) fn define_check(&self, model: &Model, context: &Context) -> Result<(), Refusal> {
+        if model.audience.is_some() && self.reading == Reading::Rows {
+            return Err(document_refusal(
+                &model.name,
+                vec![superschematic_rules::SchemaIssue::new(
+                    format!("{}/audience", model.at),
+                    "development mode holds no row to an audience, so it takes no type that declares one: take the audience off while the type is developed here, or publish the document in runtime mode, which holds each row to it",
+                )],
+            ));
+        }
         let command = Command::new(context.caller.clone(), context.now, Action::Define)
             .with_namespace(context.namespace());
         match self.core.run(
@@ -1003,7 +1066,7 @@ impl<'a> Handler<'a> {
         let Some(live) = self.live(reads)? else {
             return Ok(take(reads).wait());
         };
-        let model = live.model(type_name)?;
+        let model = live.published(type_name)?;
         let version = live.versions.get(type_name).copied().unwrap_or_default();
         Ok(done(
             crate::describe::describe(model, version, self.declarations),
@@ -1024,7 +1087,8 @@ impl<'a> Handler<'a> {
             return Ok(take(reads).wait());
         };
         let model = live.model(type_name)?;
-        let row = row.ok_or_else(|| not_found(type_name, id))?;
+        let reader = live.reader(&context.caller);
+        let row = held(model, id, row, reader.as_ref(), &Need::Read)?;
         let Some(views) = self.views(&live, model, &[row], context, reads)? else {
             return Ok(take(reads).wait());
         };
@@ -1052,6 +1116,7 @@ impl<'a> Handler<'a> {
         };
         let model = live.model(type_name)?;
         let by = lookup_key(model, key)?;
+        let reader = live.reader(&context.caller);
         let found: Option<&StoredRow> = match &by {
             LookupBy::Id(id) => {
                 let Some(row) = reads.row(type_name, id) else {
@@ -1084,6 +1149,7 @@ impl<'a> Handler<'a> {
                             .collect(),
                         predicate: None,
                         row: Map::new(),
+                        reader: reader.clone(),
                     }) else {
                         return Ok(take(reads).wait());
                     };
@@ -1091,6 +1157,7 @@ impl<'a> Handler<'a> {
                 }
             },
         };
+        let found = found.filter(|row| audience::reads(model, row, reader.as_ref()));
         let row = found.ok_or_else(|| {
             let shown: Vec<String> = key
                 .iter()
@@ -1146,13 +1213,20 @@ impl<'a> Handler<'a> {
     }
 
     /// The issues a write's relations have: each member that names a row of
-    /// its target that does not exist, as a foreign key refuses it. Asks
-    /// for each target row it needs.
+    /// its target that does not exist, as a foreign key refuses it. A row
+    /// the caller may not read is one that does not exist for it, and so is
+    /// a parent the row inherits its audience from that the caller may not
+    /// write; one it reads and lacks the level to write is refused, naming
+    /// the level (#1324). A member that names the row it held `before` asks
+    /// nothing of the caller. Asks for each target row it needs.
     fn relation_issues(
+        live: &Live,
         model: &Model,
         own: &Map<String, Value>,
+        before: Option<&Map<String, Value>>,
+        reader: Option<&Reader>,
         reads: &mut Reads<'_>,
-    ) -> Vec<ValidationIssue> {
+    ) -> Result<Vec<ValidationIssue>, Refusal> {
         let mut issues = Vec::new();
         for field in &model.fields {
             let (Some(relation), Some(Value::String(key))) =
@@ -1160,7 +1234,32 @@ impl<'a> Handler<'a> {
             else {
                 continue;
             };
-            if let Some(None) = reads.row(&relation.target, key) {
+            let Some(found) = reads.row(&relation.target, key) else {
+                continue;
+            };
+            let kept = before
+                .and_then(|before| before.get(&field.name))
+                .is_some_and(|held| names_row(held, key));
+            let missing = match (found, live.models.get(&relation.target)) {
+                (None, _) => true,
+                (Some(row), Some(target)) if !kept => {
+                    let inherits = model
+                        .audience
+                        .as_ref()
+                        .and_then(|audience| audience.parent.as_ref())
+                        .is_some_and(|parent| parent.member == field.name);
+                    let need = if inherits { Need::Write } else { Need::Read };
+                    match audience::reach(target, &row.data, reader, &need) {
+                        Reach::Held => false,
+                        Reach::Hidden => true,
+                        Reach::Lacks(level) => {
+                            return Err(audience::lacks(&target.name, key, &level))
+                        }
+                    }
+                }
+                _ => false,
+            };
+            if missing {
                 issues.push(ValidationIssue::new(
                     format!("/{}", field.name),
                     "relation",
@@ -1171,11 +1270,12 @@ impl<'a> Handler<'a> {
                 ));
             }
         }
-        issues
+        Ok(issues)
     }
 
     /// The refusal of a write whose unique fields another row holds, as a
-    /// unique index refuses it: `conflict`. `rows` holds, for each unique
+    /// unique index refuses it: `conflict`, naming the row when the caller
+    /// may read it. `rows` holds, for each unique
     /// key of the model in its order, the rows it is held to
     /// ([`Reads::unique_rows`]).
     fn unique_conflict(
@@ -1183,6 +1283,7 @@ impl<'a> Handler<'a> {
         id: &str,
         data: &Map<String, Value>,
         rows: &[&[StoredRow]],
+        reader: Option<&Reader>,
     ) -> Option<Refusal> {
         for (index, unique) in model.uniques.iter().enumerate() {
             let rows = rows.get(index).copied().unwrap_or_default();
@@ -1205,27 +1306,7 @@ impl<'a> Handler<'a> {
                     })
             });
             if let Some(holder) = holder {
-                let shown: Vec<String> = unique
-                    .fields
-                    .iter()
-                    .zip(&values)
-                    .map(|(name, value)| format!("{name} {value}"))
-                    .collect();
-                let mut details = Map::new();
-                details.insert("fields".into(), json!(unique.fields));
-                details.insert("holder".into(), Value::String(holder.id.clone()));
-                return Some(Refusal {
-                    details: Some(Box::new(details)),
-                    ..Refusal::new(
-                        Code::Conflict,
-                        format!(
-                            "{} {} holds {}, which is unique",
-                            model.name,
-                            holder.id,
-                            shown.join(" and ")
-                        ),
-                    )
-                });
+                return Some(taken(model, &unique.fields, &values, holder, reader));
             }
         }
         None
@@ -1276,7 +1357,8 @@ impl<'a> Handler<'a> {
         if !issues.is_empty() {
             return Err(Refusal::invalid_instance(type_name, issues));
         }
-        let relation = Self::relation_issues(model, &own, reads);
+        let reader = live.reader(&context.caller);
+        let relation = Self::relation_issues(&live, model, &own, None, reader.as_ref(), reads)?;
         let held = reads.row(type_name, &id);
         let rows = reads.unique_rows(self.reading, model, &own);
         if reads.waiting() {
@@ -1291,7 +1373,9 @@ impl<'a> Handler<'a> {
                 format!("{type_name} {id} already exists"),
             ));
         }
-        if let Some(conflict) = Self::unique_conflict(model, &id, &own, &rows.unwrap_or_default()) {
+        if let Some(conflict) =
+            Self::unique_conflict(model, &id, &own, &rows.unwrap_or_default(), reader.as_ref())
+        {
             return Err(conflict);
         }
         let action = Action::Create {
@@ -1308,6 +1392,7 @@ impl<'a> Handler<'a> {
             reads,
             |changed| render_written(model, &changed.rows, &id),
         )
+        .map(|step| resolved(step, model, &id))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1327,7 +1412,8 @@ impl<'a> Handler<'a> {
             return Ok(take(reads).wait());
         };
         let model = live.model(type_name)?;
-        let row = row.ok_or_else(|| not_found(type_name, id))?;
+        let reader = live.reader(&context.caller);
+        let row = held(model, id, row, reader.as_ref(), &Need::Write)?;
         check_version(type_name, id, row.version, expected_version)?;
         let validate::Patched {
             patch,
@@ -1335,7 +1421,14 @@ impl<'a> Handler<'a> {
         } = self
             .validate_patched_fields(model, &row.data, patch)
             .map_err(|issues| Refusal::invalid_instance(type_name, issues))?;
-        let relation = Self::relation_issues(model, &patch, reads);
+        let relation = Self::relation_issues(
+            &live,
+            model,
+            &patch,
+            Some(&row.data),
+            reader.as_ref(),
+            reads,
+        )?;
         let touches_unique = model.uniques.iter().any(|unique| {
             unique.predicate.is_some() || unique.fields.iter().any(|name| patch.contains_key(name))
         });
@@ -1350,8 +1443,21 @@ impl<'a> Handler<'a> {
         if !relation.is_empty() {
             return Err(Refusal::invalid_instance(type_name, relation));
         }
-        if let Some(conflict) = Self::unique_conflict(model, id, &merged, &rows.unwrap_or_default())
-        {
+        audience::hold_sharing(
+            model,
+            row,
+            &patch,
+            &context.caller,
+            reader.as_ref(),
+            self.core.matcher(),
+        )?;
+        if let Some(conflict) = Self::unique_conflict(
+            model,
+            id,
+            &merged,
+            &rows.unwrap_or_default(),
+            reader.as_ref(),
+        ) {
             return Err(conflict);
         }
         let action = Action::Update {
@@ -1368,16 +1474,20 @@ impl<'a> Handler<'a> {
             reads,
             |changed| render_written(model, &changed.rows, id),
         )
+        .map(|step| resolved(step, model, id))
     }
 
     /// The rows a delete of some rows reaches through the relations that
     /// point at them, as a table's foreign keys answer it; `Ok(None)` while
-    /// the store has not answered every referring type's rows.
+    /// the store has not answered every referring type's rows. A relation
+    /// that restricts the delete names the row it keeps when `reader` may
+    /// read it.
     pub(crate) fn cascade(
         live: &Live,
         start: &[(String, String)],
         skip: &BTreeSet<(String, String)>,
         reading: Reading,
+        reader: Option<&Reader>,
         reads: &mut Reads<'_>,
     ) -> Result<Option<Cascade>, Refusal> {
         let mut cascade = Cascade::default();
@@ -1414,16 +1524,26 @@ impl<'a> Handler<'a> {
                             entry.1.data.shift_remove(&member);
                         }
                         OnDelete::Restrict => {
+                            let shown = live
+                                .models
+                                .get(&referrer)
+                                .is_none_or(|model| audience::reads(model, row, reader));
                             let mut details = Map::new();
                             details.insert("type".into(), Value::String(referrer.clone()));
-                            details.insert("id".into(), Value::String(row.id.clone()));
+                            if shown {
+                                details.insert("id".into(), Value::String(row.id.clone()));
+                            }
+                            let by = if shown {
+                                format!("{referrer} {}", row.id)
+                            } else {
+                                format!("a row of {referrer}")
+                            };
                             return Err(Refusal {
                                 details: Some(Box::new(details)),
                                 ..Refusal::new(
                                     Code::Conflict,
                                     format!(
-                                        "{referrer} {} refers to {target} {id} through {member}, whose relation restricts its delete",
-                                        row.id
+                                        "{by} refers to {target} {id} through {member}, whose relation restricts its delete"
                                     ),
                                 )
                             });
@@ -1503,10 +1623,18 @@ impl<'a> Handler<'a> {
             return Ok(take(reads).wait());
         };
         let model = live.model(type_name)?;
-        let row = row.ok_or_else(|| not_found(type_name, id))?;
+        let reader = live.reader(&context.caller);
+        let row = held(model, id, row, reader.as_ref(), &Need::Write)?;
         check_version(type_name, id, row.version, expected_version)?;
         let start = [(type_name.to_owned(), id.to_owned())];
-        let Some(cascade) = Self::cascade(&live, &start, &BTreeSet::new(), self.reading, reads)?
+        let Some(cascade) = Self::cascade(
+            &live,
+            &start,
+            &BTreeSet::new(),
+            self.reading,
+            reader.as_ref(),
+            reads,
+        )?
         else {
             return Ok(take(reads).wait());
         };
@@ -1517,6 +1645,13 @@ impl<'a> Handler<'a> {
                 cascade
                     .deleted
                     .iter()
+                    // A row the caller may not read goes with the one it
+                    // deletes, and is not named.
+                    .filter(|(type_name, row)| {
+                        live.models
+                            .get(type_name)
+                            .is_none_or(|model| audience::reads(model, row, reader.as_ref()))
+                    })
                     .map(|(type_name, row)| json!({"type": type_name, "id": row.id})),
             );
             json!({"deleted": deleted})
@@ -1591,6 +1726,7 @@ impl<'a> Handler<'a> {
                     sort: sort.to_vec(),
                     cursor: cursor.map(str::to_owned),
                     limit: limit + 1,
+                    reader: live.reader(&context.caller),
                 }) else {
                     return Ok(take(reads).wait());
                 };
@@ -1655,6 +1791,7 @@ impl<'a> Handler<'a> {
         filter_given: &Value,
         (group_by, measures, time_zone): (&[GroupBy], &[Measure], Option<&str>),
         (limit, cursor): (Option<usize>, Option<&str>),
+        context: &Context,
         reads: &mut Reads<'_>,
     ) -> Result<HandlerStep, Refusal> {
         let Some(live) = self.live(reads)? else {
@@ -1693,6 +1830,7 @@ impl<'a> Handler<'a> {
                     time_zone: time_zone.map(str::to_owned),
                     cursor: cursor.map(str::to_owned),
                     limit: limit + 1,
+                    reader: live.reader(&context.caller),
                 };
                 match reads.ask(read) {
                     Some(StoreAnswer::Groups(groups)) => groups.clone(),
@@ -1731,13 +1869,33 @@ impl<'a> Handler<'a> {
         let model = live.model(type_name)?;
         let action = self.resolve_use(model, action)?;
         self.ask_operation(context.namespace(), model, &action, &context.caller)?;
-        if expected_version.is_some() {
-            if let Action::Operation { key, .. } = &action {
+        let reader = live.reader(&context.caller);
+        if let Action::Operation {
+            key,
+            use_id,
+            operation,
+            params,
+        } = &action
+        {
+            let needs = self.operation_needs(model, use_id, operation);
+            if expected_version.is_some() || (needs.is_some() && reader.is_some()) {
                 let Some(row) = reads.row(type_name, key) else {
                     return Ok(take(reads).wait());
                 };
-                let row = row.ok_or_else(|| not_found(type_name, key))?;
+                let needs = needs.unwrap_or(Need::Read);
+                let row = held(model, key, row, reader.as_ref(), &needs)?;
                 check_version(type_name, key, row.version, expected_version)?;
+                self.hold_proposal(
+                    &live,
+                    model,
+                    row,
+                    (use_id, operation, params),
+                    context,
+                    reads,
+                )?;
+                if reads.waiting() {
+                    return Ok(take(reads).wait());
+                }
             }
         }
         self.run_core(
@@ -1748,6 +1906,71 @@ impl<'a> Handler<'a> {
             context,
             reads,
             |changed| changed.changes.result.clone(),
+        )
+    }
+
+    /// What an operation of a row needs of the row's audience; `None` for a
+    /// type that declares none.
+    fn operation_needs(&self, model: &Model, use_id: &str, operation: &str) -> Option<Need> {
+        let audience = model.audience.as_ref()?;
+        let behavior = model
+            .use_of(use_id)
+            .map_or("", |used| used.spec.behavior.as_str());
+        let declared = self
+            .declarations
+            .get(behavior)
+            .and_then(|declared| declared.operations.iter().find(|op| op.name == operation));
+        Some(audience.operation_needs(behavior, operation, declared))
+    }
+
+    /// Holds a proposal of Revisions to what an update of its fields asks
+    /// of the row's audience: its approval writes them, whoever settles it,
+    /// so who may propose them is asked here (#1324). A row the patch names
+    /// that is not there for the caller is answered as one no key holds.
+    fn hold_proposal(
+        &self,
+        live: &Live,
+        model: &Model,
+        row: &StoredRow,
+        (use_id, operation, params): (&str, &str, &Value),
+        context: &Context,
+        reads: &mut Reads<'_>,
+    ) -> Result<(), Refusal> {
+        let reader = live.reader(&context.caller);
+        let revisions = model
+            .use_of(use_id)
+            .is_some_and(|used| used.spec.behavior == "Revisions");
+        let Some(Value::Object(patch)) = params.get("patch") else {
+            return Ok(());
+        };
+        if reader.is_none() || !revisions || operation != "propose" {
+            return Ok(());
+        }
+        let (mut patch, _) = self.validate_own_fields(model, patch, Mode::Patch);
+        // A relation to a type no audience holds is the core's to answer.
+        patch.retain(|name, _| {
+            model
+                .field(name)
+                .and_then(|field| field.relation.as_ref())
+                .and_then(|relation| live.models.get(&relation.target))
+                .is_none_or(|target| target.audience.is_some())
+        });
+        let issues =
+            Self::relation_issues(live, model, &patch, Some(&row.data), reader.as_ref(), reads)?;
+        let missing = issues
+            .first()
+            .and_then(|issue| model.field(issue.path.trim_start_matches('/')))
+            .and_then(|field| field.relation.as_ref());
+        if let Some(relation) = missing {
+            return Err(Refusal::not_found(format!("{} not found", relation.target)));
+        }
+        audience::hold_sharing(
+            model,
+            row,
+            &patch,
+            &context.caller,
+            reader.as_ref(),
+            self.core.matcher(),
         )
     }
 
@@ -1779,6 +2002,21 @@ impl<'a> Handler<'a> {
         };
         let namespace = context.namespace();
         self.ask_behavior(namespace, &context.caller, asked, behavior, operation)?;
+        live.held()?;
+        let reader = live.reader(&context.caller);
+        // A write across the namespace names no row a caller was held to.
+        if writes == Some(true) && reader.is_some() {
+            if let Some(model) = live.models.values().find(|model| {
+                model.audience.is_some()
+                    && model.uses.iter().any(|used| used.spec.behavior == behavior)
+                    && self.allows_in(namespace, &context.caller, AccessAction::Read, &model.name)
+            }) {
+                return Err(Refusal::forbidden(format!(
+                    "{behavior}.{operation} writes across the namespace, and the rows of {} are held to an audience: only the host's own caller may run it",
+                    model.name
+                )));
+            }
+        }
         let command = Command::new(
             context.caller.clone(),
             context.now,
@@ -1821,6 +2059,7 @@ impl<'a> Handler<'a> {
             readable: Some(&readable),
             reading: self.reading,
             namespace,
+            holds: holds(&live, reader.as_ref(), Held::Every),
         };
         Ok(
             match bridge.run(&TypeSpec::new(""), &command, reads.answers) {
@@ -1832,13 +2071,18 @@ impl<'a> Handler<'a> {
                 }
                 Ran::Refused(refusal) => refused(refusal),
                 Ran::Changed(changed) => {
-                    let signals =
-                        crate::signals::published(&live, &changed.changes.signals, context);
+                    let signals = crate::signals::published(
+                        &live,
+                        &changed.changes.signals,
+                        context,
+                        |type_name, id| signalled(&changed, reads.answers, type_name, id),
+                    );
                     HandlerStep::Done(Done {
                         response: Ok(changed.changes.result.clone()),
                         unit: Unit {
                             writes: changed.writes,
                             signals,
+                            ..Unit::default()
                         },
                     })
                 }
@@ -1889,6 +2133,19 @@ impl<'a> Handler<'a> {
         };
         let model = live.model(type_name)?;
         let action = self.signal_action(model, behavior, id, name, data, context)?;
+        let reader = live.reader(&context.caller);
+        if model.audience.is_some() && reader.is_some() {
+            let Some(row) = reads.row(type_name, id) else {
+                return Ok(take(reads).wait());
+            };
+            let writes = matches!(&action, Action::Signal { use_id, .. } if model
+                .use_of(use_id)
+                .and_then(|used| self.core.declaration(&used.spec.behavior))
+                .and_then(|declared| declared.find_signal(name))
+                .is_some_and(|signal| matches!(signal.access, SignalAccess::Write)));
+            let need = if writes { Need::Write } else { Need::Read };
+            held(model, id, row, reader.as_ref(), &need)?;
+        }
         self.run_core(&live, model, action, &Map::new(), context, reads, |_| {
             Value::Null
         })
@@ -1959,7 +2216,7 @@ impl<'a> Handler<'a> {
             at,
         };
         // A type gone since the arming spends it: nothing is left to run.
-        let Ok(model) = live.model(type_name) else {
+        let Ok(model) = live.published(type_name) else {
             return Ok(HandlerStep::Done(Done {
                 response: Err(not_found(type_name, id)),
                 unit: Unit::of(vec![spend]),
@@ -2037,7 +2294,7 @@ impl<'a> Handler<'a> {
         let Some(live) = self.live(reads)? else {
             return Ok(take(reads).wait());
         };
-        let Ok(model) = live.model(type_name) else {
+        let Ok(model) = live.published(type_name) else {
             return Ok(done(Value::Null, dequeue.into_iter().collect()));
         };
         let action = Action::Change {
@@ -2080,6 +2337,11 @@ impl<'a> Handler<'a> {
             .cloned()
             .unwrap_or_else(|| model.spec());
         let namespace = context.namespace();
+        let reader = live.reader(&context.caller);
+        let reaches = match action {
+            Action::TableOperation { .. } => Held::Table,
+            _ => Held::AsCaller,
+        };
         let command = Command::new(context.caller.clone(), context.now, action)
             .with_request(context.request.clone())
             .with_preconditions(preconditions.clone())
@@ -2101,7 +2363,7 @@ impl<'a> Handler<'a> {
                     None,
                 )?;
             }
-            let model = live.model(type_name)?;
+            let model = live.published(type_name)?;
             match before {
                 Some(before) => self
                     .validate_patched_fields(model, before, fields)
@@ -2127,6 +2389,7 @@ impl<'a> Handler<'a> {
             readable: Some(&readable),
             reading: self.reading,
             namespace,
+            holds: holds(live, reader.as_ref(), reaches),
         };
         Ok(match bridge.run(&spec, &command, reads.answers) {
             Ran::Read(need) => {
@@ -2137,23 +2400,70 @@ impl<'a> Handler<'a> {
             }
             Ran::Refused(refusal) => refused(refusal),
             Ran::Changed(changed) => {
-                if let Some(refusal) = Self::own_writes_refusal(live, &changed, self.reading, reads)
+                if reaches == Held::Table {
+                    Self::hold_table_writes(live, &changed, reader.as_ref(), reads)?;
+                }
+                if let Some(refusal) =
+                    Self::own_writes_refusal(live, &changed, self.reading, reader.as_ref(), reads)
                 {
                     return Ok(refused(refusal));
                 }
                 if reads.waiting() {
                     return Ok(take(reads).wait());
                 }
-                let signals = crate::signals::published(live, &changed.changes.signals, context);
+                let signals = crate::signals::published(
+                    live,
+                    &changed.changes.signals,
+                    context,
+                    |type_name, id| signalled(&changed, reads.answers, type_name, id),
+                );
                 HandlerStep::Done(Done {
                     response: Ok(respond(&changed)),
                     unit: Unit {
                         writes: changed.writes,
                         signals,
+                        ..Unit::default()
                     },
                 })
             }
         })
+    }
+
+    /// Holds what an operation of the table writes to the audience of each
+    /// row it writes: no row was named for the caller to be held to before
+    /// the core ran, so each is held as an update of it is. Asks for the
+    /// rows it needs.
+    fn hold_table_writes(
+        live: &Live,
+        changed: &bridge::Changed,
+        reader: Option<&Reader>,
+        reads: &mut Reads<'_>,
+    ) -> Result<(), Refusal> {
+        let written =
+            changed
+                .changes
+                .rows
+                .iter()
+                .filter(|write| !matches!(write, RowWrite::Create { .. }))
+                .filter_map(|write| Some((write.type_name(), write.key()?)))
+                .chain(
+                    changed.changes.sub_rows.iter().filter_map(|sub| {
+                        Some((sub.row.type_name.as_str(), sub.row.key.as_deref()?))
+                    }),
+                );
+        for (type_name, id) in written {
+            let Some(model) = live
+                .models
+                .get(type_name)
+                .filter(|model| model.audience.is_some() && reader.is_some())
+            else {
+                continue;
+            };
+            if let Some(row) = reads.row(type_name, id) {
+                held(model, id, row, reader, &Need::Write)?;
+            }
+        }
+        Ok(())
     }
 
     /// The issues a write's relations have in the state a change set leaves:
@@ -2204,6 +2514,7 @@ impl<'a> Handler<'a> {
         store_rows: &[&[StoredRow]],
         touched: &BTreeSet<(&str, &str)>,
         peers: &[&StoredRow],
+        reader: Option<&Reader>,
     ) -> Option<Refusal> {
         for (index, unique) in model.uniques.iter().enumerate() {
             let rows = store_rows.get(index).copied().unwrap_or_default();
@@ -2232,27 +2543,7 @@ impl<'a> Handler<'a> {
                 None
             };
             if let Some(holder) = store_holder.or(peer_holder) {
-                let shown: Vec<String> = unique
-                    .fields
-                    .iter()
-                    .zip(&values)
-                    .map(|(name, value)| format!("{name} {value}"))
-                    .collect();
-                let mut details = Map::new();
-                details.insert("fields".into(), json!(unique.fields));
-                details.insert("holder".into(), Value::String(holder.id.clone()));
-                return Some(Refusal {
-                    details: Some(Box::new(details)),
-                    ..Refusal::new(
-                        Code::Conflict,
-                        format!(
-                            "{} {} holds {}, which is unique",
-                            model.name,
-                            holder.id,
-                            shown.join(" and ")
-                        ),
-                    )
-                });
+                return Some(taken(model, &unique.fields, &values, holder, reader));
             }
         }
         None
@@ -2268,6 +2559,7 @@ impl<'a> Handler<'a> {
         live: &Live,
         changed: &bridge::Changed,
         reading: Reading,
+        reader: Option<&Reader>,
         reads: &mut Reads<'_>,
     ) -> Option<Refusal> {
         let mut touched: BTreeSet<(&str, &str)> = BTreeSet::new();
@@ -2299,7 +2591,7 @@ impl<'a> Handler<'a> {
                     key: Some(key),
                     ..
                 } => {
-                    let Ok(model) = live.model(type_name) else {
+                    let Ok(model) = live.published(type_name) else {
                         continue;
                     };
                     let after = changed
@@ -2338,6 +2630,7 @@ impl<'a> Handler<'a> {
                                 &rows,
                                 &touched,
                                 &peers,
+                                reader,
                             ) {
                                 return Some(conflict);
                             }
@@ -2354,7 +2647,7 @@ impl<'a> Handler<'a> {
                     own,
                     ..
                 } => {
-                    let Ok(model) = live.model(type_name) else {
+                    let Ok(model) = live.published(type_name) else {
                         continue;
                     };
                     if own.is_empty() {
@@ -2399,6 +2692,7 @@ impl<'a> Handler<'a> {
                         &rows,
                         &touched,
                         &peers,
+                        reader,
                     ) {
                         return Some(conflict);
                     }
@@ -2423,6 +2717,117 @@ fn object_or_empty(params: &Value) -> Value {
         Value::Object(Map::new())
     } else {
         params.clone()
+    }
+}
+
+// held is the row a request names, once the caller reaches it as the
+// request needs (D156): the not-found of one that is not there for a row it
+// may not read, and the level it lacks for one it may (#1324).
+fn held<'r>(
+    model: &Model,
+    id: &str,
+    row: Option<&'r StoredRow>,
+    reader: Option<&Reader>,
+    need: &Need,
+) -> Result<&'r StoredRow, Refusal> {
+    let row = row.ok_or_else(|| not_found(&model.name, id))?;
+    match audience::reach(model, &row.data, reader, need) {
+        Reach::Held => Ok(row),
+        Reach::Lacks(level) => Err(audience::lacks(&model.name, id, &level)),
+        Reach::Hidden => Err(not_found(&model.name, id)),
+    }
+}
+
+// holds is how a command's reads are held to its caller; none when no live
+// type declares an audience, and for the system caller.
+pub(crate) fn holds<'l>(
+    live: &'l Live,
+    reader: Option<&'l Reader>,
+    held: Held,
+) -> Option<Holds<'l>> {
+    reader.map(|reader| Holds {
+        reader,
+        models: &live.models,
+        held,
+    })
+}
+
+// signalled is a row a change set signals about, as the change set leaves
+// it or the store answered it.
+fn signalled<'r>(
+    changed: &'r bridge::Changed,
+    answers: &'r StoreAnswers,
+    type_name: &str,
+    id: &str,
+) -> Option<&'r StoredRow> {
+    match changed
+        .rows
+        .iter()
+        .rev()
+        .find(|(written, key, _)| written == type_name && key == id)
+    {
+        Some((_, _, row)) => row.as_ref(),
+        None => row_of(answers, type_name, id).flatten(),
+    }
+}
+
+// resolved is a write's step with the row it answers read again once the
+// store wrote it, when the type's audience has columns the store resolves.
+fn resolved(step: HandlerStep, model: &Model, id: &str) -> HandlerStep {
+    match step {
+        HandlerStep::Done(Done {
+            response: Ok(response),
+            mut unit,
+        }) if model.audience.is_some() => {
+            unit.fresh.push(Fresh {
+                type_name: model.name.clone(),
+                id: id.to_owned(),
+                at: String::new(),
+                fields: model
+                    .fields
+                    .iter()
+                    .filter(|field| field.kept)
+                    .map(|field| field.name.clone())
+                    .collect(),
+            });
+            HandlerStep::Done(Done {
+                response: Ok(response),
+                unit,
+            })
+        }
+        other => other,
+    }
+}
+
+// taken is the refusal of a write whose unique fields another row holds:
+// it names the row for a caller who may read it, and the fields alone for
+// any other.
+fn taken(
+    model: &Model,
+    fields: &[String],
+    values: &[&Value],
+    holder: &StoredRow,
+    reader: Option<&Reader>,
+) -> Refusal {
+    let shown: Vec<String> = fields
+        .iter()
+        .zip(values)
+        .map(|(name, value)| format!("{name} {value}"))
+        .collect();
+    let mut details = Map::new();
+    details.insert("fields".into(), json!(fields));
+    let by = if audience::reads(model, holder, reader) {
+        details.insert("holder".into(), Value::String(holder.id.clone()));
+        format!("{} {}", model.name, holder.id)
+    } else {
+        format!("a row of {}", model.name)
+    };
+    Refusal {
+        details: Some(Box::new(details)),
+        ..Refusal::new(
+            Code::Conflict,
+            format!("{by} holds {}, which is unique", shown.join(" and ")),
+        )
     }
 }
 

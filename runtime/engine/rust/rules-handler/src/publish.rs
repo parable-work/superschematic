@@ -77,7 +77,7 @@ pub(crate) fn publish(
     let renamed = field_renames(type_name, renames, old.as_ref(), &model)?;
     let version = live.versions.get(type_name).copied().unwrap_or(0) + 1;
     live.install(handler.core(), model);
-    let model = live.model(type_name)?.clone();
+    let model = live.published(type_name)?.clone();
 
     // The rows the version is held to, and the rows its relations and the
     // relations into it reach.
@@ -278,7 +278,8 @@ pub(crate) fn publish(
     } else {
         // A publish is development mode's alone, whose store reads rows.
         let rows = crate::store::Reading::Rows;
-        let Some(cascade) = Handler::cascade(&live, &start, &BTreeSet::new(), rows, reads)? else {
+        let Some(cascade) = Handler::cascade(&live, &start, &BTreeSet::new(), rows, None, reads)?
+        else {
             return Ok(waiting(reads));
         };
         cascade

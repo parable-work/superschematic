@@ -209,6 +209,7 @@ mod tests {
             data: json!({ "n": n }),
             from: "bob".into(),
             at: n,
+            readers: None,
         }
     }
 

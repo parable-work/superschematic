@@ -36,6 +36,8 @@ export interface Caller {
   actingForKind?: string;
   /** The Agent whose run the caller is (D158, D200). */
   agent?: string;
+  /** The ids of the teams the caller belongs to (#735), which an audience may name (D156). */
+  teams?: string[];
   /** How the host verified the caller for this call (D200), which an Approvals requirement's proof reads. */
   assurance?: { signedInAt?: number; userVerified?: boolean };
   /** The channel kind the call came over (D157, #606), which Comments records as a message's via; absent for a call over the API. */

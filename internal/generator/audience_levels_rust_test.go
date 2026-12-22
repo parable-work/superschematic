@@ -22,6 +22,12 @@ import (
 //go:embed testdata/audience_levels_rust.rs
 var audienceLevelsRustTest string
 
+// audienceParity are the calls runtime mode's handler answers as the
+// generated server does (#1325), which rules-runtime's tests make of it.
+//
+//go:embed testdata/audience_parity.json
+var audienceParity string
+
 //go:embed testdata/audience_levels_rust_postgres.rs
 var audienceLevelsRustPostgres string
 
@@ -30,8 +36,9 @@ var audienceLevelsRustSQLite string
 
 // audienceLevelsRustCases are the cases testdata/audience_levels_rust.rs
 // runs, by name: the TypeScript server's (tsrestgen's audienceLevelsCases),
-// and three of the Rust server's own.
+// and four of the Rust server's own.
 var audienceLevelsRustCases = []string{
+	"the answers runtime mode gives for the same rows and callers",
 	"a reader reads the row and its conversation, and is refused each write with the level it lacks",
 	"a commenter comments, resolves a thread and proposes a change, and may not change the row",
 	"an editor changes and deletes the row, and may not change whom it is shared with",
@@ -156,6 +163,8 @@ func runAudienceLevelsRust(t *testing.T, dialect, store string, env ...string) {
 		"src/lib.rs":         "//! The generated Rust server of fixture-audience-levels-api: see tests/.\n",
 		"tests/levels.rs":    audienceLevelsRustTest,
 		"tests/store/mod.rs": store,
+
+		"tests/audience_parity.json": audienceParity,
 	} {
 		if err := os.WriteFile(filepath.Join(crateDir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)

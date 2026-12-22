@@ -119,9 +119,12 @@ impl CompiledModel {
 
         for (idx, field) in model.fields.iter().enumerate() {
             let path = format!("/{}", field.name);
-            match values_by_idx[idx] {
+            // As validate::own_fields: a value the store keeps is no
+            // write's to give.
+            let given = values_by_idx[idx].filter(|_| !field.kept);
+            match given {
                 None | Some(Value::Null) => {
-                    let cleared = values_by_idx[idx].is_some();
+                    let cleared = given.is_some();
                     apply_missing_or_null(field, &path, mode, cleared, &mut out, &mut issues);
                 }
                 Some(given) => match validate::value(field, given, &path) {

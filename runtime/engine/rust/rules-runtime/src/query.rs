@@ -12,6 +12,11 @@
 //! page after a cursor's sort values and key. A soft-deletable table's rows
 //! are its live ones alone, a relation's target's too.
 //!
+//! A read made for a reader answers the rows whose audience admits it, of
+//! the table and of each one its filter reaches ([`admits`], D156): the
+//! condition is in the statement, so a page is full, and a group counts no
+//! row the reader may not read.
+//!
 //! On Postgres each column is compared as its kind's type (`numeric`,
 //! `timestamptz`, `uuid`, `boolean`, `jsonb`, and text under the `C`
 //! collation, which orders by code point), with each parameter cast to it.
@@ -27,6 +32,7 @@ use serde_json::{Map, Value};
 use superschematic_rules::{Refusal, Side};
 use superschematic_rules_adapter::Convert;
 use superschematic_rules_handler::aggregate::{self, Bucket, Group, Op, Plan};
+use superschematic_rules_handler::audience::{self, Reader};
 use superschematic_rules_handler::document::{kind_of_ir, Kind, Model};
 use superschematic_rules_handler::filter::{self, Cond, Order, Place, Sort};
 use superschematic_rules_handler::values::{instant_of, iso_of, uuid_of};
@@ -230,6 +236,87 @@ fn live(served: &Served, alias: &str) -> Option<String> {
         .map(|live| format!("{alias}.{} IS NULL", quote(&live.column)))
 }
 
+/// The condition of the rows a reader may read, under an alias, as a
+/// compiled repository writes it (`audienceConditions`): the resolved
+/// audience is no value, for everyone, or lists one of the reader's ids,
+/// and an agent run's row lets an agent in. `None` for a read held to no
+/// one and for a table with no audience.
+fn admits(
+    statement: &mut Statement,
+    served: &Served,
+    alias: &str,
+    reader: Option<&Reader>,
+) -> Result<Option<String>, Refusal> {
+    let (Some(_), Some(reader)) = (&served.model.audience, reader) else {
+        return Ok(None);
+    };
+    let column = |name: &str| {
+        served
+            .own
+            .iter()
+            .find(|(field, _)| field.name == name)
+            .map(|(_, column)| format!("{alias}.{}", quote(&column.column)))
+            .ok_or_else(|| {
+                internal(format!(
+                    "{} has no column of its audience's {name}",
+                    served.table.type_name
+                ))
+            })
+    };
+    let list = column(audience::EFFECTIVE_AUDIENCE)?;
+    let ids: Vec<String> = reader
+        .ids
+        .iter()
+        .map(|id| statement.bind(&Kind::Uuid, Value::String(id.clone())))
+        .collect();
+    let mut condition = if ids.is_empty() {
+        format!("{list} IS NULL")
+    } else {
+        let ids = ids.join(", ");
+        match statement.dialect {
+            Dialect::Postgres => format!("({list} IS NULL OR {list} && ARRAY[{ids}])"),
+            Dialect::Sqlite => format!(
+                "({list} IS NULL OR EXISTS (SELECT 1 FROM json_each({list}) AS named WHERE named.value IN ({ids})))"
+            ),
+        }
+    };
+    if reader.agent {
+        let agents = column(audience::EFFECTIVE_AGENTS)?;
+        condition = format!("({condition} AND {agents} <> 'none')");
+    }
+    Ok(Some(condition))
+}
+
+/// Whether the row a queue's message names is one a reader may read, as an
+/// expression of the message's row; `None` for a table with no audience.
+/// The parameters it binds are the statement's first.
+pub(crate) fn readable(
+    served: &Served,
+    dialect: Dialect,
+    row_key: &str,
+    reader: &Reader,
+) -> Result<Option<(String, Vec<Value>)>, Refusal> {
+    let mut statement = Statement::new(dialect);
+    let alias = statement.alias();
+    let Some(admits) = admits(&mut statement, served, &alias, Some(reader))? else {
+        return Ok(None);
+    };
+    let mut conditions = vec![format!(
+        "{alias}.{} = {row_key}",
+        quote(&served.table.key.column)
+    )];
+    conditions.extend(live(served, &alias));
+    conditions.push(admits);
+    Ok(Some((
+        format!(
+            "EXISTS (SELECT 1 FROM {} AS {alias} WHERE {})",
+            quote(&served.table.table),
+            conditions.join(" AND ")
+        ),
+        statement.params,
+    )))
+}
+
 fn all(conditions: Vec<String>) -> String {
     if conditions.is_empty() {
         TRUE.to_owned()
@@ -241,6 +328,9 @@ fn all(conditions: Vec<String>) -> String {
 /// A list's filter as one statement's conditions.
 struct Filtering<'t> {
     types: &'t Types,
+    /// Who reads: a row a relation names counts for a filter only when its
+    /// audience admits them.
+    reader: Option<&'t Reader>,
 }
 
 impl Filtering<'_> {
@@ -369,6 +459,7 @@ impl Filtering<'_> {
                     quote(&reached.table.key.column)
                 )];
                 conditions.extend(live(reached, &inner));
+                conditions.extend(admits(statement, reached, &inner, self.reader)?);
                 conditions.push(self.conds(statement, reached, &inner, conds)?);
                 format!(
                     "EXISTS (SELECT 1 FROM {} AS {inner} WHERE {})",
@@ -408,6 +499,7 @@ pub(crate) fn page(
     served: &Served,
     dialect: Dialect,
     (filter_given, sort, cursor, limit): (&Value, &[Sort], Option<&str>, usize),
+    reader: Option<&Reader>,
 ) -> Result<(String, Vec<Value>), Refusal> {
     let model = types.models.get(&served.table.type_name).ok_or_else(|| {
         internal(format!(
@@ -420,7 +512,8 @@ pub(crate) fn page(
     let mut statement = Statement::new(dialect);
     let alias = statement.alias();
     let mut conditions: Vec<String> = live(served, &alias).into_iter().collect();
-    conditions.push(Filtering { types }.conds(&mut statement, served, &alias, &conds)?);
+    conditions.extend(admits(&mut statement, served, &alias, reader)?);
+    conditions.push(Filtering { types, reader }.conds(&mut statement, served, &alias, &conds)?);
     let terms: Vec<Term> = order
         .terms()
         .iter()
@@ -619,10 +712,12 @@ pub(crate) fn holders(
     dialect: Dialect,
     values: &Map<String, Value>,
     predicate: Option<&str>,
+    reader: Option<&Reader>,
 ) -> Result<Option<(String, Vec<Value>)>, Refusal> {
     let mut statement = Statement::new(dialect);
     let table = quote(&served.table.table);
     let mut conditions: Vec<String> = live(served, &table).into_iter().collect();
+    conditions.extend(admits(&mut statement, served, &table, reader)?);
     for (name, value) in values {
         let Some((field, _)) = served.own.iter().find(|(field, _)| field.name == *name) else {
             return Err(internal(format!(
@@ -682,6 +777,7 @@ fn key_cursor(
 
 /// The statement for `StoreRead::Linked`: at most `limit` live rows whose own
 /// field `field` equals `key`, ordered by key after `after`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn linked(
     served: &Served,
     field: &str,
@@ -689,6 +785,7 @@ pub(crate) fn linked(
     after: Option<&str>,
     limit: usize,
     dialect: Dialect,
+    reader: Option<&Reader>,
 ) -> Result<Option<(String, Vec<Value>)>, Refusal> {
     let Some((own_field, _)) = served.own.iter().find(|(f, _)| f.name == field) else {
         return Ok(None);
@@ -707,6 +804,7 @@ pub(crate) fn linked(
         return Ok(None);
     };
     let mut conditions: Vec<String> = live(served, &alias).into_iter().collect();
+    conditions.extend(admits(&mut statement, served, &alias, reader)?);
     conditions.push(statement.equals(&operand, &column, value));
     let Some(key_expr) = key_cursor(&mut statement, served, &alias, after, &mut conditions) else {
         return Ok(None);
@@ -721,6 +819,7 @@ pub(crate) fn linked(
 
 /// The statement for `StoreRead::Holding`: at most `limit` live rows whose use
 /// `use_id`'s owned field `field` equals `value`, ordered by key after `after`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn holding(
     served: &Served,
     use_id: &str,
@@ -729,6 +828,7 @@ pub(crate) fn holding(
     after: Option<&str>,
     limit: usize,
     dialect: Dialect,
+    reader: Option<&Reader>,
 ) -> Result<Option<(String, Vec<Value>)>, Refusal> {
     if value.is_null() {
         return Ok(None);
@@ -757,6 +857,7 @@ pub(crate) fn holding(
         return Ok(None);
     };
     let mut conditions: Vec<String> = live(served, &alias).into_iter().collect();
+    conditions.extend(admits(&mut statement, served, &alias, reader)?);
     conditions.push(statement.equals(&operand, &column, bound_val));
     let Some(key_expr) = key_cursor(&mut statement, served, &alias, after, &mut conditions) else {
         return Ok(None);
@@ -828,10 +929,12 @@ pub(crate) fn matching(
     after: Option<&str>,
     limit: usize,
     dialect: Dialect,
+    reader: Option<&Reader>,
 ) -> Result<Option<(String, Vec<Value>)>, Refusal> {
     let mut statement = Statement::new(dialect);
     let alias = statement.alias();
     let mut conditions: Vec<String> = live(served, &alias).into_iter().collect();
+    conditions.extend(admits(&mut statement, served, &alias, reader)?);
     if !holds_equal(&mut statement, served, &alias, equal, &mut conditions)? {
         return Ok(None);
     }
@@ -864,6 +967,7 @@ pub(crate) fn neighbor(
     side: Side,
     except: &[String],
     dialect: Dialect,
+    reader: Option<&Reader>,
 ) -> Result<Option<(String, Vec<Value>)>, Refusal> {
     if value.is_null() {
         return Ok(None);
@@ -891,6 +995,7 @@ pub(crate) fn neighbor(
         return Ok(None);
     };
     let mut conditions: Vec<String> = live(served, &alias).into_iter().collect();
+    conditions.extend(admits(&mut statement, served, &alias, reader)?);
     if !holds_equal(&mut statement, served, &alias, equal, &mut conditions)? {
         return Ok(None);
     }
@@ -1017,6 +1122,7 @@ pub(crate) fn groups(
     dialect: Dialect,
     plan: &Plan,
     (filter_given, cursor, limit): (&Value, Option<&str>, usize),
+    reader: Option<&Reader>,
 ) -> Result<(String, Vec<Value>), Refusal> {
     let model = types.models.get(&served.table.type_name).ok_or_else(|| {
         internal(format!(
@@ -1028,7 +1134,8 @@ pub(crate) fn groups(
     let mut statement = Statement::new(dialect);
     let alias = statement.alias();
     let mut conditions: Vec<String> = live(served, &alias).into_iter().collect();
-    conditions.push(Filtering { types }.conds(&mut statement, served, &alias, &conds)?);
+    conditions.extend(admits(&mut statement, served, &alias, reader)?);
+    conditions.push(Filtering { types, reader }.conds(&mut statement, served, &alias, &conds)?);
     let mut read: Vec<String> = Vec::new();
     let mut keys: Vec<(String, Kind)> = Vec::new();
     for (index, key) in plan.keys.iter().enumerate() {

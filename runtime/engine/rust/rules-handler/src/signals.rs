@@ -23,9 +23,11 @@ use serde_json::{Map, Value};
 use superschematic_rules::{Action as CoreAction, Refusal, SignalAccess};
 
 use crate::access::Action;
+use crate::audience::Readers;
 use crate::document::Model;
 use crate::events::EventsQuery;
 use crate::handler::{Context, Handler, Live};
+use crate::store::StoredRow;
 
 /// The prefix of the operation the policy is asked a caller's signal by:
 /// `signal:<name>`, as the engine asks it.
@@ -57,6 +59,11 @@ pub struct HostSignal {
     pub data: Value,
     pub from: String,
     pub at: i64,
+    /// Who may read the row, of a type with an audience (D156): the host
+    /// hands the signal to the streams of these callers alone
+    /// ([`Handler::delivers`]), and no stream's message says it ([`frame`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readers: Option<Readers>,
 }
 
 impl HostSignal {
@@ -68,11 +75,13 @@ impl HostSignal {
 
 /// The signals a change set sent, as the host publishes them: each with its
 /// row's type and key, the behavior its use composes, the caller's subject
-/// and the request's time.
-pub(crate) fn published(
+/// and the request's time. `row_of` answers a row as the request read it,
+/// for who may read the signal.
+pub(crate) fn published<'r>(
     live: &Live,
     signals: &[superschematic_rules::Signal],
     context: &Context,
+    row_of: impl Fn(&str, &str) -> Option<&'r StoredRow>,
 ) -> Vec<HostSignal> {
     signals
         .iter()
@@ -83,10 +92,16 @@ pub(crate) fn published(
                 .get(&type_name)
                 .and_then(|model| model.use_of(&signal.use_id))
                 .map_or_else(|| signal.use_id.clone(), |used| used.spec.behavior.clone());
+            let id = signal.row.key.clone().unwrap_or_default();
+            let readers = live
+                .models
+                .get(&type_name)
+                .and_then(|model| Readers::of(model, row_of(&type_name, &id)));
             HostSignal {
                 namespace: context.namespace().to_owned(),
+                readers,
                 schema: type_name,
-                instance_id: signal.row.key.clone().unwrap_or_default(),
+                instance_id: id,
                 use_id: (behavior != signal.use_id).then(|| signal.use_id.clone()),
                 behavior,
                 name: signal.name.clone(),
@@ -99,9 +114,13 @@ pub(crate) fn published(
 }
 
 /// One server-sent event of a signal: `event: signal` and its JSON, with no
-/// `id:`.
+/// `id:`. Who else may read the row is not the client's to know.
 pub fn frame(signal: &HostSignal) -> String {
-    let data = serde_json::to_string(signal).unwrap_or_default();
+    let shown = HostSignal {
+        readers: None,
+        ..signal.clone()
+    };
+    let data = serde_json::to_string(&shown).unwrap_or_default();
     format!("event: {SIGNAL_EVENT}\ndata: {data}\n\n")
 }
 
@@ -128,8 +147,8 @@ impl EventsQuery {
 }
 
 impl Handler<'_> {
-    /// Whether a stream's caller is sent a signal: its filters keep it and
-    /// the caller may read its type.
+    /// Whether a stream's caller is sent a signal: its filters keep it, and
+    /// the caller may read its type and its row.
     pub fn delivers(
         &self,
         caller: &superschematic_rules::Caller,
@@ -138,6 +157,10 @@ impl Handler<'_> {
     ) -> bool {
         query.keeps_signal(signal)
             && self.allows_in(query.namespace(), caller, Action::Read, &signal.schema)
+            && signal
+                .readers
+                .as_ref()
+                .is_none_or(|readers| readers.admit(caller))
     }
 
     /// A caller's signal's action, its use resolved by the behavior a route
@@ -227,6 +250,7 @@ mod tests {
             data: json!({"message": 2, "offset": 0, "text": "Hi"}),
             from: "bob".into(),
             at: 1000,
+            readers: None,
         };
         assert_eq!(
             frame(&signal),

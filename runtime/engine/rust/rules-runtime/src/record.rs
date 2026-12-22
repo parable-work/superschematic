@@ -13,7 +13,7 @@ use superschematic_rules::{
 };
 use superschematic_rules_adapter::{Column, Layout, Table};
 use superschematic_rules_handler::document::{self, Field, Model};
-use superschematic_rules_handler::{Context, Declarations, Handler, HandlerStep, Request};
+use superschematic_rules_handler::{Context, Declarations, Handler, HandlerStep, Reading, Request};
 
 /// The table a runtime database keeps its record in, one row per DB
 /// service, beside the runner's `superschematic_schema_state` and
@@ -159,7 +159,9 @@ pub(crate) fn serve(
     core: &superschematic_rules::Core,
     declarations: &Declarations,
 ) -> Result<Types, Refusal> {
-    let handler = Handler::new(core, declarations);
+    // The tables the publish leaves hold their rows to an audience, so a
+    // type may declare one.
+    let handler = Handler::new(core, declarations).with_reading(Reading::Queries);
     let context = Context::new(
         Caller::new("runtime-publish", Vec::<String>::new()),
         0,

@@ -82,6 +82,7 @@ fn caller() -> Caller {
         kind: Some("agent".to_owned()),
         acting_for_kind: Some("user".to_owned()),
         agent: Some("triage".to_owned()),
+        teams: vec!["triagers".to_owned()],
         assurance: Some(Assurance {
             signed_in_at: Some(1000),
             user_verified: true,

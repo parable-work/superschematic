@@ -11,7 +11,7 @@ use serde_json::Value;
 use superschematic_rules::{Caller, Code, Refusal};
 
 use crate::handler::{Context, Done, Handler, HandlerStep, Request};
-use crate::store::{Store, StoreAnswers};
+use crate::store::{Fresh, Store, StoreAnswer, StoreAnswers, StoreRead};
 
 /// How many times a request whose rows moved runs before it is refused as
 /// busy (D103's bound).
@@ -180,9 +180,12 @@ fn attempt<S: Store>(
                     answers.answer(read, answer);
                 }
             }
-            HandlerStep::Done(Done { response, unit }) => {
+            HandlerStep::Done(Done { mut response, unit }) => {
                 let wrote = !unit.is_empty();
                 if !wrote || store.apply(&unit)? {
+                    if let Ok(response) = &mut response {
+                        refresh(store, &unit.fresh, response)?;
+                    }
                     return Ok(Tried::Applied(response, unit.signals, wrote));
                 }
                 return Ok(Tried::Moved);
@@ -193,6 +196,21 @@ fn attempt<S: Store>(
         "{}: the request still asked for reads after {MAX_READ_ROUNDS} rounds",
         kind_of(request)
     )))
+}
+
+// refresh puts what the store resolved as it wrote a unit's rows in the
+// response that shows them, read in the same transaction.
+fn refresh<S: Store>(store: &mut S, rows: &[Fresh], response: &mut Value) -> Result<(), Refusal> {
+    for fresh in rows {
+        let read = StoreRead::Row {
+            type_name: fresh.type_name.clone(),
+            id: fresh.id.clone(),
+        };
+        if let StoreAnswer::Row(row) = store.read(&read)? {
+            fresh.put(response, row.as_ref());
+        }
+    }
+    Ok(())
 }
 
 fn kind_of(request: &Request) -> String {

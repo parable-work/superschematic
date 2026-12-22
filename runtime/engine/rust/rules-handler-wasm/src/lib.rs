@@ -712,6 +712,7 @@ fn bridge(input: BridgeInput) -> Result<Value, Failure> {
         own: None,
         readable: None,
         reading: Reading::Rows,
+        holds: None,
     };
     Ok(
         match bridge.run(&input.spec, &input.command, &input.answers) {
