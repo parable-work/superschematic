@@ -464,6 +464,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		PrimitiveMapper:     pythonTypes.InferType,
 		FieldTypeMapper:     pythonTypes.FieldType,
 		FieldNameMapper:     toPythonFieldName,
+		RichTextType:        func(*codegen.RichTextInfo) string { return "RichText" },
 		ScalarPostProcessor: pythonTypes.RefineScalarType,
 	}
 

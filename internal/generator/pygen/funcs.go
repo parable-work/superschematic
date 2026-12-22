@@ -50,6 +50,8 @@ func customTemplateFuncs(output *ModuleOutput) template.FuncMap {
 		},
 		"hasNonRequiredValidations": hasNonRequiredValidations,
 		"isAnyJSONRoot":             isAnyJSONRoot,
+		"richTextConst":             richTextConst,
+		"richTextSpec":              richTextSpec,
 		// checksFinite reports a field validate_all checks for NaN and
 		// infinity (python.finite_bounded_numbers).
 		"checksFinite": func(field codegen.FieldInfo) bool {
@@ -363,8 +365,9 @@ func hasNumericBound(field codegen.FieldInfo) bool {
 // still checked against the scalar's type, since any JSON value but null is
 // one. A list or map of it is checked as a whole.
 func isAnyJSONRoot(field codegen.FieldInfo) bool {
+	// A document's None is no document (#1348), and its check is its own.
 	return field.IsScalar && field.ScalarInfo != nil && field.ScalarInfo.Traits.IsAnyJSON &&
-		!field.IsArray && !field.IsMap
+		field.RichText == nil && !field.IsArray && !field.IsMap
 }
 
 // keptNullJSONFields returns the optional direct Generic.JSON fields of a

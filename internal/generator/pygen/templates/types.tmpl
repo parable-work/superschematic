@@ -39,6 +39,14 @@ from .enums import (
     {{end}}{{$enum.Name}}{{end}}
 )
 {{end}}
+{{if .HasRichText -}}
+from .richtext import RichText, check_rich_text, rich_text_messages
+
+{{range $type := .Types}}{{range .Fields}}{{if .RichText -}}
+# The documents {{$type.Name}}.{{.Name}} may hold: its JSON Schema.
+{{richTextConst $type.Name .Name}}: Dict[str, Any] = json.loads({{richTextSpec .RichText}})
+{{end}}{{end}}{{end}}
+{{end}}
 {{if gt (len .TypeImports) 0 -}}
 if TYPE_CHECKING:
 {{- range .TypeImports}}
@@ -541,6 +549,15 @@ class {{.Name}}(BaseModel):
         # RequiredNull: the value is None and nothing else (D130).
         if self.{{.TargetName}} is not None:
             errors.add_field_error("{{snakeCase .Name}}", "invalid", "expected null")
+        {{- else if .RichText}}
+        {{- if .Required}}
+        if self.{{.TargetName}} is None:
+            errors.add_field_error("{{snakeCase .Name}}", "required", "required field")
+        {{- end}}
+        if self.{{.TargetName}} is not None:
+            # A document: a message for each problem, at its place in it.
+            for message in rich_text_messages(check_rich_text(self.{{.TargetName}}, {{richTextConst $type.Name .Name}})):
+                errors.add_field_error("{{snakeCase .Name}}", "richText", message)
         {{- else if and .Required (not .IsRelation)}}
         {{- if jsonNullIsValue .}}
         # None is JSON null, a value; any JSON value is one.
