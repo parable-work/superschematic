@@ -1,0 +1,79 @@
+{
+  "dialect": "postgres",
+  "expanded": "20a3d33049cb7938014f173f02f1cb82a70abeda171f960804880c27023de0c5",
+  "from": "d07c82ef7f08daa1ba7ad842d9de57112b9d0c2fa39d1f6ec7a3e750770a5836",
+  "hash": "831108fe50be3c6eb28f69cefe285bfda2fe8c73966cdc7505ea0fcd1b72e7ca",
+  "service": "fixture-rich-derive-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "replaceFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION page_search() RETURNS trigger AS $$\nBEGIN\n  -- The search index row of a row of Page (D155): deleted with the row,\n  -- its access copied in the writer's transaction, and the row enqueued\n  -- for its text to be indexed again when that changed.\n  IF TG_OP = 'DELETE' THEN\n    DELETE FROM search_index WHERE source_table = 'Page' AND source_key = OLD.id::text;\n    RETURN NULL;\n  END IF;\n  IF TG_OP = 'UPDATE' AND OLD.id IS DISTINCT FROM NEW.id THEN\n    DELETE FROM search_index WHERE source_table = 'Page' AND source_key = OLD.id::text;\n  END IF;\n  IF NEW.deleted_at IS NOT NULL THEN\n    DELETE FROM search_index WHERE source_table = 'Page' AND source_key = NEW.id::text;\n    RETURN NULL;\n  END IF;\n  UPDATE search_index SET audience = NEW.effective_audience, agents = NEW.effective_agents\n    WHERE source_table = 'Page' AND source_key = NEW.id::text\n      AND (audience IS DISTINCT FROM NEW.effective_audience OR agents IS DISTINCT FROM NEW.effective_agents);\n  IF TG_OP = 'INSERT'\n     OR OLD.id IS DISTINCT FROM NEW.id\n     OR OLD.deleted_at IS NOT NULL\n     OR ROW(OLD.title, OLD.summary) IS DISTINCT FROM ROW(NEW.title, NEW.summary) THEN\n    INSERT INTO search_indexing_queue (source_table, source_key)\n    VALUES ('Page', NEW.id::text) ON CONFLICT (source_table, source_key) WHERE state = 'ready' DO NOTHING;\n  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/page_search",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER trg_page_references_document ON page",
+        "DELETE FROM page_references WHERE role = '@document'"
+      ],
+      "subject": "trigger/page/trg_page_references_document",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "dropFunction",
+      "phase": "contract",
+      "statements": [
+        "DROP FUNCTION page_references_document()"
+      ],
+      "subject": "function/page_references_document",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/page/column/aside",
+          "reason": "Dropping page.aside deletes the values of Page.aside.",
+          "subject": "table/page/column/aside"
+        }
+      ],
+      "index": 4,
+      "op": "dropColumn",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE page DROP COLUMN aside"
+      ],
+      "subject": "table/page/column/aside",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/page/column/body",
+          "reason": "Dropping page.body deletes the values of Page.body.",
+          "subject": "table/page/column/body"
+        }
+      ],
+      "index": 5,
+      "op": "dropColumn",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE page DROP COLUMN body"
+      ],
+      "subject": "table/page/column/body",
+      "transactional": true
+    }
+  ],
+  "to": "bfc6751bb2e9d39673cdcb2d0614ae68a817eaa867749f3d62d3871f25603449",
+  "toModel": null,
+  "version": 1
+}

@@ -207,6 +207,12 @@ impl FileRef {
     }
 }
 
+/// The role of the references a row's RichText documents hold (#1348): the
+/// rows they link to, mention and hold in their blocks, which the database
+/// keeps with each write of a document. An app adds and removes references
+/// of any other role.
+pub const DOCUMENT_ROLE: &str = "@document";
+
 /// A reference a row holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

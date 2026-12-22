@@ -210,7 +210,7 @@ func (d sqliteDialect) render(c *change) (rendered, error) {
 		// table: the replacement that follows creates it under its new name.
 		return one(sqliteStep(c, "DROP TRIGGER IF EXISTS "+qs(c.oldName))), nil
 	case opDropTrigger:
-		return one(sqliteStep(c, "DROP TRIGGER IF EXISTS "+qs(c.oldTrigger.Name))), nil
+		return one(sqliteStep(c, append([]string{"DROP TRIGGER IF EXISTS " + qs(c.oldTrigger.Name)}, c.cleanupStatements()...)...)), nil
 	case opSeedHistory:
 		return one(sqliteSeedHistory(c)), nil
 	case opSeedRole:
@@ -404,6 +404,7 @@ func (d sqliteDialect) rebuild(rb *tableRebuild) (rendered, error) {
 		if (c.op == opCreateTrigger || c.op == opReplaceTrigger) && c.backfill {
 			statements = append(statements, c.backfillSQL())
 		}
+		statements = append(statements, c.cleanupStatements()...)
 	}
 	step := &Step{
 		Op:            "copyTable",

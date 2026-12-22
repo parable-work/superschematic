@@ -307,10 +307,15 @@ func (d *differ) diffTriggers() {
 			continue
 		}
 		table := d.renames.table(ft.Table)
-		d.add(&change{
+		c := &change{
 			op: opDropTrigger, phase: Contract, subject: triggerSubject(table, ft.Name),
 			table: table, oldTrigger: ft,
-		})
+		}
+		// The rows go with the table that held them when the plan drops it.
+		if d.fromTables[ft.CleanupTable] != nil && d.toTables[ft.CleanupTable] != nil {
+			c.cleanup = ft.Cleanup
+		}
+		d.add(c)
 	}
 	for _, seed := range d.seeds {
 		sort.Slice(seed.seed.triggers, func(i, j int) bool {

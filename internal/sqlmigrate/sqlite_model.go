@@ -250,6 +250,21 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 		m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: r.Origin})
 	}
 
+	// The triggers that keep the references a table's documents hold
+	// (#1348). The update's holds the backfill, as an audience's does.
+	for _, d := range out.ReferencesDocuments {
+		for _, t := range d.SQLiteTriggers(qs) {
+			trigger := &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: d.Origin}
+			if strings.HasSuffix(t.Name, "_update") {
+				trigger.Backfill = d.SQLiteBackfillSQL(qs)
+				trigger.BackfillNote = fmt.Sprintf("Backfilling %s reads the documents of every row of %s.", t.Name, d.Table)
+				trigger.When, trigger.BackfillOnWhenChange = d.Reads(), trigger.Backfill
+				trigger.Cleanup, trigger.CleanupTable = d.SQLiteCleanupSQL(qs), d.Sub
+			}
+			m.Triggers = append(m.Triggers, trigger)
+		}
+	}
+
 	graphs, err := modelGraphs(schema, m)
 	if err != nil {
 		return nil, err

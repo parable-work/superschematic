@@ -199,8 +199,9 @@ impl<'r, 'a> References<'r, 'a> {
         now(self.0.add(from, to, role))
     }
 
-    /// Stops `from` pointing at `to` with `role`, or with any role when
-    /// `role` is `None`; answers how many it removed.
+    /// Stops `from` pointing at `to` with `role`, or with any role but
+    /// [`DOCUMENT_ROLE`](super::DOCUMENT_ROLE) when `role` is `None`;
+    /// answers how many it removed.
     pub fn remove(&self, from: &RowRef, to: &RowRef, role: Option<&str>) -> Result<u64, Error> {
         now(self.0.remove(from, to, role))
     }

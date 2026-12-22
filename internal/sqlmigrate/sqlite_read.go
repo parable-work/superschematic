@@ -882,6 +882,10 @@ func (r *databaseReader) trigger(t InspectedTrigger) *Trigger {
 			when = st.When
 			backfillOnWhenChange = st.BackfillOnWhenChange
 			stateGuard = st.StateGuard
+		} else if st.Cleanup != "" {
+			// What a trigger that keeps documents' references read before is
+			// not told apart (#1348), so the plan reads the documents again.
+			backfillOnWhenChange = st.BackfillOnWhenChange
 		} else if st.When != "" || st.BackfillOnWhenChange != "" {
 			gotWhen, wantWhen := sqliteTriggerWhen(definition), sqliteTriggerWhen(st.Definition)
 			if sameSQL(gotWhen, wantWhen) {
@@ -900,6 +904,8 @@ func (r *databaseReader) trigger(t InspectedTrigger) *Trigger {
 			BackfillOnWhenChange: backfillOnWhenChange,
 			When:                 when,
 			BackfillNote:         st.BackfillNote,
+			Cleanup:              st.Cleanup,
+			CleanupTable:         st.CleanupTable,
 			Refuses:              sqliteTriggerRefuses(definition),
 			StateGuard:           stateGuard,
 		}

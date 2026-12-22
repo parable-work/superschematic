@@ -653,7 +653,7 @@ export abstract class Page {
 | Option | What it sets |
 | --- | --- |
 | `title` | the text field that titles each row: a match in it ranks highest, and a hit shows it |
-| `body` | a text field, or a list of them, that holds the row's body; a `RichText` field may be named, and its text [is not indexed yet](/superschematic/guides/rich-text/#search) |
+| `body` | a text field, or a list of them, that holds the row's body; a `RichText` field among them is indexed by [its document's plain text](/superschematic/guides/rich-text/#search) |
 | `scope` | a field holding one value, a text or a key (a relation's among them), that a search may keep to: a workspace, a project |
 | `queue` | the `@queue` class a write that changes the indexed text enqueues on: `sourceTable` and `sourceKey`; required |
 | `comments` | `false` leaves the row's conversation out; indexed when the table implements `Comments` |
@@ -1872,7 +1872,7 @@ export abstract class Note {
 | --- | --- |
 | `@references` `tables` | the tables a reference may point at; any table of the database with one key unless set |
 | `@references` `cleared` | the `@queue` class a target's delete enqueues one message on per reference it clears: `holderTable`, `holderKey`, `targetTable`, `targetKey` and `role` |
-| `@references` `maxPerRow` | the most references one row holds; 1000 unless set |
+| `@references` `maxPerRow` | the most references your app adds to one row; 1000 unless set. The ones [a document holds](#references-a-document-holds) do not count |
 | `@attachments` `released` | the `@queue` class a file's delete enqueues a message on, naming its object: `objectKey`, `contentHash` and `reason`; required |
 | `@attachments` `maxFileBytes` | the largest file; 100 MiB unless set, and at most 5 GiB, the largest object one signed `PUT` uploads |
 | `@attachments` `maxRowBytes` | the most bytes one row's files hold together, uploads under way among them; 1 GiB unless set |
@@ -1940,6 +1940,18 @@ shown locked. A caller who cannot read the row itself is told it is not
 there, and so is one who adds a reference to such a row. Only the owner of
 a row whose audience is not everyone gets `hidden`, how many rows they
 cannot see point at it; anyone else hears of no rows but the ones they see.
+
+### References a document holds
+
+A table with `@references` and a
+[`RichText`](/superschematic/guides/rich-text/) field needs no `add` for
+the rows its documents link to, mention or hold in their blocks (#1348). A
+trigger on the table, `trg_<table>_references_document`, keeps them in
+`<table>_references` under the role `@document`, in the writer's
+transaction. Your app's references and a document's never overwrite or
+delete one another, and a reader tells them apart by the role.
+[Links and backlinks](/superschematic/guides/rich-text/#links-and-backlinks)
+has the rules.
 
 ### Files
 

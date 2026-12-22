@@ -15,7 +15,7 @@ export interface ReferencesOptions {
    * delete clears the references and enqueues nothing.
    */
   readonly cleared?: SchemaClass;
-  /** The most references one row holds; 1000 unless set. */
+  /** The most references the app adds to one row; 1000 unless set. The ones a document holds do not count. */
   readonly maxPerRow?: number;
 }
 
@@ -39,6 +39,10 @@ export interface ReferencesOptions {
  * that point at one (referencedBy) across every table: each held to what the
  * caller may read, so a reference to a row the caller cannot see is left out,
  * and only the owner of a private row hears how many others there are.
+ *
+ * The rows a RichText field of the table links to, mentions or holds in its
+ * blocks are references too (#1348): a trigger keeps them with each write of
+ * the document, under the role @document, which the app's own never have.
  */
 export function references<T>(_options?: ReferencesOptions): ClassDecorator {
   return () => {};

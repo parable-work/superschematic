@@ -293,6 +293,13 @@ const (
 	RefAddedAtField = "addedAt"
 )
 
+// RefDocumentRole is the role of the references a database keeps itself of
+// a table with both @references and a RichText field (#1348): the rows its
+// documents link to, mention and hold in their blocks, which a trigger
+// writes with the document. An app's add, remove and file take every other
+// role, so the two never overwrite one another.
+const RefDocumentRole = "@document"
+
 // RowReferencesClearedFields are the fields the loader fills in a
 // @references declaration's cleared queue: the holder's table and key,
 // the target's, and the role.

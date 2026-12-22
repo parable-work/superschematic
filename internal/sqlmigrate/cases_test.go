@@ -794,6 +794,12 @@ var planCases = []planCase{
 		before: productLines,
 		after:  audienceLines(nil),
 		rows:   audienceRows("each line sees what its product does", "effective_audience"), noSQLite: "add-inherited-audience-sqlite"},
+	// The references a page's documents hold (#1348): kept from a plan on,
+	// which reads the documents there are; of one more table; and no longer,
+	// when the documents go and the references stay.
+	{name: "add-document-references", base: richDeriveDir, before: withoutPageReferences},
+	{name: "widen-document-references", base: richDeriveDir, before: withoutTopicReferences},
+	{name: "drop-document-references", base: richDeriveDir, after: withoutPageDocuments},
 	// Levels added to an @audience both tables have: the plan resolves
 	// every row's lists, each line's after its product's (#1324).
 	{name: "add-audience-levels",

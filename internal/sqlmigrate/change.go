@@ -247,6 +247,9 @@ type change struct {
 	backfill     bool
 	whenBackfill bool
 
+	// cleanup is the dropped trigger's Cleanup, when the change runs it.
+	cleanup string
+
 	// unmodeled is what a table read from a database holds that the model
 	// has no form of, which the change drops by rebuilding the table (D116).
 	unmodeled []string
@@ -367,6 +370,15 @@ func (c *change) backfillSQL() string {
 		return c.trigger.BackfillOnWhenChange
 	}
 	return c.trigger.Backfill
+}
+
+// cleanupStatements deletes the rows the trigger c drops kept, when c.cleanup
+// is set.
+func (c *change) cleanupStatements() []string {
+	if c.cleanup == "" {
+		return nil
+	}
+	return []string{c.cleanup}
 }
 
 // addHazard adds a hazard of class to c, or appends reason to the one c

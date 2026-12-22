@@ -1,0 +1,151 @@
+{
+  "dialect": "postgres",
+  "from": "29796d15c12d4456ba42a431abf4893f82b4426476ae232200087e6ec1d7e580",
+  "hash": "596b8d003640992644679372ac5287ca3f527d69219ab08b404b3e407e2b3c35",
+  "service": "fixture-rich-derive-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "createTable",
+      "phase": "expand",
+      "statements": [
+        "CREATE TABLE page_references (\n  id UUID DEFAULT gen_random_uuid() NOT NULL,\n  page_id UUID NOT NULL,\n  target_table TEXT NOT NULL,\n  target_key TEXT NOT NULL,\n  role TEXT DEFAULT '' NOT NULL,\n  added_by UUID,\n  added_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,\n  CONSTRAINT page_references_pkey PRIMARY KEY (id)\n)",
+        "COMMENT ON TABLE page_references IS 'The rows each Page row points at, by their table and key, each with a role, which a target''s delete clears (D154).'"
+      ],
+      "subject": "table/page_references",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE INDEX idx_page_references_target ON page_references USING BTREE (target_table, target_key)"
+      ],
+      "subject": "table/page_references/index/idx_page_references_target",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE UNIQUE INDEX uq_page_references_target_role ON page_references USING BTREE (page_id, target_table, target_key, role)"
+      ],
+      "subject": "table/page_references/index/uq_page_references_target_role",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "addForeignKey",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE page_references ADD CONSTRAINT fk_page_references_page_id FOREIGN KEY (page_id) REFERENCES page (id) ON DELETE CASCADE"
+      ],
+      "subject": "table/page_references/constraint/fk_page_references_page_id",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION invoice_references_clear() RETURNS trigger AS $$\nBEGIN\n  -- The references to the rows of Invoice a statement deleted (D154),\n  -- cleared, and the row that held each told on its cleared queue.\n  WITH cleared AS (\n    DELETE FROM page_references AS r USING old_rows AS o WHERE r.target_table = 'Invoice' AND r.target_key = o.id::text\n    RETURNING r.page_id::text AS holder_key, r.target_table AS target_table, r.target_key AS target_key, r.role AS reference_role\n  )\n  INSERT INTO reference_cleared_queue (holder_table, holder_key, target_table, target_key, role)\n  SELECT 'Page', holder_key, target_table, target_key, reference_role FROM cleared;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/invoice_references_clear",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "replaceFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION page_references_clear() RETURNS trigger AS $$\nBEGIN\n  -- The references to the rows of Page a statement deleted (D154),\n  -- cleared, and the row that held each told on its cleared queue.\n  DELETE FROM board_references AS r USING old_rows AS o WHERE r.target_table = 'Page' AND r.target_key = o.id::text;\n  WITH cleared AS (\n    DELETE FROM page_references AS r USING old_rows AS o WHERE r.target_table = 'Page' AND r.target_key = o.id::text\n    RETURNING r.page_id::text AS holder_key, r.target_table AS target_table, r.target_key AS target_key, r.role AS reference_role\n  )\n  INSERT INTO reference_cleared_queue (holder_table, holder_key, target_table, target_key, role)\n  SELECT 'Page', holder_key, target_table, target_key, reference_role FROM cleared;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/page_references_clear",
+      "transactional": true
+    },
+    {
+      "index": 7,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION page_references_document() RETURNS trigger AS $$\nBEGIN\n  -- The rows the documents of a row of Page point at (#1348), kept beside\n  -- the references an app adds, under a role of their own.\n  WITH found AS MATERIALIZED (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT t.id::text FROM page AS t WHERE t.id = named.uuid)\n      WHEN 'Invoice' THEN (SELECT t.id::text FROM invoice AS t WHERE t.id = named.uuid)\n      WHEN 'Topic' THEN (SELECT t.slug::text FROM topic AS t WHERE t.slug = named.key)\n      WHEN 'Release' THEN (SELECT t.number::text FROM release AS t WHERE t.number = CASE WHEN named.key ~ '^-?[0-9]{1,18}$' THEN named.key::bigint END)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN named.key ~ '^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$' THEN named.key::uuid WHEN named.key ~ '^[0-9A-Za-z]{1,22}$' THEN (SELECT (lpad(to_hex(mod(div(b.n, 79228162514264337593543950336), 4294967296)::bigint), 8, '0') || lpad(to_hex(mod(div(b.n, 18446744073709551616), 4294967296)::bigint), 8, '0') || lpad(to_hex(mod(div(b.n, 4294967296), 4294967296)::bigint), 8, '0') || lpad(to_hex(mod(div(b.n, 1), 4294967296)::bigint), 8, '0'))::uuid FROM (SELECT sum((strpos('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, i, 1)) - 1) * 62::numeric ^ (length(named.key) - i)) AS n FROM generate_series(1, length(named.key)) AS i) AS b WHERE b.n \u003c 340282366920938463463374607431768211456) END AS uuid FROM (\n      SELECT DISTINCT NEW.id AS holder, coalesce(kind.target, node.v-\u003e'attrs'-\u003e\u003e'table') AS target, node.v-\u003e'attrs'-\u003e\u003ekind.attr AS key\n      FROM (VALUES (NEW.body), (NEW.aside)) AS doc(v)\n      CROSS JOIN LATERAL jsonb_path_query(doc.v, 'strict $.** ? (@.type == \"mention\" || @.type == \"rowLink\" || @.type == \"InvoiceCard\")') AS node(v)\n      JOIN (VALUES ('mention', 'key', NULL), ('rowLink', 'key', NULL), ('InvoiceCard', 'invoice', 'Invoice'), ('InvoiceCard', 'replaces', 'Invoice')) AS kind(type, attr, target) ON kind.type = node.v-\u003e\u003e'type'\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ), gone AS (\n    DELETE FROM page_references AS r WHERE r.page_id = NEW.id AND r.role = '@document'\n      AND NOT EXISTS (SELECT 1 FROM found WHERE found.target = r.target_table AND found.key = r.target_key)\n  )\n  INSERT INTO page_references (page_id, target_table, target_key, role)\n  SELECT holder, target, key, '@document' FROM found WHERE true\n  ON CONFLICT DO NOTHING;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/page_references_document",
+      "transactional": true
+    },
+    {
+      "index": 8,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION release_references_clear() RETURNS trigger AS $$\nBEGIN\n  -- The references to the rows of Release a statement deleted (D154),\n  -- cleared, and the row that held each told on its cleared queue.\n  WITH cleared AS (\n    DELETE FROM page_references AS r USING old_rows AS o WHERE r.target_table = 'Release' AND r.target_key = o.number::text\n    RETURNING r.page_id::text AS holder_key, r.target_table AS target_table, r.target_key AS target_key, r.role AS reference_role\n  )\n  INSERT INTO reference_cleared_queue (holder_table, holder_key, target_table, target_key, role)\n  SELECT 'Page', holder_key, target_table, target_key, reference_role FROM cleared;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/release_references_clear",
+      "transactional": true
+    },
+    {
+      "index": 9,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION topic_references_clear() RETURNS trigger AS $$\nBEGIN\n  -- The references to the rows of Topic a statement deleted (D154),\n  -- cleared, and the row that held each told on its cleared queue.\n  WITH cleared AS (\n    DELETE FROM page_references AS r USING old_rows AS o WHERE r.target_table = 'Topic' AND r.target_key = o.slug::text\n    RETURNING r.page_id::text AS holder_key, r.target_table AS target_table, r.target_key AS target_key, r.role AS reference_role\n  )\n  INSERT INTO reference_cleared_queue (holder_table, holder_key, target_table, target_key, role)\n  SELECT 'Page', holder_key, target_table, target_key, reference_role FROM cleared;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/topic_references_clear",
+      "transactional": true
+    },
+    {
+      "index": 10,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER trg_invoice_references_clear\n  AFTER DELETE ON invoice\n  REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION invoice_references_clear()"
+      ],
+      "subject": "trigger/invoice/trg_invoice_references_clear",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:trigger/page/trg_page_references_document",
+          "reason": "Backfilling trg_page_references_document reads the documents of every row of page while the new trigger's lock blocks writes to page.",
+          "subject": "trigger/page/trg_page_references_document"
+        }
+      ],
+      "index": 11,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER trg_page_references_document\n  AFTER INSERT OR UPDATE OF body, aside ON page\n  FOR EACH ROW EXECUTE FUNCTION page_references_document()",
+        "INSERT INTO page_references (page_id, target_table, target_key, role)\n  SELECT holder, target, key, '@document' FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT t.id::text FROM page AS t WHERE t.id = named.uuid)\n      WHEN 'Invoice' THEN (SELECT t.id::text FROM invoice AS t WHERE t.id = named.uuid)\n      WHEN 'Topic' THEN (SELECT t.slug::text FROM topic AS t WHERE t.slug = named.key)\n      WHEN 'Release' THEN (SELECT t.number::text FROM release AS t WHERE t.number = CASE WHEN named.key ~ '^-?[0-9]{1,18}$' THEN named.key::bigint END)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN named.key ~ '^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$' THEN named.key::uuid WHEN named.key ~ '^[0-9A-Za-z]{1,22}$' THEN (SELECT (lpad(to_hex(mod(div(b.n, 79228162514264337593543950336), 4294967296)::bigint), 8, '0') || lpad(to_hex(mod(div(b.n, 18446744073709551616), 4294967296)::bigint), 8, '0') || lpad(to_hex(mod(div(b.n, 4294967296), 4294967296)::bigint), 8, '0') || lpad(to_hex(mod(div(b.n, 1), 4294967296)::bigint), 8, '0'))::uuid FROM (SELECT sum((strpos('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, i, 1)) - 1) * 62::numeric ^ (length(named.key) - i)) AS n FROM generate_series(1, length(named.key)) AS i) AS b WHERE b.n \u003c 340282366920938463463374607431768211456) END AS uuid FROM (\n      SELECT DISTINCT h.id AS holder, coalesce(kind.target, node.v-\u003e'attrs'-\u003e\u003e'table') AS target, node.v-\u003e'attrs'-\u003e\u003ekind.attr AS key\n      FROM page AS h CROSS JOIN LATERAL (VALUES (h.body), (h.aside)) AS doc(v)\n      CROSS JOIN LATERAL jsonb_path_query(doc.v, 'strict $.** ? (@.type == \"mention\" || @.type == \"rowLink\" || @.type == \"InvoiceCard\")') AS node(v)\n      JOIN (VALUES ('mention', 'key', NULL), ('rowLink', 'key', NULL), ('InvoiceCard', 'invoice', 'Invoice'), ('InvoiceCard', 'replaces', 'Invoice')) AS kind(type, attr, target) ON kind.type = node.v-\u003e\u003e'type'\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ) AS found WHERE true\n  ON CONFLICT DO NOTHING"
+      ],
+      "subject": "trigger/page/trg_page_references_document",
+      "transactional": true
+    },
+    {
+      "index": 12,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER trg_release_references_clear\n  AFTER DELETE ON release\n  REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION release_references_clear()"
+      ],
+      "subject": "trigger/release/trg_release_references_clear",
+      "transactional": true
+    },
+    {
+      "index": 13,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER trg_topic_references_clear\n  AFTER DELETE ON topic\n  REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION topic_references_clear()"
+      ],
+      "subject": "trigger/topic/trg_topic_references_clear",
+      "transactional": true
+    }
+  ],
+  "to": "d07c82ef7f08daa1ba7ad842d9de57112b9d0c2fa39d1f6ec7a3e750770a5836",
+  "toModel": null,
+  "version": 1
+}

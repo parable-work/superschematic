@@ -162,8 +162,9 @@ impl<'r, 'a, C: CoreClient> References<'r, 'a, C> {
         self.0.add(from, to, role).await
     }
 
-    /// Stops `from` pointing at `to` with `role`, or with any role when
-    /// `role` is `None`; answers how many it removed.
+    /// Stops `from` pointing at `to` with `role`, or with any role but
+    /// [`DOCUMENT_ROLE`](super::DOCUMENT_ROLE) when `role` is `None`;
+    /// answers how many it removed.
     pub async fn remove(
         &self,
         from: &RowRef,
