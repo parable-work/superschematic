@@ -19,6 +19,13 @@ func (e EndpointInfo) repeats() bool {
 	return e.Operation != nil && (e.Operation.BatchOperation != nil || e.Operation.ExportOperation != nil)
 }
 
+// Exports reports whether the endpoint is an export (#820), which answers its
+// rows as the lines of a stream (BinaryStream): an SDK's method yields each,
+// a value of OutputType, and fails at the last line of one cut short.
+func (e EndpointInfo) Exports() bool {
+	return e.Operation != nil && e.Operation.ExportOperation != nil
+}
+
 // bindRepeated moves the batches and the exports among view's Endpoints to
 // RepeatedEndpoints, each with the endpoint it repeats. One of an operation
 // the project implements (EndpointInfo.TableByHand) stays, to be implemented

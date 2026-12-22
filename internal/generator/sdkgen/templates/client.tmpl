@@ -215,6 +215,57 @@ export async function* pageItems<T>(
 }
 
 {{ end -}}
+{{ if .HasExports -}}
+/**
+ * Yields the rows of an export as its lines come (#820). The last line is no
+ * row and says how the export ended: with every row sent, or with the
+ * problem its server could not go on for, which this throws as an ApiError.
+ * A stream that ends without one was cut, a NetworkError. A loop left before
+ * the end ends the request.
+ */
+export async function* exportRows<T>(
+  operation: string,
+  stream: BinaryStreamResponse,
+  parse: (row: any) => T
+): AsyncGenerator<T, void, undefined> {
+  const reader = stream.body.getReader();
+  const decoder = new TextDecoder();
+  let pending: string[] = [];
+  let rows = 0;
+  try {
+    for (;;) {
+      let chunk: { done: boolean; value?: Uint8Array };
+      try {
+        chunk = await reader.read();
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new NetworkError(`${operation} was cut after ${rows} rows: ${reason}`);
+      }
+      if (chunk.done) {
+        throw new NetworkError(`${operation} was cut after ${rows} rows`);
+      }
+      const lines = decoder.decode(chunk.value, { stream: true }).split('\n');
+      pending.push(lines[0]);
+      for (const next of lines.slice(1)) {
+        const line = JSON.parse(pending.join(''));
+        pending = [next];
+        if (line?.$end !== undefined) {
+          return;
+        }
+        if (line?.$error !== undefined) {
+          const problem = line.$error;
+          throw new ApiError(problem.detail || 'The export failed', problem.status, problem, undefined, problem.requestId);
+        }
+        rows++;
+        yield parse(line);
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
+{{ end -}}
 {{ if .HasFilteredEndpoints -}}
 /** The operators of a filter, in the order the routes read them (D106). */
 const filterOperators = ['eq', 'ne', 'in', 'notIn', 'gt', 'gte', 'lt', 'lte', 'contains', 'isNull'];

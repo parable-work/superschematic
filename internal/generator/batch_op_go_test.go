@@ -62,6 +62,37 @@ var (
 func batchOpBuild(t *testing.T, dialect, language, createSQL string) string {
 	t.Helper()
 	outputRoot := testpaths.TempDir(t)
+	batchOpRun(t, outputRoot, func(db, api *schemaconfig.SchemaConfig) {
+		db.Outputs["sql"] = map[string]any{"dialects": []any{dialect, map[string]string{"postgres": "sqlite", "sqlite": "postgres"}[dialect]}}
+		api.Outputs["api"] = map[string]any{"enabled": true, "language": language}
+		api.Outputs["types"] = map[string]any{strings.ToLower(language): map[string]any{"enabled": true}}
+		delete(api.Outputs, "sdk")
+	})
+	ddl := filepath.Join(outputRoot, createSQL)
+	if createSQL == "" {
+		ddl = filepath.Join(APIDir(outputRoot, batchOpAPI), "testdata", "create.sql")
+	}
+	if err := os.MkdirAll(filepath.Dir(ddl), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if dialect != "sqlite" {
+		pgtest.WriteCreateSQL(t, filepath.Join(SQLDir(outputRoot, batchOpDB), "create.sql"), ddl)
+		return outputRoot
+	}
+	create, err := os.ReadFile(filepath.Join(SQLDir(outputRoot, batchOpDB), SQLiteSubdir, "create.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ddl, create, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return outputRoot
+}
+
+// batchOpRun builds batchOpDB and batchOpAPI into outputRoot as build-all
+// does, with the outputs configure leaves in their configs.
+func batchOpRun(t *testing.T, outputRoot string, configure func(db, api *schemaconfig.SchemaConfig)) {
+	t.Helper()
 	schemas := map[string]*ir.Schema{}
 	configs := map[string]*schemaconfig.SchemaConfig{}
 	for _, service := range []string{batchOpDB, batchOpAPI} {
@@ -73,10 +104,7 @@ func batchOpBuild(t *testing.T, dialect, language, createSQL string) string {
 		held.Outputs = maps.Clone(cfg.Outputs)
 		schemas[service], configs[service] = schema, &held
 	}
-	configs[batchOpDB].Outputs["sql"] = map[string]any{"dialects": []any{dialect, map[string]string{"postgres": "sqlite", "sqlite": "postgres"}[dialect]}}
-	configs[batchOpAPI].Outputs["api"] = map[string]any{"enabled": true, "language": language}
-	configs[batchOpAPI].Outputs["types"] = map[string]any{strings.ToLower(language): map[string]any{"enabled": true}}
-	delete(configs[batchOpAPI].Outputs, "sdk")
+	configure(configs[batchOpDB], configs[batchOpAPI])
 	for _, service := range []string{batchOpDB, batchOpAPI} {
 		result, err := Run(schemas[service], configs[service], Options{
 			OutputRoot: outputRoot,
@@ -103,25 +131,6 @@ func batchOpBuild(t *testing.T, dialect, language, createSQL string) string {
 			}
 		}
 	}
-	ddl := filepath.Join(outputRoot, createSQL)
-	if createSQL == "" {
-		ddl = filepath.Join(APIDir(outputRoot, batchOpAPI), "testdata", "create.sql")
-	}
-	if err := os.MkdirAll(filepath.Dir(ddl), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if dialect != "sqlite" {
-		pgtest.WriteCreateSQL(t, filepath.Join(SQLDir(outputRoot, batchOpDB), "create.sql"), ddl)
-		return outputRoot
-	}
-	create, err := os.ReadFile(filepath.Join(SQLDir(outputRoot, batchOpDB), SQLiteSubdir, "create.sql"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(ddl, create, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return outputRoot
 }
 
 // TestGoBatchOpEndToEnd serves batchOpAPI as a Go server over its database

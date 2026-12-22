@@ -38,6 +38,7 @@ type NamespaceInfo struct {
 	HasSortedEndpoints   bool           // Whether an endpoint takes a sort (SortBy, D60 amended); the namespace then imports withSort
 	HasFileUpload        bool           // Whether namespace has a file upload endpoint, whose methods name RequestOptions
 	HasFileDownload      bool           // Whether namespace has a FileDownload endpoint (D81), whose methods resolve to DownloadedFile
+	HasExports           bool           // Whether namespace has an export (#820), whose method yields its rows
 	HasBinaryStream      bool           // Whether namespace has an @httpBinaryStream endpoint (D167), whose methods resolve to BinaryStreamResponse
 	ScopeParamName       string         // Name of the hoisted scope parameter if IsScopedNS
 	Imports              []string       // Unique list of types to import from types package
@@ -182,6 +183,9 @@ type EndpointInfo struct {
 	// every other: the method resolves to a BinaryStreamResponse, the
 	// success body unread, not to OutputType.
 	BinaryStream *ir.HTTPBinaryStreamDef
+	// Export is set for an export (#820), whose method yields the rows its
+	// stream's lines hold.
+	Export bool
 	// Idempotent is the endpoint's @idempotent config (D140, #594), nil for
 	// non-idempotent operations: the method sends an Idempotency-Key, its
 	// options' idempotencyKey or a UUID it makes.
@@ -343,6 +347,7 @@ type SDKOutput struct {
 	Namespaces                []NamespaceInfo // All namespaces
 	HasAuth                   bool            // Whether any endpoint requires auth
 	HasFilteredEndpoints      bool            // Whether any endpoint takes a filter (FilterBy, D106), which gates filterParams and withFilter in client.ts
+	HasExports                bool            // Whether any endpoint is an export (gates exportRows, #820)
 	HasPagedEndpoints         bool            // Whether any endpoint is @paginated (gates Page and pageItems, D60)
 	HasSubscribableEndpoints  bool            // Whether any endpoint is @subscribable (gates SubscribeOptions and HttpClient.subscribe, #696)
 	HasCollaborativeEndpoints bool            // Whether any behavior member uses Collaborative (gates collaborative.ts and onSignal, #697)
@@ -532,7 +537,10 @@ func Generate(apiOutput *apigen.APIOutput, parseableTypes map[string]bool, clock
 		if sdkEndpoint.FileDownload != nil {
 			namespaceMap[ns].HasFileDownload = true
 		}
-		if sdkEndpoint.BinaryStream != nil {
+		if sdkEndpoint.Export {
+			namespaceMap[ns].HasExports = true
+			output.HasExports = true
+		} else if sdkEndpoint.BinaryStream != nil {
 			namespaceMap[ns].HasBinaryStream = true
 		}
 		if sdkEndpoint.Page != nil {
@@ -671,8 +679,9 @@ func convertEndpoint(ep apigen.EndpointInfo, parseableTypes map[string]bool, uni
 
 	httpMethod := ep.Method
 
-	// A stream (D167) is returned unread: there is no value to parse.
-	hasOutputParser := ep.OutputType != "" && ep.BinaryStream == nil &&
+	// A stream (D167) is returned unread: there is no value to parse, but
+	// for an export's rows.
+	hasOutputParser := ep.OutputType != "" && (ep.BinaryStream == nil || ep.Exports()) &&
 		!codegen.IsLanguagePrimitive(ep.OutputType) &&
 		parseableTypes[ep.OutputType]
 
@@ -722,6 +731,7 @@ func convertEndpoint(ep apigen.EndpointInfo, parseableTypes map[string]bool, uni
 		FileUploadFields: fileUploadFields,
 		FileDownload:     ep.FileDownload,
 		BinaryStream:     ep.BinaryStream,
+		Export:           ep.Exports(),
 		Idempotent:       ep.Idempotent,
 		Subscribable:     ep.Subscribable,
 		WriteTable:       writeTable(ep.Operation),

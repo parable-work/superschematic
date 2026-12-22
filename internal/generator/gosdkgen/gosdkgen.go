@@ -162,6 +162,9 @@ type SDKOutput struct {
 	// (@paginated, D60); runtime/runtime.go then carries PageRequest, Page
 	// and AllItems, and namespaces/validation.go pageLimitErrors.
 	HasPagedEndpoints bool
+	// HasExports reports whether an endpoint is an export (#820): the
+	// runtime package then holds ExportRows, which reads one.
+	HasExports bool
 	// HasSubscribableEndpoints reports whether an endpoint carries
 	// @subscribable (#696); the SDK then defines SubscribeOptions and
 	// DoSubscribe for SSE live subscriptions.
@@ -334,6 +337,10 @@ type EndpointInfo struct {
 	// operation streams its success body as (D167), "" for every other:
 	// the method returns *runtime.BinaryStream, not OutputType.
 	BinaryStreamContentType string
+	// ExportGoType is the row an export yields (#820), "" for every other:
+	// the method returns an iterator of them, over the stream the
+	// unexported StreamMethodName opens.
+	ExportGoType string
 	// Idempotent marks an @idempotent operation (D140): the method sends
 	// an Idempotency-Key, the one its context carries
 	// (runtime.WithIdempotencyKey) or a UUID it makes.
@@ -731,6 +738,9 @@ func Generate(apiOutput *apigen.APIOutput, modulePath, packageName string, clock
 		if converted.Page != nil {
 			output.HasPagedEndpoints = true
 		}
+		if converted.ExportGoType != "" {
+			output.HasExports = true
+		}
 		if converted.Subscribable != nil {
 			output.HasSubscribableEndpoints = true
 		}
@@ -918,6 +928,10 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		outputGoType = "*runtime.BinaryStream"
 		binaryStreamContentType = ep.BinaryStream.ContentType
 	}
+	exportGoType := ""
+	if ep.Exports() {
+		exportGoType = qualifyType(ep.OutputType, scalarSymbols)
+	}
 
 	var subscribeMethodName, subscribeGoType string
 	var subscribeDecodesRow bool
@@ -941,6 +955,7 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		OutputGoType:            outputGoType,
 		FileDownload:            ep.FileDownload != nil,
 		BinaryStreamContentType: binaryStreamContentType,
+		ExportGoType:            exportGoType,
 		Idempotent:              ep.Idempotent != nil,
 		OutputArrayDepth:        ep.OutputArrayDepth(),
 		OutputIsMap:             ep.OutputIsMap,
@@ -1198,7 +1213,7 @@ func WriteSDKWithToolsProfiled(output *SDKOutput, apiOutput *apigen.APIOutput, o
 			NeedsStrings:     needsStrings,
 			NeedsFilterparse: needsFilterparse,
 			NeedsJSON:        needsFilterparse || namespaceSorts(ns) || namespaceSubscribable(ns),
-			NeedsIter:        namespacePages(ns) || namespaceSubscribable(ns),
+			NeedsIter:        namespacePages(ns) || namespaceSubscribable(ns) || namespaceExports(ns),
 		}
 		namespacePath := filepath.Join(outputDir, "namespaces", strings.ToLower(ns.Name)+".go")
 		if err := generateFile(renderer, "namespace.tmpl", namespacePath, namespaceOutput, customFuncs); err != nil {
@@ -1632,6 +1647,17 @@ func namespacePages(ns NamespaceInfo) bool {
 	return false
 }
 
+// namespaceExports reports whether an endpoint of the namespace is an export
+// (#820), whose method returns an iter.Seq2.
+func namespaceExports(ns NamespaceInfo) bool {
+	return slices.ContainsFunc(ns.AllEndpoints(), func(ep EndpointInfo) bool { return ep.ExportGoType != "" })
+}
+
+// StreamMethodName is the unexported method that opens an export's stream.
+func (e EndpointInfo) StreamMethodName() string {
+	return "open" + e.MethodName
+}
+
 func endpointUsesTypes(endpoint EndpointInfo) bool {
 	if endpointHasValidationConstraints(endpoint) {
 		return true
@@ -1639,7 +1665,7 @@ func endpointUsesTypes(endpoint EndpointInfo) bool {
 	if strings.Contains(endpoint.InputType, "types.") {
 		return true
 	}
-	if strings.Contains(endpoint.OutputGoType, "types.") {
+	if strings.Contains(endpoint.OutputGoType, "types.") || strings.Contains(endpoint.ExportGoType, "types.") {
 		return true
 	}
 	for _, arg := range endpoint.ScalarArgs {
