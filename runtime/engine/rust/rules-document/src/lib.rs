@@ -6,11 +6,13 @@
 //! - [`derive`]: its plain text, and the rows it names.
 //! - [`tree`]: its tree in a `Collaborative` draft, read and written.
 //! - [`adopt`]: which blocks of a document without ids are the draft's.
+//! - [`markdown`]: its text form, read and written.
 
 pub mod adopt;
 pub mod check;
 pub mod derive;
 mod diff;
+pub mod markdown;
 pub mod model;
 pub mod tree;
 pub mod vocab;
