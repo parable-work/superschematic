@@ -3796,8 +3796,8 @@ export abstract class FulfilOrders {}
     which makes no revision.
   - *IAM: the migrator, narrowly.* The migrator holds the stack's
     worker pool scaler role, a custom role bootstrap creates
-    (`<stack>_worker_pool_scaler`: `run.workerPools.get` and
-    `run.workerPools.update` and nothing else), on each scaled pool
+    (`<stack>_worker_pool_scaler`: `run.workerpools.get` and
+    `run.workerpools.update` and nothing else), on each scaled pool
     alone (`<worker>.scaler`, a `WorkerPoolIamMember`). `update` is the
     narrowest permission that sets a count. It would let its holder
     change the pool's image or environment only with

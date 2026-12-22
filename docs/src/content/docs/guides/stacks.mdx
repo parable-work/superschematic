@@ -2184,8 +2184,8 @@ deploy creates the pool at `instances` and then leaves the scaler's count
 alone.
 
 The `migrator` holds a role `stack bootstrap` creates,
-`<stack>_worker_pool_scaler`, with `run.workerPools.get` and
-`run.workerPools.update`, on each scaled pool alone, and may run the
+`<stack>_worker_pool_scaler`, with `run.workerpools.get` and
+`run.workerpools.update`, on each scaled pool alone, and may run the
 migration job with overrides. A project bootstrapped before this release
 runs `stack bootstrap` once more before it deploys a range. Each scaled
 worker costs a short job execution a minute and a scheduler job; a worker
