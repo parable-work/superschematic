@@ -55,6 +55,8 @@ on:
       - runtime/engine/rust/rules-behaviors/Cargo.toml
       - runtime/engine/rust/rules-behaviors/declarations/**
       - runtime/engine/rust/rules-behaviors/src/**
+      - runtime/engine/rust/rules-document/Cargo.toml
+      - runtime/engine/rust/rules-document/src/**
       - runtime/engine/rust/rules-wasm/Cargo.toml
       - runtime/engine/rust/rules-wasm/src/**
       - scripts/prebuilt_deps.py
