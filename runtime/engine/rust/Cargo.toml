@@ -10,7 +10,9 @@ resolver = "2"
 # WebAssembly binding (rules-wasm, which @superschematic/rules loads and
 # whose native build is the rules archive a Go binary links) and its
 # adapter for a hand-written Rust server over tokio-postgres or rusqlite
-# (rules-adapter). Development mode (D117) is the pure request handler over
+# (rules-adapter). A RichText field's document, its checker, its tree in a
+# Collaborative draft and its Markdown, is a pure crate of its own
+# (rules-document, #1348). Development mode (D117) is the pure request handler over
 # the development layout (rules-handler) and its store over SQLite, a file
 # or a database in memory (rules-dev); runtime mode is the same handler
 # over each type's own table, a publish a migration (rules-runtime). The
@@ -19,7 +21,7 @@ resolver = "2"
 # development mode and the adapter share (pg) classifies a server's error
 # and opens a connection with the TLS its sslmode asks. The engine of D58,
 # whose crates sat here beside these, is gone (D103, #587).
-members = ["audit", "ifc", "pg", "rules", "rules-adapter", "rules-behaviors", "rules-dev", "rules-handler", "rules-handler-wasm", "rules-runtime", "rules-testkit", "rules-wasm"]
+members = ["audit", "ifc", "pg", "rules", "rules-adapter", "rules-behaviors", "rules-dev", "rules-document", "rules-handler", "rules-handler-wasm", "rules-runtime", "rules-testkit", "rules-wasm"]
 exclude = ["patches/loro-internal"]
 
 # Pure hostless wasm32-unknown-unknown build of Loro for the Collaborative

@@ -1027,6 +1027,13 @@ export function postgresRulesStore(queryable: OrmQueryable): RulesStore {
 /** The savepoint postgresRulesStore applies a change set in, named apart from the ORM's nested transactions' sp_<depth>. */
 const APPLY_SAVEPOINT = 'rules_apply';
 
+/**
+ * Collaborative's operations that merge an edit into a row's draft and may
+ * commit it (#697, #1348). When the database refuses that commit, one runs
+ * again and keeps the edit in the draft, with the reason.
+ */
+const COLLABORATIVE_MERGES: ReadonlySet<string> = new Set(['applyUpdate', 'editDocument', 'annotate', 'removeAnnotation']);
+
 /** Rolls a unit back to its savepoint and releases it. A rollback that fails (a broken connection) is let go: the error that undid the unit is the one thrown. */
 async function undo(exec: (text: string) => Promise<unknown>): Promise<void> {
   try {
@@ -1459,7 +1466,7 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
         const use = table.uses.find(u => u.id === opAction.useId);
         if (use?.behavior === 'Collaborative') {
           const reasonMessage = error instanceof Error ? error.message : String(error);
-          if (opAction.operation === 'applyUpdate') {
+          if (COLLABORATIVE_MERGES.has(opAction.operation)) {
             const rawParams = (opAction.params ?? {}) as Record<string, unknown>;
             if (rawParams._deferCommitReason === undefined) {
               const deferredCommand: CoreCommand = {

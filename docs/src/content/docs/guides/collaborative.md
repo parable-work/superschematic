@@ -66,6 +66,7 @@ Each named field maps deterministically to a Loro container inside the row's `Lo
 | `string` and string scalars (`Markdown`, `Name`, etc.) | `LoroText` | Rich text / ProseMirror (`loro-prosemirror`) and CodeMirror (`loro-codemirror`) compatible |
 | `@jsonField` structs, maps (`Record<K, V>`), `Generic.JSON` | `LoroMap` | Nested objects and arrays become nested Loro containers |
 | Lists (`T[]`) | `LoroMovableList` | Supports concurrent inserts, deletes, and index moves |
+| `RichText` | `LoroTree` | One node per block, with its text and marks. See [Documents](#documents) |
 
 The schema verifier refuses fields that cannot be collaboratively merged: `@key` columns, relations and relation FK columns, `@stateMachine` columns, `@fenced` counters, behavior-owned columns, `Constants` fields, `Secret<T>`, and `Encrypted<T>`.
 
@@ -78,6 +79,70 @@ It also refuses a field whose pattern the rules core cannot run, and names the p
 - The escapes `\d`, `\w`, `\s`, `\D`, `\W` and `\S` (`\s` is ECMAScript's white space), `\t`, `\n`, `\v`, `\f`, `\r`, `\0`, `\xHH` and `\uHHHH`, and an escaped mark such as `\.`, inside a class and outside one.
 
 Lookarounds, backreferences, word boundaries (`\b`), Unicode properties (`\p{L}`), lazy quantifiers, and any other escaped letter are outside the subset. Every built-in scalar's pattern is inside it, `Text.Markdown`'s `^[\s\S]*$` among them.
+
+## Documents
+
+A `RichText` field holds a document: headings, lists, callouts, images and your own blocks (#1348). List it in `fields` like any other, and its draft is a tree with one node per block. Two people who change different blocks, or different words of one block, both keep their changes. A person can type in a block while another moves it, wraps it or turns it into a heading.
+
+Each block has an id, `attrs.id` in the document's JSON. The id stays when the block moves, changes type, or is written again by an API call. Comments and agents name blocks by it.
+
+### Edit a document from the API
+
+An agent or a script does not need Loro. Four operations read and change the document in JSON or Markdown:
+
+| Operation | What it does |
+| --- | --- |
+| `readDocument` | Reads the draft's document, with the ids of its blocks, as JSON or as Markdown |
+| `editDocument` | Makes a list of edits, all or none |
+| `annotate` | Marks a phrase as what a comment thread is about |
+| `removeAnnotation` | Takes a thread's marks away |
+
+```ts
+const { markdown, draftSeq } = await sdk.pages.collaborative.readDocument(pageId, {
+  field: 'body',
+  format: 'markdown',
+  ids: true,
+});
+
+await sdk.pages.collaborative.editDocument(pageId, {
+  field: 'body',
+  format: 'markdown',
+  edits: [
+    { replaceText: 'Monday', with: 'Friday' },
+    { replaceSection: 'Risks', with: '- The date\n- The cost' },
+    { insert: '## Next steps', at: 'end' },
+  ],
+});
+```
+
+Each edit is one of these:
+
+| Edit | Effect |
+| --- | --- |
+| `{ insert, before }`, `{ insert, after }`, `{ insert, into }` | Adds blocks beside a block, or last inside one |
+| `{ insert, at: 'start' }`, `{ insert, at: 'end' }` | Adds blocks at an end of the document |
+| `{ replace, with }` | Puts blocks in the place of a block |
+| `{ replaceSection, with }` | Replaces what is under a heading, named by its words or its id |
+| `{ replaceText, with, in? }` | Replaces a piece of text that stands in one place alone |
+| `{ delete }` | Deletes a block |
+| `{ move, before }`, and the other places | Moves a block |
+| `{ setDocument }` | Makes the document this one. Blocks that stay the same keep their ids |
+
+An edit merges into the draft as another person's edit does, and open editors show it at once. It commits by the same rules as `applyUpdate`. If its content breaks the document's rules, the operation refuses with `invalid_content` and says where. A block id that is gone is `block_not_found`. Words that are not there are `text_not_found`, and words in several places are `text_not_unique`. Pass `expectedSeq`, the `draftSeq` you read, to refuse when anybody edited since.
+
+`annotate` takes the two ends of the phrase and the words between them. An offset counts Unicode code points of the block's text, and a line break or a mention counts as one. In `quote`, a line break is a new line and a mention is nothing. Each text block in the range has a line of its own, and an empty block has an empty line. If the words at that place are different now, the operation refuses with `quote_changed`. `annotate` and `removeAnnotation` need the `comment` level of a table whose `@audience` has [levels](/superschematic/guides/api-routes/#read-comment-edit), and `editDocument` needs `edit`.
+
+### Write the field itself
+
+You can also create or update the row with a document. The core checks it and refuses the write with `invalid_instance` if it breaks a rule. An update makes the smallest edit of the draft that gives the new document, so an open editor keeps its caret and blocks keep their ids. Open editors get it as a `draftUpdate` signal.
+
+- An update sets the whole field. Uncommitted edits of that field that are not in the new value are undone. Edits of other documents of the row stay in the draft.
+- A value without block ids leaves the row without them until the next commit. `readDocument` always has them.
+- To empty a document, write `content: []`. A row's fields change by a merge patch, so leaving `content` out leaves the old blocks.
+
+### Blocks that leave
+
+A block that somebody deletes stays in the draft, hidden and empty. If another person was typing in it at that moment, their words show as a paragraph instead of being lost. When the history is cut (`shallowAfterCommits`), the server deletes up to 32 hidden blocks that had left before the cut before that one.
 
 ## Expose HTTP routes and live streams
 
@@ -101,6 +166,9 @@ This generates the complete set of routes under `/api/documents/{id}/collaborati
 | `.../commit` | `POST` | Explicitly validates and commits a pending draft (optionally fenced by `expectedSeq`) |
 | `.../discard-draft` | `POST` | Resets uncommitted draft edits back to the row's committed values and emits `draftDiscarded` |
 | `.../list-history` | `GET`/`POST` | Paginates the truncated commit history sub-table when `history.enabled` is true |
+| `.../read-document` | `POST` | Reads a `RichText` field's document as JSON or Markdown |
+| `.../edit-document` | `POST` | Edits a `RichText` field's document by block id, heading or words |
+| `.../annotate`, `.../remove-annotation` | `POST` | Adds or removes a comment thread's marks on a phrase |
 | `.../send-presence` | `POST` | Validates and broadcasts an ephemeral `presence` signal (cursor, selection, or Loro `EphemeralStore` payload) without writing any database rows |
 
 ### Streaming committed signals to `SubscriptionHub`
@@ -184,5 +252,5 @@ session.disconnect();
 ## Compaction, shallow snapshots, and limits
 
 - **`compactAfterUpdates`** (default `64`): Folds pending incremental updates in the `updates` sub-table into the single row snapshot so reads stay fast.
-- **`shallowAfterCommits`** (default `100`): Periodically truncates the Loro DAG into a **shallow snapshot** to bound storage growth. Clients holding updates older than the shallow root receive `409 stale_base`, causing `CollaborativeSession` to reset cleanly to the latest snapshot.
+- **`shallowAfterCommits`** (default `100`): Periodically truncates the Loro DAG into a **shallow snapshot** to bound storage growth. Clients holding updates older than the shallow root, or built on edits the draft does not have, receive `409 stale_base`, causing `CollaborativeSession` to reset cleanly to the latest snapshot.
 - **Size and rate limits**: `maxUpdateBytes` (default 256 KiB), `maxDocumentBytes` (default 1 MiB, measured on the compressed Loro snapshot), and `maxUpdatesPerMinute` (default `600` per editor per row) protect the database from oversized payloads and abuse.
