@@ -444,9 +444,7 @@ impl Spec {
     pub fn accepts(&self, rule: &AttrRule<'_>, value: &Value) -> bool {
         match rule {
             AttrRule::Standard(attr) => attr.rule.accepts(value),
-            AttrRule::Custom { schema, .. } => {
-                storable_value(value) && (self.check)(schema, value)
-            }
+            AttrRule::Custom { schema, .. } => storable_value(value) && (self.check)(schema, value),
         }
     }
 
