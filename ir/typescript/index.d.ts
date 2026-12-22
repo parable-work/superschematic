@@ -112,7 +112,7 @@ export interface FieldDef {
 /** One of a RichText field's own blocks, from its @block class. */
 export type RichTextBlockDef = {
   name: string;
-  content: string;
+  content: 'none' | 'blocks';
   /** The JSON Schema of the block's attributes. */
   attrs: Record<string, unknown>;
   /** The attributes that hold the key of a row of a table. */
