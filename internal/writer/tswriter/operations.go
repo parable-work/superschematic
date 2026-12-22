@@ -208,6 +208,13 @@ func (e *emitter) emitBehaviorOperationsSet(set *ir.OperationSet, owner string) 
 	if set.BehaviorOperations.MCP != nil {
 		options = append(options, "mcp: "+behaviorOperationsMCPLiteral(set.BehaviorOperations.MCP))
 	}
+	if batch := set.BehaviorOperations.Batch; len(batch) > 0 {
+		var entries []string
+		for _, name := range slices.Sorted(maps.Keys(batch)) {
+			entries = append(entries, tsObjectKey(name)+": "+batchLiteral(batch[name]))
+		}
+		options = append(options, "batch: { "+strings.Join(entries, ", ")+" }")
+	}
 	if literal := optionalObjectLiteral(options); literal != "" {
 		fmt.Fprintf(&e.body, "@%s(%s, %s)\n", e.use("behaviorOperations"), e.ident(table, "table"), literal)
 	} else {
@@ -226,6 +233,15 @@ func (e *emitter) emitBehaviorOperationsSet(set *ir.OperationSet, owner string) 
 	e.emitMiddlewareDecorators("", set.Middleware)
 	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
 	fmt.Fprintf(&e.body, "export abstract class %s {}\n", e.ident(set.Name, "operation set"))
+}
+
+// batchLiteral renders a batch option (#819): true, or the most rows a
+// request may name.
+func batchLiteral(batch *ir.BatchConfig) string {
+	if batch == nil || batch.Max == 0 {
+		return "true"
+	}
+	return fmt.Sprintf("{ max: %d }", batch.Max)
 }
 
 func behaviorOperationsMCPLiteral(mcp *ir.BehaviorOperationsMCP) string {
@@ -609,6 +625,12 @@ func (e *emitter) emitOperation(setName string, op *ir.FieldDef) {
 			if op.TableOperation.OverridePermission != "" {
 				parts = append(parts, "overridePermission: "+quote(op.TableOperation.OverridePermission))
 			}
+		}
+		if op.TableOperation.Batch != nil {
+			parts = append(parts, "batch: "+batchLiteral(op.TableOperation.Batch))
+		}
+		if op.TableOperation.Export {
+			parts = append(parts, "export: true")
 		}
 		fmt.Fprintf(&e.body, "  @%s(%s)\n", e.use("tableOperation"), optionalObjectLiteral(parts))
 	}

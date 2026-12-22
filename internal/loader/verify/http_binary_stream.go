@@ -30,7 +30,9 @@ func checkHTTPBinaryStreams(schema *ir.Schema, r *Result) {
 			continue
 		}
 		for _, op := range set.Operations {
-			if op == nil || op.HTTPBinaryStream == nil {
+			if op == nil || op.HTTPBinaryStream == nil || op.ExportOperation != nil {
+				// An export's stream (#820) is the generated route's, and
+				// its SDK methods read it line by line.
 				continue
 			}
 			owner := set.Name + "." + op.Name

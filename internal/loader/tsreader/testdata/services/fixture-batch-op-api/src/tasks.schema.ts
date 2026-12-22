@@ -1,0 +1,133 @@
+import { Identity, Temporal } from "superscalar";
+import { Nullable, Validate } from "@superschematic/schema";
+import {
+  Authenticated,
+  FilterBy,
+  HttpMethod,
+  SortBy,
+  auth,
+  behaviorOperations,
+  idempotent,
+  paginated,
+  requirePermission,
+  rest,
+  source,
+  tableOperation
+} from "@superschematic/api";
+import { Board, Task } from "@schemas/fixture-batch-op-db";
+
+// A board.
+@source(Board)
+export abstract class BoardView {
+  id: Identity.UUID;
+  name: string;
+}
+
+// What a caller sets to make a board.
+@source(Board)
+export abstract class CreateBoardInput {
+  name: string;
+}
+
+// A task as its readers see it.
+@source(Task)
+export abstract class TaskView {
+  id: Identity.UUID;
+  boardId: Identity.UUID;
+  title: string;
+  note: Nullable<string>;
+  priority: number;
+  status: string;
+  createdAt: Temporal.DateTime;
+}
+
+// What a caller sets to add a task to the board the path names, and whom
+// it shares it with.
+@source(Task)
+export abstract class CreateTaskInput {
+  title: Validate<string, { minLength: 1; maxLength: 40 }>;
+  priority: Nullable<number>;
+  audience: Nullable<string>;
+  audienceEveryone: Nullable<string>;
+  audienceNamed: Nullable<Identity.UUID[]>;
+  audienceEdit: Nullable<Identity.UUID[]>;
+}
+
+// What a caller may change of a task.
+@source(Task)
+export abstract class UpdateTaskInput {
+  title: Nullable<Validate<string, { minLength: 1; maxLength: 40 }>>;
+  note: Nullable<string>;
+  priority: Nullable<number>;
+}
+
+export class Boards extends Authenticated {
+  // A new board.
+  @rest(HttpMethod.POST, "boards")
+  @tableOperation()
+  createBoard(input: CreateBoardInput): BoardView {
+    throw new Error("schema declaration only");
+  }
+}
+
+export class Tasks extends Authenticated {
+  // The tasks of a board its caller may read, a page at a time, and every
+  // one of them as a stream.
+  @rest(HttpMethod.GET, "boards/{boardId}/tasks")
+  @requirePermission(["tasks.read"])
+  @paginated({ defaultLimit: 2, maxLimit: 3, defaultSort: "createdAt" })
+  @tableOperation({ export: true })
+  listTasks(
+    boardId: Identity.UUID,
+    sort: SortBy<TaskView, ["createdAt", "priority", "title"]>,
+    filter: FilterBy<TaskView, ["status", "priority", "title"]>
+  ): TaskView[] {
+    throw new Error("schema declaration only");
+  }
+
+  // One task.
+  @rest(HttpMethod.GET, "tasks/{id}")
+  @requirePermission(["tasks.read"])
+  @tableOperation()
+  getTask(id: Identity.UUID): TaskView {
+    throw new Error("schema declaration only");
+  }
+
+  // A new task of the board the path names.
+  @rest(HttpMethod.POST, "boards/{boardId}/tasks")
+  @requirePermission(["tasks.write"])
+  @tableOperation()
+  createTask(boardId: Identity.UUID, input: CreateTaskInput): TaskView {
+    throw new Error("schema declaration only");
+  }
+
+  // Changes a task, or up to four of them.
+  @rest(HttpMethod.PATCH, "tasks/{id}")
+  @requirePermission(["tasks.write"])
+  @idempotent()
+  @tableOperation({ batch: { max: 4 } })
+  updateTask(id: Identity.UUID, input: UpdateTaskInput): TaskView {
+    throw new Error("schema declaration only");
+  }
+
+  // Changes a task the caller made, or up to a hundred of them.
+  @rest(HttpMethod.PATCH, "mine/tasks/{id}")
+  @tableOperation({ by: ["createdBy"], batch: true })
+  updateOwnTask(id: Identity.UUID, input: UpdateTaskInput): TaskView {
+    throw new Error("schema declaration only");
+  }
+
+  // Deletes a task of the board the path names, or up to a hundred of them.
+  @rest(HttpMethod.DELETE, "boards/{boardId}/tasks/{id}")
+  @requirePermission(["tasks.write"])
+  @tableOperation({ batch: true })
+  deleteTask(boardId: Identity.UUID, id: Identity.UUID): TaskView {
+    throw new Error("schema declaration only");
+  }
+}
+
+// A task's status, for any signed-in caller who may edit the task. Up to
+// three tasks move at once.
+@behaviorOperations(Task, { batch: { "status.transition": { max: 3 } } })
+@auth
+export abstract class TaskActions {}

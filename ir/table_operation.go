@@ -171,6 +171,16 @@ type TableOperation struct {
 	// uses DefaultTableOperationMax; refused on remove.
 	Max int `json:"max,omitempty" yaml:"max,omitempty"`
 
+	// Batch adds a second route beside an update's or a delete's, which
+	// runs it once for each id of a request in one transaction (#819).
+	// Author-supplied; nil for every other kind.
+	Batch *BatchConfig `json:"batch,omitempty" yaml:"batch,omitempty"`
+
+	// Export adds a second route beside a list's, which streams every row
+	// the list's pages hold (#820). Author-supplied; false for every other
+	// kind.
+	Export bool `json:"export,omitempty" yaml:"export,omitempty"`
+
 	// Include are the nested views the result view loads through the table's
 	// relations (D90, D106, #679), in the result view's field order. The
 	// loader fills them from result view fields whose type is a @source view

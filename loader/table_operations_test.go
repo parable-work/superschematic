@@ -882,7 +882,7 @@ func TestTableOperationMemberLists(t *testing.T) {
 		{name: "max string", arg: map[string]any{"member": "watchers", "max": "10"}, err: "max must be a positive whole number"},
 		{name: "max without member", arg: map[string]any{"max": float64(10)}, err: "max applies to a member-list operation, and member is not set"},
 		{name: "overridePermission without by even with member", arg: map[string]any{"member": "watchers", "overridePermission": "issues.admin"}, err: "overridePermission lifts a row rule"},
-		{name: "unknown key", arg: map[string]any{"member": "watchers", "extra": true}, err: "takes by, overridePermission, member, of and max, not extra"},
+		{name: "unknown key", arg: map[string]any{"member": "watchers", "extra": true}, err: "takes by, overridePermission, member, of, max, batch and export, not extra"},
 	} {
 		t.Run("decorator/"+tc.name, func(t *testing.T) {
 			op := &ir.FieldDef{Name: "testOp"}

@@ -1295,7 +1295,8 @@ func (m *runMemo) buildAPIOutput() (*apigen.APIOutput, error) {
 		// operation that updates a row of their table, which the core
 		// checks on the write (D104).
 		WritePermissions: func(op *ir.FieldDef) []string {
-			return behaviorops.WritePermissions(r.Schema, op, deps)
+			// A batch checks what the operation it repeats does (#819).
+			return behaviorops.WritePermissions(r.Schema, r.Schema.RepeatedOperation(op), deps)
 		},
 		ConformanceTrace: r.Outputs.APIConformanceTrace(),
 	})
