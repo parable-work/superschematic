@@ -185,6 +185,9 @@ import {
 {{- if .HasExports }}
   exportOperation,
 {{- end }}
+{{- if .HasBatches }}
+  failureAnswer,
+{{- end }}
 {{- if .HasManualMounts }}
   mountManualOperation,
 {{- end }}
@@ -1039,7 +1042,8 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
 {{- end }}
           )
         )
-{{- end }}
+{{- end }},
+        failureAnswer(ctx, {{ $runtime }})
       ),
     {{ $runtime }},
     {
@@ -1048,7 +1052,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       timeoutSeconds: timeouts.{{ .Key }},
 {{- if and $of.Table $of.Table.CheckHandler }}
       check: (ctx, request) =>
-        batchCheck(requestOrm(ctx, options), {{ .Batch.Literal }}, ctx, request, (orm, row) => {{ $of.Table.CheckHandler }}(orm, tableOperations.{{ $of.Key }}, ctx, row)),
+        batchCheck(requestOrm(ctx, options), {{ .Batch.Literal }}, ctx, request, (orm, row) => {{ $of.Table.CheckHandler }}(orm, tableOperations.{{ $of.Key }}, ctx, row), failureAnswer(ctx, {{ $runtime }})),
 {{- else }}
       check: (ctx, request) => batchCheck(requestOrm(ctx, options), {{ .Batch.Literal }}, ctx, request),
 {{- end }}
@@ -1057,16 +1061,18 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
 {{- else if .Export }}
 {{- $of := .Export.Of }}
   // Every row {{ $of.Name }} lists, as lines (#820): the runtime reads the list a
-  // page at a time by its own handler, as the client takes them.
+  // page at a time by its own handler, as the client takes them, and
+  // establishes the caller anew before each page after the first.
   mountOperation(
     router,
     operationSpecs.{{ .Key }},
-    (ctx, request) => {
+    (ctx, request, recheck) => {
 {{- if $of.Filter }}
       const filter = readFilter(ctx.query, operationSpecs.{{ $of.Key }}.filter);
 {{- end }}
       return exportOperation(ctx, {{ $runtime }}, operationSpecs.{{ $of.Key }}.page, page =>
-        {{ $of.Table.Handler }}(requestOrm(ctx, options), tableOperations.{{ $of.Key }}, ctx, request, page{{ if $of.Filter }}, filter{{ end }})
+        {{ $of.Table.Handler }}(requestOrm(ctx, options), tableOperations.{{ $of.Key }}, ctx, request, page{{ if $of.Filter }}, filter{{ end }}),
+        recheck
       );
     },
     {{ $runtime }},

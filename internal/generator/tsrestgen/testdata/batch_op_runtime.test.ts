@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { Hono } from 'hono';
-import { postgresIdempotencyStore, sqliteIdempotencyStore, type Principal, type RequestContext } from '@superschematic/http-runtime';
+import { HttpProblem, postgresIdempotencyStore, sqliteIdempotencyStore, type Principal, type RequestContext } from '@superschematic/http-runtime';
 import { errorHandler, notFoundHandler } from '@superschematic/http-runtime/hono';
 import { createOrm } from '@schemas/fixture-batch-op-db-types/orm';
 import { parseIdentityUUID } from 'superscalar/scalars';
@@ -37,10 +37,16 @@ const NOWHERE = uuid(0xff);
 const owner = `${OWNER}:tasks.read,tasks.write`;
 const guest = `${GUEST}:tasks.read,tasks.write`;
 
+/** What each caller here holds now, in place of what its header says; null for one signed out. */
+const changed = new Map<string, string[] | null>();
+
 const callers = async (ctx: RequestContext): Promise<Principal | null> => {
   const header = ctx.headers.get('authorization');
   if (!header?.startsWith('Test ')) return null;
   const [subject, permissions = ''] = header.slice('Test '.length).split(':');
+  const now = changed.get(subject!);
+  if (now === null) return null;
+  if (now) return { subject: subject!, kind: 'user', permissions: now };
   return { subject: subject!, kind: 'user', permissions: permissions === '' ? [] : permissions.split(',') };
 };
 
@@ -53,6 +59,10 @@ let sql: (text: string) => Promise<any[]>;
 let app: Hono;
 /** The queues each commit reported. */
 const woken: string[][] = [];
+/** How many failures the router's onError was handed. */
+let failed = 0;
+/** An error's text and its causes'. */
+const databaseText = (error: unknown): string => (error instanceof Error ? `${error.message} ${databaseText(error.cause)}` : '');
 /** How often the server has taken a connection: once a transaction. */
 let taken = 0;
 
@@ -117,7 +127,12 @@ beforeAll(async () => {
     idempotencyStore = postgresIdempotencyStore(pool, idempotencyTable);
   }
   app = new Hono();
-  app.route('/', buildRouter({}, { authenticate: callers, orm, idempotencyStore, logger: { error() {}, warn() {}, info() {}, debug() {} } } as never));
+  // A failure of the database a project reads as its own refusal.
+  const onError = (error: unknown) => {
+    failed++;
+    return databaseText(error).includes('label is sealed') ? new HttpProblem(422, 'The label is sealed', { code: 'sealed', details: { by: 'trigger' } }) : undefined;
+  };
+  app.route('/', buildRouter({}, { authenticate: callers, orm, idempotencyStore, onError, logger: { error() {}, warn() {}, info() {}, debug() {} } } as never));
   app.notFound(notFoundHandler());
   app.onError(errorHandler());
 });
@@ -231,8 +246,14 @@ describe('batches', () => {
     const board = await newBoard();
     const a = await newTask(board, 'a');
     const batch = (ids: string[], headers?: Record<string, string>) => call('POST', 'tasks/batch-update-task', owner, { ids, input: { title: 'x' } }, headers);
-    const twice = await batch([a.id, NOWHERE, a.id]);
-    expect([twice.status, twice.body.errors]).toEqual([400, { 'ids[2]': [{ validator: 'unique', message: 'names the row ids[0] names' }] }]);
+    const twice = await batch([a.id, NOWHERE, a.id, NOWHERE]);
+    expect([twice.status, twice.body.errors]).toEqual([
+      400,
+      {
+        'ids[2]': [{ validator: 'unique', message: 'names the row ids[0] names' }],
+        'ids[3]': [{ validator: 'unique', message: 'names the row ids[1] names' }],
+      },
+    ]);
     expect((await batch([])).status).toBe(400);
     expect((await batch([1, 2, 3, 4, 5].map(uuid))).status).toBe(400);
     expect((await batch(['no uuid'])).status).toBe(400);
@@ -240,6 +261,61 @@ describe('batches', () => {
     expect((await call('POST', 'tasks/batch-update-task', owner, { ids: [a.id], input: { title: '' } })).status).toBe(400);
     expect((await call('POST', 'tasks/batch-update-task', owner, { ids: [a.id], input: { title: 'x' }, onError: 'skip' })).status).toBe(400);
     expect(await titleOf(a)).toBe('a');
+  });
+
+  test("two ids are one row's as the key's type compares them", async () => {
+    // Read as base62 digits, "a1" and "0a1" are one number, and so are "07"
+    // and "007": a label's key is text, and each names a label of its own.
+    const codes = ['a1', '0a1', '07', '007'];
+    for (const code of codes) await ok('POST', 'labels', owner, { code, title: code });
+    const labels = await ok('POST', 'labels/batch-update-label', owner, { ids: codes, input: { title: 'x' } });
+    expect(labels.results.map((row: any) => [row.id, row.ok, row.value.code, row.value.title])).toEqual(codes.map(code => [code, true, code, 'x']));
+    const twice = await call('POST', 'labels/batch-update-label', owner, { ids: ['a1', '07', 'a1'], input: { title: 'y' } });
+    expect([twice.status, Object.keys(twice.body.errors)]).toEqual([400, ['ids[2]']]);
+    // A UUID is one row however it is written.
+    const id = '6ba7b810-9dad-41d1-80b4-00c04fd430c8';
+    const spelled = [parseIdentityUUID(id)!, id, id.toUpperCase()];
+    const board = await newBoard();
+    const task = await newTask(board, 'spelled');
+    await sql(`UPDATE task SET id = '${id}' WHERE title = 'spelled'`);
+    expect(task.id).not.toBe(spelled[0]);
+    const refused = await call('POST', 'tasks/batch-update-task', owner, { ids: spelled, input: { title: 'x' } });
+    expect([refused.status, refused.body.errors]).toEqual([
+      400,
+      {
+        'ids[1]': [{ validator: 'unique', message: 'names the row ids[0] names' }],
+        'ids[2]': [{ validator: 'unique', message: 'names the row ids[0] names' }],
+      },
+    ]);
+    // The answer names each row as every answer does, in base62.
+    for (const spelling of spelled) {
+      const { results } = await ok('POST', 'tasks/batch-update-task', owner, { ids: [spelling, NOWHERE], input: { note: spelling }, onError: 'continue' });
+      expect(results.map((row: any) => [row.id, row.ok])).toEqual([[spelled[0], true], [NOWHERE, false]]);
+      const stopped = await call('POST', 'mine/tasks/batch-update-own-task', guest, { ids: [spelling], input: { note: 'x' } });
+      expect([stopped.status, stopped.body.details.batch]).toEqual([404, { id: spelled[0], index: 0 }]);
+    }
+    await ok('DELETE', `boards/${board}/tasks/${spelled[0]}`, owner);
+  });
+
+  test("a failure onError maps to a refusal is the row's", async () => {
+    for (const code of ['open', 'sealed', 'other']) await ok('POST', 'labels', owner, { code, title: code });
+    await sql(
+      dialect === 'sqlite'
+        ? "CREATE TRIGGER label_seal BEFORE UPDATE ON label WHEN OLD.code = 'sealed' BEGIN SELECT RAISE(ABORT, 'label is sealed'); END"
+        : "CREATE FUNCTION label_seal() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.code = 'sealed' THEN RAISE EXCEPTION 'label is sealed'; END IF; RETURN NEW; END $$; CREATE TRIGGER label_seal BEFORE UPDATE ON label FOR EACH ROW EXECUTE FUNCTION label_seal()"
+    );
+    const body = { ids: ['open', 'sealed', 'other'], input: { title: 'x' } };
+    const alone = await call('PATCH', 'labels/sealed', owner, { title: 'x' });
+    expect([alone.status, alone.body.code]).toEqual([422, 'sealed']);
+    const stopped = await call('POST', 'labels/batch-update-label', owner, body);
+    expect(stopped.status).toBe(422);
+    expect(stopped.body).toEqual({ ...alone.body, requestId: stopped.body.requestId, details: { by: 'trigger', batch: { id: 'sealed', index: 1 } } });
+    failed = 0;
+    const { results } = await ok('POST', 'labels/batch-update-label', owner, { ...body, onError: 'continue' });
+    expect(failed).toBe(1);
+    expect(results.map((row: any) => row.ok)).toEqual([true, false, true]);
+    const { type: _type, requestId: _id, ...problem } = alone.body;
+    expect(results[1].problem).toEqual(problem);
   });
 
   test('one Idempotency-Key covers a batch', async () => {
@@ -291,6 +367,22 @@ describe('batches', () => {
     } finally {
       other.release();
     }
+  });
+
+  onPostgres('a batch the database ends each time is busy, and says so in the words every server does', async () => {
+    await ok('POST', 'labels', owner, { code: 'contended', title: 'kept' });
+    await sql(
+      "CREATE SEQUENCE label_runs; CREATE FUNCTION label_contended() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('label_runs'); RAISE EXCEPTION 'ended' USING ERRCODE = '40P01'; END $$; CREATE TRIGGER label_contended BEFORE UPDATE ON label FOR EACH ROW WHEN (OLD.code = 'contended') EXECUTE FUNCTION label_contended()"
+    );
+    const answer = await call('POST', 'labels/batch-update-label', owner, { ids: ['contended'], input: { title: 'x' }, onError: 'continue' });
+    expect([answer.status, answer.body.code, answer.body.detail]).toEqual([
+      503,
+      'busy',
+      "updateLabel: other writes held the batch's rows each of the 5 times it ran, and nothing was written; it may be tried again",
+    ]);
+    // A sequence keeps its count through a rollback.
+    expect((await sql('SELECT last_value::int AS runs FROM label_runs'))[0].runs).toBe(5);
+    expect((await ok('GET', 'labels/contended', owner)).title).toBe('kept');
   });
 });
 
@@ -350,6 +442,29 @@ describe('exports', () => {
     expect(lines.length).toBe(4);
     expect(lines[3].$error).toMatchObject({ status: 500, code: 'internal_error' });
     expect(JSON.stringify(lines[3])).not.toContain('relation');
+  });
+
+  test('an export whose caller may no longer read ends with the refusal', async () => {
+    const board = await newBoard();
+    for (const title of ['a', 'b', 'c', 'd', 'e', 'f', 'g']) await newTask(board, title, shared);
+    for (const [now, status] of [[['tasks.write'], 403], [null, 401]] as const) {
+      const response = await send('GET', `boards/${board}/tasks/export-tasks?sort=title`, guest);
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let text = decoder.decode((await reader.read()).value);
+      changed.set(GUEST, now as string[] | null);
+      try {
+        for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) text += decoder.decode(chunk.value);
+        const lines = linesOf(text);
+        expect(lines.length).toBe(4);
+        expect(lines[3].$error.status).toBe(status);
+        // The line is what the list answers the caller now.
+        const { requestId: _id, ...listed } = (await call('GET', `boards/${board}/tasks`, guest)).body;
+        expect(lines[3].$error).toMatchObject(listed);
+      } finally {
+        changed.delete(GUEST);
+      }
+    }
   });
 
   onPostgres('an export reads as its client takes, and stops when the client goes', async () => {

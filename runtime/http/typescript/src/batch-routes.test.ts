@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { HttpProblem, batchCheck, batchOperation, conflict, forbidden, notFound, type BatchOperation, type RequestContext, type TableRequest } from './index';
+import { HttpProblem, batchCheck, batchOperation, conflict, forbidden, notFound, problemBody, type BatchOperation, type RequestContext, type TableRequest } from './index';
+import { uuidFromDb } from './uuid';
 
 /*
 The handler of a generated router's batches (#819), over a fake whose
@@ -100,6 +101,8 @@ describe('batchOperation', () => {
     const orm = new Fake();
     const thrown = await failure(batchOperation(orm, update, context(), ask(['a']), writes({ a: () => databaseEnds('40P01') })));
     expect([thrown.status, thrown.code, orm.begun, orm.written]).toEqual([503, 'busy', 5, []]);
+    // The Go and Rust runtimes' tests hold the same words.
+    expect(problemBody(thrown, 'r1').detail).toBe("updateIssue: other writes held the batch's rows each of the 5 times it ran, and nothing was written; it may be tried again");
   });
 
   test('a batch stops between rows once its caller is gone, and keeps nothing', async () => {
@@ -110,6 +113,18 @@ describe('batchOperation', () => {
       batchOperation(orm, update, context({ signal: gone.signal }), ask(['a', 'b', 'c']), async (tx, row) => {
         gone.abort();
         return run(tx, row);
+      })
+    );
+    expect([thrown.status, orm.written]).toEqual([504, []]);
+  });
+
+  test('a batch whose time ran out at its last row is not committed', async () => {
+    const deadline = new AbortController();
+    const orm = new Fake();
+    const thrown = await failure(
+      batchOperation(orm, update, context({ signal: deadline.signal }), ask(['a', 'b']), async (tx, row) => {
+        if (row.path.id === 'b') deadline.abort();
+        return writes()(tx, row);
       })
     );
     expect([thrown.status, orm.written]).toEqual([504, []]);
@@ -126,10 +141,47 @@ describe('batchOperation', () => {
 
   test('two spellings of one UUID are one row, and If-Match names one', async () => {
     const id = '00000000-0000-4000-8000-0000000000ab';
-    const twice = await failure(batchOperation(new Fake(), update, context(), ask([id, id.toUpperCase()]), writes()));
-    expect([twice.status, twice.extensions]).toEqual([400, { errors: { 'ids[1]': [{ validator: 'unique', message: 'names the row ids[0] names' }] } }]);
+    const names = (first: number) => [{ validator: 'unique', message: `names the row ids[${first}] names` }];
+    const twice = await failure(batchOperation(new Fake(), { ...update, uuid: true }, context(), ask([id, 'other', id.toUpperCase(), uuidFromDb(id), 'other']), writes()));
+    expect([twice.status, twice.extensions]).toEqual([400, { errors: { 'ids[2]': names(0), 'ids[3]': names(0), 'ids[4]': names(1) } }]);
+    // The answer names the row in base62, however the request did.
+    for (const spelling of [id, id.toUpperCase(), uuidFromDb(id)]) {
+      const { results } = await batchOperation(new Fake(), { ...update, uuid: true }, context(), ask([spelling]), writes());
+      expect(results[0]!.id).toBe(uuidFromDb(id));
+    }
     const fenced = context({ headers: new Headers({ 'if-match': '"2"' }) });
     expect((await failure(batchOperation(new Fake(), update, fenced, ask(['a']), writes()))).status).toBe(400);
+  });
+
+  test('a key that is text names the row of that text alone', async () => {
+    // As base62 digits, each is the number of the one before it.
+    const ids = ['a1', '0a1', '7', '07'];
+    const { results } = await batchOperation(new Fake(), update, context(), ask(ids), writes());
+    expect(results.map(row => row.id)).toEqual(ids);
+    expect((await failure(batchOperation(new Fake(), update, context(), ask(['a1', '0a1', 'a1']), writes()))).extensions).toEqual({
+      errors: { 'ids[2]': [{ validator: 'unique', message: 'names the row ids[0] names' }] },
+    });
+  });
+
+  test("a failure its route answers as a refusal is the row's, and any other answer is the batch's", async () => {
+    let answered = 0;
+    const answer = (status: number) => async () => {
+      answered++;
+      return Response.json({ type: 'about:blank', title: 'x', status, detail: 'sealed', code: 'sealed', requestId: 'r1', details: { by: 1 }, hint: 'h' }, { status, headers: { 'retry-after': '3' } });
+    };
+    const fails = writes({ b: () => new Error('raised by the database') });
+    const { results } = await batchOperation(new Fake(), update, context(), ask(['a', 'b'], 'continue'), fails, answer(422));
+    expect(results[1]).toEqual({ id: 'b', ok: false, problem: { status: 422, title: 'Unprocessable Entity', detail: 'sealed', code: 'sealed', details: { by: 1 } } });
+    const stopped = await failure(batchOperation(new Fake(), update, context(), ask(['a', 'b']), fails, answer(422)));
+    expect([stopped.status, stopped.details, stopped.extensions, stopped.headers]).toEqual([422, { by: 1, batch: { id: 'b', index: 1 } }, { hint: 'h' }, { 'retry-after': '3' }]);
+    answered = 0;
+    const orm = new Fake();
+    const failed = await failure(batchOperation(orm, update, context(), ask(['a', 'b'], 'continue'), fails, answer(502)));
+    expect([failed.response.status, answered, orm.begun, orm.written]).toEqual([502, 1, 1, []]);
+    // The database's end of the transaction is no answer about the row.
+    answered = 0;
+    await failure(batchOperation(new Fake(), update, context(), ask(['a']), writes({ a: () => databaseEnds('40P01') }), answer(422)));
+    expect(answered).toBe(0);
   });
 
   test('a database with no transactions refuses a batch', async () => {

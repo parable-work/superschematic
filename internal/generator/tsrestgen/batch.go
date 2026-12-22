@@ -18,10 +18,14 @@ type BatchRoute struct {
 	Key string
 }
 
-// Literal is the runtime's BatchOperation. A behavior's operation opens no
+// Literal is the runtime's BatchOperation. A key that is a UUID names one
+// row in each of its spellings. A behavior's operation opens no
 // transaction, so the batch opens a savepoint for its row.
 func (r *BatchRoute) Literal() string {
 	literal := fmt.Sprintf("operation: %s, key: %s", tsString(r.Of.Name), tsString(r.Key))
+	if slices.ContainsFunc(r.Of.PathParams, func(p ParamInfo) bool { return p.Name == r.Key && p.Kind == "uuid" }) {
+		literal += ", uuid: true"
+	}
 	if r.Of.Behavior != nil {
 		literal += ", savepoint: true"
 	}

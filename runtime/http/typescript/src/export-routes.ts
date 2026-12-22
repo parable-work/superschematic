@@ -15,6 +15,11 @@ holds neither the rows nor a transaction. Each page is a transaction of its
 own, after the last row of the one before: an export is no snapshot, and a
 row written behind the cursor while it runs is not in it.
 
+An export may outlast what let its caller begin it, so the route
+establishes the caller anew before each page after the first, as a
+subscription's does before each run (exportOperation in hono.ts). One who
+may no longer read gets no more rows, and the refusal as the last line.
+
 A page that fails before the first byte is answered as the list answers
 it. After it the status is sent, so the stream says how it ended in its
 last line, which no row can be, since no view has a member whose name
