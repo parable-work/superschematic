@@ -225,7 +225,8 @@ export class Cursors {
         );
       }
       if (doc.resolve(head).parent.inlineContent) {
-        out.push(Decoration.widget(head, () => caret(name, color), { key: `${peer.clientId}:${color}:${name}`, side: 1, ignoreSelection: true, marks: [] }));
+        // Before what is typed at the same place, as the cursor itself is.
+        out.push(Decoration.widget(head, () => caret(name, color), { key: `${peer.clientId}:${color}:${name}`, side: -1, ignoreSelection: true, marks: [] }));
       } else {
         const node = doc.nodeAt(head);
         if (node) out.push(Decoration.node(head, head + node.nodeSize, { class: 'richtext-selected', style: `--richtext-user: ${color}` }));
