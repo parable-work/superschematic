@@ -57,7 +57,19 @@ interface Peer extends RemoteCursor {
   readonly seen: number;
 }
 
-export const cursorsKey = new PluginKey<DecorationSet>('superschematic-richtext-cursors');
+/** A cursor as it is drawn, by its positions in the editor. */
+interface Drawn {
+  readonly peer: Peer;
+  readonly anchor: number;
+  readonly head: number;
+}
+
+interface Cursoring {
+  readonly at: readonly Drawn[];
+  readonly shown: DecorationSet;
+}
+
+export const cursorsKey = new PluginKey<Cursoring>('superschematic-richtext-cursors');
 
 /** The session sends one presence signal in 100 ms and refuses the rest, so this asks a little less often. */
 const SEND_EVERY = 120;
@@ -129,21 +141,34 @@ export class Cursors {
 
   private redraw(): void {
     for (const listener of this.listeners) listener();
-    if (this.view && !this.view.isDestroyed) this.view.dispatch(this.view.state.tr.setMeta(cursorsKey, true).setMeta('addToHistory', false));
+    this.draw();
+  }
+
+  /**
+   * Draws the cursors where they are now. A cursor put in or moved beside the
+   * word an input method is composing ends the composition, and the browser
+   * then writes the word twice, so it waits until the word is done.
+   */
+  draw(): void {
+    if (this.view && !this.view.isDestroyed && !this.view.composing) this.view.dispatch(this.view.state.tr.setMeta(cursorsKey, true).setMeta('addToHistory', false));
   }
 
   plugin(isDraw: (tr: EditorState['tr']) => boolean): Plugin {
-    return new Plugin<DecorationSet>({
+    return new Plugin<Cursoring>({
       key: cursorsKey,
       state: {
-        init: () => DecorationSet.empty,
-        apply: (tr, shown, _, state) => {
-          if (tr.getMeta(cursorsKey) || (this.peers.size > 0 && isDraw(tr))) return this.decorate(state.doc);
-          return tr.docChanged ? shown.map(tr.mapping, tr.doc) : shown;
+        init: () => ({ at: [], shown: DecorationSet.empty }),
+        apply: (tr, now, _, { doc }) => {
+          const composing = this.view?.composing === true;
+          if (tr.getMeta(cursorsKey) || (this.peers.size > 0 && isDraw(tr) && !composing)) return decorate(doc, this.where(doc));
+          if (!tr.docChanged || now.at.length === 0) return now;
+          // What is typed where another person's cursor stands goes after it.
+          const at = now.at.map(({ peer, anchor, head }) => ({ peer, anchor: tr.mapping.map(anchor, -1), head: tr.mapping.map(head, -1) }));
+          return composing ? { at, shown: now.shown.map(tr.mapping, doc) } : decorate(doc, at);
         },
       },
       props: {
-        decorations: state => cursorsKey.getState(state),
+        decorations: state => cursorsKey.getState(state)?.shown,
       },
       view: view => {
         this.view = view;
@@ -208,44 +233,45 @@ export class Cursors {
     }
   }
 
-  private decorate(doc: ProseNode): DecorationSet {
+  /** Where everyone is in a document the draft holds. */
+  private where(doc: ProseNode): Drawn[] {
     const peers = [...this.peers.values()];
     const at = this.places.positions(
       doc,
       peers.flatMap(peer => [peer.anchor, peer.head]),
     );
-    const out: Decoration[] = [];
-    peers.forEach((peer, i) => {
+    return peers.flatMap((peer, i) => {
       const [anchor, head] = [at[2 * i], at[2 * i + 1]];
-      if (anchor === undefined || head === undefined) return;
-      const { name, color } = peer.user;
-      if (anchor !== head) {
-        out.push(
-          Decoration.inline(Math.min(anchor, head), Math.max(anchor, head), { class: 'richtext-selection', style: `--richtext-user: ${color}` }),
-        );
-      }
-      if (doc.resolve(head).parent.inlineContent) {
-        // Before what is typed at the same place, as the cursor itself is.
-        out.push(Decoration.widget(head, () => caret(name, color), { key: `${peer.clientId}:${color}:${name}`, side: -1, ignoreSelection: true, marks: [] }));
-      } else {
-        const node = doc.nodeAt(head);
-        if (node) out.push(Decoration.node(head, head + node.nodeSize, { class: 'richtext-selected', style: `--richtext-user: ${color}` }));
-      }
+      return anchor === undefined || head === undefined ? [] : [{ peer, anchor, head }];
     });
-    return DecorationSet.create(doc, out);
   }
+}
+
+function decorate(doc: ProseNode, at: readonly Drawn[]): Cursoring {
+  const out: Decoration[] = [];
+  for (const { peer, anchor, head } of at) {
+    const { name, color } = peer.user;
+    const style = `--richtext-user: ${color}`;
+    if (anchor !== head) out.push(Decoration.inline(Math.min(anchor, head), Math.max(anchor, head), { class: 'richtext-selection', style }));
+    if (doc.resolve(head).parent.inlineContent) {
+      // On the far side of this person's own cursor: a browser composes no
+      // word right behind an element.
+      out.push(Decoration.widget(head, () => caret(name, color), { key: `${peer.clientId}:${color}:${name}`, side: 1, ignoreSelection: true, marks: [] }));
+    } else {
+      const node = doc.nodeAt(head);
+      if (node) out.push(Decoration.node(head, head + node.nodeSize, { class: 'richtext-selected', style }));
+    }
+  }
+  return { at, shown: DecorationSet.create(doc, out) };
 }
 
 function caret(name: string, color: string): HTMLElement {
   const dom = document.createElement('span');
   dom.className = 'richtext-cursor';
   dom.style.setProperty('--richtext-user', color);
-  if (name !== '') {
-    const label = document.createElement('span');
-    label.className = 'richtext-cursor-name';
-    label.textContent = name;
-    dom.append(label);
-  }
+  // The style sheet writes the name. As text of the element it would be text
+  // in the line, and Chromium ends a composition beside it.
+  if (name !== '') dom.dataset['name'] = name;
   return dom;
 }
 

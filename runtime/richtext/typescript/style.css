@@ -9,7 +9,8 @@
   pointer-events: none;
 }
 
-.richtext-cursor-name {
+.richtext-cursor[data-name]::after {
+  content: attr(data-name);
   position: absolute;
   inset-block-end: 100%;
   inset-inline-start: -2px;

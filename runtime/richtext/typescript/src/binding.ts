@@ -297,10 +297,11 @@ export class RichTextBinding {
     this.dispatch(view, tr.setMeta('addToHistory', false));
   }
 
-  /** Gives the blocks made during a composition their ids, now that it is over. */
+  /** Draws what waited for the end of a composition: the others' cursors, and the ids of blocks it made. */
   private release(view: EditorView): void {
-    if (!this.held || view.isDestroyed || view !== this.view) return;
-    if (view.composing) return;
+    if (view.isDestroyed || view !== this.view || view.composing) return;
+    this.cursors.draw();
+    if (!this.held) return;
     this.held = false;
     this.show();
   }
