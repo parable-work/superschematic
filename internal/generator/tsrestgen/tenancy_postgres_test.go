@@ -288,7 +288,7 @@ func loadTenancyPostgresFixture(t *testing.T) apiFixture {
           "auth": true,
           "permissions": ["issues.read"],
           "mcp": { "handle": "list_issues", "hidden": false, "invocationPolicy": "auto" },
-          "tableOperation": {},
+          "tableOperation": { "export": true },
           "page": { "defaultLimit": 20, "maxLimit": 100 },
           "typeRef": { "name": "IssueView", "isArray": true },
           "required": true
@@ -326,7 +326,7 @@ func loadTenancyPostgresFixture(t *testing.T) apiFixture {
           "restPath": "/issues/{id}",
           "auth": true,
           "permissions": ["issues.write"],
-          "tableOperation": {},
+          "tableOperation": { "batch": {} },
           "arguments": [
             { "name": "id", "typeRef": { "name": "Identity.UUID" }, "required": true },
             { "name": "input", "typeRef": { "name": "UpdateIssueInput" }, "required": true }
@@ -1028,6 +1028,41 @@ describe('Live Postgres 16 multi-tenancy non-interference (TypeScript)', () => {
     const crossDeleteText = await crossDelete.text();
     expect((JSON.parse(crossDeleteText) as Record<string, unknown>).code).toBe('not_found');
     assertNoErrorLeakage(crossDeleteText, ['tenant_id', TENANT_ALPHA_ID, TENANT_BETA_ID, 'SQLSTATE']);
+
+    // A batch (#819) reaches the rows of the request's tenant alone: the
+    // other tenant's is no row, and in one that continues the rest are
+    // written.
+    const alphaIssues = (await (
+      await app.request('http://' + HOST_ALPHA + '/api/issues', { headers: { authorization: 'Bearer ' + ownerBearer } })
+    ).json()) as { data: { items: { id: string; title: string }[] } };
+    const alphaIssue = alphaIssues.data.items.find(issue => issue.title === 'Alpha Issue')!;
+    const batch = (onError: string) =>
+      app.request('http://' + HOST_ALPHA + '/api/issues/batch-update-issue', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + ownerBearer },
+        body: JSON.stringify({ ids: [alphaIssue.id, betaIssueId], input: { title: 'Alpha Issue' }, onError }),
+      });
+    const crossBatch = await batch('abort');
+    expect(crossBatch.status).toBe(404);
+    const crossBatchText = await crossBatch.text();
+    expect((JSON.parse(crossBatchText) as { details: unknown }).details).toEqual({ batch: { id: betaIssueId, index: 1 } });
+    assertNoErrorLeakage(crossBatchText, ['tenant_id', TENANT_ALPHA_ID, TENANT_BETA_ID, 'SQLSTATE']);
+    const partBatch = await batch('continue');
+    expect(partBatch.status).toBe(200);
+    const partRows = ((await partBatch.json()) as { data: { results: { ok: boolean; problem?: { status: number } }[] } }).data.results;
+    expect(partRows.map(row => row.ok)).toEqual([true, false]);
+    expect(partRows[1]?.problem?.status).toBe(404);
+
+    // An export (#820) reads the request's tenant, after its first page as
+    // on it: its last line follows from a page the stream reads itself.
+    const exported = await app.request('http://' + HOST_ALPHA + '/api/issues/export-issues', {
+      headers: { authorization: 'Bearer ' + ownerBearer },
+    });
+    expect(exported.status).toBe(200);
+    const exportedText = await exported.text();
+    expect(exportedText).toContain('Alpha Issue');
+    expect(exportedText).not.toContain('Beta Issue');
+    expect(exportedText.trimEnd().split('\n').at(-1)).toBe('{"$end":{"rows":' + alphaIssues.data.items.length + '}}');
 
     // Verify Tenant B's issue is completely untouched.
     const betaGet = await app.request('http://' + HOST_BETA + '/api/issues/' + betaIssueId, {

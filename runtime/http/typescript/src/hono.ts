@@ -17,6 +17,8 @@ import {
 } from './conformance.js';
 import { OperationResult, envelopeResponse, requestIdOf } from './envelope.js';
 import type { OperationSpec, RequestContext, ResponseHeaders } from './operation.js';
+import { exportStream } from './export-routes.js';
+import type { Page, PageRequest, PageSpec } from './page.js';
 import { decodeJsonParam, decodeParams } from './params.js';
 import {
   HttpProblem,
@@ -1418,6 +1420,14 @@ export function mountManualOperation<E extends Env>(
     prepare(ctx);
     if (precheck) return withCaller(ctx.principal, () => precheck(c, ctx));
   });
+}
+
+/**
+ * The answer of a generated export (#820): every row read answers, a page
+ * at a time, as lines (exportStream), a failure told as the route tells it.
+ */
+export function exportOperation(ctx: RequestContext, options: RouterRuntimeOptions, spec: PageSpec, read: (page: PageRequest) => Promise<Page<unknown>>): Promise<Response> {
+  return exportStream(ctx, spec, read, error => failureResponse(error, ctx, options));
 }
 
 /** A notFound handler for the application root: the problem envelope with code not_found. */

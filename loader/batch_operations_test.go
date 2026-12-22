@@ -94,6 +94,10 @@ func TestBatchOpOperationsAreAdded(t *testing.T) {
 	if got, want := op("batchUpdateTask").BatchOperation, (&ir.BatchOperation{Operation: "updateTask", Key: "id", Max: 4, Input: true}); !reflect.DeepEqual(got, want) {
 		t.Errorf("batchUpdateTask = %+v, want %+v", got, want)
 	}
+	ids := api.Types["UpdateTaskBatchInput"].Fields[0]
+	if ids.ValidateListMin == nil || *ids.ValidateListMin != 1 || ids.ValidateListMax == nil || *ids.ValidateListMax != 4 {
+		t.Errorf("batchUpdateTask takes from %v to %v ids, want 1 to 4", ids.ValidateListMin, ids.ValidateListMax)
+	}
 	if got := op("batchUpdateOwnTask").BatchOperation.Max; got != ir.DefaultBatchRows {
 		t.Errorf("batch: true takes %d rows, want %d", got, ir.DefaultBatchRows)
 	}
@@ -165,7 +169,7 @@ func TestBatchOpRefusals(t *testing.T) {
 	loaded, db := batchOpLoad(t)
 	actions := func(schema *ir.Schema, batch map[string]*ir.BatchConfig) {
 		for _, set := range schema.OperationSets {
-			if set.IsBehaviorOperations() {
+			if set.IsBehaviorOperations() && set.Name == "TaskActions" {
 				set.BehaviorOperations.Batch = batch
 			}
 		}

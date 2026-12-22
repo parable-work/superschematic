@@ -1,4 +1,4 @@
-import { AutoGenerate, IdempotencyKeys, Relation, Workflow, audience, key } from "@superschematic/db";
+import { AutoGenerate, IdempotencyKeys, Moderation, Relation, Workflow, audience, key } from "@superschematic/db";
 import { Default, Nullable, Validate } from "@superschematic/schema";
 import { Identity, Temporal } from "superscalar";
 
@@ -12,6 +12,17 @@ export abstract class Board {
 
 // The keys of the API's @idempotent operations.
 export abstract class IdempotencyKey implements IdempotencyKeys {}
+
+// A remark, which a caller may report. Each report leaves an event in the
+// table's queue, for a worker to take.
+export abstract class Remark implements Moderation<Remark, { authorField: "createdBy"; moderatorPermission: "remarks.moderate"; reasons: ["spam"]; tombstoneField: "body" }> {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+
+  body: string;
+
+  createdBy: Identity.UUID;
+}
 
 // A task of a board. Those its @audience names read it, and those its
 // audienceEdit lists change it too. Its status is its Workflow's: an open

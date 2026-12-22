@@ -339,7 +339,7 @@ func batchRefusal(op *ir.FieldDef) string {
 // batch plans the batch of op, whose path parameter key names the row and
 // whose body, if it takes one, is input.
 func (p *plan) batch(set *ir.OperationSet, op *ir.FieldDef, config *ir.BatchConfig, key string, input *ir.ArgumentDef, base, path string) {
-	limit := config.EffectiveMax()
+	least, limit := 1, config.EffectiveMax()
 	inputType, rowType, resultType := base+"BatchInput", base+"BatchRow", base+"BatchResult"
 	keyRef := argument(op, key).TypeRef
 
@@ -350,6 +350,9 @@ func (p *plan) batch(set *ir.OperationSet, op *ir.FieldDef, config *ir.BatchConf
 			Name: ir.BatchIDsMember, Required: true, Origin: ir.OriginBatch,
 			Comment: fmt.Sprintf("The %s of each row, in the order the rows are written: 1 to %d, each once.", key, limit),
 			TypeRef: ir.TypeRef{Name: keyRef.Name, IsArray: true, ElemNonNull: true},
+			// The types' own validation refuses a request of no row or of too
+			// many, in every language, and the documents say the limit.
+			ValidateListMin: &least, ValidateListMax: &limit,
 		}},
 	}
 	if input != nil {

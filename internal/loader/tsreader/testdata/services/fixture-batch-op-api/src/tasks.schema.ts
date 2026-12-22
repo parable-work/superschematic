@@ -14,7 +14,7 @@ import {
   source,
   tableOperation
 } from "@superschematic/api";
-import { Board, Task } from "@schemas/fixture-batch-op-db";
+import { Board, Remark, Task } from "@schemas/fixture-batch-op-db";
 
 // A board.
 @source(Board)
@@ -61,11 +61,33 @@ export abstract class UpdateTaskInput {
   priority: Nullable<number>;
 }
 
+// A remark as its readers see it.
+@source(Remark)
+export abstract class RemarkView {
+  id: Identity.UUID;
+  body: string;
+}
+
+// What a caller sets to make a remark.
+@source(Remark)
+export abstract class CreateRemarkInput {
+  body: string;
+}
+
 export class Boards extends Authenticated {
   // A new board.
   @rest(HttpMethod.POST, "boards")
   @tableOperation()
   createBoard(input: CreateBoardInput): BoardView {
+    throw new Error("schema declaration only");
+  }
+}
+
+export class Remarks extends Authenticated {
+  // A new remark.
+  @rest(HttpMethod.POST, "remarks")
+  @tableOperation()
+  createRemark(input: CreateRemarkInput): RemarkView {
     throw new Error("schema declaration only");
   }
 }
@@ -131,3 +153,9 @@ export class Tasks extends Authenticated {
 @behaviorOperations(Task, { batch: { "status.transition": { max: 3 } } })
 @auth
 export abstract class TaskActions {}
+
+// The moderation of remarks, for any signed-in caller: who may remove one
+// is the core's to check. Up to a hundred are reported at once.
+@behaviorOperations(Remark, { batch: { "moderation.report": true } })
+@auth
+export abstract class RemarkActions {}

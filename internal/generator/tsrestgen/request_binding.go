@@ -4,10 +4,11 @@ package tsrestgen
 // the API's Implementations: every endpoint but one a handler of the
 // runtime's, or of the service's own, serves (a user model's operation, a
 // @manualRouteRegistration one, and the behavior, table, graph, row
-// feature, active grants, triage, erasure and moderation operations).
+// feature, active grants, triage, erasure and moderation operations, and the batches
+// and exports).
 func (e EndpointInfo) Implemented() bool {
 	return !e.Manual() && e.Behavior == nil && e.Table == nil && e.Graph == nil && e.RowFeature == nil &&
-		e.AccessGrants == nil && e.Triage == nil && e.Erasure == nil && e.Moderation == nil
+		e.AccessGrants == nil && e.Triage == nil && e.Erasure == nil && e.Moderation == nil && e.Batch == nil && e.Export == nil
 }
 
 // ImplementsOperations reports whether the router runs an operation as a

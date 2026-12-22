@@ -1,4 +1,4 @@
-import { Board, Task } from "@schemas/fixture-batch-op-db";
+import { Board, Remark, Task } from "@schemas/fixture-batch-op-db";
 import { Authenticated, FilterBy, HttpMethod, SortBy, auth, behaviorOperations, docs as apiDocs, idempotent, mcp, paginated, requirePermission, rest, tableOperation } from "@superschematic/api";
 import { Nullable, Validate, source } from "@superschematic/schema";
 import { Identity, Temporal } from "superscalar";
@@ -17,6 +17,12 @@ export abstract class CreateBoardInput {
   name: string;
 }
 
+// What a caller sets to make a remark.
+@source(Remark)
+export abstract class CreateRemarkInput {
+  body: string;
+}
+
 // What a caller sets to add a task to the board the path names, and whom
 // it shares it with.
 @source(Task)
@@ -32,6 +38,14 @@ export abstract class CreateTaskInput {
   audienceNamed: Nullable<Identity.UUID[]>;
 
   audienceEdit: Nullable<Identity.UUID[]>;
+}
+
+// A remark as its readers see it.
+@source(Remark)
+export abstract class RemarkView {
+  id: Identity.UUID;
+
+  body: string;
 }
 
 // A task as its readers see it.
@@ -69,6 +83,17 @@ export class Boards extends Authenticated {
   @rest(HttpMethod.POST, "boards")
   @tableOperation()
   createBoard(input: CreateBoardInput): BoardView {
+    throw new Error("schema declaration only");
+  }
+}
+
+export class Remarks extends Authenticated {
+  // A new remark.
+  @apiDocs({ title: "Create remark", description: "A new remark.", capability: "remarks.create-remark", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "create_remark", invocationPolicy: "auto" })
+  @rest(HttpMethod.POST, "remarks")
+  @tableOperation()
+  createRemark(input: CreateRemarkInput): RemarkView {
     throw new Error("schema declaration only");
   }
 }
@@ -142,3 +167,9 @@ export class Tasks extends Authenticated {
 @behaviorOperations(Task, { batch: { "status.transition": { max: 3 } } })
 @auth
 export abstract class TaskActions {}
+
+// The moderation of remarks, for any signed-in caller: who may remove one
+// is the core's to check. Up to a hundred are reported at once.
+@behaviorOperations(Remark, { batch: { "moderation.report": true } })
+@auth
+export abstract class RemarkActions {}

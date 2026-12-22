@@ -395,7 +395,7 @@ function sqliteDatabaseError(message: string): DatabaseError | undefined {
 }
 
 /** The Postgres or SQLite constraint error an error is, or is caused by; undefined for any other. */
-function databaseError(error: unknown): DatabaseError | undefined {
+export function databaseError(error: unknown): DatabaseError | undefined {
   for (let candidate = error, depth = 0; candidate !== null && typeof candidate === 'object' && depth < 4; depth++) {
     const { code, detail, column, constraint, message } = candidate as {
       code?: unknown;

@@ -88,6 +88,21 @@
 // holds 409 conflict, and a relation's key that names no row 400 at the
 // body's member.
 {{- end }}
+{{- if .HasBatches }}
+//
+// A batch (#819) runs an operation once for each id its request names:
+// {{ .BatchSummary }}. The route hands the operation's
+// own handler a savepoint of one transaction for each row, so a row is held
+// to all its own request would be; a refused row rolls the batch back, or
+// with onError continue its own savepoint.
+{{- end }}
+{{- if .HasExports }}
+//
+// An export (#820) streams every row a list holds, one JSON value a line:
+// {{ .ExportSummary }}. The route reads the list a page at a time, by
+// its own handler, as the client takes the rows, and ends with a line that
+// says how many there were.
+{{- end }}
 {{- if .HasGraphs }}
 //
 // The operations of its @graphOperations sets (D138) are each an operation
@@ -166,6 +181,9 @@ import {
 {{- if .HasTenancy }}
   currentTenant,
   errorHandler,
+{{- end }}
+{{- if .HasExports }}
+  exportOperation,
 {{- end }}
 {{- if .HasManualMounts }}
   mountManualOperation,
@@ -974,7 +992,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   if (runtime.identity.oauth) mountOAuthRoutes(router, runtime.identity, runtime);
 {{- end }}
 {{- end }}
-{{- range .Endpoints }}
+{{- range .MountedEndpoints }}
 {{- if .IdentityOperation }}
   mountManualOperation(router, operationSpecs.{{ .Key }}, identityHandler(runtime.identity, {{ tsString .IdentityOperation }}), identityRuntime, {
     bodyLimitBytes: bodyLimits.{{ .Key }},
@@ -989,6 +1007,75 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
     webhookVerifier: implementations.webhookVerifiers[{{ tsString .WebhookProvider }}],
 {{- end }}
   });
+{{- else if .Batch }}
+{{- $of := .Batch.Of }}
+  // {{ $of.Name }} for each id of the request (#819): the runtime runs its
+  // handler over one transaction, a savepoint of it for each row, as the
+  // request's caller.
+  mountOperation(
+    router,
+    operationSpecs.{{ .Key }},
+    (ctx, request) =>
+      batchOperation(requestOrm(ctx, options), {{ .Batch.Literal }}, ctx, request, (orm, row) =>
+{{- if $of.Table }}
+        {{ $of.Table.Handler }}(orm, tableOperations.{{ $of.Key }}, ctx, row)
+{{- else }}
+        behaviorOperation(() =>
+          (orm as {{ $.Deps.ORM }}).{{ $of.Behavior.Method }}(
+            row.path[{{ tsString $of.Behavior.Key.Name }}] as {{ $of.Behavior.Key.TSType }},
+{{- if and $of.HasInput $of.Behavior.Preconditions }}
+            behaviorParams(row.input, {{ $of.Behavior.OptionalList }}, ['preconditions']) as never,
+{{- else if and $of.HasInput $of.Behavior.Optional }}
+            behaviorParams(row.input, {{ $of.Behavior.OptionalList }}) as never,
+{{- else if $of.HasInput }}
+            row.input as never,
+{{- else }}
+            {},
+{{- end }}
+{{- if $of.Behavior.Preconditions }}
+            { caller: behaviorCaller(ctx), preconditions: behaviorPreconditions(row.input) as never }
+{{- else }}
+            { caller: behaviorCaller(ctx) }
+{{- end }}
+          )
+        )
+{{- end }}
+      ),
+    {{ $runtime }},
+    {
+      bodyLimitBytes: bodyLimits.{{ .Key }},
+      rateLimitPerMinute: rateLimits.{{ .Key }},
+      timeoutSeconds: timeouts.{{ .Key }},
+{{- if and $of.Table $of.Table.CheckHandler }}
+      check: (ctx, request) =>
+        batchCheck(requestOrm(ctx, options), {{ .Batch.Literal }}, ctx, request, (orm, row) => {{ $of.Table.CheckHandler }}(orm, tableOperations.{{ $of.Key }}, ctx, row)),
+{{- else }}
+      check: (ctx, request) => batchCheck(requestOrm(ctx, options), {{ .Batch.Literal }}, ctx, request),
+{{- end }}
+    }
+  );
+{{- else if .Export }}
+{{- $of := .Export.Of }}
+  // Every row {{ $of.Name }} lists, as lines (#820): the runtime reads the list a
+  // page at a time by its own handler, as the client takes them.
+  mountOperation(
+    router,
+    operationSpecs.{{ .Key }},
+    (ctx, request) => {
+{{- if $of.Filter }}
+      const filter = readFilter(ctx.query, operationSpecs.{{ $of.Key }}.filter);
+{{- end }}
+      return exportOperation(ctx, {{ $runtime }}, operationSpecs.{{ $of.Key }}.page, page =>
+        {{ $of.Table.Handler }}(requestOrm(ctx, options), tableOperations.{{ $of.Key }}, ctx, request, page{{ if $of.Filter }}, filter{{ end }})
+      );
+    },
+    {{ $runtime }},
+    {
+      bodyLimitBytes: bodyLimits.{{ .Key }},
+      rateLimitPerMinute: rateLimits.{{ .Key }},
+      timeoutSeconds: timeouts.{{ .Key }},
+    }
+  );
 {{- else if .Behavior }}
 {{- if .Behavior.Table }}
   // {{ .Behavior.Type }}'s {{ .Behavior.Use }} {{ .Behavior.Operation }}, a {{ .Behavior.Behavior }}'s operation of the table as a
