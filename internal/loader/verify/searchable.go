@@ -81,7 +81,7 @@ func checkSearchables(schema *ir.Schema, in Input, r *Result) {
 				fail("scope names %s, which is no field of %s", s.Scope, td.Name)
 			case fd.EncryptedAtRest:
 				fail("scope names %s, which is Encrypted<T>, and an index row copies its scope in the clear", s.Scope)
-			case fd.TypeRef.IsArray || fd.TypeRef.IsMap || fd.JsonField:
+			case fd.TypeRef.IsArray || fd.TypeRef.IsMap || fd.JsonField || fd.IsRichText():
 				fail("scope names %s, which holds %s; a scope is one value, a text or a key", s.Scope, typeLabel(fd.TypeRef))
 			}
 		}

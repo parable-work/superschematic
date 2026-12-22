@@ -37,7 +37,49 @@ func CheckRichText(schema *ir.Schema, in Input) *Result {
 		}
 		checkRichTextProjection(schema, in, td, r)
 	}
+	checkRichTextNames(schema, r)
 	return r
+}
+
+// checkRichTextNames refuses a definition whose name a types package takes
+// for a document: the names that start with RichText, and the one a
+// field's own rules are under, MemoBodyRichText.
+func checkRichTextNames(schema *ir.Schema, r *Result) {
+	taken := map[string]string{}
+	for _, name := range sortedTypeNames(schema.Types) {
+		td := schema.Types[name]
+		if td == nil {
+			continue
+		}
+		for _, fd := range td.Fields {
+			if fd != nil && fd.RichText != nil {
+				taken[codegen.GoRichTextVar(td.Name, fd.Name)] = td.Name + "." + fd.Name
+			}
+		}
+	}
+	if len(taken) == 0 {
+		return
+	}
+	check := func(name, owner string) {
+		field, exact := taken[name]
+		switch {
+		case exact:
+			r.errorf(owner, "%s: the generated types keep the rules of %s's documents under this name; rename the definition", name, field)
+		case strings.HasPrefix(name, "RichText"):
+			r.errorf(owner, "%s: %s has a RichText field, and its generated types name a document's parts RichText and what follows; rename the definition", name, schema.Name)
+		}
+	}
+	for _, name := range sortedTypeNames(schema.Types) {
+		if td := schema.Types[name]; td != nil {
+			check(name, td.Owner)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(schema.Enums)) {
+		check(name, "")
+	}
+	for _, name := range slices.Sorted(maps.Keys(schema.Unions)) {
+		check(name, "")
+	}
 }
 
 func checkRichTextField(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, bases map[string]bool, r *Result) {
