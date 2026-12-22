@@ -1534,26 +1534,18 @@ async function settleStale(host: RulesHost, formulas: FormulaSettling, type: str
   await settleFormulas(formulas, host.layout, rows, command.now, (rowType, asked, options) => execute(alone, rowType, asked, options), error => error instanceof RulesRefusal);
 }
 
-/**
- * The messages of the behaviors' queues a command's unit left (#1095), read
- * from the change set its statements were written from: each deadline it
- * armed, on its table's deadline queue, due at the time its message's
- * due_at holds (deadlineStatements); each event, on its table's event
- * queue, due when written (eventStatement); and each row it wrote, on its
- * table's change queue, whose trigger writes the message, due when
- * written. A row found gone is no write, and a deadline cleared arms
- * nothing. A table that keeps no such queue leaves none. The change
- * trigger writes no message for an update of no column it hears, so a
- * change may be named here that left none: a wake that finds nothing.
- */
 /** Returns true when an error raised by SQL apply is a database constraint violation (UNIQUE, FK, CHECK, NOT NULL, EXCLUSION) across Postgres and SQLite. */
 function isDatabaseConstraintError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const code = (error as { code?: unknown }).code;
   if (typeof code === 'string') {
-    if (code === '23505' || code === '23503' || code === '23514' || code === '23502' || code === '23P01') return true;
+    // Class 23, integrity constraint violation, whole, as the Go and Rust adapters take it.
+    if (/^23[0-9A-Z]{3}$/.test(code)) return true;
     if (code.startsWith('SQLITE_CONSTRAINT')) return true;
   }
+  // node:sqlite says SQLite's code as a number, whose low byte is SQLITE_CONSTRAINT in every kind of one.
+  const { errcode } = error as { errcode?: unknown };
+  if (typeof errcode === 'number' && (errcode & 0xff) === 19) return true;
   const message = error instanceof Error ? error.message : String((error as { message?: unknown }).message ?? '');
   return (
     message.includes('SQLITE_CONSTRAINT') ||
@@ -1568,6 +1560,18 @@ function isDatabaseConstraintError(error: unknown): boolean {
   );
 }
 
+/**
+ * The messages of the behaviors' queues a command's unit left (#1095), read
+ * from the change set its statements were written from: each deadline it
+ * armed, on its table's deadline queue, due at the time its message's
+ * due_at holds (deadlineStatements); each event, on its table's event
+ * queue, due when written (eventStatement); and each row it wrote, on its
+ * table's change queue, whose trigger writes the message, due when
+ * written. A row found gone is no write, and a deadline cleared arms
+ * nothing. A table that keeps no such queue leaves none. The change
+ * trigger writes no message for an update of no column it hears, so a
+ * change may be named here that left none: a wake that finds nothing.
+ */
 export function queuedMessages(layout: RulesLayout, changes: CoreChangeSet): QueuedBehaviorMessage[] {
   const out: QueuedBehaviorMessage[] = [];
   for (const change of changes.deadlines ?? []) {
