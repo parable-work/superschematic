@@ -13,6 +13,7 @@ generated types package whose schema has a RichText field
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, NamedTuple, Optional
 
@@ -101,8 +102,21 @@ class _Node(NamedTuple):
     attrs: Mapping[str, _Attr]
 
 
+# What no database holds: Postgres has no NUL, and no half of a surrogate pair.
+_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
+
+
+def _storable(text: str) -> bool:
+    return _UNSTORABLE.search(text) is None
+
+
 def _number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """Whether value is a number every language reads: 1e400 is an infinity."""
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and abs(value) <= sys.float_info.max
+    )
 
 
 def _whole(value: Any) -> bool:
@@ -111,7 +125,8 @@ def _whole(value: Any) -> bool:
 
 def _text(least: int, most: int) -> _Check:
     def check(value: Any) -> str | None:
-        return None if isinstance(value, str) and least <= len(value) <= most else "bad_attr"
+        fits = isinstance(value, str) and least <= len(value) <= most and _storable(value)
+        return None if fits else "bad_attr"
 
     return check
 
@@ -145,8 +160,11 @@ def is_rich_text_url(text: str, link: bool = True) -> bool:
     http, https, a path from the site's root and, for a link, mailto and a
     place in the page. A browser reads a scheme with the control characters
     taken out, in any case, and reads a backslash as a slash, so this does
-    too.
+    too. None holds a NUL or half of a surrogate pair, which no text of a
+    document may.
     """
+    if not _storable(text):
+        return False
     plain = _CONTROLS.sub("", text).strip(" ")
     if plain.startswith("/"):
         return not plain.startswith(("//", "/\\"))
@@ -219,6 +237,7 @@ def _matches(value: Any, schema: Mapping[str, Any]) -> bool:
         pattern = schema.get("pattern")
         return (
             kind == "string"
+            and _storable(value)
             and _within(len(value), schema, "minLength", "maxLength")
             and (not pattern or re.search(pattern, value) is not None)
         )
@@ -393,7 +412,7 @@ class _Checker:
         if kind == "text":
             self.members(node, path, (*_MEMBERS, "text"))
             text = node.get("text")
-            if not isinstance(text, str):
+            if not isinstance(text, str) or not _storable(text):
                 self.report(f"{path}/text", "not_a_document")
             elif not text:
                 self.report(f"{path}/text", "empty_text")

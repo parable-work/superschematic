@@ -255,10 +255,12 @@ const codePoints = (text: string): number => {
   for (const _ of text) count += 1;
   return count;
 };
+/** Whether a database can hold text: Postgres has no NUL, and no half of a surrogate pair. */
+const storable = (text: string): boolean => !/[\0\ud800-\udfff]/u.test(text);
 const string =
   (least: number, most: number): Rule =>
   (value) =>
-    typeof value === 'string' && codePoints(value) >= least && codePoints(value) <= most ? null : 'bad_attr';
+    typeof value === 'string' && codePoints(value) >= least && codePoints(value) <= most && storable(value) ? null : 'bad_attr';
 const boolean: Rule = (value) => (typeof value === 'boolean' ? null : 'bad_attr');
 const integer =
   (least: number, most: number): Rule =>
@@ -275,9 +277,11 @@ const url =
  * Whether a document may hold text as a url: http, https, a path from the
  * site's root and, for a link, mailto and a place in the page. A browser
  * reads a scheme with the control characters taken out, in any case, and
- * reads a backslash as a slash, so this does too.
+ * reads a backslash as a slash, so this does too. None holds a NUL or half
+ * of a surrogate pair, which no text of a document may.
  */
 export function isRichTextUrl(text: string, link = true): boolean {
+  if (!storable(text)) return false;
   let plain = '';
   for (const char of text) {
     const code = char.charCodeAt(0);
@@ -367,13 +371,15 @@ function matches(value: unknown, schema: Json): boolean {
   const type = types.find((name) => name !== 'null');
   if (Array.isArray(schema.enum) && !schema.enum.includes(value)) return false;
   if (typeof value === 'string') {
-    if (type !== 'string') return false;
+    if (type !== 'string' || !storable(value)) return false;
     const length = codePoints(value);
     if (typeof schema.minLength === 'number' && length < schema.minLength) return false;
     if (typeof schema.maxLength === 'number' && length > schema.maxLength) return false;
     return typeof schema.pattern !== 'string' || new RegExp(schema.pattern, 'u').test(value);
   }
   if (typeof value === 'number') {
+    // JSON has no infinity, which 1e400 is read as: it would be stored as null.
+    if (!Number.isFinite(value)) return false;
     if (type !== 'number' && !(type === 'integer' && Number.isInteger(value))) return false;
     if (typeof schema.minimum === 'number' && value < schema.minimum) return false;
     return typeof schema.maximum !== 'number' || value <= schema.maximum;
@@ -534,7 +540,7 @@ class Checker {
     const text = type === 'text';
     this.members(node, path, text ? ['type', 'attrs', 'content', 'marks', 'text'] : ['type', 'attrs', 'content', 'marks']);
     if (text) {
-      if (typeof node.text !== 'string') this.report(`${path}/text`, 'not_a_document');
+      if (typeof node.text !== 'string' || !storable(node.text)) this.report(`${path}/text`, 'not_a_document');
       else if (node.text === '') this.report(`${path}/text`, 'empty_text');
     }
     this.attrs(node.attrs, `${path}/attrs`, rule.attrs, block, type);
