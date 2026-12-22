@@ -1,0 +1,55 @@
+"""The RichText document's checker and what is read out of one (#1348)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from superschematic_schema_runtime.richtext import (
+    MAX_NODES,
+    RichText,
+    RichTextProblem,
+    check_rich_text,
+    rich_text_plain_text,
+    rich_text_refs,
+)
+
+_DATA = Path(__file__).resolve().parents[2] / "testdata" / "richtext"
+_VALIDATE = json.loads((_DATA / "validate.json").read_text(encoding="utf-8"))
+_DERIVE = json.loads((_DATA / "derive.json").read_text(encoding="utf-8"))
+
+
+def test_the_shared_cases_are_all_there():
+    assert len(_VALIDATE) >= 60
+    assert len(_DERIVE) >= 20
+
+
+@pytest.mark.parametrize("case", _VALIDATE, ids=lambda c: c["name"])
+def test_the_checker_answers_the_shared_cases(case):
+    got = [problem._asdict() for problem in check_rich_text(case["value"], case["spec"])]
+    assert got == case["problems"]
+
+
+@pytest.mark.parametrize("case", _DERIVE, ids=lambda c: c["name"])
+def test_a_document_derives_the_shared_cases(case):
+    assert rich_text_plain_text(case["doc"]) == case["text"]
+    refs = [ref._asdict() for ref in rich_text_refs(case["doc"], case["spec"])]
+    assert refs == case["refs"]
+
+
+def test_the_checker_stops_at_the_node_limit():
+    nodes = [{"type": "paragraph"}] * MAX_NODES
+    assert check_rich_text({"type": "doc", "content": nodes}) == []
+    got = check_rich_text({"type": "doc", "content": [*nodes, {"type": "nope"}, {"type": "nope"}]})
+    assert got == [RichTextProblem("/content/20000", "too_large")]
+
+
+def test_a_document_is_the_json_it_was_read_from():
+    text = {"type": "text", "text": "hi"}
+    document = RichText.new({"type": "paragraph", "content": [text]})
+    assert document.check() == []
+    assert document.plain_text() == "hi"
+    assert [node["type"] for node in document.nodes()] == ["doc", "paragraph", "text"]
+    assert json.loads(json.dumps(document)) == document

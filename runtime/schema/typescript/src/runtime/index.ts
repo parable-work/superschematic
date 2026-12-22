@@ -20,6 +20,9 @@ export {
 // refuses an object scalar these do not hold to JSON (D14, amended).
 export { isAnyJSONScalar, structuredJSONType } from './validation/types';
 
+// The document of a RichText field (#1348).
+export * from './richtext/richtext';
+
 // Legacy validate entry points return `true | ValidationErrors`. Prefer the
 // facade `validateType` / `validateInput` (return `ValidationErrors` directly,
 // empty on success) for new code so it composes with `loadType`, `parseType`.
