@@ -607,6 +607,18 @@ pub fn refusal_of(operation: &TableOperation, table: &Table, err: Error) -> ApiE
             .iter()
             .find(|candidate| candidate.unquoted() == column)
     };
+    // A create or a move under a row the caller does not see, or none
+    // holds: answered as the foreign key's violation is.
+    if let Error::ParentNotFound {
+        member,
+        table: related,
+        ..
+    } = &err
+    {
+        if !operation.parents.contains(member) && operation.body.contains(member) {
+            return member_refusal(member, "reference", &format!("names no {related}"));
+        }
+    }
     let Error::Constraint(Constraint {
         kind,
         columns,
@@ -658,9 +670,10 @@ pub fn refusal_of(operation: &TableOperation, table: &Table, err: Error) -> ApiE
 
 impl From<Error> for ApiError {
     /// A repository's error as a route answers it when nothing more is
-    /// known of the operation: 404, 401, the refused cursor's 400, 409 for
-    /// a version another write moved and for a constraint, 503 for a busy
-    /// writer, which the caller may try again, and the server's own 500.
+    /// known of the operation: 404, 401, the refused cursor's 400, 403 with
+    /// what the caller lacks on a row it reads (#1324), 409 for a version
+    /// another write moved and for a constraint, 503 for a busy writer,
+    /// which the caller may try again, and the server's own 500.
     fn from(err: Error) -> Self {
         match err {
             Error::NotFound(message) => ApiError::not_found(message),
@@ -677,7 +690,16 @@ impl From<Error> for ApiError {
                 message,
             } => ApiError::forbidden(message),
             Error::Merge { message, .. } => ApiError::conflict(message),
-            Error::AccessRefused(message) => ApiError::forbidden(message),
+            Error::AccessRefused { message, needs } => {
+                let refused = ApiError::forbidden(message);
+                match needs {
+                    Some(needs) => refused.with_details(serde_json::json!({ "needs": needs })),
+                    None => refused,
+                }
+            }
+            Error::ParentNotFound { table, .. } => {
+                ApiError::not_found(format!("{table} not found"))
+            }
             Error::Refused(refusal) => refused_to_api_error(*refusal),
             Error::TooManyRows(message)
             | Error::Encryption(message)

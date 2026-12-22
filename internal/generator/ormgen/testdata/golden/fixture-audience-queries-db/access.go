@@ -70,6 +70,106 @@ func asSystemAccess(ctx context.Context) context.Context {
 // transaction the write rolls back with it.
 var ErrAccessRefused = errors.New("the row is not one the caller's grants reach")
 
+// accessKeyText is key, as a statement binds a key of table, in its wire
+// form.
+func accessKeyText(table string, key any) string {
+	text := fmt.Sprint(key)
+	if accessTables[table].keyKind == "uuid" {
+		if id, err := ParseUserID(text); err == nil {
+			return fmt.Sprint(id)
+		}
+	}
+	return text
+}
+
+// ParentNotFoundError is the error of a create under a row, or of an update
+// that moves one there, whose Member, the column Column, holds the key of a
+// row of Type that does not exist or that the caller does not see: an
+// ErrNotFound. A generated table operation answers it as it answers a key
+// no row holds.
+type ParentNotFoundError struct {
+	Member, Column, Type string
+	key                  string
+}
+
+// Error names the row that is not there.
+func (e *ParentNotFoundError) Error() string { return e.Type + " " + e.key + " not found" }
+
+// Is reports whether target is ErrNotFound.
+func (e *ParentNotFoundError) Is(target error) bool { return target == ErrNotFound }
+
+// audienceParent is the relation a table's rows inherit an audience
+// through, as a write names it, and the type of the row it names.
+type audienceParent struct {
+	member, column, table string
+}
+
+// notFound is the error of a write under the row key names, which its
+// caller does not see.
+func (p audienceParent) notFound(key any) error {
+	return &ParentNotFoundError{Member: p.member, Column: p.column, Type: p.table, key: accessKeyText(p.table, key)}
+}
+
+// requireParents holds a write that names the rows of parent keys, each as a
+// statement binds it or nil for none, as the rows its own inherit an audience
+// from, to a caller who may write each of them, which reaches asks the
+// database. A caller's grants say nothing here: whether they reach the row a
+// create makes is asked of that row. Outside an operation, and for the system
+// actor, every row is one.
+func requireParents(ctx context.Context, parent audienceParent, keys []any, reaches func(ctx context.Context, key any, write bool) (bool, error)) error {
+	view, ok := ctx.Value(accessContextKey).(accessView)
+	if !ok || view.all {
+		return nil
+	}
+	view.caller.Grants = nil
+	ctx = context.WithValue(ctx, accessContextKey, view)
+	asked := map[any]bool{nil: true}
+	for _, key := range keys {
+		if asked[key] {
+			continue
+		}
+		asked[key] = true
+		reached, err := reaches(ctx, key, true)
+		if err != nil {
+			return err
+		}
+		if reached {
+			continue
+		}
+		return parent.notFound(key)
+	}
+	return nil
+}
+
+// accessValue is what a write gives a column its audience asks about, as a
+// statement binds it: the column as the database names it and qualified,
+// and whether the write changes the column whatever it holds, as a list's
+// Add and Remove may.
+type accessValue struct {
+	name, column string
+	value        any
+	changes      bool
+}
+
+// heldValues is the condition of a row that holds each of values, which it
+// appends to args; same is a column's comparison with a parameter, null
+// equal to null.
+func heldValues(values []accessValue, same string, args *[]any) string {
+	held := make([]string, len(values))
+	for i, v := range values {
+		switch {
+		case v.changes:
+			held[i] = "FALSE"
+		case v.value == nil:
+			held[i] = v.column + " IS NULL"
+		default:
+			*args = append(*args, v.value)
+			held[i] = fmt.Sprintf(same, v.column, len(*args))
+		}
+	}
+	return strings.Join(held, " AND ")
+}
+
 // accessStep is a relation a path steps through: the table it reaches, the
 // condition that keeps the rows whose relation reaches a row of it of the
 // WHERE %s, and that table's live condition.

@@ -1,6 +1,6 @@
 import { hasAnyPermission, matchedPermissions, type Assurance, type PermissionMatcher, type Principal, type PrincipalKind } from './auth.js';
 import type { RequestContext } from './operation.js';
-import { HttpProblem } from './problem.js';
+import { HttpProblem, forbidden } from './problem.js';
 
 /*
 The handlers of a generated router's behavior operations (D103): the routes
@@ -183,20 +183,34 @@ function refusalOf(error: unknown): Refusal | undefined {
 }
 
 /**
+ * The 403 of a write of a row its caller reads and may not write so
+ * (#1324): forbidden, with what the caller lacks as details.needs, a level
+ * of the table's @audience or share; undefined for any other error, an
+ * AccessRefusedError of a caller's grants among them. The error is known by
+ * its name, whichever copy of the runtime threw it.
+ */
+function accessRefusal(error: unknown): HttpProblem | undefined {
+  if (!(error instanceof Error) || error.name !== 'AccessRefusedError') return undefined;
+  const needs = (error as { needs?: unknown }).needs;
+  return typeof needs === 'string' ? forbidden(error.message, { cause: error, details: { needs } }) : undefined;
+}
+
+/**
  * Runs a generated route's behavior operation and resolves to its result.
  * The core's refusal, or the repository's NotFoundError over one, is thrown
  * as the HttpProblem of the refusal's status, code, message and details; a
  * refusal of status 500 (internal, behavior_error) is rethrown as an error
  * of the server's own, which the route answers as its internal error, with
- * none of the core's words, as it answers any error it did not expect. Any
- * other error is rethrown as it is.
+ * none of the core's words, as it answers any error it did not expect. A row
+ * the caller reads and may not write so is 403 forbidden (accessRefusal).
+ * Any other error is rethrown as it is.
  */
 export async function behaviorOperation<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {
     const refusal = refusalOf(error);
-    if (!refusal) throw error;
+    if (!refusal) throw accessRefusal(error) ?? error;
     if (refusal.status === 500 || !Number.isInteger(refusal.status) || refusal.status < 400 || refusal.status > 599) {
       throw new Error(`behavior operation failed: ${refusal.code}`, { cause: error });
     }

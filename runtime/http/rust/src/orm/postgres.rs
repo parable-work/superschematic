@@ -30,11 +30,11 @@ use super::plan::{Plan, Statement};
 use super::routes::{self, Routes, TableOperation, TableOutcome, TableRequest};
 use super::run::{Client, Runner};
 use super::{
-    row, values, wire, AccessCaller, Bound, Caller, Column, Constraint, ConstraintKind, CoreCreate,
-    CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreTableOperation, CoreUpdate,
-    CreateOptions, DeadlineClaim, DeadlineRun, Definition, Dialect, Error, FieldKeys, FindOptions,
-    Found, PageOptions, RowPage, Session, Table, UpsertManyOptions, UpsertOptions, Upserted,
-    Values, WriteOptions,
+    row, values, wire, AccessCaller, AudienceNeed, Bound, Caller, Column, Constraint,
+    ConstraintKind, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead,
+    CoreTableOperation, CoreUpdate, CreateOptions, DeadlineClaim, DeadlineRun, Definition, Dialect,
+    Error, FieldKeys, FindOptions, Found, PageOptions, RowPage, Session, Table, UpsertManyOptions,
+    UpsertOptions, Upserted, Values, WriteOptions,
 };
 use crate::auth::Principal;
 use crate::error::{chain, ApiError};
@@ -795,9 +795,21 @@ impl<C: GenericClient + Sync> Repository<'_, C> {
     /// `write` may not write it, as an update, a delete and a behavior's
     /// operation are refused before they run: the check of a caller that
     /// runs the behaviors' core itself, a Rust server's behavior route
-    /// (D181). Opened for no caller, and as the system, every row passes.
-    pub async fn reach(&self, key: &Value, write: bool) -> Result<(), Error> {
+    /// (D181). On a table whose `@audience` lists levels (#1324) `write` may
+    /// be one ([`AudienceNeed`]), and a row the caller sees and may not
+    /// write so is [`Error::AccessRefused`] with what it needs. Opened for no caller, and as the system, every row passes.
+    pub async fn reach(&self, key: &Value, write: impl Into<AudienceNeed>) -> Result<(), Error> {
         self.runner().require_reach(key, write).await
+    }
+
+    /// Refuses `change`, members of the row whose key is `key` by name, when
+    /// the row's audience asks more of an update of them than writing the
+    /// row (#1324): a parent the caller may not write, or whom the row is
+    /// shared with, which its owner changes. An update asks it itself; a
+    /// caller that runs the behaviors' core on a proposal of Revisions, a
+    /// Rust server's behavior route, asks it here.
+    pub async fn require_change(&self, key: &Value, change: &Values) -> Result<(), Error> {
+        self.runner().require_change(key, change).await
     }
 
     /// Runs `operation` of the behavior under `member` on the table as a
@@ -1499,7 +1511,10 @@ fn cell(row: &Row, i: usize, column: &Column) -> Result<Value, String> {
 pub fn failure(context: &str, err: &tokio_postgres::Error) -> Error {
     if let Some(refused) = err.as_db_error() {
         if *refused.code() == SqlState::INSUFFICIENT_PRIVILEGE {
-            return Error::AccessRefused("Access denied".to_owned());
+            return Error::AccessRefused {
+                message: "Access denied".to_owned(),
+                needs: None,
+            };
         }
         let kind = match *refused.code() {
             SqlState::UNIQUE_VIOLATION => Some(ConstraintKind::Unique),

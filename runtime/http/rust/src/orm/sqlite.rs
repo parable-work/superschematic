@@ -40,11 +40,11 @@ use super::plan::{Plan, Statement};
 use super::routes::{self, Routes, TableOperation, TableOutcome, TableRequest};
 use super::run::{finish, Client, Runner};
 use super::{
-    row, values, wire, AccessCaller, Bound, Caller, Column, Constraint, ConstraintKind, CoreCreate,
-    CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreTableOperation, CoreUpdate,
-    CreateOptions, DeadlineClaim, DeadlineRun, Definition, Dialect, Error, FieldKeys, FindOptions,
-    Found, Marks, PageOptions, RowPage, Session, Table, UpsertManyOptions, UpsertOptions, Upserted,
-    Values, WriteOptions,
+    row, values, wire, AccessCaller, AudienceNeed, Bound, Caller, Column, Constraint,
+    ConstraintKind, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead,
+    CoreTableOperation, CoreUpdate, CreateOptions, DeadlineClaim, DeadlineRun, Definition, Dialect,
+    Error, FieldKeys, FindOptions, Found, Marks, PageOptions, RowPage, Session, Table,
+    UpsertManyOptions, UpsertOptions, Upserted, Values, WriteOptions,
 };
 use crate::auth::Principal;
 use crate::error::{chain, ApiError};
@@ -910,9 +910,21 @@ impl Repository<'_> {
     /// `write` may not write it, as an update, a delete and a behavior's
     /// operation are refused before they run: the check of a caller that
     /// runs the behaviors' core itself, a Rust server's behavior route
-    /// (D181). Opened for no caller, and as the system, every row passes.
-    pub fn reach(&self, key: &Value, write: bool) -> Result<(), Error> {
+    /// (D181). On a table whose `@audience` lists levels (#1324) `write` may
+    /// be one ([`AudienceNeed`]), and a row the caller sees and may not
+    /// write so is [`Error::AccessRefused`] with what it needs. Opened for no caller, and as the system, every row passes.
+    pub fn reach(&self, key: &Value, write: impl Into<AudienceNeed>) -> Result<(), Error> {
         finish(self.runner().require_reach(key, write))
+    }
+
+    /// Refuses `change`, members of the row whose key is `key` by name, when
+    /// the row's audience asks more of an update of them than writing the
+    /// row (#1324): a parent the caller may not write, or whom the row is
+    /// shared with, which its owner changes. An update asks it itself; a
+    /// caller that runs the behaviors' core on a proposal of Revisions, a
+    /// Rust server's behavior route, asks it here.
+    pub fn require_change(&self, key: &Value, change: &Values) -> Result<(), Error> {
+        finish(self.runner().require_change(key, change))
     }
 
     /// Reads the row whose key is `key` through the behaviors' core as the
@@ -1952,7 +1964,7 @@ mod tests {
         );
         let refused = memos.create_many(&[input("m3"), input("m4")]);
         assert!(
-            matches!(&refused, Err(Error::AccessRefused(message)) if message == "Memo: the row is not one the caller's grants reach"),
+            matches!(&refused, Err(Error::AccessRefused { message, needs: None }) if message == "Memo: the row is not one the caller's grants reach"),
             "{refused:?}"
         );
         assert_eq!(reads(&statements).len(), 1);

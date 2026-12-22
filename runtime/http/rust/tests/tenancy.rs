@@ -1246,7 +1246,7 @@ mod sqlite_orm_tests {
                     "pq: relation \"secret_tbl\" failed SQLSTATE 23505 key (t1, dup)".to_owned(),
                 ),
                 Error::NoTenant("missing tenant on secret_tbl".to_owned()),
-                Error::AccessRefused("Access denied".to_owned()),
+                Error::AccessRefused { message: "Access denied".to_owned(), needs: None },
                 Error::Constraint(Constraint {
                     kind: ConstraintKind::Unique,
                     columns: vec![],
@@ -1299,7 +1299,10 @@ mod sqlite_orm_tests {
         // Verify specific status codes.
         let no_tenant = ApiError::from(Error::NoTenant("missing".to_owned()));
         assert_eq!(no_tenant.status.as_u16(), 403);
-        let rls_denied = ApiError::from(Error::AccessRefused("Access denied".to_owned()));
+        let rls_denied = ApiError::from(Error::AccessRefused {
+            message: "Access denied".to_owned(),
+            needs: None,
+        });
         assert_eq!(rls_denied.status.as_u16(), 403);
         let db_err = ApiError::from(Error::Database("internal sql".to_owned()));
         assert_eq!(db_err.status.as_u16(), 500);

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // declaration builds a behavior declaration from a name and the members a
@@ -342,6 +343,9 @@ func TestRegisterBehaviorRejects(t *testing.T) {
 		{"asks not read", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("mark", map[string]any{"beside": true, "writes": true, "log": false, "asks": "write"})}}), `behavior acme.Chat operation mark asks "write": the only value is "read"`},
 		{"asks logged", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("mark", map[string]any{"beside": true, "writes": true, "asks": "read"})}}), `behavior acme.Chat operation mark asks "read" and is not beside the instance with "log": false: only an operation that writes its caller's own state, and appends no event, asks read`},
 		{"asks not beside", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("mark", map[string]any{"writes": true, "asks": "read"})}}), `behavior acme.Chat operation mark asks "read" and is not beside the instance`},
+		{"level none", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("post", map[string]any{"writes": true, "level": "write"})}}), `behavior acme.Chat operation post level "write" is none of [read comment edit]`},
+		{"level of a schema operation", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("clear", map[string]any{"scope": "schema", "writes": true, "level": "edit"})}}), `behavior acme.Chat operation clear has the level edit and the scope schema: a level is what its caller needs on a row`},
+		{"level read that writes", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("post", map[string]any{"writes": true, "level": "read"})}}), `behavior acme.Chat operation post writes and has the level read`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			reg := New(naming.Default())
@@ -1012,6 +1016,36 @@ func TestRuleExtensionsCanDeclareTypedEvents(t *testing.T) {
 		spec.Declaration = declaration("acme.Reminder", members)
 		if err := New(naming.Default()).RegisterBehavior(spec); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// TestAudienceLevelOfAnOperation: an operation needs the level it
+// declares, else read when it writes nothing or asks read, else edit; and
+// of the core's behaviors, a comment and a proposal need comment (#1324).
+func TestAudienceLevelOfAnOperation(t *testing.T) {
+	reg := New(naming.Default())
+	for _, tc := range []struct{ behavior, operation, want string }{
+		{"Comments", "post", ir.LevelComment},
+		{"Comments", "resolve", ir.LevelComment},
+		{"Comments", "pin", ir.LevelComment},
+		{"Comments", "listMessages", ir.LevelRead},
+		{"Comments", "markRead", ir.LevelRead},
+		{"Revisions", "propose", ir.LevelComment},
+		{"Revisions", "approve", ir.LevelEdit},
+		{"Workflow", "transition", ir.LevelEdit},
+	} {
+		decl, ok := reg.Behavior(tc.behavior)
+		if !ok {
+			t.Fatalf("the core has no %s", tc.behavior)
+		}
+		i := slices.IndexFunc(decl.Operations, func(op BehaviorOperation) bool { return op.Name == tc.operation })
+		if i < 0 {
+			t.Errorf("%s has no operation %s", tc.behavior, tc.operation)
+			continue
+		}
+		if got := decl.Operations[i].AudienceLevel(); got != tc.want {
+			t.Errorf("%s.%s needs %s, want %s", tc.behavior, tc.operation, got, tc.want)
 		}
 	}
 }

@@ -199,6 +199,36 @@ func (r *FolderRepository) requireReach(ctx context.Context, key any, write bool
 	return nil
 }
 
+// rowHolds reports whether a live row, or with includeDeleted any, holds
+// key, as a statement binds it, and meets conditions, which appends each
+// value it compares to args.
+func (r *FolderRepository) rowHolds(ctx context.Context, key any, includeDeleted bool, conditions func(args *[]any) []string) (bool, error) {
+	args := []any{key}
+	where := append([]string{`folder.id` + " = $1"}, conditions(&args)...)
+	query := "SELECT EXISTS (SELECT 1 FROM " + `folder` + " WHERE " + strings.Join(where, " AND ") + ")"
+	var found bool
+	var row pgx.Row
+	if r.tx != nil {
+		row = r.tx.QueryRow(ctx, query, args...)
+	} else {
+		row = r.db.pool.QueryRow(ctx, query, args...)
+	}
+	err := row.Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("failed to read the access of Folder: %w", err)
+	}
+	return found, nil
+}
+
+// reachesRow reports whether the live row whose key is key is one ctx's
+// caller sees, or with write may write.
+func (r *FolderRepository) reachesRow(ctx context.Context, key any, write bool) (bool, error) {
+	return r.rowHolds(ctx, key, false, func(args *[]any) []string {
+		paramNum := len(*args)
+		return accessConditions(ctx, "Folder", args, &paramNum, write)
+	})
+}
+
 // requireCreatedKey returns ErrAccessRefused when a party or an agent run
 // made the row whose key is key, as a statement binds it, outside the rows
 // its grants reach (D156): in a transaction, the write rolls back with it.

@@ -4,6 +4,9 @@ package {{ toPackageName .SchemaName }}
 
 import (
 	"context"
+{{- if .AudienceLevels }}
+	"errors"
+{{- end }}
 {{- if .Deps.AccessLog }}
 	gohttp "net/http"
 {{- end }}
@@ -25,11 +28,28 @@ import (
 // caller, who sees the rows everyone may; a job, a worker or a manual
 // route's handler reads every row.
 {{- end }}
+{{- if .SharesByPermission }}
+// The permissions the caller's roles hold, by the routes' own matcher when
+// the project gave them one, go with it: an @audience's sharePermission is
+// asked of them (#1324).
+{{- end }}
 // orm.WithUserID or orm.AsSystem on the context acts as another user; a
 // job, a worker or a manual route's handler acts as no one.
 func callerContext(ctx context.Context) context.Context {
 {{- if .Deps.Access }}
+{{- if .SharesByPermission }}
+	return orm.WithPermissions(orm.WithPrincipal(ctx, callerPrincipal(ctx)), func(permission string) bool {
+		if !runtimesession.HasPrincipalID(ctx) {
+			return false
+		}
+		if matcher := runtimesession.GetMatcher(ctx); matcher != nil {
+			return matcher(runtimesession.GetRoles(ctx), []string{permission})
+		}
+		return runtimesession.AnyRoleCovers(runtimesession.GetRoles(ctx), permission)
+	})
+{{- else }}
 	return orm.WithPrincipal(ctx, callerPrincipal(ctx))
+{{- end }}
 {{- else }}
 	return orm.WithCaller(ctx, callerPrincipal(ctx).Subject)
 {{- end }}
@@ -40,6 +60,20 @@ func callerContext(ctx context.Context) context.Context {
 func callerPrincipal(ctx context.Context) runtimesession.Caller {
 	return {{ authSnippet "callerPrincipal" . }}
 }
+{{- if .AudienceLevels }}
+
+// levelRefusal is err as a route answers a write of a row its caller sees
+// and may not write so (#1324): 403 forbidden, what the caller lacks as
+// needs in its details, a level of the table's @audience or share; nil for
+// any other error.
+func levelRefusal(err error) error {
+	var refused *orm.AccessRefusedError
+	if !errors.As(err, &refused) {
+		return nil
+	}
+	return NewAppError(ErrCodeForbidden, refused.Error(), err).WithCode("forbidden").WithDetails(map[string]string{"needs": refused.Needs})
+}
+{{- end }}
 {{- if .Deps.AccessLog }}
 
 // accessLogged records each call of operation in the access log of

@@ -149,6 +149,10 @@ type RepositoryOperation struct {
 	// it: on a row of a held table (D156, D180) its caller must reach the
 	// row to write it, and to read it for one that writes nothing.
 	Writes bool
+	// Level is, on a table whose @audience lists levels (#1324), the level
+	// the operation's caller needs on the row; "" on any other table, where
+	// Writes says it.
+	Level string
 	// AnswersRow is, of an operation of the table as a whole, the member of
 	// its answer that names one of the table's rows (Aliased's resolve's
 	// row, registry.TableOperationRow), which a database whose reads keep
@@ -1051,6 +1055,7 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 				ResultIsStruct: isStruct,
 				Table:          op.Table,
 				Writes:         op.Writes,
+				Level:          op.Level,
 				AnswersRow:     answersRow,
 			})
 		}

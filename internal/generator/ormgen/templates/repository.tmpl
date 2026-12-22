@@ -1612,6 +1612,9 @@ func (r *{{ .Name }}) accessWhere(ctx context.Context, filter *{{ .TypeName }}Fi
 	return " WHERE " + strings.Join(conditions, " AND ")
 }
 
+{{ if .HasLevels -}}
+{{ template "requireLevel" . }}
+{{- else -}}
 // requireReach returns ErrNotFound unless the row whose key is key, as a
 // statement binds it, is one the operation's caller sees, or with write
 // may write (D156): a row the caller does not see is the 404 of one that
@@ -1666,6 +1669,13 @@ func (r *{{ .Name }}) requireReach(ctx context.Context, key any, write bool) err
 	}
 	return nil
 }
+{{- end }}
+{{- if .HoldsRows }}
+{{ template "rowHolds" . }}
+{{- end }}
+{{- if .AudienceWrites }}
+{{ template "audienceWrites" . }}
+{{- end }}
 
 {{- if .Versioned }}
 
@@ -1691,12 +1701,21 @@ func (r *{{ .Name }}) requireCreatedKey(ctx context.Context, key any) error {
 	if !accessGranted(ctx) {
 		return nil
 	}
+	{{- if .HasLevels }}
+	if reached, err := r.reachesRow(ctx, key, accessEdit); err != nil {
+		return err
+	} else if !reached {
+		return fmt.Errorf("{{ .TypeName }}: %w", ErrAccessRefused)
+	}
+	return nil
+	{{- else }}
 	if err := r.requireReach(ctx, key, true); err == ErrNotFound {
 		return fmt.Errorf("{{ .TypeName }}: %w", ErrAccessRefused)
 	} else if err != nil {
 		return err
 	}
 	return nil
+	{{- end }}
 }
 {{- if not .Released }}
 
@@ -3620,6 +3639,11 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) (*types.{{ .TypeName }}, error) {
 			return (&{{ .Name }}{tx: tx, txDB: r.database()}).CreateOne(ctx, input)
 		})
+	}
+	{{- end }}
+	{{- if and .AudienceWrites .AudienceWrites.Parent }}
+	if err := r.requireParents(ctx, input); err != nil {
+		return nil, err
 	}
 	{{- end }}
 	{{- if .GenericJSONListFields }}
@@ -5873,6 +5897,11 @@ func (r *{{ .Name }}) CreateMany(ctx context.Context, inputs []*types.{{ .TypeNa
 	if len(inputs) == 0 {
 		return []*types.{{ .TypeName }}{}, nil
 	}
+	{{- if and .AudienceWrites .AudienceWrites.Parent }}
+	if err := r.requireParents(ctx, inputs...); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	{{- if .GenericJSONListFields }}
 	for i, input := range inputs {
 		if err := refuseNull{{ .TypeName }}GenericJSONElements(input); err != nil {
@@ -6196,6 +6225,11 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	{{- end }}
 	{{- if $.HeldByAccess }}
 	if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
+		return nil, err
+	}
+	{{- end }}
+	{{- if .AudienceWrites }}
+	if err := r.requireChange(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, update); err != nil {
 		return nil, err
 	}
 	{{- end }}
@@ -6595,6 +6629,11 @@ func (r *{{ .Name }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Fil
 		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) (int, error) {
 			return (&{{ .Name }}{tx: tx, txDB: r.database()}).UpdateMany(ctx, filter, update)
 		})
+	}
+	{{- end }}
+	{{- if .AudienceWrites }}
+	if err := r.requireChanges(ctx, update); err != nil {
+		return 0, err
 	}
 	{{- end }}
 	{{- if .GenericJSONListFields }}
@@ -7006,7 +7045,11 @@ func (r *{{ .Name }}) HardDeleteOne(ctx context.Context, id {{ .PrimaryKeyType }
 	}
 	{{- end }}
 	{{- if $.HeldByAccess }}
+	{{- if .HasLevels }}
+	if err := r.requireLevel(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, accessEdit, true); err != nil {
+	{{- else }}
 	if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
+	{{- end }}
 		return err
 	}
 	{{- end }}
@@ -7606,7 +7649,7 @@ func (o {{ $use.Value }}) {{ .GoName }}(ctx context.Context, params {{ .Params }
 }
 {{- else }}
 
-{{ docComment "" (printf "%s runs %s's %s on the row id names, in a transaction, and returns its result.%s It returns ErrNotFound when no live row holds id%s, and any other refusal of the core's as the *rules.Refusal it is." .GoName $use.Member .Name (or (and $repo.Preconditions " It presents the preconditions WithPreconditions names (D104).") "") (or (and $repo.HeldByAccess (or (and .Writes ", or the row is one the operation's caller may not write (D156), as UpdateOne's is") ", or the row is one the operation's caller does not see (D156), as GetOne's is")) "")) }}
+{{ docComment "" (printf "%s runs %s's %s on the row id names, in a transaction, and returns its result.%s It returns ErrNotFound when no live row holds id%s, and any other refusal of the core's as the *rules.Refusal it is." .GoName $use.Member .Name (or (and $repo.Preconditions " It presents the preconditions WithPreconditions names (D104).") "") (or (and $repo.HeldByAccess (or (and .Level (ne .Level "read") (printf ", or the row is one the operation's caller does not see (D156), as GetOne's is, an *AccessRefusedError when the caller sees it and does not hold the level %s on it (#1324)" .Level)) (and .Writes (not .Level) ", or the row is one the operation's caller may not write (D156), as UpdateOne's is") ", or the row is one the operation's caller does not see (D156), as GetOne's is")) "")) }}
 func (o {{ $use.Value }}) {{ .GoName }}(ctx context.Context, id {{ $repo.PrimaryKeyType }}, params {{ .Params }}) ({{ .ResultReturn }}, error) {
 	{{- if $repo.TenantScoped }}
 	ctx, _, _, tenantErr := o.r.requireTenant(ctx, false)
@@ -7616,10 +7659,20 @@ func (o {{ $use.Value }}) {{ .GoName }}(ctx context.Context, id {{ $repo.Primary
 	}
 	{{- end }}
 	{{- if $repo.HeldByAccess }}
+	{{- if .Level }}
+	if err := o.r.requireLevel(ctx, id{{ if $repo.PrimaryKeyIsUUID }}.ToUUID(){{ end }}, {{ printf "%q" .Level }}, false); err != nil {
+	{{- else }}
 	if err := o.r.requireReach(ctx, id{{ if $repo.PrimaryKeyIsUUID }}.ToUUID(){{ end }}, {{ .Writes }}); err != nil {
+	{{- end }}
 		var none {{ .ResultReturn }}
 		return none, behaviorOutOfReach(err, {{ printf "%q" $repo.TypeName }}, {{ $repo.WireKey "id" }}, id)
 	}
+	{{- if $repo.AudienceProposes $use . }}
+	if err := o.r.requireProposal(ctx, id{{ if $repo.PrimaryKeyIsUUID }}.ToUUID(){{ end }}, params); err != nil {
+		var none {{ .ResultReturn }}
+		return none, behaviorOutOfReach(err, {{ printf "%q" $repo.TypeName }}, {{ $repo.WireKey "id" }}, id)
+	}
+	{{- end }}
 	{{- end }}
 	{{- if eq .Params "json.RawMessage" }}
 	var given any = params
@@ -7987,6 +8040,11 @@ func (r *{{ .Name }}) operationOptions(ctx context.Context) *rules.ExecuteOption
 {{ docComment "" (printf "createThroughCore is CreateOne on the repository's transaction: input's row stamped%s, created by the behaviors' core, whose uses initialize the fields they own, with the columns the insert writes, and read back." (or (and .EncryptedFields " and sealed") "")) }}
 func (r *{{ .Name }}) createThroughCore(ctx context.Context, input *{{ .TypeName }}Create{{ if .CreateBehaviors }}, params map[string]any{{ end }}) (*types.{{ .TypeName }}, error) {
 	row := input.row()
+	{{- if and .AudienceWrites .AudienceWrites.Parent }}
+	if err := r.requireParents(ctx, row); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	{{- if .GenericJSONListFields }}
 	if err := refuseNull{{ .TypeName }}GenericJSONElements(row); err != nil {
 		return nil, fmt.Errorf("create {{ .TypeName }}: %w", err)
@@ -8346,6 +8404,11 @@ func (r *{{ .Name }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 	if update == nil {
 		update = &{{ .TypeName }}Update{}
 	}
+	{{- if .AudienceWrites }}
+	if err := r.requireChange(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, update); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	{{- if .GenericJSONListFields }}
 	if err := refuseNull{{ .TypeName }}UpdateGenericJSONElements(update); err != nil {
 		return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
@@ -8801,3 +8864,370 @@ func (r *{{ .Name }}) upsertUpdate(input *types.{{ .TypeName }}, fields {{ .Type
 
 {{- /* nowColumns is the field of a write's rules.ExecuteOptions that names the columns the core's update of the row sets to the database's clock: updated_at, which its insert's default stamped from that clock too. */ -}}
 {{ define "nowColumns" }}{{ if .HasField "updatedAt" }}, NowColumns: []string{ {{- printf "%q" (.FieldColumn "updatedAt") -}} }{{ end }}{{ end }}
+
+{{- /*
+requireLevel and rowHolds hold one row of an @audience table to a level
+(#1324) or to conditions, as requireReach does to the caller's reach.
+*/}}
+{{- define "requireLevel" -}}
+// requireReach returns ErrNotFound unless the row whose key is key, as a
+// statement binds it, is one the operation's caller sees, or with write
+// may write (D156), which needs the last level the table's @audience lists
+// (#1324): a row the caller sees and may not write is the
+// *AccessRefusedError of the level, and one it does not see the 404 of one
+// that is not there. Outside an operation, and for the system actor, every
+// row is.
+func (r *{{ .Name }}) requireReach(ctx context.Context, key any, write bool) error {
+	return r.requireLevel(ctx, key, accessNeed(write), false)
+}
+
+// requireLevel is requireReach for need, a level of the table's @audience.
+// A row a soft delete left is not there for a caller who lacks the level,
+// unless includeDeleted.
+func (r *{{ .Name }}) requireLevel(ctx context.Context, key any, need string, includeDeleted bool) error {
+	if !accessHeld(ctx, {{ printf "%q" .TypeName }}) {
+		return nil
+	}
+	reaches := func(need string, includeDeleted bool) (bool, error) {
+		return r.rowHolds(ctx, key, includeDeleted, func(args *[]any) []string {
+			paramNum := len(*args)
+			return accessConditionsAt(ctx, {{ printf "%q" .TypeName }}, args, &paramNum, need)
+		})
+	}
+	if reached, err := reaches(need, true); err != nil || reached {
+		return err
+	}
+	if level, ok := accessTables[{{ printf "%q" .TypeName }}].needed(need); ok && level.name != accessRead {
+		if seen, err := reaches(accessRead, includeDeleted); err != nil {
+			return err
+		} else if seen {
+			return lacksLevel({{ printf "%q" .TypeName }}, key, level.name)
+		}
+	}
+	return ErrNotFound
+}
+{{- end }}
+
+{{- define "rowHolds" }}
+
+// rowHolds reports whether a live row, or with includeDeleted any, holds
+// key, as a statement binds it, and meets conditions, which appends each
+// value it compares to args.
+func (r *{{ .Name }}) rowHolds(ctx context.Context, key any, includeDeleted bool, conditions func(args *[]any) []string) (bool, error) {
+	{{- if .TenantScoped }}
+	ctx, tenantID, hasTenant, tenantErr := r.requireTenant(ctx, false)
+	if tenantErr != nil {
+		return false, tenantErr
+	}
+	{{- end }}
+	args := []any{key}
+	where := append([]string{ {{- goRawString .QualifiedKey }} + " = $1"}, conditions(&args)...)
+	{{- if .HasSoftDelete }}
+	if !includeDeleted {
+		where = append(where, {{ goRawString .SQL.LiveCondition }})
+	}
+	{{- end }}
+	{{- if .TenantScoped }}
+	if hasTenant {
+		args = append(args, tenantID)
+		where = append(where, fmt.Sprintf({{ goRawString .QuotedTableName }}+".\"tenant_id\" = $%d::uuid", len(args)))
+	}
+	{{- end }}
+	query := "SELECT EXISTS (SELECT 1 FROM " + {{ goRawString .QuotedTableName }} + " WHERE " + strings.Join(where, " AND ") + ")"
+	var found bool
+	{{- if .TenantScoped }}
+	_, err := inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (struct{}, error) {
+		return struct{}{}, tx.QueryRow(ctx, query, args...).Scan(&found)
+	})
+	{{- else }}
+	var row pgx.Row
+	if r.tx != nil {
+		row = r.tx.QueryRow(ctx, query, args...)
+	} else {
+		row = r.db.pool.QueryRow(ctx, query, args...)
+	}
+	err := row.Scan(&found)
+	{{- end }}
+	if err != nil {
+		return false, fmt.Errorf("failed to read the access of {{ .TypeName }}: %w", err)
+	}
+	return found, nil
+}
+
+// reachesRow reports whether the live row whose key is key is one ctx's
+// caller {{ if $.HasAudienceLevels }}holds the level need on{{ else }}sees, or with write may write{{ end }}.
+func (r *{{ .Name }}) reachesRow(ctx context.Context, key any, {{ if $.HasAudienceLevels }}need string{{ else }}write bool{{ end }}) (bool, error) {
+	return r.rowHolds(ctx, key, false, func(args *[]any) []string {
+		paramNum := len(*args)
+		return accessConditions{{ if $.HasAudienceLevels }}At{{ end }}(ctx, {{ printf "%q" .TypeName }}, args, &paramNum, {{ if $.HasAudienceLevels }}need{{ else }}write{{ end }})
+	})
+}
+{{- end }}
+
+{{- /*
+audienceWrites holds a create and an update of an @audience table to what
+its audience asks beside the row itself: the row it goes under, and on a
+table with levels (#1324) its owner for whom it is shared with. The members
+are read once, for both dialects, as the Postgres statement binds them.
+*/}}
+{{- define "audienceWrites" }}
+{{- $type := lowerFirst .TypeName }}
+{{- $writes := .AudienceWrites }}
+{{- with $writes.Parent }}
+
+// {{ $type }}Parent is the relation {{ $.TypeName }}'s audience is inherited through.
+var {{ $type }}Parent = audienceParent{member: {{ printf "%q" .Member }}, column: {{ printf "%q" .Column }}, table: {{ printf "%q" .Type }}}
+
+// {{ $type }}ParentKey is the key of the {{ .Type }} a create of row puts it under, as
+// a statement binds it, or nil for none.
+func {{ $type }}ParentKey(row *types.{{ $.TypeName }}) any {
+	{{- $member := toGoName .Relationship.FieldName }}
+	var zero {{ $.UUIDGoType }}
+	{{- if .Relationship.IsRequired }}
+	if id, ok := {{ $type }}UUIDValue(row.{{ $member }}.Id); ok && id != zero {
+		return id.ToUUID()
+	}
+	{{- else }}
+	if row.{{ $member }} != nil {
+		if id, ok := {{ $type }}UUIDValue(row.{{ $member }}.Id); ok && id != zero {
+			return id.ToUUID()
+		}
+	}
+	{{- end }}
+	return nil
+}
+
+// requireParents holds a create of rows to a caller who may write each
+// {{ .Type }} it puts one under (requireParents).
+func (r *{{ $.Name }}) requireParents(ctx context.Context, rows ...*types.{{ $.TypeName }}) error {
+	keys := make([]any, len(rows))
+	for i, row := range rows {
+		keys[i] = {{ $type }}ParentKey(row)
+	}
+	return r.requireParentKeys(ctx, keys...)
+}
+
+func (r *{{ $.Name }}) requireParentKeys(ctx context.Context, keys ...any) error {
+	return requireParents(ctx, {{ $type }}Parent, keys, (&{{ .Type }}Repository{db: r.db, tx: r.tx, txDB: r.txDB}).reachesRow)
+}
+{{- end }}
+{{- if $writes.Shared }}
+
+// {{ $type }}SharedBy is who changes whom a {{ .TypeName }} is shared with (#1324), as
+// the refusal of another caller says it.
+const {{ $type }}SharedBy = {{ printf "%q" (printf "%s changes whom it is shared with" $writes.SharedBy) }}
+
+// {{ $type }}Shared are the columns of whom a {{ .TypeName }} is shared with that
+// update sets, each as its statement binds it.
+func {{ $type }}Shared(update *{{ .TypeName }}Update) ([]accessValue, error) {
+	columns := map[string]any{}
+	var values []accessValue
+	{{- range $writes.Shared }}
+	{{- $member := .GoField }}
+	{{- if .IDList }}
+	if len(update.{{ $member }}Add) > 0 || len(update.{{ $member }}Remove) > 0 {
+		values = append(values, accessValue{name: {{ printf "%q" .Column }}, column: {{ goRawString .Qualified }}, changes: true})
+	}
+	{{- end }}
+	{{- if .Nullable }}
+	if update.{{ $member }}SetNull {
+		values = append(values, accessValue{name: {{ printf "%q" .Column }}, column: {{ goRawString .Qualified }}})
+	} else if update.{{ $member }} != nil {
+	{{- else }}
+	if update.{{ $member }} != nil {
+	{{- end }}
+		{{- if .Relationship }}
+		columns[{{ printf "%q" .Column }}] = update.{{ $member }}.ToUUID()
+		{{- else }}
+		{{- template "behaviorUpdateValue" .Field }}
+		{{- end }}
+		values = append(values, accessValue{name: {{ printf "%q" .Column }}, column: {{ goRawString .Qualified }}, value: columns[{{ printf "%q" .Column }}]})
+	}
+	{{- end }}
+	return values, nil
+}
+{{- end }}
+
+{{ docComment "" (printf "requireChange holds update, of the row whose key is key as a statement binds it, to what the row's audience asks beside writing the row.%s%s A member given the value it holds changes nothing. Outside an operation, and for the system actor, every change is the caller's to make." (or (and $writes.Parent (printf " A move under another %s needs a caller who may write that one (requireParents)." $writes.Parent.Type)) "") (or (and $writes.Shared (printf " A change of whom the row is shared with needs its owner%s (#1324)." (or (and $writes.Permission ", or a caller who holds the @audience's sharePermission") ""))) "")) }}
+func (r *{{ .Name }}) requireChange(ctx context.Context, key any, update *{{ .TypeName }}Update) error {
+	if _, ok := PrincipalOf(ctx); !ok || update == nil {
+		return nil
+	}
+	{{- with $writes.Parent }}
+	if update.{{ .GoField }} != nil{{ if .Nullable }} && !update.{{ .GoField }}SetNull{{ end }} {
+		if err := r.requireMove(ctx, key, update.{{ .GoField }}.ToUUID()); err != nil {
+			return err
+		}
+	}
+	{{- end }}
+	{{- if $writes.Shared }}
+	shared, err := {{ $type }}Shared(update)
+	if err != nil {
+		return fmt.Errorf("update {{ .TypeName }}: %w", err)
+	}
+	return r.requireShare(ctx, key, shared)
+	{{- else }}
+	return nil
+	{{- end }}
+}
+{{- with $writes.Parent }}
+
+// requireMove holds the row whose key is key, which a write puts under the
+// {{ .Type }} whose key is parent, to a caller who may write that one, unless
+// the row is under it already.
+func (r *{{ $.Name }}) requireMove(ctx context.Context, key, parent any) error {
+	same, err := r.rowHolds(ctx, key, false, func(args *[]any) []string {
+		return []string{heldValues([]accessValue{ {name: {{ printf "%q" .Column }}, column: {{ goRawString .Qualified }}, value: parent} }, "%s IS NOT DISTINCT FROM $%d", args)}
+	})
+	if err != nil || same {
+		return err
+	}
+	{{- if $.HasSoftDelete }}
+	if err := r.requireLive(ctx, key); err != nil {
+		return err
+	}
+	{{- end }}
+	return r.requireParentKeys(ctx, parent)
+}
+{{- end }}
+{{- if $writes.Shared }}
+
+// requireShare holds a write of shared, the columns of whom the row whose
+// key is key is shared with, to its owner{{ if $writes.Permission }} or a caller who holds the
+// permission to share it{{ end }}, unless the row holds each value already.
+func (r *{{ .Name }}) requireShare(ctx context.Context, key any, shared []accessValue) error {
+	if len(shared) == 0 || accessShares(ctx, {{ printf "%q" .TypeName }}) {
+		return nil
+	}
+	may, err := r.rowHolds(ctx, key, false, func(args *[]any) []string {
+		held := heldValues(shared, "%s IS NOT DISTINCT FROM $%d", args)
+		return []string{ownedOr(ctx, {{ printf "%q" .TypeName }}, held, "$%d", args)}
+	})
+	if err != nil || may {
+		return err
+	}
+	{{- if .HasSoftDelete }}
+	if err := r.requireLive(ctx, key); err != nil {
+		return err
+	}
+	{{- end }}
+	return refusesShare({{ printf "%q" (printf "%s " .TypeName) }}+accessKeyText({{ printf "%q" .TypeName }}, key), {{ $type }}SharedBy)
+}
+{{- end }}
+{{- if .HasSoftDelete }}
+
+// requireLive returns ErrNotFound unless a live row holds key.
+func (r *{{ .Name }}) requireLive(ctx context.Context, key any) error {
+	live, err := r.rowHolds(ctx, key, false, func(*[]any) []string { return nil })
+	if err == nil && !live {
+		return ErrNotFound
+	}
+	return err
+}
+{{- end }}
+
+{{ docComment "" (printf "requireChanges is requireChange of an update of many rows, which reads none of them first%s." (or (and $writes.Shared (printf ": a change of whom they are shared with needs %s" (or (and $writes.Permission "the @audience's sharePermission") "an update of each row by its key"))) "")) }}
+func (r *{{ .Name }}) requireChanges(ctx context.Context, update *{{ .TypeName }}Update) error {
+	if _, ok := PrincipalOf(ctx); !ok || update == nil {
+		return nil
+	}
+	{{- with $writes.Parent }}
+	if update.{{ .GoField }} != nil{{ if .Nullable }} && !update.{{ .GoField }}SetNull{{ end }} {
+		if err := r.requireParentKeys(ctx, update.{{ .GoField }}.ToUUID()); err != nil {
+			return err
+		}
+	}
+	{{- end }}
+	{{- if $writes.Shared }}
+	return {{ $type }}SharesMany(ctx, update)
+	{{- else }}
+	return nil
+	{{- end }}
+}
+{{- if $writes.Shared }}
+
+// {{ $type }}SharesMany refuses update, of many rows, when it changes whom they
+// are shared with{{ if $writes.Permission }} and ctx's caller does not hold the permission to{{ end }}.
+func {{ $type }}SharesMany(ctx context.Context, update *{{ .TypeName }}Update) error {
+	shared, err := {{ $type }}Shared(update)
+	if err != nil {
+		return fmt.Errorf("update {{ .TypeName }}: %w", err)
+	}
+	if len(shared) == 0 || accessShares(ctx, {{ printf "%q" .TypeName }}) {
+		return nil
+	}
+	return refusesShare({{ printf "%q" .TypeName }}, {{ $type }}SharedBy+"; an UpdateMany that does {{ if $writes.Permission }}needs the permission, or update each row by its key{{ else }}is refused: update each row by its key{{ end }}")
+}
+{{- end }}
+{{- if .HasAudienceProposals }}
+
+{{ docComment "" (printf "%sProposal is what the patch of params, a proposal's (Revisions), changes of what a %s's audience asks about: %s%s%s. A patch that is no object is the core's to refuse." $type .TypeName (or (and $writes.Parent "parent, the key it puts the row under as a statement binds it, or nil for none") "") (or (and $writes.Parent $writes.Shared ", and ") "") (or (and $writes.Shared "shared, the columns of whom the row is shared with, a value that is none of its member's as a change of it") "")) }}
+func {{ $type }}Proposal(params any) ({{ if $writes.Parent }}parent any, {{ end }}{{ if $writes.Shared }}shared []accessValue, {{ end }}err error) {
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return {{ if $writes.Parent }}nil, {{ end }}{{ if $writes.Shared }}nil, {{ end }}err
+	}
+	var given struct {
+		Patch map[string]json.RawMessage `json:"patch"`
+	}
+	if json.Unmarshal(raw, &given) != nil {
+		return {{ if $writes.Parent }}nil, {{ end }}{{ if $writes.Shared }}nil, {{ end }}nil
+	}
+	{{- with $writes.Parent }}
+	if value, ok := given.Patch[{{ printf "%q" .Member }}]; ok && string(value) != "null" {
+		var id {{ $.UUIDGoType }}
+		if json.Unmarshal(value, &id) != nil {
+			return nil, {{ if $writes.Shared }}nil, {{ end }}{{ $type }}Parent.notFound(string(value))
+		}
+		parent = id.ToUUID()
+	}
+	{{- end }}
+	{{- if $writes.Shared }}
+	update := &{{ .TypeName }}Update{}
+	{{- range $writes.Shared }}
+	if value, ok := given.Patch[{{ printf "%q" .Member }}]; ok {
+		if string(value) == "null" {
+			{{- if .Nullable }}
+			update.{{ .GoField }}SetNull = true
+			{{- else }}
+			shared = append(shared, accessValue{name: {{ printf "%q" .Column }}, column: {{ goRawString .Qualified }}, changes: true})
+			{{- end }}
+		} else if json.Unmarshal(value, &update.{{ .GoField }}) != nil {
+			update.{{ .GoField }} = nil
+			shared = append(shared, accessValue{name: {{ printf "%q" .Column }}, column: {{ goRawString .Qualified }}, changes: true})
+		}
+	}
+	{{- end }}
+	values, err := {{ $type }}Shared(update)
+	return {{ if $writes.Parent }}parent, {{ end }}append(shared, values...), err
+	{{- else }}
+	return parent, nil
+	{{- end }}
+}
+
+// requireProposal holds a proposal of a change of the row whose key is key
+// to what an update that makes the change asks of the row's audience
+// (requireChange): its approval writes it, whoever settles it.
+func (r *{{ .Name }}) requireProposal(ctx context.Context, key, params any) error {
+	if _, ok := PrincipalOf(ctx); !ok {
+		return nil
+	}
+	{{ if $writes.Parent }}parent, {{ end }}{{ if $writes.Shared }}shared, {{ end }}err := {{ $type }}Proposal(params)
+	if err != nil {
+		return err
+	}
+	{{- if $writes.Parent }}
+	if parent != nil {
+		if err := r.requireMove(ctx, key, parent); err != nil {
+			return err
+		}
+	}
+	{{- end }}
+	{{- if $writes.Shared }}
+	return r.requireShare(ctx, key, shared)
+	{{- else }}
+	return nil
+	{{- end }}
+}
+{{- end }}
+{{- end }}

@@ -38,8 +38,9 @@ export abstract class Role implements UserRole {
   reaches: Nullable<string[]>;
 }
 
-// A workspace of pages. Its owner always sees it.
-@audience<Workspace>({ owner: "owner" })
+// A workspace of pages. Its owner always sees it and edits it, and says who
+// else reads it and who edits it.
+@audience<Workspace>({ owner: "owner", levels: ["read", "edit"], sharePermission: "workspaces.share" })
 export abstract class Workspace {
   @key
   id: AutoGenerate<Identity.UUID>;
@@ -52,9 +53,10 @@ export abstract class Workspace {
   createdBy: Identity.UUID;
 }
 
-// A page. It sees what its workspace sees unless it says otherwise, and an
-// agent run only reads it unless the page says more.
-@audience<Page>({ inheritFrom: "workspace", agents: "readOnly" })
+// A page. Whoever reads its workspace reads it, and whoever edits its
+// workspace edits it, unless it says otherwise, and an agent run only reads
+// it unless the page says more.
+@audience<Page>({ inheritFrom: "workspace", agents: "readOnly", levels: ["read", "edit"], sharePermission: "workspaces.share" })
 export abstract class Page {
   @key
   id: AutoGenerate<Identity.UUID>;

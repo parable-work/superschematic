@@ -281,11 +281,29 @@
           "default": "",
           "type": "string"
         },
+        "levels": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "operationLevels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
         "owner": {
           "default": "",
           "type": "string"
         },
         "queue": {
+          "default": "",
+          "type": "string"
+        },
+        "sharePermission": {
           "default": "",
           "type": "string"
         }

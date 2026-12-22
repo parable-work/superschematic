@@ -21,7 +21,7 @@ export abstract class FieldKeys {
   RECORDS_DB_FIELD_KEYS: Secret<string>;
 }
 
-// A workspace, with who may see it.
+// A workspace, with who may read it and who may edit it.
 @source(Workspace)
 export abstract class WorkspaceView {
   id: Identity.UUID;
@@ -29,6 +29,7 @@ export abstract class WorkspaceView {
   owner: Identity.UUID;
   audience: string;
   audienceNamed: Nullable<Identity.UUID[]>;
+  audienceEdit: Nullable<Identity.UUID[]>;
 }
 
 // What a caller sets to make a workspace.
@@ -38,13 +39,15 @@ export abstract class CreateWorkspaceInput {
   owner: Identity.UUID;
   audience: Nullable<string>;
   audienceNamed: Nullable<Identity.UUID[]>;
+  audienceEdit: Nullable<Identity.UUID[]>;
 }
 
-// Who may see a workspace.
+// Who may read a workspace, and who may edit it.
 @source(Workspace)
 export abstract class ShareWorkspaceInput {
   audience: Nullable<string>;
   audienceNamed: Nullable<Identity.UUID[]>;
+  audienceEdit: Nullable<Identity.UUID[]>;
 }
 
 // A page.
@@ -132,9 +135,10 @@ export class Workspaces extends Authenticated {
     throw new Error("schema declaration only");
   }
 
-  // Changes who may see a workspace: its owner alone.
+  // Changes who may read and edit a workspace: its owner, or an editor who
+  // holds workspaces.share, as the table's @audience says.
   @rest(HttpMethod.PATCH, "workspaces/{id}")
-  @tableOperation({ by: ["owner"] })
+  @tableOperation()
   shareWorkspace(id: Identity.UUID, input: ShareWorkspaceInput): WorkspaceView {
     throw new Error("schema declaration only");
   }

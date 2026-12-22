@@ -276,7 +276,7 @@ export const documentTable: TableDefinition = {
     delete: "DELETE FROM document WHERE id = ?1",
     deleteMany: "DELETE FROM document%s",
   },
-  audience: { effective: "document.effective_audience", agents: "document.effective_agents", contains: "EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))", placeholder: "?%d" },
+  audience: { effective: "document.effective_audience", agents: "document.effective_agents", parent: { column: "folderId", type: "Folder" }, contains: "EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))", placeholder: "?%d" },
   searchable: {"index":"search_index","document":"","queue":"SearchIndexing","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"document","key":"id","keyType":"text","uuid":true,"title":"title","body":["text"],"audience":{"effective":"effective_audience","agents":"effective_agents"}},
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = document.id", rows: "SELECT \"id\", \"folder_id\", \"title\", \"text\", \"created_at\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\" FROM document WHERE (id) IN (VALUES %s)" },

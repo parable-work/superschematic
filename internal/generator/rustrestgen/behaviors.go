@@ -261,6 +261,35 @@ func (o *APIOutput) BehaviorsHeld() bool {
 	return o.HasBehaviorOperations() && o.heldDatabases[o.BehaviorDatabase()]
 }
 
+// BehaviorLevels reports whether a table whose behavior operations the
+// router mounts has an @audience that says more of a write than who may
+// write the row: levels (#1324), of which each operation needs one, or a
+// parent it inherits from, which a change Revisions proposes may move it
+// under. Each operation is then held to its level, and a proposal to what an
+// update of its fields would ask.
+func (o *APIOutput) BehaviorLevels() bool {
+	if !o.BehaviorsHeld() {
+		return false
+	}
+	db := o.databases[o.BehaviorDatabase()]
+	if db == nil {
+		return false
+	}
+	for _, name := range o.BehaviorTypes() {
+		td := db.Types[name]
+		if td == nil || td.Audience == nil {
+			continue
+		}
+		if len(td.Audience.Levels) > 0 {
+			return true
+		}
+		if td.Audience.InheritFrom != "" && slices.ContainsFunc(td.TableBehaviors(), func(ref ir.BehaviorRef) bool { return ref.Name == "Revisions" }) {
+			return true
+		}
+	}
+	return false
+}
+
 // BehaviorSignals reports whether the behavior operations publish the
 // signals their units send (D77's primitive 2) to the API's subscription
 // hub once their transaction commits (#1169), as a TypeScript server's

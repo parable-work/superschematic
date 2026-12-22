@@ -1,0 +1,224 @@
+{
+  "dialect": "postgres",
+  "from": "3f59bf24e1c53116298004efbba67f4cf5e231af0ad99f5b439b445fac852e59",
+  "hash": "e5f276035724c436fee56fac1f0dc07b6d53db19602919c6e5a54e89f0a3a800",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD COLUMN agent_access TEXT DEFAULT 'followRole' NOT NULL"
+      ],
+      "subject": "table/order_line/column/agent_access",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD COLUMN audience TEXT DEFAULT 'inherit' NOT NULL"
+      ],
+      "subject": "table/order_line/column/audience",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD COLUMN audience_named UUID[]"
+      ],
+      "subject": "table/order_line/column/audience_named",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD COLUMN effective_agents TEXT DEFAULT 'followRole' NOT NULL"
+      ],
+      "subject": "table/order_line/column/effective_agents",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD COLUMN effective_audience UUID[]"
+      ],
+      "subject": "table/order_line/column/effective_audience",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product ADD COLUMN agent_access TEXT DEFAULT 'followRole' NOT NULL"
+      ],
+      "subject": "table/product/column/agent_access",
+      "transactional": true
+    },
+    {
+      "index": 7,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product ADD COLUMN audience TEXT DEFAULT 'private' NOT NULL"
+      ],
+      "subject": "table/product/column/audience",
+      "transactional": true
+    },
+    {
+      "index": 8,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product ADD COLUMN audience_named UUID[]"
+      ],
+      "subject": "table/product/column/audience_named",
+      "transactional": true
+    },
+    {
+      "index": 9,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product ADD COLUMN effective_agents TEXT DEFAULT 'followRole' NOT NULL"
+      ],
+      "subject": "table/product/column/effective_agents",
+      "transactional": true
+    },
+    {
+      "index": 10,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product ADD COLUMN effective_audience UUID[]"
+      ],
+      "subject": "table/product/column/effective_audience",
+      "transactional": true
+    },
+    {
+      "index": 11,
+      "op": "createIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_order_line_effective_audience"
+      ],
+      "statements": [
+        "CREATE INDEX CONCURRENTLY idx_order_line_effective_audience ON order_line USING GIN (effective_audience)"
+      ],
+      "subject": "table/order_line/index/idx_order_line_effective_audience",
+      "transactional": false
+    },
+    {
+      "index": 12,
+      "op": "createIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_product_effective_audience"
+      ],
+      "statements": [
+        "CREATE INDEX CONCURRENTLY idx_product_effective_audience ON product USING GIN (effective_audience)"
+      ],
+      "subject": "table/product/index/idx_product_effective_audience",
+      "transactional": false
+    },
+    {
+      "index": 13,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION order_line_audience() RETURNS trigger AS $$\nDECLARE\n  parent_audience UUID[];\n  parent_agents TEXT;\n  has_parent BOOLEAN := FALSE;\n  own UUID[];\nBEGIN\n  -- The @audience of OrderLine (D156): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  IF NEW.audience IS NULL OR NEW.audience NOT IN ('everyone', 'private', 'named', 'inherit') THEN\n    RAISE EXCEPTION 'order_line.audience is none of everyone, private, named, inherit: %', NEW.audience\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_line_audience';\n  END IF;\n  IF NEW.agent_access IS NULL OR NEW.agent_access NOT IN ('followRole', 'readOnly', 'none') THEN\n    RAISE EXCEPTION 'order_line.agent_access is none of followRole, readOnly, none: %', NEW.agent_access\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_line_audience';\n  END IF;\n  own := array_remove(ARRAY[NEW.id]::UUID[], NULL);\n  IF NEW.audience = 'inherit' AND NEW.product_id IS NOT NULL THEN\n    SELECT p.effective_audience, p.effective_agents INTO parent_audience, parent_agents\n      FROM product p WHERE p.id = NEW.product_id;\n    has_parent := FOUND;\n  END IF;\n  NEW.effective_audience := CASE NEW.audience\n    WHEN 'everyone' THEN NULL\n    WHEN 'private' THEN own\n    WHEN 'named' THEN own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL)\n    -- inherit: the parent's, or the owner's alone with no parent.\n    ELSE CASE WHEN has_parent THEN parent_audience ELSE own END\n  END;\n  NEW.effective_agents := NEW.agent_access;\n  -- An inherited agent access is the least open of the two.\n  IF has_parent AND array_position(ARRAY['followRole', 'readOnly', 'none'], parent_agents) \u003e array_position(ARRAY['followRole', 'readOnly', 'none'], NEW.agent_access) THEN\n    NEW.effective_agents := parent_agents;\n  END IF;\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/order_line_audience",
+      "transactional": true
+    },
+    {
+      "index": 14,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION product_audience() RETURNS trigger AS $$\nDECLARE\n  parent_audience UUID[];\n  parent_agents TEXT;\n  has_parent BOOLEAN := FALSE;\n  own UUID[];\nBEGIN\n  -- The @audience of Product (D156): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  IF NEW.audience IS NULL OR NEW.audience NOT IN ('everyone', 'private', 'named') THEN\n    RAISE EXCEPTION 'product.audience is none of everyone, private, named: %', NEW.audience\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'product_audience';\n  END IF;\n  IF NEW.agent_access IS NULL OR NEW.agent_access NOT IN ('followRole', 'readOnly', 'none') THEN\n    RAISE EXCEPTION 'product.agent_access is none of followRole, readOnly, none: %', NEW.agent_access\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'product_audience';\n  END IF;\n  own := array_remove(ARRAY[NEW.id]::UUID[], NULL);\n  NEW.effective_audience := CASE NEW.audience\n    WHEN 'everyone' THEN NULL\n    WHEN 'private' THEN own\n    WHEN 'named' THEN own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL)\n    -- inherit: the parent's, or the owner's alone with no parent.\n    ELSE CASE WHEN has_parent THEN parent_audience ELSE own END\n  END;\n  NEW.effective_agents := NEW.agent_access;\n  -- An inherited agent access is the least open of the two.\n  IF has_parent AND array_position(ARRAY['followRole', 'readOnly', 'none'], parent_agents) \u003e array_position(ARRAY['followRole', 'readOnly', 'none'], NEW.agent_access) THEN\n    NEW.effective_agents := parent_agents;\n  END IF;\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/product_audience",
+      "transactional": true
+    },
+    {
+      "index": 15,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION product_audience_cascade() RETURNS trigger AS $$\nBEGIN\n  -- The children that inherit the audience of Product (D156), resolved\n  -- again when its own resolved audience changes.\n  IF NEW.effective_audience IS DISTINCT FROM OLD.effective_audience OR NEW.effective_agents IS DISTINCT FROM OLD.effective_agents THEN\n    UPDATE order_line SET audience = audience WHERE product_id = NEW.id AND audience = 'inherit';\n  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/product_audience_cascade",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:trigger/order_line/trg_order_line_audience",
+          "reason": "Backfilling trg_order_line_audience resolves the audience of every row of order_line while the new trigger's lock blocks writes to order_line.",
+          "subject": "trigger/order_line/trg_order_line_audience"
+        }
+      ],
+      "index": 16,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER trg_order_line_audience\n  BEFORE INSERT OR UPDATE ON order_line\n  FOR EACH ROW EXECUTE FUNCTION order_line_audience()",
+        "UPDATE order_line SET audience = audience"
+      ],
+      "subject": "trigger/order_line/trg_order_line_audience",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:trigger/product/trg_product_audience",
+          "reason": "Backfilling trg_product_audience resolves the audience of every row of product while the new trigger's lock blocks writes to product.",
+          "subject": "trigger/product/trg_product_audience"
+        }
+      ],
+      "index": 17,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER trg_product_audience\n  BEFORE INSERT OR UPDATE ON product\n  FOR EACH ROW EXECUTE FUNCTION product_audience()",
+        "UPDATE product SET audience = audience"
+      ],
+      "subject": "trigger/product/trg_product_audience",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:trigger/product/trg_product_audience_cascade",
+          "reason": "Backfilling trg_product_audience_cascade resolves the audience of every row that inherits from product while the new trigger's lock blocks writes to product.",
+          "subject": "trigger/product/trg_product_audience_cascade"
+        }
+      ],
+      "index": 18,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER trg_product_audience_cascade\n  AFTER UPDATE ON product\n  FOR EACH ROW EXECUTE FUNCTION product_audience_cascade()",
+        "UPDATE order_line SET audience = audience WHERE audience = 'inherit'"
+      ],
+      "subject": "trigger/product/trg_product_audience_cascade",
+      "transactional": true
+    }
+  ],
+  "to": "da8929b8555aa1c8cd191f7153aa3761320ad8f65c70ce69efe566a1acd12a6c",
+  "toModel": null,
+  "version": 1
+}

@@ -360,7 +360,7 @@ export type { SchemaBindingReason, SchemaPool, SchemaPoolOptions } from './schem
 // @audience table to what a caller sees, which a read across tables
 // applies as a repository does, and the refusal of a write a party's or an
 // agent run's grants do not reach.
-export { AccessRefusedError, audienceConditions, type AudienceDefinition } from './orm.js';
+export { AccessRefusedError, audienceConditions, type AudienceDefinition, type AudienceLevel, type AudienceNeed } from './orm.js';
 // An audience resolved through a queue (#734): what a worker of an
 // @audience queue runs for each message, after the parent's write.
 export { AUDIENCE_RESOLVE_BATCH, resolveAudience, type AudienceResolving, type ResolveAudienceOptions } from './audience-resolve.js';

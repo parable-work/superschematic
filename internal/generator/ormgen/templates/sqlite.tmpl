@@ -1067,6 +1067,15 @@ func (t *sqliteTable) coreColumns(columns map[string]any) (map[string]any, error
 	return out, nil
 }
 
+{{ if or .HasAudienceLevels .HasAudienceParents -}}
+// heldValue is value, of the column name as the Postgres repository binds it,
+// as SQLite holds it.
+func (t *sqliteTable) heldValue(name string, value any) (any, error) {
+	columns, err := t.coreColumns(map[string]any{name: value})
+	return columns[name], err
+}
+
+{{ end -}}
 // keyArg is what a key binds as.
 func (t *sqliteTable) keyArg(key any) (any, error) {
 	return t.arg(key, t.key)

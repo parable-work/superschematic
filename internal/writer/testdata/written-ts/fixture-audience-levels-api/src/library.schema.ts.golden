@@ -1,0 +1,195 @@
+import { Document, Folder } from "@schemas/fixture-audience-levels-db";
+import { Authenticated, HttpMethod, auth, behaviorOperations, docs as apiDocs, mcp, paginated, rest, tableOperation } from "@superschematic/api";
+import { Nullable, source } from "@superschematic/schema";
+import { Identity } from "superscalar";
+
+// What a caller sets to write a document in a folder, by the body.
+@source(Document)
+export abstract class CreateDocumentInput {
+  folderId: Nullable<Identity.UUID>;
+
+  title: string;
+
+  body: Nullable<string>;
+
+  audience: Nullable<string>;
+}
+
+// What a caller sets to write a document in the folder the path names.
+@source(Document)
+export abstract class CreateFolderDocumentInput {
+  title: string;
+}
+
+// What a caller sets to make a folder: it owns it.
+@source(Folder)
+export abstract class CreateFolderInput {
+  parentId: Nullable<Identity.UUID>;
+
+  name: string;
+
+  audience: Nullable<string>;
+
+  audienceEveryone: Nullable<string>;
+
+  audienceNamed: Nullable<Identity.UUID[]>;
+
+  audienceComment: Nullable<Identity.UUID[]>;
+
+  audienceEdit: Nullable<Identity.UUID[]>;
+}
+
+// A document.
+@source(Document)
+export abstract class DocumentView {
+  id: Identity.UUID;
+
+  folderId: Nullable<Identity.UUID>;
+
+  title: string;
+
+  body: Nullable<string>;
+
+  audience: string;
+}
+
+// A folder, with whom it is shared with.
+@source(Folder)
+export abstract class FolderView {
+  id: Identity.UUID;
+
+  parentId: Nullable<Identity.UUID>;
+
+  name: string;
+
+  audience: string;
+
+  audienceEveryone: string;
+
+  audienceNamed: Nullable<Identity.UUID[]>;
+
+  audienceComment: Nullable<Identity.UUID[]>;
+
+  audienceEdit: Nullable<Identity.UUID[]>;
+}
+
+// What a caller may change of a document.
+@source(Document)
+export abstract class UpdateDocumentInput {
+  folderId: Nullable<Identity.UUID>;
+
+  title: Nullable<string>;
+
+  body: Nullable<string>;
+}
+
+// What a caller may change of a folder: its name and place, which need an
+// editor, and whom it is shared with, which needs its owner or
+// library.share.
+@source(Folder)
+export abstract class UpdateFolderInput {
+  parentId: Nullable<Identity.UUID>;
+
+  name: Nullable<string>;
+
+  audience: Nullable<string>;
+
+  audienceEveryone: Nullable<string>;
+
+  audienceNamed: Nullable<Identity.UUID[]>;
+
+  audienceComment: Nullable<Identity.UUID[]>;
+
+  audienceEdit: Nullable<Identity.UUID[]>;
+}
+
+export class Library extends Authenticated {
+  // The folders the caller may read.
+  @apiDocs({ title: "List folders", description: "The folders the caller may read.", capability: "library.list-folders", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "list_folders", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "folders")
+  @tableOperation()
+  @paginated({ defaultLimit: 20, maxLimit: 100 })
+  listFolders(): FolderView[] {
+    throw new Error("schema declaration only");
+  }
+
+  // A new folder.
+  @apiDocs({ title: "Create folder", description: "A new folder.", capability: "library.create-folder", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "create_folder", invocationPolicy: "auto" })
+  @rest(HttpMethod.POST, "folders")
+  @tableOperation()
+  createFolder(input: CreateFolderInput): FolderView {
+    throw new Error("schema declaration only");
+  }
+
+  // Changes a folder.
+  @apiDocs({ title: "Update folder", description: "Changes a folder.", capability: "library.update-folder", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "update_folder", invocationPolicy: "auto" })
+  @rest(HttpMethod.PATCH, "folders/{id}")
+  @tableOperation()
+  updateFolder(id: Identity.UUID, input: UpdateFolderInput): FolderView {
+    throw new Error("schema declaration only");
+  }
+
+  // A document of the folder the path names.
+  @apiDocs({ title: "Create folder document", description: "A document of the folder the path names.", capability: "library.create-folder-document", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "create_folder_document", invocationPolicy: "auto" })
+  @rest(HttpMethod.POST, "folders/{folderId}/documents")
+  @tableOperation()
+  createFolderDocument(folderId: Identity.UUID, input: CreateFolderDocumentInput): DocumentView {
+    throw new Error("schema declaration only");
+  }
+
+  // The documents the caller may read.
+  @apiDocs({ title: "List documents", description: "The documents the caller may read.", capability: "library.list-documents", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "list_documents", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "documents")
+  @tableOperation()
+  @paginated({ defaultLimit: 20, maxLimit: 100 })
+  listDocuments(): DocumentView[] {
+    throw new Error("schema declaration only");
+  }
+
+  // One document.
+  @apiDocs({ title: "Get document", description: "One document.", capability: "library.get-document", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "get_document", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "documents/{id}")
+  @tableOperation()
+  getDocument(id: Identity.UUID): DocumentView {
+    throw new Error("schema declaration only");
+  }
+
+  // A new document.
+  @apiDocs({ title: "Create document", description: "A new document.", capability: "library.create-document", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "create_document", invocationPolicy: "auto" })
+  @rest(HttpMethod.POST, "documents")
+  @tableOperation()
+  createDocument(input: CreateDocumentInput): DocumentView {
+    throw new Error("schema declaration only");
+  }
+
+  // Changes a document.
+  @apiDocs({ title: "Update document", description: "Changes a document.", capability: "library.update-document", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "update_document", invocationPolicy: "auto" })
+  @rest(HttpMethod.PATCH, "documents/{id}")
+  @tableOperation()
+  updateDocument(id: Identity.UUID, input: UpdateDocumentInput): DocumentView {
+    throw new Error("schema declaration only");
+  }
+
+  // Deletes a document.
+  @apiDocs({ title: "Delete document", description: "Deletes a document.", capability: "library.delete-document", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "delete_document", invocationPolicy: "auto" })
+  @rest(HttpMethod.DELETE, "documents/{id}")
+  @tableOperation()
+  deleteDocument(id: Identity.UUID): DocumentView {
+    throw new Error("schema declaration only");
+  }
+}
+
+// A document's conversation and its history, for any signed-in caller:
+// each operation needs its level on the document.
+@behaviorOperations(Document)
+@auth
+export abstract class DocumentActions {}

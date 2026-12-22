@@ -56,6 +56,14 @@ func sqliteAccessScopeOf(ctx context.Context) accessScope {
 // operation, for the system actor, and on a table no audience holds for a
 // caller with no grants.
 func sqliteAccessConditions(ctx context.Context, table string, args *[]any, write bool) []string {
+{{- if .Access.Levels }}
+	return sqliteAccessConditionsAt(ctx, table, args, accessNeed(write))
+}
+
+// sqliteAccessConditionsAt is accessConditionsAt on SQLite: the conditions
+// for a level (#1324).
+func sqliteAccessConditionsAt(ctx context.Context, table string, args *[]any, need string) []string {
+{{- end }}
 {{- if .HasSeats }}
 	if table == "seatOccupant" {
 		return nil
@@ -68,7 +76,7 @@ func sqliteAccessConditions(ctx context.Context, table string, args *[]any, writ
 	def := accessTables[table]
 	var out []string
 	if def.effective != "" {
-		out = append(out, sqliteAudienceCondition(def, caller, args, write))
+		out = append(out, sqliteAudienceCondition(def, caller, args, {{ if .Access.Levels }}need{{ else }}write{{ end }}))
 	}
 	if caller.Grants == nil {
 		return out
@@ -106,7 +114,10 @@ func sqliteAccessConditions(ctx context.Context, table string, args *[]any, writ
 // caller's id, or for an agent run its own or the id of whom it acts for,
 // and whose agent access lets an agent run read them, or with write write
 // them. A caller with no id that is a UUID sees the rows everyone may.
-func sqliteAudienceCondition(def accessTable, caller access.Principal, args *[]any, write bool) string {
+{{- if .Access.Levels }}
+// need is the level asked for (#1324), read for a read.
+{{- end }}
+func sqliteAudienceCondition(def accessTable, caller access.Principal, args *[]any, {{ if .Access.Levels }}need string{{ else }}write bool{{ end }}) string {
 	// The caller's ids: its own, whom an agent run acts for, and its teams
 	// (#735).
 	subjects := access.AudienceSubjects(caller)
@@ -119,12 +130,23 @@ func sqliteAudienceCondition(def accessTable, caller access.Principal, args *[]a
 		*args = append(*args, id.ToUUID().String())
 		placeholders = append(placeholders, fmt.Sprintf({{ goRawString .SQLiteAudiencePlaceholder }}, len(*args)))
 	}
+{{- if .Access.Levels }}
+	var parts []string
+	for _, effective := range def.audiences(need) {
+		if len(placeholders) == 0 {
+			parts = append(parts, effective+" IS NULL")
+			continue
+		}
+		parts = append(parts, "("+effective+" IS NULL OR "+fmt.Sprintf({{ goRawString .SQLiteAudienceContains }}, effective, strings.Join(placeholders, ", "))+")")
+	}
+{{- else }}
 	parts := []string{def.effective + " IS NULL"}
 	if len(placeholders) > 0 {
 		parts[0] = "(" + def.effective + " IS NULL OR " + fmt.Sprintf({{ goRawString .SQLiteAudienceContains }}, def.effective, strings.Join(placeholders, ", ")) + ")"
 	}
+{{- end }}
 	if caller.Kind == access.KindAgent {
-		if write {
+		if {{ if .Access.Levels }}need != accessRead{{ else }}write{{ end }} {
 			parts = append(parts, def.agents+" = 'followRole'")
 		} else {
 			parts = append(parts, def.agents+" <> 'none'")

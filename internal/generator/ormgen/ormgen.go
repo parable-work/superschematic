@@ -431,6 +431,8 @@ type Repository struct {
 	HistoryRecordedAtCol   string
 	Fields                 []Field
 	Relationships          []Relationship
+	AudienceWrites         *AudienceWrites // what holds a write of the rows beside their own audience (#1324); nil without
+	AudienceParent         bool            // another table's rows inherit an audience from this one's
 	ReferencedBy           []InboundReference
 	OrderedMembers         []ColumnMember // fields + to-one FKs in schema order (matches DDL column order)
 
@@ -1725,6 +1727,9 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 	attachSeats(schema, repositories)
 	attachHasManyBacks(repositories)
 	attachInboundReferences(repositories)
+	if err := attachAudiences(repositories); err != nil {
+		return nil, err
+	}
 	markNestedCycles(repositories)
 	rules, err := attachRules(schema, repositories, opts.Registry)
 	if err != nil {

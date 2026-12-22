@@ -178,7 +178,7 @@ export const documentTable: TableDefinition = {
     delete: "DELETE FROM document WHERE id = $1",
     deleteMany: "DELETE FROM document%s",
   },
-  audience: { effective: "document.effective_audience", agents: "document.effective_agents" },
+  audience: { effective: "document.effective_audience", agents: "document.effective_agents", parent: { column: "folderId", type: "Folder" } },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = document.id", rows: "SELECT \"id\", \"folder_id\", \"title\", \"created_at\", \"created_by\", \"audience\", \"audience_named\", \"agent_access\", \"effective_audience\", \"effective_agents\" FROM document WHERE (id) IN (%s)" },
   },

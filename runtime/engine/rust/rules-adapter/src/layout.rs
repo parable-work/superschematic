@@ -585,6 +585,13 @@ pub struct Operation {
         skip_serializing_if = "Option::is_none"
     )]
     pub answers_row: Option<String>,
+    /// On a table whose `@audience` lists levels (#1324), the level the
+    /// operation's caller needs on the row: `read`, `comment` or `edit`.
+    /// None on any other table, where `writes` says what it needs, and for
+    /// an operation of the table as a whole. The adapter runs an operation
+    /// whoever its caller is: what runs it holds the caller to the row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
 }
 
 impl Operation {
@@ -595,6 +602,7 @@ impl Operation {
             writes,
             table: false,
             answers_row: None,
+            level: None,
         }
     }
 
@@ -605,6 +613,7 @@ impl Operation {
             writes,
             table: true,
             answers_row: None,
+            level: None,
         }
     }
 
@@ -659,6 +668,25 @@ pub struct Permissions {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// An operation of a table whose `@audience` lists levels carries the
+    /// one its caller needs (#1324), and reads back as it was written; any
+    /// other carries none.
+    #[test]
+    fn an_operation_carries_the_level_its_caller_needs() {
+        for (document, level) in [
+            (
+                json!({"name": "post", "writes": true, "level": "comment"}),
+                Some("comment"),
+            ),
+            (json!({"name": "post", "writes": true}), None),
+        ] {
+            let read: Operation = serde_json::from_value(document.clone()).unwrap();
+            assert_eq!(read.level.as_deref(), level);
+            assert_eq!(serde_json::to_value(&read).unwrap(), document);
+        }
+        assert_eq!(Operation::new("post", true).level, None);
+    }
 
     /// A document is refused where Go's ParseLayout refuses it (#587): an
     /// entry whose type is not its key, one that names no table or key

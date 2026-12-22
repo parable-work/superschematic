@@ -9,6 +9,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	"github.com/parable-work/superschematic/internal/loader/access"
 	"github.com/parable-work/superschematic/internal/loader/behaviorfields"
 	"github.com/parable-work/superschematic/internal/loader/notifications"
 	ir "github.com/parable-work/superschematic/ir"
@@ -786,6 +787,24 @@ var planCases = []planCase{
 			def.Backfill, def.BackfillOnWhenChange = true, true
 			def.When = []*ir.EnqueueCondition{{Field: "note", NotNull: true}}
 		}, rows: whenBackfilledOrders},
+	// An @audience on a table and on one that inherits from it, which the
+	// plan resolves before its parent: the cascade's step resolves it again
+	// (D156).
+	{name: "add-inherited-audience",
+		before: productLines,
+		after:  audienceLines(nil),
+		rows:   audienceRows("each line sees what its product does", "effective_audience"), noSQLite: "add-inherited-audience-sqlite"},
+	// Levels added to an @audience both tables have: the plan resolves
+	// every row's lists, each line's after its product's (#1324).
+	{name: "add-audience-levels",
+		before: audienceLines(nil),
+		after:  audienceLines(ir.AudienceLevels),
+		rows:   audienceRows("each line is edited by whom its product is", "effective_edit"), noSQLite: "add-audience-levels-sqlite"},
+	// A level added between two resolves them again (#1324).
+	{name: "change-audience-levels",
+		before: audienceLines([]string{ir.LevelRead, ir.LevelEdit}),
+		after:  audienceLines(ir.AudienceLevels),
+		rows:   audienceRows("each line is commented on by whom its product is", "effective_comment"), noSQLite: "change-audience-levels-sqlite"},
 	// Changing fields without changing when does not re-backfill even when
 	// backfillOnWhenChange is true (#667).
 	{name: "change-enqueue-on-change-same-when-no-backfill",
@@ -1481,4 +1500,31 @@ func namesSchema() *ir.Schema {
 		},
 	}
 	return s
+}
+
+// productLines gives each order line the product it is of.
+func productLines(s *ir.Schema) {
+	addField(s, "OrderLine", &ir.FieldDef{Name: "product", TypeRef: ir.TypeRef{Name: "Product"}, Relation: &ir.RelationDef{Type: "Product", OnDelete: "SET NULL"}})
+}
+
+// audienceLines is productLines with an @audience on both tables, of
+// levels when there are some: a product is its own alone, its owner its id,
+// and a line inherits its product's.
+func audienceLines(levels []string) func(*ir.Schema) {
+	return func(s *ir.Schema) {
+		productLines(s)
+		typeNamed(s, "Product").Audience = &ir.AudienceDef{Owner: "id", Default: ir.AudiencePrivate, Levels: levels}
+		typeNamed(s, "OrderLine").Audience = &ir.AudienceDef{Owner: "id", InheritFrom: "product", Levels: levels}
+		access.Expand(s)
+	}
+}
+
+// audienceRows gives the line a product, and checks on Postgres that the
+// plan resolved column to the product's id in both rows.
+func audienceRows(name, column string) extraRows {
+	return extraRows{
+		seed: []string{`UPDATE "order_line" SET "product_id" = (SELECT "id" FROM "product")`},
+		checks: []seedCheck{{Name: name,
+			SQL: `SELECT count(*) > 0 AND bool_and(p."` + column + `" = ARRAY[p."id"] AND l."` + column + `" = ARRAY[p."id"]) FROM "order_line" l JOIN "product" p ON l."product_id" = p."id"`}},
+	}
 }

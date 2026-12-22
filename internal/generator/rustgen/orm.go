@@ -545,6 +545,56 @@ type ormAudience struct {
 	// that inherit from one parent, on a table whose @audience names a
 	// queue (#734): orm::resolve_audience runs it.
 	Resolve string `json:"resolve,omitempty"`
+	// Parent is the to-one relation a table's audience is inherited
+	// through, whose row a create and a move under it write to
+	// (orm::AudienceParent). Nil without one, and for a projection, which
+	// nothing writes.
+	Parent *ormAudienceParent `json:"parent,omitempty"`
+	// Levels are the levels of a table whose @audience lists some (#1324),
+	// each with its resolved column, and Sharing who may change whom its
+	// rows are shared with.
+	Levels  []ormAudienceLevel  `json:"levels,omitempty"`
+	Sharing *ormAudienceSharing `json:"sharing,omitempty"`
+}
+
+// ormAudienceParent is orm::AudienceParent: the member that holds the
+// parent's key, and the parent's type.
+type ormAudienceParent struct {
+	Member string `json:"member"`
+	Type   string `json:"type"`
+}
+
+// ormAudienceLevel is one of orm::Audience's levels (#1324).
+type ormAudienceLevel struct {
+	Level     string `json:"level"`
+	Effective string `json:"effective"`
+}
+
+// ormAudienceSharing is orm::AudienceSharing (#1324): the column of the
+// row's owner, the permission a caller who is not may hold, and the members
+// that say whom a row is shared with.
+type ormAudienceSharing struct {
+	Owner      string   `json:"owner"`
+	Permission string   `json:"permission,omitempty"`
+	Members    []string `json:"members"`
+}
+
+// ormAudienceOf is a's as the runtime reads it; nil for none.
+func ormAudienceOf(a *sqlutil.AudienceModel) *ormAudience {
+	if a == nil {
+		return nil
+	}
+	audience := &ormAudience{Effective: a.Effective, Agents: a.Agents, Probe: a.Probe, Resolve: a.Resolve}
+	if a.Parent != nil {
+		audience.Parent = &ormAudienceParent{Member: a.Parent.Member, Type: a.Parent.Type}
+	}
+	for _, level := range a.Levels {
+		audience.Levels = append(audience.Levels, ormAudienceLevel{Level: level.Name, Effective: level.Effective})
+	}
+	if a.Sharing != nil {
+		audience.Sharing = &ormAudienceSharing{Owner: a.Sharing.Owner, Permission: a.Sharing.Permission, Members: a.Sharing.Members}
+	}
+	return audience
 }
 
 type ormFence struct {
@@ -568,6 +618,14 @@ type ormBehaviors struct {
 	// Creates are the uses whose behavior takes create parameters (#729),
 	// by the member a create's behaviors name them by: their use ids.
 	Creates map[string]string `json:"creates,omitempty"`
+	// Levels are, on a table whose @audience lists levels (#1324), the
+	// level each operation on a row needs, by the member it sits under.
+	Levels map[string]map[string]string `json:"levels,omitempty"`
+	// Proposals is, on a table whose @audience holds a write of some of its
+	// members to more than writing the row (a parent to inherit from, or
+	// sharing), the member its Revisions use's operations sit under: a
+	// change it proposes is held as an update that makes it.
+	Proposals string `json:"proposals,omitempty"`
 }
 
 // ormAnsweredRow is an operation of the table as a whole whose answer
@@ -849,9 +907,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			UniqueKeys:    map[string]ormUniqueKey{},
 			Access:        t.Access,
 		}
-		if a := t.Audience; a != nil {
-			table.Audience = &ormAudience{Effective: a.Effective, Agents: a.Agents, Probe: a.Probe, Resolve: a.Resolve}
-		}
+		table.Audience = ormAudienceOf(t.Audience)
 		if t.Search {
 			table.Search = t.SearchColumn
 		}
@@ -897,7 +953,26 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 					}
 					behaviors.Creates[member] = use.ID
 				}
+				if use.Behavior == "Revisions" && t.Audience != nil && (t.Audience.Parent != nil || t.Audience.Sharing != nil) {
+					behaviors.Proposals = use.Member
+					if behaviors.Proposals == "" {
+						behaviors.Proposals = use.ID
+					}
+				}
 				for _, op := range use.Operations {
+					if op.Level != "" {
+						member := use.Member
+						if member == "" {
+							member = use.ID
+						}
+						if behaviors.Levels == nil {
+							behaviors.Levels = map[string]map[string]string{}
+						}
+						if behaviors.Levels[member] == nil {
+							behaviors.Levels[member] = map[string]string{}
+						}
+						behaviors.Levels[member][op.Name] = op.Level
+					}
 					if op.AnswersRow != "" {
 						behaviors.Answers = append(behaviors.Answers, ormAnsweredRow{Member: use.Member, Operation: op.Name, Row: op.AnswersRow})
 					}
@@ -1266,9 +1341,7 @@ func rustORMViews(
 			TenantScoped: v.TenantScoped,
 			TenantColumn: v.TenantColumn,
 		}
-		if a := v.Audience; a != nil {
-			table.Audience = &ormAudience{Effective: a.Effective, Agents: a.Agents, Probe: a.Probe, Resolve: a.Resolve}
-		}
+		table.Audience = ormAudienceOf(v.Audience)
 		if v.Search {
 			table.Search = v.SearchColumn
 			table.SearchProbe = v.SearchProbe

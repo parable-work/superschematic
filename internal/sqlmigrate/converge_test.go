@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/pgtest"
@@ -271,6 +272,16 @@ var postgresSeeds = seeds{
 	same: "IS NOT DISTINCT FROM",
 }
 
+// accessColumns are the columns an @audience adds, which a seeded row
+// leaves to their defaults and to the triggers that resolve them.
+var accessColumns = func() map[string]bool {
+	columns := map[string]bool{}
+	for _, field := range (&ir.AudienceDef{Levels: ir.AudienceLevels}).Fields() {
+		columns[codegen.ToSnakeCase(field)] = true
+	}
+	return columns
+}()
+
 // checkedSeedValue returns a dialect literal for col that passes c, or false
 // when c constrains nothing we need to synthesize.
 func checkedSeedValue(col *Column, c *Check, dialect seeds) (string, bool) {
@@ -396,6 +407,9 @@ func seedRows(t *testing.T, from, to *Model, r *renames, dialect seeds) (string,
 				return nil
 			}
 			row, ok := seedRow(table, len(order)+1, keys, func(col *Column, n, i int) (string, bool) {
+				if accessColumns[col.Name] {
+					return "", false // its default, or what its trigger resolves
+				}
 				if v, ok := checkedSeedValue(col, checkOf(col.Name), dialect); ok {
 					return v, true
 				}

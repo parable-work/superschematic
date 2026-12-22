@@ -363,3 +363,27 @@ func TestContractJSON(t *testing.T) {
 		}
 	})
 }
+
+// A caller holds the permissions its own cover, the ones it was granted by
+// name when its host's matcher answered them, and none when it stands in
+// for an end user (D37, D103).
+func TestCallerHolds(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		caller rules.Caller
+		want   bool
+	}{
+		{"by name", rules.Caller{Permissions: []string{"other", "library.share"}}, true},
+		{"nested under one it holds", rules.Caller{Permissions: []string{"library"}}, true},
+		{"nested under the one asked", rules.Caller{Permissions: []string{"library.share.all"}}, false},
+		{"another of its first letters", rules.Caller{Permissions: []string{"lib"}}, false},
+		{"exact, by name", rules.Caller{Permissions: []string{"library.share"}, ExactPermissions: true}, true},
+		{"exact, nested", rules.Caller{Permissions: []string{"library"}, ExactPermissions: true}, false},
+		{"standing in", rules.Caller{Permissions: []string{"library.share"}, StandsIn: true}, false},
+		{"no one", rules.Caller{}, false},
+	} {
+		if got := c.caller.Holds("library.share"); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}

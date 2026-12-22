@@ -326,7 +326,7 @@ func (e *emitter) searchableArgs(search *ir.SearchableDef) string {
 	return objectLiteral(parts)
 }
 
-// audienceArgs renders @audience's options (D156), or none for every
+// audienceArgs renders @audience's options (D156, #1324), or none for every
 // option's default: its queue as the class (#734).
 func (e *emitter) audienceArgs(audience *ir.AudienceDef) string {
 	var parts []string
@@ -339,6 +339,23 @@ func (e *emitter) audienceArgs(audience *ir.AudienceDef) string {
 	}
 	if audience.Queue != "" {
 		parts = append(parts, "queue: "+e.classValue(audience.Queue))
+	}
+	if len(audience.Levels) > 0 {
+		levels := make([]string, len(audience.Levels))
+		for i, level := range audience.Levels {
+			levels[i] = quote(level)
+		}
+		parts = append(parts, "levels: ["+strings.Join(levels, ", ")+"]")
+	}
+	if audience.SharePermission != "" {
+		parts = append(parts, "sharePermission: "+quote(audience.SharePermission))
+	}
+	if len(audience.OperationLevels) > 0 {
+		var levels []string
+		for _, operation := range slices.Sorted(maps.Keys(audience.OperationLevels)) {
+			levels = append(levels, quote(operation)+": "+quote(audience.OperationLevels[operation]))
+		}
+		parts = append(parts, "operationLevels: "+objectLiteral(levels))
 	}
 	return optionalObject(parts)
 }

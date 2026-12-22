@@ -1343,7 +1343,7 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 	output.OpenAPISpecRaw = rawSpec
 	output.OpenAPISpec = escapedSpec
 	output.Scalars = scalarJSONSchemaInfoOf(schema, opts.Dependencies)
-	if output.PermissionCatalogJSON, err = permissionCatalog(output, schema, opts.WritePermissions); err != nil {
+	if output.PermissionCatalogJSON, err = permissionCatalog(output, schema, opts.Dependencies, opts.WritePermissions); err != nil {
 		return nil, err
 	}
 
@@ -1353,9 +1353,10 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 // permissionCatalog is the API's permissions.json, from every endpoint, the
 // user model's included, a behavior operation's with the permissions its
 // behavior's config names, which the core checks (D103), any other with
-// the permissions writes says the core checks on its writes (D104), or ""
-// when none names a permission.
-func permissionCatalog(output *APIOutput, schema *ir.Schema, writes func(op *ir.FieldDef) []string) (string, error) {
+// the permissions writes says the core checks on its writes (D104), and one
+// that may change whom a row is shared with, its table's sharePermission
+// (#1324); or "" when none names a permission.
+func permissionCatalog(output *APIOutput, schema *ir.Schema, dependencies map[string]*ir.Schema, writes func(op *ir.FieldDef) []string) (string, error) {
 	operations := make([]permcatalog.Operation, len(output.Endpoints))
 	for i, endpoint := range output.Endpoints {
 		permissions := endpoint.catalogPermissions()
@@ -1367,6 +1368,9 @@ func permissionCatalog(output *APIOutput, schema *ir.Schema, writes func(op *ir.
 					permissions = append(slices.Clip(permissions), p)
 				}
 			}
+		}
+		if p := sharePermission(endpoint, schema, dependencies); p != "" && !slices.Contains(permissions, p) {
+			permissions = append(slices.Clip(permissions), p)
 		}
 		operations[i] = permcatalog.Operation{
 			ID:          endpoint.HandlerName,

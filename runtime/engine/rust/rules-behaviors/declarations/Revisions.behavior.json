@@ -389,7 +389,8 @@
         ],
         "type": "object"
       },
-      "writes": true
+      "writes": true,
+      "level": "comment"
     },
     {
       "name": "approve",
