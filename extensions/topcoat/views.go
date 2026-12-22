@@ -487,7 +487,7 @@ func (b *viewBuilder) shapeOf(shape uimodel.Shape, currency string) valueShape {
 		return valueShape{kind: timeValue, timeFunc: "time_text"}
 	case uimodel.ShapeDateTime:
 		return valueShape{kind: timeValue, timeFunc: "date_time_text"}
-	case uimodel.ShapeText:
+	case uimodel.ShapeText, uimodel.ShapeRichText:
 		return valueShape{kind: textValue}
 	case uimodel.ShapeNumber:
 		return valueShape{kind: numberValue}

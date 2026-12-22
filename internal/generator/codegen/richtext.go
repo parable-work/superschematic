@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -79,4 +80,85 @@ func RichTextTargetType(jsonType, document string) string {
 // documents of a RichText field, a richtext.Field.
 func GoRichTextVar(typeName, field string) string {
 	return ToPascalCase(typeName) + ToPascalCase(field) + "RichText"
+}
+
+// richTextInner are the standard node types a document does not hold
+// directly: they stand inside a block of its own.
+var richTextInner = []string{"doc", "text", "listItem", "taskItem", "hardBreak", "mention"}
+
+// TopBlocks names the blocks the document itself may hold: the standard
+// ones, then the field's own.
+func (r *RichTextInfo) TopBlocks() []string {
+	var out []string
+	for _, name := range ir.RichTextNodeTypes {
+		if !slices.Contains(richTextInner, name) {
+			out = append(out, name)
+		}
+	}
+	for _, b := range r.Blocks {
+		out = append(out, b.Name)
+	}
+	return out
+}
+
+// Describe is the field's description for a document or a tool a caller
+// reads: doc, its own, then what a document is written as, since no JSON
+// Schema of a finite size states the nesting. The field's own blocks are
+// listed with the JSON Schema of their attributes.
+func (r *RichTextInfo) Describe(doc string) string {
+	var out strings.Builder
+	if doc = strings.TrimSpace(doc); doc != "" {
+		out.WriteString(doc)
+		if !strings.HasSuffix(doc, ".") {
+			out.WriteString(".")
+		}
+		out.WriteString(" ")
+	}
+	out.WriteString(`A rich text document as ProseMirror JSON: {"type":"doc","content":[block, ...]}. ` +
+		`A node is {type, attrs, content}. paragraph, heading (attrs level 1-6) and codeBlock (attrs language) hold inline nodes: ` +
+		`{"type":"text","text":"...","marks":[{"type":"bold"}]}, hardBreak and mention. ` +
+		`Marks are bold, italic, underline, strike, code and link (attrs href). ` +
+		`blockquote, callout and toggle hold blocks; bulletList and orderedList hold listItem, taskList holds taskItem (attrs checked), and an item holds blocks. ` +
+		`horizontalRule, image (attrs src or attachment, alt) and file (attrs attachment, name) hold nothing.`)
+	for _, b := range r.Blocks {
+		holds := "nothing"
+		if b.Content == ir.RichTextContentBlocks {
+			holds = "blocks"
+		}
+		attrs, err := json.Marshal(b.Attrs)
+		if err != nil {
+			attrs = []byte("{}")
+		}
+		out.WriteString(" " + b.Name + " holds " + holds + "; its attrs: " + string(attrs) + ".")
+	}
+	return out.String()
+}
+
+// OpenAPISchema is the field's schema in an OpenAPI document: the document
+// and its first level of blocks, no deeper, so it has no end to look for,
+// and the x-rich-text keyword for a reader that knows it.
+func (r *RichTextInfo) OpenAPISchema(doc string) map[string]any {
+	out := map[string]any{
+		"type":        "object",
+		"description": r.Describe(doc),
+		"required":    []string{"type"},
+		"properties": map[string]any{
+			"type":  map[string]any{"type": "string", "enum": []string{"doc"}},
+			"attrs": map[string]any{"type": "object"},
+			"content": map[string]any{"type": "array", "items": map[string]any{
+				"type":     "object",
+				"required": []string{"type"},
+				"properties": map[string]any{
+					"type":    map[string]any{"type": "string", "enum": r.TopBlocks()},
+					"attrs":   map[string]any{"type": "object"},
+					"content": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+				},
+			}},
+		},
+	}
+	var spec map[string]any
+	if json.Unmarshal([]byte(r.Spec), &spec) == nil {
+		out["x-rich-text"] = spec["x-rich-text"]
+	}
+	return out
 }

@@ -124,7 +124,9 @@ func NewForms(schemas Schemas, note func(string)) *Forms {
 // StructOf is the struct of typeDef's fields, built once per type. A
 // value a control cannot hold (a union, any JSON value, a map, a list of
 // lists, a type that nests the type holding it) is its JSON text, so no
-// struct nests itself.
+// struct nests itself. A form has no editor for a RichText field's document
+// (#1348): an optional one is left out of it, and a required one, without
+// which nothing could be sent, is its JSON text, an empty document to start.
 func (b *Forms) StructOf(typeDef *ir.TypeDef) *Struct {
 	if st, ok := b.structs[typeDef.Name]; ok {
 		return st
@@ -132,6 +134,12 @@ func (b *Forms) StructOf(typeDef *ir.TypeDef) *Struct {
 	st := &Struct{Type: typeDef}
 	b.structs[typeDef.Name] = st
 	for _, field := range typeDef.Fields {
+		if field.IsRichText() && !field.Required {
+			if b.note != nil {
+				b.note(fmt.Sprintf("%s.%s is left out of its form: a form has no rich text editor", typeDef.Name, field.Name))
+			}
+			continue
+		}
 		f := &Field{
 			Def:      field,
 			Label:    FieldLabel(field),
@@ -140,6 +148,9 @@ func (b *Forms) StructOf(typeDef *ir.TypeDef) *Struct {
 			Required: field.Required && field.Default == nil,
 		}
 		b.kindOf(f, typeDef, field)
+		if field.IsRichText() {
+			f.Default = &Default{Text: `{"type":"doc"}`}
+		}
 		st.Fields = append(st.Fields, f)
 	}
 	return st

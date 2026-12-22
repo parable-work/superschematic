@@ -10,6 +10,9 @@ use std::collections::HashMap;
 {{end -}}
 {{end -}}
 {{if gt (len .Scalars) 0 -}}
+{{if .HasRichText -}}
+#[allow(unused_imports)]
+{{end -}}
 use crate::scalars::*;
 {{end -}}
 {{if gt (len .Enums) 0 -}}

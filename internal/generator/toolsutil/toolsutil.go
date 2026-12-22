@@ -672,6 +672,11 @@ func FieldToJSONSchemaProperty(
 	typeEnums map[string]apigen.ToolEnumInfo,
 	stack map[string]bool,
 ) JSONSchemaProperty {
+	if field.RichText != nil {
+		value := richTextProperty(field.RichText, field.Description)
+		value.Nullable = !field.Required
+		return value
+	}
 	value := typeToJSONSchemaProperty(field.Type, scalars, typeEnums)
 	if _, scalar := scalars[field.Type]; !scalar {
 		if stack == nil {
@@ -760,6 +765,28 @@ func FieldToJSONSchemaProperty(
 		value = SortProperty(value, field.Sort)
 	}
 	return value
+}
+
+// richTextProperty is a RichText field's property (#1348): the document and
+// its first level of blocks, whose description says how the rest is
+// written. A document nests without end, so no schema spells it out.
+func richTextProperty(document *codegen.RichTextInfo, description string) JSONSchemaProperty {
+	object := JSONSchemaProperty{Type: "object"}
+	return JSONSchemaProperty{
+		Type: "object", Description: document.Describe(description), Required: []string{"type"},
+		Properties: map[string]JSONSchemaProperty{
+			"type":  {Type: "string", Enum: []string{"doc"}},
+			"attrs": object,
+			"content": {Type: "array", Items: &JSONSchemaProperty{
+				Type: "object", Required: []string{"type"},
+				Properties: map[string]JSONSchemaProperty{
+					"type":    {Type: "string", Enum: document.TopBlocks()},
+					"attrs":   object,
+					"content": {Type: "array", Items: &object},
+				},
+			}},
+		},
+	}
 }
 
 // SortProperty is a sort argument's property (D60, amended): a string with
