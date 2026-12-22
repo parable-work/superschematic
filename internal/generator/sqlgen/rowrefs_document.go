@@ -175,6 +175,15 @@ func (t ReferencesDocument) BackfillSQL() string {
 	return t.insertSQL("(\n    " + t.Refs.PostgresSQL(t.QuotedTable, "h", t.Key, t.Tenant) + "\n  ) AS found")
 }
 
+// StaleSQL deletes the references the trigger kept that the documents, as
+// it reads them now, do not hold: of a document's column, a block or a
+// table it no longer reads. A plan that changes what the trigger reads runs
+// it before BackfillSQL, since a document may not be written again.
+func (t ReferencesDocument) StaleSQL() string {
+	return fmt.Sprintf("DELETE FROM %s AS r WHERE r.%s = %s AND NOT EXISTS (SELECT 1 FROM (\n    %s\n  ) AS found WHERE found.holder = r.%s AND found.target = r.%s AND found.key = r.%s)",
+		t.Holder.QuotedTable, t.Holder.Role, sqlutil.QuoteLiteral(ir.RefDocumentRole), t.Refs.PostgresSQL(t.QuotedTable, "h", t.Key, t.Tenant), t.Holder.RowColumn, t.Holder.TargetTable, t.Holder.TargetKey)
+}
+
 // CleanupSQL deletes every reference the trigger kept, which a plan that
 // drops it runs, since nothing else removes them.
 func (t ReferencesDocument) CleanupSQL() string {
@@ -206,6 +215,13 @@ func (t ReferencesDocument) SQLiteTriggers(quote func(string) string) []SQLiteTr
 func (t ReferencesDocument) SQLiteBackfillSQL(quote func(string) string) string {
 	t = t.quotedBy(quote)
 	return t.insertSQL("(\n    " + t.Refs.SQLiteSQL(t.QuotedTable, "h", t.Key, t.Tenant) + "\n  )")
+}
+
+// SQLiteStaleSQL is StaleSQL on SQLite.
+func (t ReferencesDocument) SQLiteStaleSQL(quote func(string) string) string {
+	t = t.quotedBy(quote)
+	return fmt.Sprintf("DELETE FROM %s WHERE %s = %s AND (%s, %s, %s) NOT IN (SELECT holder, target, key FROM (\n    %s\n  ))",
+		t.Holder.QuotedTable, t.Holder.Role, sqlutil.QuoteLiteral(ir.RefDocumentRole), t.Holder.RowColumn, t.Holder.TargetTable, t.Holder.TargetKey, t.Refs.SQLiteSQL(t.QuotedTable, "h", t.Key, t.Tenant))
 }
 
 // SQLiteCleanupSQL is CleanupSQL on SQLite.

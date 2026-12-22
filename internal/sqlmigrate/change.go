@@ -241,7 +241,7 @@ type change struct {
 	// backfill is set on the creation of an @enqueueOnChange trigger with
 	// backfill on a table the previous model has (D88), or on a trigger or
 	// trigger-function replacement whose When predicate changed with
-	// backfillOnWhenChange (#667): the step runs c.backfillSQL().
+	// backfillOnWhenChange (#667): the step runs c.backfillStatements().
 	// whenBackfill distinguishes a when-change backfill from a creation
 	// backfill.
 	backfill     bool
@@ -362,14 +362,17 @@ func policySubject(table, policy string) string {
 	return "table/" + table + "/policy/" + policy
 }
 
-// backfillSQL is the backfill statement c runs when c.backfill is set:
-// the trigger's when-change backfill when whenBackfill is set, else its
-// creation backfill.
-func (c *change) backfillSQL() string {
-	if c.whenBackfill {
-		return c.trigger.BackfillOnWhenChange
+// backfillStatements are what c runs when c.backfill is set: the trigger's
+// when-change backfill when whenBackfill is set, after the statement that
+// deletes what it no longer keeps, else its creation backfill.
+func (c *change) backfillStatements() []string {
+	switch {
+	case !c.whenBackfill:
+		return []string{c.trigger.Backfill}
+	case c.trigger.StaleOnWhenChange != "":
+		return []string{c.trigger.StaleOnWhenChange, c.trigger.BackfillOnWhenChange}
 	}
-	return c.trigger.Backfill
+	return []string{c.trigger.BackfillOnWhenChange}
 }
 
 // cleanupStatements deletes the rows the trigger c drops kept, when c.cleanup

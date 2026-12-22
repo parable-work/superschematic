@@ -16,6 +16,28 @@ pub const MAX_ID: usize = 64;
 /// The character an inline atom takes in a block's text.
 pub const ATOM: char = '\u{FFFC}';
 
+/// Whether a database can hold a text: Postgres has no NUL.
+pub fn storable(text: &str) -> bool {
+    !text.contains('\0')
+}
+
+/// Whether a database can hold every text of an attribute's value.
+fn storable_value(value: &Value) -> bool {
+    match value {
+        Value::String(text) => storable(text),
+        Value::Array(items) => items.iter().all(storable_value),
+        Value::Object(members) => members.values().all(storable_value),
+        _ => true,
+    }
+}
+
+/// Whether a block's text shows a character: not the atoms' own, which is no
+/// text, nor one no database holds. A draft keeps what a client wrote of
+/// either, and no reader shows it.
+pub fn shows(c: char) -> bool {
+    c != ATOM && c != '\0'
+}
+
 /// What a block's content is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Holds {
@@ -225,7 +247,7 @@ impl Rule {
         let long = |max: usize| {
             value
                 .as_str()
-                .is_some_and(|text| text.chars().nth(max).is_none())
+                .is_some_and(|text| storable(text) && text.chars().nth(max).is_none())
         };
         match self {
             Rule::Text(max) => long(max),
@@ -251,8 +273,11 @@ pub fn whole(value: &Value) -> Option<i64> {
 /// from the site's root; for a link, mailto and a fragment too. The scheme is
 /// read as a browser reads it, past control characters and in any case, so
 /// `java\nscript:` is no path to a script. A path starts with one slash: two,
-/// or a slash and a backslash, name another host.
+/// or a slash and a backslash, name another host. None holds a NUL.
 pub fn allowed_url(text: &str, link: bool) -> bool {
+    if !storable(text) {
+        return false;
+    }
     let cleaned: String = text.chars().filter(|c| !c.is_ascii_control()).collect();
     let cleaned = cleaned.trim_matches(' ');
     if let Some(rest) = cleaned.strip_prefix('/') {
@@ -419,7 +444,9 @@ impl Spec {
     pub fn accepts(&self, rule: &AttrRule<'_>, value: &Value) -> bool {
         match rule {
             AttrRule::Standard(attr) => attr.rule.accepts(value),
-            AttrRule::Custom { schema, .. } => (self.check)(schema, value),
+            AttrRule::Custom { schema, .. } => {
+                storable_value(value) && (self.check)(schema, value)
+            }
         }
     }
 

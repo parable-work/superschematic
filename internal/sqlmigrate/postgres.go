@@ -114,18 +114,18 @@ func (p postgresDialect) render(c *change) (rendered, error) {
 		}
 		statements = append(statements, c.function.Definition)
 		if c.backfill {
-			statements = append(statements, c.backfillSQL())
+			statements = append(statements, c.backfillStatements()...)
 			return one(backfillStep(stepFor(c, statements...), c)), nil
 		}
 		return one(stepFor(c, statements...)), nil
 	case opCreateTrigger:
 		if c.backfill {
-			return one(backfillStep(stepFor(c, c.trigger.Definition, c.backfillSQL()), c)), nil
+			return one(backfillStep(stepFor(c, append([]string{c.trigger.Definition}, c.backfillStatements()...)...), c)), nil
 		}
 		return one(stepFor(c, c.trigger.Definition)), nil
 	case opReplaceTrigger:
 		if c.backfill {
-			return one(backfillStep(stepFor(c, "DROP TRIGGER "+q(c.trigger.Name)+" ON "+q(c.table), c.trigger.Definition, c.backfillSQL()), c)), nil
+			return one(backfillStep(stepFor(c, append([]string{"DROP TRIGGER " + q(c.trigger.Name) + " ON " + q(c.table), c.trigger.Definition}, c.backfillStatements()...)...), c)), nil
 		}
 		return one(stepFor(c, "DROP TRIGGER "+q(c.trigger.Name)+" ON "+q(c.table), c.trigger.Definition)), nil
 	case opSeedHistory:

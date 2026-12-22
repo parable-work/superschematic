@@ -215,7 +215,7 @@ impl Checker<'_> {
                 Some(Value::String(text)) if text.is_empty() => {
                     self.add(format!("{at}/text"), Code::EmptyText);
                 }
-                Some(Value::String(_)) => {}
+                Some(Value::String(text)) if vocab::storable(text) => {}
                 _ => self.add(format!("{at}/text"), Code::NotADocument),
             }
         } else {

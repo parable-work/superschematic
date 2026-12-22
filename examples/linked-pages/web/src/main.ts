@@ -37,13 +37,20 @@ async function list(): Promise<void> {
   }
 }
 
+let shows = 0;
+
+/** Opens a page in place of the one shown. One asked for while another loads takes its place. */
 async function show(id: string): Promise<void> {
+  const turn = ++shows;
+  const page = await wiki.sdk.pages.getPage(id);
+  if (turn !== shows) return;
   open?.close();
+  const next = await openPage({ wiki, id, place: at('body'), onOpen: other => void show(other), onChange: () => void (open?.id === id && comments()) });
+  if (turn !== shows) return next.close();
+  open = next;
   openId = id;
   history.replaceState(null, '', `#${id}`);
-  const page = await wiki.sdk.pages.getPage(id);
   at<HTMLInputElement>('title').value = page.title;
-  open = await openPage({ wiki, id, place: at('body'), onOpen: other => void show(other), onChange: () => void comments() });
   for (const part of document.querySelectorAll<HTMLElement>('main, aside')) part.hidden = false;
   await Promise.all([list(), links(), comments(true)]);
 }

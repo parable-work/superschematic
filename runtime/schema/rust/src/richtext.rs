@@ -386,6 +386,7 @@ impl AttrSchema {
         match value {
             Value::String(text) => {
                 self.kind == "string"
+                    && storable(text)
                     && within(code_points(text), self.length)
                     && self.pattern.as_ref().is_none_or(|re| re.is_match(text))
             }
@@ -405,6 +406,11 @@ impl AttrSchema {
             _ => false,
         }
     }
+}
+
+/// Whether a database can hold a text: Postgres has no NUL.
+fn storable(text: &str) -> bool {
+    !text.contains('\0')
 }
 
 fn within<T: PartialOrd>(value: T, (least, most): (T, T)) -> bool {
@@ -515,7 +521,7 @@ impl Check {
         let holds = match self {
             Self::Text(least, most) => value
                 .as_str()
-                .is_some_and(|text| within(code_points(text), (*least, *most))),
+                .is_some_and(|text| storable(text) && within(code_points(text), (*least, *most))),
             Self::Integer(least, most) => value
                 .as_f64()
                 .is_some_and(|number| number.fract() == 0.0 && within(number, (*least, *most))),
@@ -546,8 +552,12 @@ struct NodeRule {
 /// Whether a document may hold text as a url: http, https, a path from the
 /// site's root and, for a link, mailto and a place in the page. A browser
 /// reads a scheme with the control characters taken out, in any case, and
-/// reads a backslash as a slash, so this does too.
+/// reads a backslash as a slash, so this does too. None holds a NUL, which
+/// no text of a document may.
 pub fn is_rich_text_url(text: &str, link: bool) -> bool {
+    if !storable(text) {
+        return false;
+    }
     let plain: String = text.chars().filter(|c| !c.is_ascii_control()).collect();
     let plain = plain.trim_matches(' ');
     if let Some(rest) = plain.strip_prefix('/') {
@@ -930,6 +940,9 @@ impl<'a> Checker<'a> {
             match node.get("text").and_then(Value::as_str) {
                 None => self.report(format!("{path}/text"), "not_a_document"),
                 Some("") => self.report(format!("{path}/text"), "empty_text"),
+                Some(text) if !storable(text) => {
+                    self.report(format!("{path}/text"), "not_a_document");
+                }
                 Some(_) => {}
             }
         } else {

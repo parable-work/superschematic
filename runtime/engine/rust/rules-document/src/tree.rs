@@ -189,7 +189,7 @@ fn shown_units(text: &[Run], holds: Holds) -> (Vec<Shown>, Vec<Marks>) {
         for c in held.text.chars() {
             let unit = match (c, &atom) {
                 (ATOM, Some(atom)) => Some(atom.clone()),
-                (ATOM, None) => None,
+                (c, _) if !vocab::shows(c) => None,
                 (c, _) => Some(Unit::Char(c)),
             };
             units.extend(unit.map(|unit| Shown { unit, at, run }));

@@ -177,11 +177,11 @@ pub fn canonical(value: &Value) -> Value {
 }
 
 /// Adds a run to a block's text, joined to the one before it when both are
-/// text under the same marks. The atoms' own character is no text.
+/// text under the same marks. What no text shows is left out.
 pub fn push_text(runs: &mut Vec<Inline>, text: &str, marks: &Marks) {
     let mut kept = String::new();
-    let text = if text.contains(ATOM) {
-        kept.extend(text.chars().filter(|c| *c != ATOM));
+    let text = if text.contains([ATOM, '\0']) {
+        kept.extend(text.chars().filter(|c| vocab::shows(*c)));
         kept.as_str()
     } else {
         text

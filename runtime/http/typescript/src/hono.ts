@@ -861,7 +861,10 @@ function httpExceptionResponse(error: HTTPException, requestId: string): Respons
  */
 function refusedValue(error: unknown): HttpProblem | undefined {
   if (!(error instanceof Error) || error.name !== 'InvalidValueError') return undefined;
-  const { field, reasons } = error as Error & { field: string; reasons: readonly string[] };
+  // By its name, since a bundle may hold the class twice, and by its members,
+  // since an app may have an error of that name.
+  const { field, reasons } = error as Error & { field?: unknown; reasons?: unknown };
+  if (typeof field !== 'string' || !Array.isArray(reasons)) return undefined;
   return badRequest('A value does not fit its field', {
     cause: error,
     details: { reason: 'validation failed' },

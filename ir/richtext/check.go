@@ -8,6 +8,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -228,7 +229,7 @@ func (s *attrSchema) matches(value any) bool {
 	switch v := value.(type) {
 	case string:
 		length := utf8.RuneCountInString(v)
-		return s.kind == "string" &&
+		return s.kind == "string" && storable(v) &&
 			(s.MinLength == nil || length >= *s.MinLength) &&
 			(s.MaxLength == nil || length <= *s.MaxLength) &&
 			(s.pattern == nil || s.pattern.MatchString(v))
@@ -281,7 +282,7 @@ type nodeRule struct {
 func text(least, most int) func(any) string {
 	return func(value any) string {
 		if s, ok := value.(string); ok {
-			if n := utf8.RuneCountInString(s); n >= least && n <= most {
+			if n := utf8.RuneCountInString(s); n >= least && n <= most && storable(s) {
 				return ""
 			}
 		}
@@ -321,8 +322,12 @@ func url(link bool) func(any) string {
 // AllowedURL reports whether a document may hold s as a url: http, https, a
 // path from the site's root and, for a link, mailto and a place in the
 // page. A browser reads a scheme with the control characters taken out, in
-// any case, and reads a backslash as a slash, so this does too.
+// any case, and reads a backslash as a slash, so this does too. None holds
+// a NUL, which no text of a document may.
 func AllowedURL(s string, link bool) bool {
+	if !storable(s) {
+		return false
+	}
 	plain := strings.Trim(strings.Map(func(r rune) rune {
 		if r <= 0x1f || r == 0x7f {
 			return -1
@@ -422,12 +427,49 @@ type checker struct {
 func Check(value []byte, spec *Spec) []Problem {
 	var decoded any
 	if len(bytes.TrimSpace(value)) > 0 {
-		if err := json.Unmarshal(value, &decoded); err != nil {
+		if err := json.Unmarshal(value, &decoded); err != nil || !whole(value) {
 			return []Problem{{Code: NotADocument}}
 		}
 	}
 	return CheckValue(decoded, spec)
 }
+
+// whole reports whether value, JSON, is made of Unicode text: valid UTF-8,
+// with both halves of each surrogate pair it escapes. encoding/json reads
+// any other as U+FFFD, and the bytes, which are what a column is given,
+// are none Postgres takes.
+func whole(value []byte) bool {
+	if !utf8.Valid(value) {
+		return false
+	}
+	unit := func(at int) uint64 {
+		if at+6 > len(value) || value[at] != '\\' || value[at+1] != 'u' {
+			return 0
+		}
+		n, _ := strconv.ParseUint(string(value[at+2:at+6]), 16, 16)
+		return n
+	}
+	for i := bytes.IndexByte(value, '\\'); i >= 0 && i < len(value); i++ {
+		if value[i] != '\\' {
+			continue
+		}
+		switch n := unit(i); {
+		case n >= 0xd800 && n < 0xdc00:
+			if low := unit(i + 6); low < 0xdc00 || low > 0xdfff {
+				return false
+			}
+			i += 11
+		case n >= 0xdc00 && n < 0xe000:
+			return false
+		default:
+			i++
+		}
+	}
+	return true
+}
+
+// storable reports whether a database can hold s: Postgres has no NUL.
+func storable(s string) bool { return !strings.ContainsRune(s, 0) }
 
 // CheckValue is [Check] of a decoded document: what encoding/json reads
 // into an any.
@@ -639,7 +681,7 @@ func (c *checker) node(value any, path string, place holds, depth int) {
 	if kind == "text" {
 		c.members(node, path, "type", "attrs", "content", "marks", "text")
 		switch text, ok := node["text"].(string); {
-		case !ok:
+		case !ok, !storable(text):
 			c.report(path+"/text", NotADocument)
 		case text == "":
 			c.report(path+"/text", EmptyText)

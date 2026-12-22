@@ -904,6 +904,7 @@ func (r *databaseReader) trigger(t InspectedTrigger) *Trigger {
 			BackfillOnWhenChange: backfillOnWhenChange,
 			When:                 when,
 			BackfillNote:         st.BackfillNote,
+			StaleOnWhenChange:    st.StaleOnWhenChange,
 			Cleanup:              st.Cleanup,
 			CleanupTable:         st.CleanupTable,
 			Refuses:              sqliteTriggerRefuses(definition),

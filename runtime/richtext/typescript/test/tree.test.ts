@@ -93,6 +93,10 @@ const cases: Record<string, [Raw[], string]> = {
     ],
     'doc(paragraph("a" hardBreak() mention{"table":"T","key":"k"}() "b"))',
   ],
+  'a NUL': [
+    [{ type: 'paragraph', text: marked('a\0b\0c', [0, 3, 'bold', {}]) }, { type: 'codeBlock', attrs: { language: 'a\0' }, text: '\0a\0' }],
+    'doc(paragraph("ab"<bold> "c") codeBlock("a"))',
+  ],
   'marks and atoms in code': [
     [
       {

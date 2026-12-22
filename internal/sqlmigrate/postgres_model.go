@@ -286,6 +286,7 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		trigger.Backfill = d.BackfillSQL()
 		trigger.BackfillNote = fmt.Sprintf("Backfilling %s reads the documents of every row of %s while the new trigger's lock blocks writes to %s.", d.TriggerName, d.Table, d.Table)
 		trigger.When, trigger.BackfillOnWhenChange = d.Reads(), trigger.Backfill
+		trigger.StaleOnWhenChange = d.StaleSQL()
 		trigger.Cleanup, trigger.CleanupTable = d.CleanupSQL(), d.Sub
 		m.Triggers = append(m.Triggers, trigger)
 	}

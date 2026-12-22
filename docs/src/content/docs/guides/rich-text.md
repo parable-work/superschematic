@@ -99,6 +99,8 @@ The path is a JSON Pointer into the document. The codes are `not_a_document`, `u
 
 A link's `href` is an `http`, `https` or `mailto` address, a path that starts with one `/`, or a `#` anchor. An image's `src` is an `http` or `https` address or such a path. Any other scheme is `bad_url`, `javascript:` among them however it is written.
 
+No text of a document may hold a NUL character or half of a surrogate pair, since Postgres stores neither. A live draft leaves a NUL out.
+
 ## In each language
 
 | | Type | Check, text, references |
@@ -166,9 +168,9 @@ A trigger keeps the references in the transaction of the write. It covers every 
 - **A row that comes later.** A link to a row that does not exist yet becomes a reference at the next write of the document. On SQLite and D1 this includes a link to a row that the same statement inserts later.
 - **Deletes.** A target's delete clears the reference and sends a `cleared` message with the role `@document`. The document still names the row. A soft-deleted target or page is left out of every read, and its references come back with it.
 - **Merges.** `mergeInto` moves the reference to the row that stays. The document still names the row that is gone, so the next write of the document drops the reference. Change the link when you merge.
-- **Who sees them.** Reads keep to what the caller may read, as for any reference. A backlink from a page the reader may not see is left out.
+- **Who sees them.** Reads keep to what the caller may read, as for any reference. A backlink from a page the reader may not see is left out. The document itself is shown whole: a reader of it sees the `table` and `key` of every link and mention, also of a row they may not read. Give such a table keys that say nothing, as a UUID does.
 
-A migration that adds `@references` or a `RichText` field to a table with rows reads the documents there are, and one that takes either away deletes the `@document` references ([Migrations](/superschematic/reference/migrations/)).
+A migration that adds `@references` or a `RichText` field to a table with rows reads the documents there are, and one that takes either away deletes the `@document` references the documents no longer hold ([Migrations](/superschematic/reference/migrations/)).
 
 To build the references of every document again, set the field to itself:
 

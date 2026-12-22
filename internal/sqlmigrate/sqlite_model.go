@@ -259,6 +259,7 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 				trigger.Backfill = d.SQLiteBackfillSQL(qs)
 				trigger.BackfillNote = fmt.Sprintf("Backfilling %s reads the documents of every row of %s.", t.Name, d.Table)
 				trigger.When, trigger.BackfillOnWhenChange = d.Reads(), trigger.Backfill
+				trigger.StaleOnWhenChange = d.SQLiteStaleSQL(qs)
 				trigger.Cleanup, trigger.CleanupTable = d.SQLiteCleanupSQL(qs), d.Sub
 			}
 			m.Triggers = append(m.Triggers, trigger)

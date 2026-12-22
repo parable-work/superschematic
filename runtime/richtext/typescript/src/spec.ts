@@ -69,8 +69,11 @@ export interface BlockRule {
 /** The character that stands for an inline atom in a block's text. */
 export const ATOM = '\uFFFC';
 
+/** What a block's text never shows: a U+FFFC that stands for no atom, and a NUL, which no database holds. */
+export const UNSHOWN = /[\uFFFC\0]/g;
+
 const string = (max: number, min = 0) => (value: unknown): boolean =>
-  typeof value === 'string' && value.length >= min && (value.length <= max || codePoints(value) <= max);
+  typeof value === 'string' && !value.includes('\0') && value.length >= min && (value.length <= max || codePoints(value) <= max);
 const boolean = (value: unknown): boolean => typeof value === 'boolean';
 const integer = (min: number, max: number) => (value: unknown): boolean =>
   typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
@@ -97,7 +100,7 @@ export function codePoints(text: string): number {
  * here first, and it reads a backslash as a slash, so /\host is no path.
  */
 export function isSafeUrl(value: unknown, use: 'href' | 'src'): value is string {
-  if (typeof value !== 'string') return false;
+  if (typeof value !== 'string' || value.includes('\0')) return false;
   const url = value.replace(/[\u0000-\u001f\u007f]/g, '').replace(/^ +| +$/g, '');
   if (url.startsWith('/')) return !/^\/[/\\]/.test(url);
   if (url.startsWith('#')) return use === 'href';
@@ -285,6 +288,7 @@ export function matches(schema: JsonSchema, value: unknown, root: JsonSchema = s
     return typeof limit !== 'number' || holds(limit);
   };
   if (typeof value === 'string') {
+    if (value.includes('\0')) return false;
     if (!bound('minLength', n => codePoints(value) >= n) || !bound('maxLength', n => codePoints(value) <= n)) return false;
     if (typeof schema['pattern'] === 'string') {
       try {

@@ -98,3 +98,19 @@ def test_validate_type_checks_a_rich_text_field():
     assert [(e.validator, e.message) for e in errors] == [
         ("richText", "/content/0/attrs/code: bad_attr")
     ]
+
+
+def test_half_a_surrogate_pair_and_an_infinity_are_refused():
+    # No JSON that every language reads holds these, so no shared case does.
+    own = {"name": "Own", "content": "none", "attrs": {"properties": {"n": {"type": "number"}}}}
+    spec = {"x-rich-text": {"blocks": [own]}}
+
+    def problems(text, n):
+        paragraph = {"type": "paragraph", "content": [{"type": "text", "text": text}]}
+        doc = {"type": "doc", "content": [paragraph, {"type": "Own", "attrs": {"n": n}}]}
+        return [(p.path, p.code) for p in check_rich_text(doc, spec)]
+
+    bad = [("/content/0/content/0/text", "not_a_document"), ("/content/1/attrs/n", "bad_attr")]
+    for n in (float("inf"), float("nan"), 10**400):
+        assert problems("a\ud800", n) == bad
+    assert problems("\U0001f600", 1e300) == []

@@ -332,7 +332,7 @@ impl Doc {
         let units = units(block.runs());
         let new: Vec<Unit> = with
             .chars()
-            .filter(|c| *c != vocab::ATOM)
+            .filter(|c| vocab::shows(*c))
             .map(|c| match c {
                 '\n' if !code => Unit::Atom(line_break()),
                 c => Unit::Char(c),

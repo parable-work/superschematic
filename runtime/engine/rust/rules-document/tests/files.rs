@@ -165,6 +165,14 @@ fn trees() -> Vec<(&'static str, Value)> {
             json!([para("a\u{fffc}b")]),
         ),
         (
+            "a NUL, which no database holds, is no text",
+            json!([
+                { "type": "paragraph", "text": [["a\0b", { "bold": {} }], ["\0", {}], ["c", {}]] },
+                { "type": "codeBlock", "attrs": { "language": "a\0" }, "text": "\0a\0" },
+                para("\0")
+            ]),
+        ),
+        (
             "an atom this version has none of is left out",
             json!([{ "type": "paragraph", "text": [
             ["a", {}], atom(json!({ "type": "emoji", "attrs": { "name": "tada" } })), ["b", {}]

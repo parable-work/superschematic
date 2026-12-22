@@ -292,6 +292,20 @@ describe('mountOperation', () => {
     expect((await app.request('/api/mapped')).status).toBe(422);
   });
 
+  test("an app's own error named InvalidValueError is a failure like any other (#1348)", async () => {
+    const own = Object.assign(new Error('ours'), { name: 'InvalidValueError' });
+    const app = build(a => {
+      mountOperation(a, { ...health, name: 'write', path: '/api/write' }, async () => {
+        throw own;
+      });
+      a.get('/raw', () => {
+        throw own;
+      });
+    });
+    app.onError(errorHandler());
+    for (const path of ['/api/write', '/raw']) expect((await app.request(path)).status).toBe(500);
+  });
+
   test('maps thrown problems, mapped failures and unknown failures', async () => {
     const app = build(a => {
       const boom: OperationSpec = { ...health, name: 'boom', path: '/api/boom' };

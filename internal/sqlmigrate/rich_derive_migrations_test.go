@@ -25,6 +25,12 @@ func withoutTopicReferences(s *ir.Schema) {
 	refs.Tables = slices.DeleteFunc(slices.Clone(refs.Tables), func(name string) bool { return name == "Topic" })
 }
 
+func withoutPageAside(s *ir.Schema) {
+	page := s.Types["Page"]
+	page.Fields = slices.DeleteFunc(slices.Clone(page.Fields), func(f *ir.FieldDef) bool { return f.Name == "aside" })
+	page.Searchable.Body = slices.DeleteFunc(slices.Clone(page.Searchable.Body), func(name string) bool { return name == "aside" })
+}
+
 func withoutPageDocuments(s *ir.Schema) {
 	page := s.Types["Page"]
 	page.Fields = slices.DeleteFunc(slices.Clone(page.Fields), func(f *ir.FieldDef) bool { return f.IsRichText() })
@@ -75,8 +81,16 @@ func TestRichDeriveMigrations(t *testing.T) {
 		}{
 			{nil, []richDeriveStep{{Name: "the topic's too", SQL: heldBy(3, false), Want: all}}},
 			{withoutTopicReferences, []richDeriveStep{
-				{Name: "a page written", SQL: "UPDATE page SET body = body"},
-				{Name: "the topic's gone", SQL: heldBy(3, false), Want: all[:2]},
+				{Name: "the topic's gone, with no page written", SQL: heldBy(3, false), Want: all[:2]},
+			}},
+		}},
+		"one document less": {from: nil, plans: []struct {
+			to    version
+			steps []richDeriveStep
+		}{
+			{withoutPageAside, []richDeriveStep{
+				{Name: "what aside alone held is gone, with no page written", SQL: heldBy(3, false), Want: all[:2]},
+				{Name: "the app's", SQL: heldBy(3, true), Want: all[1:2]},
 			}},
 		}},
 		"documents dropped and added": {from: nil, plans: []struct {

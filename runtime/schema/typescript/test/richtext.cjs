@@ -46,6 +46,15 @@ for (const { name, spec, doc, text, refs } of derive) {
   });
 }
 
+// No JSON that every language reads holds these, so no shared case does.
+test('half a surrogate pair and an infinity are refused', () => {
+  const doc = (text, n) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }, { type: 'Own', attrs: { n } }] });
+  const spec = { 'x-rich-text': { blocks: [{ name: 'Own', content: 'none', attrs: { properties: { n: { type: 'number' } } } }] } };
+  const bad = [{ path: '/content/0/content/0/text', code: 'not_a_document' }, { path: '/content/1/attrs/n', code: 'bad_attr' }];
+  for (const half of ['a\ud800', '\udc00a', '\udc00\ud800']) assert.deepStrictEqual(checkRichText(doc(half, JSON.parse('1e400')), spec), bad);
+  assert.deepStrictEqual(checkRichText(doc('\ud83d\ude00', 1e300), spec), []);
+});
+
 test('the checker stops at the node limit', () => {
   const nodes = Array.from({ length: RICH_TEXT_MAX_NODES }, () => ({ type: 'paragraph' }));
   assert.deepStrictEqual(checkRichText({ type: 'doc', content: nodes }), []);

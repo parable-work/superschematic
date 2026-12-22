@@ -77,6 +77,21 @@ func TestDocumentDerivesTheSharedCases(t *testing.T) {
 	}
 }
 
+// TestCheckRefusesWhatIsNoText holds the check to the bytes a column is
+// given: encoding/json reads half a surrogate pair, and a byte that is no
+// UTF-8, as U+FFFD, and Postgres takes neither.
+func TestCheckRefusesWhatIsNoText(t *testing.T) {
+	for text, ok := range map[string]bool{
+		`a\ud83d\ude00b`: true, `\\ud800`: true, `\\\ud83d\ude00`: true, `\n\"\u00e9`: true, `\ufffd`: true, "\ufffd": true,
+		`a\ud800`: false, `\udc00a`: false, `\ud800\ud800`: false, `\ud800\n12345`: false, `\\\ud800`: false, `\ud83d\ude00\ude00`: false, "a\xff": false,
+	} {
+		problems := Check([]byte(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"`+text+`"}]}]}`), nil)
+		if want := []Problem{{Code: NotADocument}}; ok && problems != nil || !ok && !reflect.DeepEqual(problems, want) {
+			t.Errorf("%q: %v", text, problems)
+		}
+	}
+}
+
 // TestCheckStopsAtTheNodeLimit has a document no case file would hold.
 func TestCheckStopsAtTheNodeLimit(t *testing.T) {
 	nodes := strings.Repeat(`{"type":"paragraph"},`, MaxNodes)

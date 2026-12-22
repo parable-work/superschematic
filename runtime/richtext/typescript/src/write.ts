@@ -16,7 +16,7 @@ import { LoroText, type TreeID } from 'loro-crdt';
 
 import { longestIncreasing } from './diff.js';
 import { clearText, present, readContent, writeText } from './inline.js';
-import { ATOM, sameJson, type BlockRule } from './spec.js';
+import { UNSHOWN, sameJson, type BlockRule } from './spec.js';
 import type { BlockTree, TreeBlock } from './tree.js';
 
 /** What a push leaves the editor to do. */
@@ -463,7 +463,7 @@ export class Writer {
     const caret = this.caret();
     const offset = caret === undefined ? undefined : caret - pos - 1;
     const inline = readContent(node.content);
-    if (node.textContent.includes(ATOM)) this.refused = true;
+    if (node.textContent.search(UNSHOWN) >= 0) this.refused = true;
     writeText(block.text, inline, node.type.name === 'codeBlock', offset !== undefined && offset >= 0 && offset <= node.content.size ? offset : undefined);
     this.tree.changed(block);
   }

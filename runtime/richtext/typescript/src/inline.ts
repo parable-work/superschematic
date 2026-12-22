@@ -7,7 +7,7 @@ import { Fragment, Mark, type Node as ProseNode, type Schema } from 'prosemirror
 import type { Delta, LoroText } from 'loro-crdt';
 
 import { diffText } from './diff.js';
-import { ATOM, atomRules, markRules, sameJson, takeRequired, record } from './spec.js';
+import { ATOM, UNSHOWN, atomRules, markRules, sameJson, takeRequired, record } from './spec.js';
 
 /** Marks by the key the draft keeps each under: the mark's type, or comment:<thread>. */
 type Marks = Readonly<Record<string, unknown>>;
@@ -69,9 +69,13 @@ function fromDelta(delta: readonly Delta<string>[], code: boolean): Inline {
     const given = record(attributes?.['atom']);
     const rules = given && atomRules(given['type']);
     const attrs = rules && takeRequired(rules, given['attrs']);
-    for (const piece of insert.includes(ATOM) ? insert.split(/(\uFFFC)/) : [insert]) {
+    for (const piece of insert.split(/([\uFFFC\0])/)) {
       if (piece === '') continue;
-      if (piece !== ATOM) add(piece, { marks });
+      if (piece !== ATOM && piece !== '\0') add(piece, { marks });
+      else if (piece === '\0') {
+        hidden = true;
+        raw++;
+      }
       else if (attrs !== undefined && code && given!['type'] === 'hardBreak') add('\n', { marks });
       else if (attrs !== undefined && !code) add(ATOM, { marks, atom: { type: given!['type'] as string, attrs } });
       else {
@@ -97,7 +101,7 @@ function shownMarks(attributes: Readonly<Record<string, unknown>> | undefined, c
   return out ?? NO_MARKS;
 }
 
-/** The inline content of a block in the editor. A U+FFFC typed or pasted as text is dropped. */
+/** The inline content of a block in the editor. A U+FFFC or a NUL typed or pasted as text is dropped. */
 export function readContent(content: Fragment): Inline {
   let text = '';
   const runs: Run[] = [];
@@ -105,7 +109,7 @@ export function readContent(content: Fragment): Inline {
     const marks: Record<string, unknown> = {};
     for (const mark of node.marks) marks[markKey(mark)] = mark.type.name === 'comment' ? {} : present(mark.attrs);
     if (node.isText) {
-      const piece = node.text!.includes(ATOM) ? node.text!.replaceAll(ATOM, '') : node.text!;
+      const piece = node.text!.replace(UNSHOWN, '');
       if (piece === '') return;
       text += piece;
       runs.push({ length: piece.length, marks });
