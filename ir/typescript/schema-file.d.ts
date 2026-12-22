@@ -120,8 +120,11 @@ export interface AudienceDef {
   agents?: string;
   default?: string;
   inheritFrom?: string;
+  levels?: string[];
+  operationLevels?: { [key: string]: string };
   owner?: string;
   queue?: string;
+  sharePermission?: string;
 }
 
 export interface AuditChainDef {

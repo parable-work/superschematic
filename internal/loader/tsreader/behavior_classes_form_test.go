@@ -93,6 +93,13 @@ export abstract class Rating<T, C extends RatingConfig> implements /** Room for 
   abstract clear(): Integer;
 
   /**
+   * Notes something on a rating.
+   * @writes
+   * @level comment
+   */
+  abstract note(): Integer;
+
+  /**
    * Marks a rating read.
    * @writes
    * @beside
@@ -203,6 +210,14 @@ export abstract class Rating<T, C extends RatingConfig> implements /** Room for 
       "permissions": [
         "clearPermission"
       ]
+    },
+    {
+      "name": "note",
+      "description": "Notes something on a rating.",
+      "paramsSchema": {"additionalProperties":false,"type":"object"},
+      "resultSchema": {"type":"integer"},
+      "writes": true,
+      "level": "comment"
     },
     {
       "name": "markRead",

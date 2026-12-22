@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/loader/fielddef"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -108,6 +109,7 @@ func addAudience(td *ir.TypeDef) bool {
 			Default:  &followRole,
 		},
 	}
+	fields = append(fields, levelFields(a)...)
 	added := false
 	for _, fd := range fields {
 		if hasField(td, fd.Name) {
@@ -118,6 +120,37 @@ func addAudience(td *ir.TypeDef) bool {
 		added = true
 	}
 	return added
+}
+
+// levelFields are the columns of an @audience with levels (#1324): the
+// level everyone holds, and for each level after the first the principals a
+// row names at it and the resolved ones who hold it.
+func levelFields(a *ir.AudienceDef) []*ir.FieldDef {
+	if len(a.Levels) == 0 {
+		return nil
+	}
+	read := ir.LevelRead
+	fields := []*ir.FieldDef{{
+		Name:     ir.AudienceEveryoneField,
+		Comment:  "What every principal may do with a row whose audience is everyone: " + strings.Join(a.Levels, ", ") + " (#1324).",
+		TypeRef:  ir.TypeRef{Name: "string"},
+		Required: true,
+		Default:  &read,
+	}}
+	for _, level := range a.Levels[1:] {
+		fields = append(fields,
+			&ir.FieldDef{
+				Name:    ir.NamedField(level),
+				Comment: "The principals a row that is named, or everyone, lets " + level + " it beside its owner, by their ids (#1324).",
+				TypeRef: ir.TypeRef{Name: uuidScalar, IsArray: true},
+			},
+			&ir.FieldDef{
+				Name:    ir.EffectiveField(level),
+				Comment: "The principals who may " + level + " the row, by their ids, or null for everyone: the level resolved, which a trigger keeps.",
+				TypeRef: ir.TypeRef{Name: uuidScalar, IsArray: true},
+			})
+	}
+	return fields
 }
 
 // AudienceIndexName is the purpose of the index over an @audience table's
@@ -140,7 +173,13 @@ func addAudienceIndex(td *ir.TypeDef) {
 	if !has(AudienceIndexName) {
 		td.Indexes = append(td.Indexes, ir.IndexDef{Keys: []string{ir.EffectiveAudienceField}, Name: AudienceIndexName, Method: ir.IndexMethodGIN, Origin: ir.OriginAccess})
 	}
+	// Each later level's resolved list is compared as the first is (#1324).
 	a := td.Audience
+	for i, level := range a.Levels {
+		if name := codegen.ToSnakeCase(ir.EffectiveField(level)); i > 0 && !has(name) {
+			td.Indexes = append(td.Indexes, ir.IndexDef{Keys: []string{ir.EffectiveField(level)}, Name: name, Method: ir.IndexMethodGIN, Origin: ir.OriginAccess})
+		}
+	}
 	if a.Queue == "" || a.InheritFrom == "" || has(AudienceParentIndexName) {
 		return
 	}

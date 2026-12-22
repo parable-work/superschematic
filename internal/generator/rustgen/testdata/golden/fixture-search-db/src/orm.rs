@@ -12107,7 +12107,11 @@ pub const POSTGRES: &str = r#"{
       ],
       "audience": {
         "effective": "document.effective_audience",
-        "agents": "document.effective_agents"
+        "agents": "document.effective_agents",
+        "parent": {
+          "member": "folderId",
+          "type": "Folder"
+        }
       },
       "searchable": {
         "index": "search_index",
@@ -16352,7 +16356,11 @@ pub const SQLITE: &str = r#"{
       ],
       "audience": {
         "effective": "document.effective_audience",
-        "agents": "document.effective_agents"
+        "agents": "document.effective_agents",
+        "parent": {
+          "member": "folderId",
+          "type": "Folder"
+        }
       },
       "searchable": {
         "index": "search_index",

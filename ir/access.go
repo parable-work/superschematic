@@ -2,8 +2,10 @@ package ir
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
+	"strings"
 )
 
 // Per-record access (D156): who may see a row, the grants that let a caller
@@ -26,7 +28,7 @@ import (
 
 // AudienceDef is the @audience declaration of a DB table (D156).
 //
-// In TypeScript: @audience<T>({ owner?, inheritFrom?, default?, agents?, queue? })
+// In TypeScript: @audience<T>({ owner?, inheritFrom?, default?, agents?, queue?, levels?, sharePermission?, operationLevels? })
 type AudienceDef struct {
 	// Owner is the field that holds the row's owner, the one principal a
 	// private row is visible to and a named row always is: a field that
@@ -58,6 +60,109 @@ type AudienceDef struct {
 	// a time. Until it has, a read of such a row keeps to the audience it
 	// had (#734). Empty resolves them in the writer's transaction.
 	Queue string `json:"queue,omitempty" yaml:"queue,omitempty"`
+
+	// Levels are what a caller may do with a row, from the least, drawn
+	// from AudienceLevels in its order, the first LevelRead (#1324). Each
+	// includes the ones before it: whoever holds a level holds those. A
+	// row then names the principals of each level (NamedField), and an
+	// update or a delete needs the last. Empty, whoever sees a row may do
+	// to it what their permissions allow.
+	Levels []string `json:"levels,omitempty" yaml:"levels,omitempty"`
+
+	// SharePermission is the permission that lets a caller who may write a
+	// row, and does not own it, change whom it is shared with, on a table
+	// with Levels. Empty, its owner alone does.
+	SharePermission string `json:"sharePermission,omitempty" yaml:"sharePermission,omitempty"`
+
+	// OperationLevels are the levels of the table's behavior operations
+	// that differ from the ones their declarations give, on a table with
+	// Levels, by Behavior.operation (Comments.pin).
+	OperationLevels map[string]string `json:"operationLevels,omitempty" yaml:"operationLevels,omitempty"`
+}
+
+// The levels an @audience may list (#1324).
+const (
+	// LevelRead sees the row.
+	LevelRead = "read"
+	// LevelComment also runs the operations that write beside the row: a
+	// comment on it, a change proposed to it.
+	LevelComment = "comment"
+	// LevelEdit also changes the row and deletes it.
+	LevelEdit = "edit"
+)
+
+// AudienceLevels are the levels an @audience may list, from the least.
+var AudienceLevels = []string{LevelRead, LevelComment, LevelEdit}
+
+// LastLevel is the level a write of a row needs, or "" for a table with no
+// levels.
+func (a *AudienceDef) LastLevel() string {
+	if len(a.Levels) == 0 {
+		return ""
+	}
+	return a.Levels[len(a.Levels)-1]
+}
+
+// LevelAt is the level the table holds a caller to for one that asks
+// level: the first it lists at level or above, or its last when it lists
+// none that high; "" for a table with no levels.
+func (a *AudienceDef) LevelAt(level string) string {
+	rank := slices.Index(AudienceLevels, level)
+	for _, listed := range a.Levels {
+		if slices.Index(AudienceLevels, listed) >= rank {
+			return listed
+		}
+	}
+	return a.LastLevel()
+}
+
+// NamedField is the field that lists the principals a row names at level:
+// audienceNamed for read, audience and the level's name for a later one
+// (audienceComment, audienceEdit).
+func NamedField(level string) string {
+	if level == LevelRead {
+		return AudienceNamedField
+	}
+	return AudienceField + strings.ToUpper(level[:1]) + level[1:]
+}
+
+// EffectiveField is the field that holds the principals who hold level or
+// a later one of a row, resolved, or null for everyone: effectiveAudience
+// for read, effective and the level's name for a later one.
+func EffectiveField(level string) string {
+	if level == LevelRead {
+		return EffectiveAudienceField
+	}
+	return "effective" + strings.ToUpper(level[:1]) + level[1:]
+}
+
+// Fields are the fields @audience adds to its table, in order:
+// AudienceFields, and with levels (#1324) audienceEveryone and the named
+// and the resolved list of each level after the first.
+func (a *AudienceDef) Fields() []string {
+	fields := slices.Clone(AudienceFields)
+	if len(a.Levels) == 0 {
+		return fields
+	}
+	fields = append(fields, AudienceEveryoneField)
+	for _, level := range a.Levels[1:] {
+		fields = append(fields, NamedField(level), EffectiveField(level))
+	}
+	return fields
+}
+
+// SharingFields are the fields that say whom a row of a table with levels
+// is shared with (#1324), which its owner changes: its audience, the level
+// everyone holds, and each level's list. None for a table with no levels.
+func (a *AudienceDef) SharingFields() []string {
+	if len(a.Levels) == 0 {
+		return nil
+	}
+	fields := []string{AudienceField, AudienceEveryoneField}
+	for _, level := range a.Levels {
+		fields = append(fields, NamedField(level))
+	}
+	return fields
 }
 
 // The fields of a message of an @audience queue (AudienceDef.Queue), which
@@ -128,9 +233,14 @@ const (
 	// EffectiveAgentsField is the agent access resolved: the least open of
 	// the row's own and its parent's effective one.
 	EffectiveAgentsField = "effectiveAgents"
+	// AudienceEveryoneField is, on a table with levels (#1324), the level
+	// every principal holds on a row whose audience is everyone, one of
+	// the table's.
+	AudienceEveryoneField = "audienceEveryone"
 )
 
-// AudienceFields are the fields @audience adds, in order.
+// AudienceFields are the fields @audience adds to every table, in order;
+// AudienceDef.Fields adds those of a table with levels.
 var AudienceFields = []string{AudienceField, AudienceNamedField, AgentAccessField, EffectiveAudienceField, EffectiveAgentsField}
 
 // OriginAccess marks a field or a type the loader added for per-record
@@ -346,8 +456,47 @@ func validateAudience(td *TypeDef) []error {
 	if a.Queue != "" && a.InheritFrom == "" {
 		errs = append(errs, fmt.Errorf("%s: @audience queue resolves the rows that inherit from a changed parent, and %s names no inheritFrom; leave queue out", td.Name, td.Name))
 	}
+	errs = append(errs, validateLevels(td.Name, a)...)
 	if td.AccessGrants != nil || td.AccessLog != nil {
 		errs = append(errs, fmt.Errorf("%s: @audience marks a table of the application's rows, and %s is the access tables' own", td.Name, td.Name))
+	}
+	return errs
+}
+
+// validateLevels checks an @audience's levels (#1324): some of
+// AudienceLevels, in order, from read, and with them the options that only
+// a table with levels takes.
+func validateLevels(name string, a *AudienceDef) []error {
+	var errs []error
+	if len(a.Levels) == 0 {
+		if a.SharePermission != "" {
+			errs = append(errs, fmt.Errorf("%s: @audience sharePermission says who beside its owner shares a row of a table with levels, and %s lists none; add levels, or leave sharePermission out", name, name))
+		}
+		if len(a.OperationLevels) > 0 {
+			errs = append(errs, fmt.Errorf("%s: @audience operationLevels names levels, and %s lists none; add levels, or leave operationLevels out", name, name))
+		}
+		return errs
+	}
+	last := -1
+	for i, level := range a.Levels {
+		rank := slices.Index(AudienceLevels, level)
+		switch {
+		case rank < 0:
+			errs = append(errs, fmt.Errorf("%s: @audience level %q is none of %v", name, level, AudienceLevels))
+		case i == 0 && level != LevelRead:
+			errs = append(errs, fmt.Errorf("%s: @audience levels start with %s, not %s: each level includes the ones before it", name, LevelRead, level))
+		case rank <= last:
+			errs = append(errs, fmt.Errorf("%s: @audience levels are listed once each, from the least: %v", name, AudienceLevels))
+		}
+		last = max(last, rank)
+	}
+	if len(a.Levels) == 1 {
+		errs = append(errs, fmt.Errorf("%s: @audience lists the one level %s, so whoever reads a row could change it; list %s after it, or leave levels out", name, a.Levels[0], LevelEdit))
+	}
+	for _, operation := range slices.Sorted(maps.Keys(a.OperationLevels)) {
+		if level := a.OperationLevels[operation]; !slices.Contains(a.Levels, level) {
+			errs = append(errs, fmt.Errorf("%s: @audience operationLevels gives %s the level %q, which is none of the table's: %v", name, operation, level, a.Levels))
+		}
 	}
 	return errs
 }

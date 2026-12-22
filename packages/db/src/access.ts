@@ -12,6 +12,9 @@ export type AudienceValue = "everyone" | "private" | "named" | "inherit";
 /** What an agent run may do with a row: what its role allows, read it only, or nothing. */
 export type AgentAccessValue = "followRole" | "readOnly" | "none";
 
+/** What a caller may do with a row, from the least: see it, add beside it (a comment, a proposed change), or change it. Each includes the ones before it. */
+export type AudienceLevelValue = "read" | "comment" | "edit";
+
 /** The options of @audience. */
 export interface AudienceOptions<T> {
   /**
@@ -41,6 +44,31 @@ export interface AudienceOptions<T> {
    * (#734). On Postgres, SQLite and D1.
    */
   readonly queue?: SchemaClass;
+  /**
+   * What a caller may do with a row, from the least, starting with read:
+   * ["read", "comment", "edit"] or ["read", "edit"] (#1324). A row then
+   * names its commenters (audienceComment) and editors (audienceEdit) beside
+   * its readers (audienceNamed), and audienceEveryone is the level everyone
+   * holds on a row whose audience is everyone, read unless a write sets
+   * another. An update or a delete needs the last level, and a behavior's
+   * operation the level its declaration gives: comment for a comment and a
+   * proposal. A caller who may only read is refused with a 403 that names
+   * the level. Unset, whoever sees a row may write it as their permissions
+   * allow. A table and the one it inherits from list the same levels.
+   */
+  readonly levels?: readonly AudienceLevelValue[];
+  /**
+   * The permission that lets a caller who may edit a row, and does not own
+   * it, change whom it is shared with: its audience, audienceEveryone, the
+   * lists, and its owner. Unset, the owner alone does. With levels.
+   */
+  readonly sharePermission?: string;
+  /**
+   * The levels of the table's behavior operations that differ from the ones
+   * their declarations give, by Behavior.operation: { "Comments.pin": "edit" }.
+   * With levels.
+   */
+  readonly operationLevels?: Readonly<Record<string, AudienceLevelValue>>;
 }
 
 /**
@@ -62,6 +90,18 @@ export interface AudienceOptions<T> {
  * operation, through its repository, a projection of it or a generated
  * table operation, keeps to the rows the caller is in the audience of. A
  * job, a worker and the database's own role read every row.
+ *
+ * With levels (#1324) the build also adds audienceEveryone, and
+ * audienceComment and audienceEdit with the resolved effectiveComment and
+ * effectiveEdit, one pair per level after read:
+ *
+ * ```ts
+ * @audience<Document>({ levels: ["read", "comment", "edit"], sharePermission: "documents.share" })
+ * export abstract class Document { ... }
+ * ```
+ *
+ * A create that names a parent to inherit from, and an update that moves a
+ * row under one, needs the caller to be able to write the parent.
  */
 export function audience<T>(_options?: AudienceOptions<T>): ClassDecorator {
   return () => {};

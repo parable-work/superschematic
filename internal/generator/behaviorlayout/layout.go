@@ -532,6 +532,25 @@ type Operation struct {
 	// row, they answer null there, as for an answer of no row. Empty for any
 	// other operation.
 	AnswersRow string `json:"answersRow,omitempty"`
+	// Level is, on a table whose @audience lists levels (#1324), the level
+	// the operation's caller needs on the row ([OperationLevel]). Empty on
+	// any other table, where Writes says what it needs, and for an operation
+	// of the table as a whole.
+	Level string `json:"level,omitempty"`
+}
+
+// OperationLevel is the level of td's @audience the operation op of its use
+// ref needs on a row (#1324): the one operationLevels gives it, by
+// Behavior.operation, else the declaration's, raised to one the table
+// lists; "" for a table with no levels.
+func OperationLevel(td *ir.TypeDef, ref ir.BehaviorRef, op registry.BehaviorOperation) string {
+	if td.Audience == nil || len(td.Audience.Levels) == 0 {
+		return ""
+	}
+	if level := td.Audience.OperationLevels[ref.Name+"."+op.Name]; level != "" {
+		return level
+	}
+	return td.Audience.LevelAt(op.AudienceLevel())
 }
 
 // TypeSpec is the type as the core runs it: superschematic_rules::TypeSpec
@@ -1204,7 +1223,7 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel, reg
 			}
 			switch op.Scope {
 			case "", registry.OperationScopeInstance:
-				use.Operations = append(use.Operations, Operation{Name: op.Name, Writes: op.Writes})
+				use.Operations = append(use.Operations, Operation{Name: op.Name, Writes: op.Writes, Level: OperationLevel(td, ref, op)})
 			case registry.OperationScopeSchema:
 				use.Operations = append(use.Operations, Operation{Name: op.Name, Writes: op.Writes, Table: true, AnswersRow: registry.TableOperationRow(ref.Name, op.Name)})
 			}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -100,10 +101,11 @@ func accessDecorators() []DecoratorSpec {
 }
 
 // audienceOf reads @audience<T>({ owner, inheritFrom, default, agents,
-// queue }) on the class named typeName. No argument is every option's
+// queue, levels, sharePermission, operationLevels }) on the class named
+// typeName. No argument is every option's
 // default.
 func audienceOf(typeName string, args []any) (*ir.AudienceDef, error) {
-	const shape = "@audience<T>({ owner?, inheritFrom?, default?, agents?, queue? })"
+	const shape = "@audience<T>({ owner?, inheritFrom?, default?, agents?, queue?, levels?, sharePermission?, operationLevels? })"
 	audience := &ir.AudienceDef{}
 	if len(args) == 0 {
 		return audience, nil
@@ -124,6 +126,37 @@ func audienceOf(typeName string, args []any) (*ir.AudienceDef, error) {
 			audience.Queue = queue
 			continue
 		}
+		if key == "levels" {
+			levels, ok := obj[key].([]any)
+			if !ok || len(levels) == 0 {
+				return nil, ArgErrorf(0, "@audience on %s: levels is a list of %s, from the least; got %v", typeName, strings.Join(ir.AudienceLevels, ", "), obj[key])
+			}
+			for _, each := range levels {
+				level, ok := each.(string)
+				if !ok {
+					return nil, ArgErrorf(0, "@audience on %s: levels is a list of %s, from the least; got %v", typeName, strings.Join(ir.AudienceLevels, ", "), each)
+				}
+				audience.Levels = append(audience.Levels, level)
+			}
+			continue
+		}
+		if key == "operationLevels" {
+			levels, ok := obj[key].(map[string]any)
+			if !ok {
+				return nil, ArgErrorf(0, "@audience on %s: operationLevels maps a behavior's operation to a level ({ \"Comments.pin\": \"edit\" }); got %v", typeName, obj[key])
+			}
+			for _, operation := range slices.Sorted(maps.Keys(levels)) {
+				level, ok := levels[operation].(string)
+				if !ok || level == "" {
+					return nil, ArgErrorf(0, "@audience on %s: operationLevels[%q] is a level; got %v", typeName, operation, levels[operation])
+				}
+				if audience.OperationLevels == nil {
+					audience.OperationLevels = map[string]string{}
+				}
+				audience.OperationLevels[operation] = level
+			}
+			continue
+		}
 		value, ok := obj[key].(string)
 		if !ok || value == "" {
 			return nil, ArgErrorf(0, "@audience on %s: %s is a non-empty string; got %v", typeName, key, obj[key])
@@ -137,8 +170,10 @@ func audienceOf(typeName string, args []any) (*ir.AudienceDef, error) {
 			audience.Default = value
 		case "agents":
 			audience.Agents = value
+		case "sharePermission":
+			audience.SharePermission = value
 		default:
-			return nil, ArgErrorf(0, "@audience on %s has no option %q; it takes owner, inheritFrom, default, agents and queue", typeName, key)
+			return nil, ArgErrorf(0, "@audience on %s has no option %q; it takes owner, inheritFrom, default, agents, queue, levels, sharePermission and operationLevels", typeName, key)
 		}
 	}
 	return audience, nil

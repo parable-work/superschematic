@@ -36,6 +36,10 @@ type RepositoryOutput struct {
 	// operation's caller (D156, D180, ORMOutput.HeldByAccess).
 	HeldByAccess bool
 
+	// HasAudienceLevels is a repository of a database a table of which has
+	// an @audience that lists levels (#1324, ORMOutput.HasAudienceLevels).
+	HasAudienceLevels bool
+
 	// HasTenancy reports whether the database uses row-level multi-tenancy
 	// (#923), and HTTPRuntimeGoModule is the HTTP runtime module path
 	// supplying the tenancy package.
@@ -350,6 +354,7 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 			RequireUpdatedBy:      output.Actor.RequireUpdatedBy,
 			RulesGoModule:         output.Naming.RulesGoModule,
 			HeldByAccess:          output.HeldByAccess(),
+			HasAudienceLevels:     output.HasAudienceLevels(),
 			HasTenancy:            output.HasTenancy,
 			HTTPRuntimeGoModule:   output.Naming.HTTPRuntimeGoModule,
 			SchemaRuntimeGoModule: output.Naming.SchemaRuntimeGoModule,

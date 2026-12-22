@@ -1,0 +1,161 @@
+{
+  "dialect": "sqlite",
+  "expanded": "1115dce48006795ec56f992ec87a485c77795ca516692c5948cb82a4365a404c",
+  "from": "b0bed6de3495b626bc007467eb5526f6a9ce98b062e73f5bc56c53c7f6c9dd21",
+  "hash": "420386188890028e7c0d921b9bd2fd238793cc5fbfdcbec721370b7822d027ff",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropTrigger",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_order_line_audience_insert\""
+      ],
+      "subject": "trigger/order_line/trg_order_line_audience_insert",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "dropTrigger",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_order_line_audience_update\""
+      ],
+      "subject": "trigger/order_line/trg_order_line_audience_update",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "dropTrigger",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_product_audience_insert\""
+      ],
+      "subject": "trigger/product/trg_product_audience_insert",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "dropTrigger",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_product_audience_update\""
+      ],
+      "subject": "trigger/product/trg_product_audience_update",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order_line\" ADD COLUMN \"audience_comment\" TEXT"
+      ],
+      "subject": "table/order_line/column/audience_comment",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"order_line\" ADD COLUMN \"effective_comment\" TEXT"
+      ],
+      "subject": "table/order_line/column/effective_comment",
+      "transactional": true
+    },
+    {
+      "index": 7,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"product\" ADD COLUMN \"audience_comment\" TEXT"
+      ],
+      "subject": "table/product/column/audience_comment",
+      "transactional": true
+    },
+    {
+      "index": 8,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE \"product\" ADD COLUMN \"effective_comment\" TEXT"
+      ],
+      "subject": "table/product/column/effective_comment",
+      "transactional": true
+    },
+    {
+      "index": 9,
+      "op": "replaceTrigger",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_product_audience_cascade\"",
+        "CREATE TRIGGER \"trg_product_audience_cascade\" AFTER UPDATE ON \"product\" FOR EACH ROW\nWHEN NEW.\"effective_audience\" IS NOT OLD.\"effective_audience\" OR NEW.\"effective_comment\" IS NOT OLD.\"effective_comment\" OR NEW.\"effective_edit\" IS NOT OLD.\"effective_edit\" OR NEW.\"effective_agents\" IS NOT OLD.\"effective_agents\"\nBEGIN\n  -- The children that inherit the audience of Product (D156, D182), resolved\n  -- again when its own resolved audience changes.\n  UPDATE \"order_line\" SET \"effective_audience\" = CASE \"order_line\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"order_line\".\"id\" AS value WHERE \"order_line\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_named\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") THEN (SELECT audience_parent.\"effective_audience\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END END END,\n    \"effective_comment\" = CASE WHEN \"order_line\".\"audience\" = 'everyone' AND \"order_line\".\"audience_everyone\" IN ('comment', 'edit') THEN NULL WHEN \"order_line\".\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"order_line\".\"id\" AS value WHERE \"order_line\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN \"order_line\".\"audience\" = 'inherit' AND \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") THEN (SELECT audience_parent.\"effective_comment\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END END,\n    \"effective_edit\" = CASE WHEN \"order_line\".\"audience\" = 'everyone' AND \"order_line\".\"audience_everyone\" IN ('edit') THEN NULL WHEN \"order_line\".\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"order_line\".\"id\" AS value WHERE \"order_line\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN \"order_line\".\"audience\" = 'inherit' AND \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") THEN (SELECT audience_parent.\"effective_edit\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END END,\n    \"effective_agents\" = CASE WHEN \"order_line\".\"audience\" = 'inherit' AND \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") AND CASE (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END \u003e CASE \"order_line\".\"agent_access\" WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END THEN (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE \"order_line\".\"agent_access\" END\n    WHERE \"order_line\".\"audience\" = 'inherit' AND \"order_line\".\"product_id\" = NEW.\"id\";\nEND"
+      ],
+      "subject": "trigger/product/trg_product_audience_cascade",
+      "transactional": true
+    },
+    {
+      "index": 10,
+      "op": "createTrigger",
+      "phase": "contract",
+      "statements": [
+        "CREATE TRIGGER \"trg_order_line_audience_insert\" AFTER INSERT ON \"order_line\" FOR EACH ROW\nBEGIN\n  -- The @audience of OrderLine (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'order_line.audience is none of everyone, private, named, inherit') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named', 'inherit');\n  SELECT RAISE(ABORT, 'order_line.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  SELECT RAISE(ABORT, 'order_line.audience_everyone is none of read, comment, edit') WHERE NEW.\"audience_everyone\" IS NULL OR NEW.\"audience_everyone\" NOT IN ('read', 'comment', 'edit');\n  UPDATE \"order_line\" SET \"effective_audience\" = CASE \"order_line\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"order_line\".\"id\" AS value WHERE \"order_line\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_named\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") THEN (SELECT audience_parent.\"effective_audience\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END END END,\n    \"effective_comment\" = CASE WHEN \"order_line\".\"audience\" = 'everyone' AND \"order_line\".\"audience_everyone\" IN ('comment', 'edit') THEN NULL WHEN \"order_line\".\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"order_line\".\"id\" AS value WHERE \"order_line\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN \"order_line\".\"audience\" = 'inherit' AND \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") THEN (SELECT audience_parent.\"effective_comment\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END END,\n    \"effective_edit\" = CASE WHEN \"order_line\".\"audience\" = 'everyone' AND \"order_line\".\"audience_everyone\" IN ('edit') THEN NULL WHEN \"order_line\".\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"order_line\".\"id\" AS value WHERE \"order_line\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN \"order_line\".\"audience\" = 'inherit' AND \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") THEN (SELECT audience_parent.\"effective_edit\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END END,\n    \"effective_agents\" = CASE WHEN \"order_line\".\"audience\" = 'inherit' AND \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") AND CASE (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END \u003e CASE \"order_line\".\"agent_access\" WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END THEN (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE \"order_line\".\"agent_access\" END\n    WHERE \"order_line\".\"id\" = NEW.\"id\";\nEND"
+      ],
+      "subject": "trigger/order_line/trg_order_line_audience_insert",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:trigger/order_line/trg_order_line_audience_update",
+          "reason": "Backfilling trg_order_line_audience_update resolves the audience of every row of order_line.",
+          "subject": "trigger/order_line/trg_order_line_audience_update"
+        }
+      ],
+      "index": 11,
+      "op": "createTrigger",
+      "phase": "contract",
+      "statements": [
+        "CREATE TRIGGER \"trg_order_line_audience_update\" AFTER UPDATE ON \"order_line\" FOR EACH ROW\nWHEN NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named', 'inherit')\n  OR NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none')\n  OR NEW.\"audience_everyone\" IS NULL OR NEW.\"audience_everyone\" NOT IN ('read', 'comment', 'edit')\n  OR NEW.\"effective_audience\" IS NOT CASE NEW.\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN NEW.\"id\" IS NULL THEN '[]' ELSE json_array(NEW.\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"id\" AS value WHERE NEW.\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_named\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN NEW.\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = NEW.\"product_id\") THEN (SELECT audience_parent.\"effective_audience\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = NEW.\"product_id\") ELSE CASE WHEN NEW.\"id\" IS NULL THEN '[]' ELSE json_array(NEW.\"id\") END END END\n  OR NEW.\"effective_comment\" IS NOT CASE WHEN NEW.\"audience\" = 'everyone' AND NEW.\"audience_everyone\" IN ('comment', 'edit') THEN NULL WHEN NEW.\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"id\" AS value WHERE NEW.\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN NEW.\"audience\" = 'inherit' AND NEW.\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = NEW.\"product_id\") THEN (SELECT audience_parent.\"effective_comment\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = NEW.\"product_id\") ELSE CASE WHEN NEW.\"id\" IS NULL THEN '[]' ELSE json_array(NEW.\"id\") END END\n  OR NEW.\"effective_edit\" IS NOT CASE WHEN NEW.\"audience\" = 'everyone' AND NEW.\"audience_everyone\" IN ('edit') THEN NULL WHEN NEW.\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"id\" AS value WHERE NEW.\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN NEW.\"audience\" = 'inherit' AND NEW.\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = NEW.\"product_id\") THEN (SELECT audience_parent.\"effective_edit\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = NEW.\"product_id\") ELSE CASE WHEN NEW.\"id\" IS NULL THEN '[]' ELSE json_array(NEW.\"id\") END END\n  OR NEW.\"effective_agents\" IS NOT CASE WHEN NEW.\"audience\" = 'inherit' AND NEW.\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = NEW.\"product_id\") AND CASE (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = NEW.\"product_id\") WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END \u003e CASE NEW.\"agent_access\" WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END THEN (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = NEW.\"product_id\") ELSE NEW.\"agent_access\" END\nBEGIN\n  -- The @audience of OrderLine (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'order_line.audience is none of everyone, private, named, inherit') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named', 'inherit');\n  SELECT RAISE(ABORT, 'order_line.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  SELECT RAISE(ABORT, 'order_line.audience_everyone is none of read, comment, edit') WHERE NEW.\"audience_everyone\" IS NULL OR NEW.\"audience_everyone\" NOT IN ('read', 'comment', 'edit');\n  UPDATE \"order_line\" SET \"effective_audience\" = CASE \"order_line\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"order_line\".\"id\" AS value WHERE \"order_line\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_named\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") THEN (SELECT audience_parent.\"effective_audience\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END END END,\n    \"effective_comment\" = CASE WHEN \"order_line\".\"audience\" = 'everyone' AND \"order_line\".\"audience_everyone\" IN ('comment', 'edit') THEN NULL WHEN \"order_line\".\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"order_line\".\"id\" AS value WHERE \"order_line\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN \"order_line\".\"audience\" = 'inherit' AND \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") THEN (SELECT audience_parent.\"effective_comment\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END END,\n    \"effective_edit\" = CASE WHEN \"order_line\".\"audience\" = 'everyone' AND \"order_line\".\"audience_everyone\" IN ('edit') THEN NULL WHEN \"order_line\".\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"order_line\".\"id\" AS value WHERE \"order_line\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"order_line\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) WHEN \"order_line\".\"audience\" = 'inherit' AND \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") THEN (SELECT audience_parent.\"effective_edit\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE CASE WHEN \"order_line\".\"id\" IS NULL THEN '[]' ELSE json_array(\"order_line\".\"id\") END END,\n    \"effective_agents\" = CASE WHEN \"order_line\".\"audience\" = 'inherit' AND \"order_line\".\"product_id\" IS NOT NULL AND EXISTS (SELECT 1 FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") AND CASE (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END \u003e CASE \"order_line\".\"agent_access\" WHEN 'followRole' THEN 0 WHEN 'readOnly' THEN 1 WHEN 'none' THEN 2 END THEN (SELECT audience_parent.\"effective_agents\" FROM \"product\" AS audience_parent WHERE audience_parent.\"id\" = \"order_line\".\"product_id\") ELSE \"order_line\".\"agent_access\" END\n    WHERE \"order_line\".\"id\" = NEW.\"id\";\nEND",
+        "UPDATE \"order_line\" SET \"audience\" = \"audience\""
+      ],
+      "subject": "trigger/order_line/trg_order_line_audience_update",
+      "transactional": true
+    },
+    {
+      "index": 12,
+      "op": "createTrigger",
+      "phase": "contract",
+      "statements": [
+        "CREATE TRIGGER \"trg_product_audience_insert\" AFTER INSERT ON \"product\" FOR EACH ROW\nBEGIN\n  -- The @audience of Product (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'product.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'product.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  SELECT RAISE(ABORT, 'product.audience_everyone is none of read, comment, edit') WHERE NEW.\"audience_everyone\" IS NULL OR NEW.\"audience_everyone\" NOT IN ('read', 'comment', 'edit');\n  UPDATE \"product\" SET \"effective_audience\" = CASE \"product\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"product\".\"id\" IS NULL THEN '[]' ELSE json_array(\"product\".\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"product\".\"id\" AS value WHERE \"product\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"product\".\"audience_named\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"product\".\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"product\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"product\".\"id\" IS NULL THEN '[]' ELSE json_array(\"product\".\"id\") END END,\n    \"effective_comment\" = CASE WHEN \"product\".\"audience\" = 'everyone' AND \"product\".\"audience_everyone\" IN ('comment', 'edit') THEN NULL WHEN \"product\".\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"product\".\"id\" AS value WHERE \"product\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"product\".\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"product\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"product\".\"id\" IS NULL THEN '[]' ELSE json_array(\"product\".\"id\") END END,\n    \"effective_edit\" = CASE WHEN \"product\".\"audience\" = 'everyone' AND \"product\".\"audience_everyone\" IN ('edit') THEN NULL WHEN \"product\".\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"product\".\"id\" AS value WHERE \"product\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"product\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"product\".\"id\" IS NULL THEN '[]' ELSE json_array(\"product\".\"id\") END END,\n    \"effective_agents\" = \"product\".\"agent_access\"\n    WHERE \"product\".\"id\" = NEW.\"id\";\nEND"
+      ],
+      "subject": "trigger/product/trg_product_audience_insert",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:trigger/product/trg_product_audience_update",
+          "reason": "Backfilling trg_product_audience_update resolves the audience of every row of product.",
+          "subject": "trigger/product/trg_product_audience_update"
+        }
+      ],
+      "index": 13,
+      "op": "createTrigger",
+      "phase": "contract",
+      "statements": [
+        "CREATE TRIGGER \"trg_product_audience_update\" AFTER UPDATE ON \"product\" FOR EACH ROW\nWHEN NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named')\n  OR NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none')\n  OR NEW.\"audience_everyone\" IS NULL OR NEW.\"audience_everyone\" NOT IN ('read', 'comment', 'edit')\n  OR NEW.\"effective_audience\" IS NOT CASE NEW.\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN NEW.\"id\" IS NULL THEN '[]' ELSE json_array(NEW.\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"id\" AS value WHERE NEW.\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_named\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN NEW.\"id\" IS NULL THEN '[]' ELSE json_array(NEW.\"id\") END END\n  OR NEW.\"effective_comment\" IS NOT CASE WHEN NEW.\"audience\" = 'everyone' AND NEW.\"audience_everyone\" IN ('comment', 'edit') THEN NULL WHEN NEW.\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"id\" AS value WHERE NEW.\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN NEW.\"id\" IS NULL THEN '[]' ELSE json_array(NEW.\"id\") END END\n  OR NEW.\"effective_edit\" IS NOT CASE WHEN NEW.\"audience\" = 'everyone' AND NEW.\"audience_everyone\" IN ('edit') THEN NULL WHEN NEW.\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"id\" AS value WHERE NEW.\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN NEW.\"id\" IS NULL THEN '[]' ELSE json_array(NEW.\"id\") END END\n  OR NEW.\"effective_agents\" IS NOT NEW.\"agent_access\"\nBEGIN\n  -- The @audience of Product (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'product.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'product.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  SELECT RAISE(ABORT, 'product.audience_everyone is none of read, comment, edit') WHERE NEW.\"audience_everyone\" IS NULL OR NEW.\"audience_everyone\" NOT IN ('read', 'comment', 'edit');\n  UPDATE \"product\" SET \"effective_audience\" = CASE \"product\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"product\".\"id\" IS NULL THEN '[]' ELSE json_array(\"product\".\"id\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"product\".\"id\" AS value WHERE \"product\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"product\".\"audience_named\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"product\".\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"product\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"product\".\"id\" IS NULL THEN '[]' ELSE json_array(\"product\".\"id\") END END,\n    \"effective_comment\" = CASE WHEN \"product\".\"audience\" = 'everyone' AND \"product\".\"audience_everyone\" IN ('comment', 'edit') THEN NULL WHEN \"product\".\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"product\".\"id\" AS value WHERE \"product\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"product\".\"audience_comment\", '[]')) WHERE value IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"product\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"product\".\"id\" IS NULL THEN '[]' ELSE json_array(\"product\".\"id\") END END,\n    \"effective_edit\" = CASE WHEN \"product\".\"audience\" = 'everyone' AND \"product\".\"audience_everyone\" IN ('edit') THEN NULL WHEN \"product\".\"audience\" IN ('everyone', 'named') THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"product\".\"id\" AS value WHERE \"product\".\"id\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"product\".\"audience_edit\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"product\".\"id\" IS NULL THEN '[]' ELSE json_array(\"product\".\"id\") END END,\n    \"effective_agents\" = \"product\".\"agent_access\"\n    WHERE \"product\".\"id\" = NEW.\"id\";\nEND",
+        "UPDATE \"product\" SET \"audience\" = \"audience\""
+      ],
+      "subject": "trigger/product/trg_product_audience_update",
+      "transactional": true
+    }
+  ],
+  "to": "f739dff1c1bee4f1b71189d322e6a1839e4b6e68d0a3f003393ca719c9f6d905",
+  "toModel": null,
+  "version": 1
+}

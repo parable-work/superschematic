@@ -97,6 +97,14 @@ var sqliteOnlyCases = []planCase{
 		typeNamed(s, "Customer").Audience = &ir.AudienceDef{Owner: "id", Default: ir.AudiencePrivate}
 		access.Expand(s)
 	}, rows: resolvedAudiences},
+	// The same of a table and one that inherits from it (D182), and of the
+	// levels added to both (#1324) or between two they have.
+	{name: "add-inherited-audience-sqlite", before: productLines, after: audienceLines(nil),
+		rows: resolvedLines("each line sees what its product does", "effective_audience")},
+	{name: "add-audience-levels-sqlite", before: audienceLines(nil), after: audienceLines(ir.AudienceLevels),
+		rows: resolvedLines("each line is edited by whom its product is", "effective_edit")},
+	{name: "change-audience-levels-sqlite", before: audienceLines([]string{ir.LevelRead, ir.LevelEdit}), after: audienceLines(ir.AudienceLevels),
+		rows: resolvedLines("each line is commented on by whom its product is", "effective_comment")},
 	// A table that other tables reference, renamed and rebuilt: order
 	// references it with ON DELETE RESTRICT, which dropping the old table
 	// would refuse with foreign keys on.
@@ -291,6 +299,17 @@ var resolvedAudiences = extraRows{
 		{Name: "each customer is its own alone",
 			SQL: `SELECT count(*) > 0 AND count(*) = sum("audience" = 'private' AND "effective_agents" = 'followRole' AND ("effective_audience" = json_array("id") OR NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'trg_customer_audience_update'))) FROM "customer"`},
 	},
+}
+
+// resolvedLines is audienceRows on SQLite, whose contract creates the
+// triggers that resolve the rows: after the expand steps alone a new
+// column holds nothing yet.
+func resolvedLines(name, column string) extraRows {
+	return extraRows{
+		seed: []string{`UPDATE "order_line" SET "product_id" = (SELECT "id" FROM "product")`},
+		checks: []seedCheck{{Name: name,
+			SQL: `SELECT count(*) > 0 AND count(*) = sum(NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'trigger' AND name = 'trg_product_audience_update') OR (p."` + column + `" = json_array(p."id") AND l."` + column + `" = json_array(p."id"))) FROM "order_line" l JOIN "product" p ON l."product_id" = p."id"`}},
+	}
 }
 
 var (

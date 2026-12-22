@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 )
 
 // The JSON contract of the pure core (D103), as superschematic-rules reads
@@ -124,6 +126,21 @@ type Caller struct {
 	Channel       string     `json:"channel,omitempty"`
 
 	ExactPermissions bool `json:"exactPermissions,omitempty"`
+}
+
+// Holds reports whether the caller holds permission, as the behaviors' core
+// asks it (superschematic_rules::Caller::holds): a service standing in for
+// an end user holds none; a caller whose permissions are its host's
+// matcher's answers (ExactPermissions) holds the names it was granted and
+// nothing nested under one; any other holds what a permission of its own
+// covers, itself and every name nested under it ("a.b" is covered by "a").
+func (c Caller) Holds(permission string) bool {
+	if c.StandsIn {
+		return false
+	}
+	return slices.ContainsFunc(c.Permissions, func(held string) bool {
+		return held == permission || !c.ExactPermissions && strings.HasPrefix(permission, held+".")
+	})
 }
 
 // Assurance is how a host verified a caller for one call (D200): when its

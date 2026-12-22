@@ -196,7 +196,11 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 
 	// An @audience table's trigger and a parent's cascade (D156): each
 	// function, and the trigger that runs it. The audience trigger resolves
-	// a table's rows once when it is created on one that holds rows.
+	// a table's rows once when it is created on one that holds rows, and
+	// again when a plan changes its levels (#1324); the cascade then
+	// resolves the children, which a plan may have resolved before their
+	// parent.
+	levels := map[string]string{}
 	for _, a := range out.AudienceTriggers {
 		m.Functions = append(m.Functions, &Function{Name: a.FunctionName, Definition: a.FunctionSQL(), Origin: a.Origin})
 		trigger, err := modelTrigger(a.Trigger(), a.Origin)
@@ -205,6 +209,10 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		}
 		trigger.Backfill = a.BackfillSQL()
 		trigger.BackfillNote = fmt.Sprintf("Backfilling %s resolves the audience of every row of %s while the new trigger's lock blocks writes to %s.", a.TriggerName, a.Table, a.Table)
+		if key := a.LevelsKey(); key != "" {
+			trigger.When, trigger.BackfillOnWhenChange = key, trigger.Backfill
+			levels[a.Table] = key
+		}
 		m.Triggers = append(m.Triggers, trigger)
 	}
 	for _, c := range out.AudienceCascades {
@@ -212,6 +220,11 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		trigger, err := modelTrigger(c.Trigger(), c.Origin)
 		if err != nil {
 			return nil, err
+		}
+		trigger.Backfill = c.BackfillSQL()
+		trigger.BackfillNote = fmt.Sprintf("Backfilling %s resolves the audience of every row that inherits from %s while the new trigger's lock blocks writes to %s.", c.TriggerName, c.Table, c.Table)
+		if key := levels[c.Table]; key != "" {
+			trigger.When, trigger.BackfillOnWhenChange = key, trigger.Backfill
 		}
 		m.Triggers = append(m.Triggers, trigger)
 	}

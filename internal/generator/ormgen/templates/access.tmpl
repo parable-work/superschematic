@@ -11,6 +11,9 @@ import (
 	"errors"
 {{- end }}
 	"fmt"
+{{- if .Access.Levels }}
+	"slices"
+{{- end }}
 {{- if .Access.Held }}
 	"strconv"
 	"strings"
@@ -19,7 +22,9 @@ import (
 	"time"
 {{- end }}
 
-	"{{ .Naming.SchemaRuntimeGoModule }}/access"
+{{ if and .Access.SharePermission .Rules -}}
+	rules "{{ .Naming.RulesGoModule }}"
+{{ end }}	"{{ .Naming.SchemaRuntimeGoModule }}/access"
 {{- if or .Access.Grants .Access.Log }}
 	types "{{ .TypesModule }}"
 {{- end }}
@@ -35,7 +40,11 @@ the repositories hold every read and write of the context to what it may
 see. An @audience table's rows are those whose effective audience is
 everyone or holds the caller's id, or for an agent run its own or whom it
 acts for, and whose agent access lets an agent run read them, or for a
-write write them. A party or an agent run that calls through grants
+write write them.
+{{- if .Access.Levels }} On a table whose @audience lists levels (#1324) a
+write needs the last of them, and a row the caller sees and may not write
+so is ErrAccessRefused, an *AccessRefusedError with the level it lacks.
+{{- end }} A party or an agent run that calls through grants
 reaches, of any table, only the rows one of its grants reaches: the target
 and the rows its role's paths lead from to the target. A row the caller
 does not see is the ErrNotFound of one that is not there. A context
@@ -64,6 +73,11 @@ const accessContextKey contextKey = "orm_access"
 type accessView struct {
 	all    bool
 	caller access.Principal
+{{- if .Access.SharePermission }}
+	// holds answers whether caller holds a permission (WithPermissions);
+	// nil for one no permission was bound for.
+	holds func(permission string) bool
+{{- end }}
 }
 
 // WithPrincipal returns ctx acting as principal, the caller of a request,
@@ -77,6 +91,25 @@ func WithPrincipal(ctx context.Context, principal access.Principal) context.Cont
 	return context.WithValue(ctx, accessContextKey, accessView{caller: principal})
 }
 
+{{ if .Access.SharePermission -}}
+// WithPermissions returns ctx, of an operation (WithPrincipal), whose
+// caller holds the permissions holds answers true for: what an @audience's
+// sharePermission is asked of (#1324), so a holder changes whom a row it
+// may write is shared with. A generated route binds the permissions its
+// caller's roles hold.
+{{- if .Rules }} A caller WithBehaviorCaller names holds its own beside
+// them.
+{{- end }}
+func WithPermissions(ctx context.Context, holds func(permission string) bool) context.Context {
+	view, ok := ctx.Value(accessContextKey).(accessView)
+	if !ok {
+		return ctx
+	}
+	view.holds = holds
+	return context.WithValue(ctx, accessContextKey, view)
+}
+
+{{ end -}}
 // PrincipalOf is the caller ctx's reads keep to, and false outside any
 // operation and for the system actor, which read every row.
 func PrincipalOf(ctx context.Context) (access.Principal, bool) {
@@ -97,7 +130,247 @@ func asSystemAccess(ctx context.Context) context.Context {
 // leaves a row its grants do not reach (D156): a create under a target no
 // grant names. A generated table operation answers it 403 forbidden; in a
 // transaction the write rolls back with it.
+{{- if .Access.Levels }} An *AccessRefusedError, of a row the
+// caller sees and may not write so, is one too.
+{{- end }}
 var ErrAccessRefused = errors.New("the row is not one the caller's grants reach")
+{{- if .Access.Levels }}
+
+// AccessRefusedError is the error of a write of a row its caller sees and
+// may not write so (#1324), an ErrAccessRefused: Needs is what the caller
+// lacks, a level of the table's @audience (comment, edit), or share for a
+// change of whom the row is shared with. A generated route answers it 403
+// forbidden with needs in its details.
+type AccessRefusedError struct {
+	Needs   string
+	message string
+}
+
+// Error names the row and what a write of it needs.
+func (e *AccessRefusedError) Error() string { return e.message }
+
+// Is reports whether target is ErrAccessRefused.
+func (e *AccessRefusedError) Is(target error) bool { return target == ErrAccessRefused }
+
+// The levels an @audience may list (#1324), each of which includes the ones
+// before it.
+const (
+	accessRead    = "read"
+	accessComment = "comment"
+	accessEdit    = "edit"
+)
+
+// audienceLevel is a level of a table whose @audience lists some: its name,
+// and the resolved column of the principals who hold it or a later one,
+// null for everyone.
+type audienceLevel struct {
+	name, effective string
+}
+
+// accessNeed is the level a read asks of a row, or with write a write,
+// which needs the last a table lists.
+func accessNeed(write bool) string {
+	if write {
+		return accessEdit
+	}
+	return accessRead
+}
+
+// needed is the level of the table need asks for: the first it lists at
+// need or above, or its last when it lists none that high. false for a
+// table with no levels, whose readers are its writers.
+func (def accessTable) needed(need string) (audienceLevel, bool) {
+	if len(def.levels) == 0 {
+		return audienceLevel{}, false
+	}
+	order := []string{accessRead, accessComment, accessEdit}
+	for _, level := range def.levels {
+		if slices.Index(order, level.name) >= slices.Index(order, need) {
+			return level, true
+		}
+	}
+	return def.levels[len(def.levels)-1], true
+}
+
+// audiences are the resolved columns a condition for need compares: the
+// table's audience, and for a level after read that level's too. Whoever
+// holds a later level holds read, and a row whose level a migration has
+// yet to resolve holds a null there and so stays with those who see it.
+func (def accessTable) audiences(need string) []string {
+	if level, ok := def.needed(need); ok && level.effective != def.effective {
+		return []string{def.effective, level.effective}
+	}
+	return []string{def.effective}
+}
+
+// lacksLevel is the error of a write of the row of table whose key is key,
+// which ctx's caller sees, by a caller who does not hold level on it.
+func lacksLevel(table string, key any, level string) error {
+	return &AccessRefusedError{Needs: level, message: fmt.Sprintf("%s %s: the caller needs the level %s on the row", table, accessKeyText(table, key), level)}
+}
+{{- end }}
+{{- if or .Access.Levels .Access.Parents }}
+
+// accessKeyText is key, as a statement binds a key of table, in its wire
+// form.
+func accessKeyText(table string, key any) string {
+	text := fmt.Sprint(key)
+	if accessTables[table].keyKind == "uuid" {
+		if id, err := ParseUserID(text); err == nil {
+			return fmt.Sprint(id)
+		}
+	}
+	return text
+}
+{{- end }}
+{{- if .Access.Parents }}
+
+// ParentNotFoundError is the error of a create under a row, or of an update
+// that moves one there, whose Member, the column Column, holds the key of a
+// row of Type that does not exist or that the caller does not see: an
+// ErrNotFound. A generated table operation answers it as it answers a key
+// no row holds.
+type ParentNotFoundError struct {
+	Member, Column, Type string
+	key                  string
+}
+
+// Error names the row that is not there.
+func (e *ParentNotFoundError) Error() string { return e.Type + " " + e.key + " not found" }
+
+// Is reports whether target is ErrNotFound.
+func (e *ParentNotFoundError) Is(target error) bool { return target == ErrNotFound }
+
+// audienceParent is the relation a table's rows inherit an audience
+// through, as a write names it, and the type of the row it names.
+type audienceParent struct {
+	member, column, table string
+}
+
+// notFound is the error of a write under the row key names, which its
+// caller does not see.
+func (p audienceParent) notFound(key any) error {
+	return &ParentNotFoundError{Member: p.member, Column: p.column, Type: p.table, key: accessKeyText(p.table, key)}
+}
+
+{{ docComment "" (printf "requireParents holds a write that names the rows of parent keys, each as a statement binds it or nil for none, as the rows its own inherit an audience from, to a caller who may write each of them, which reaches asks the database.%s A caller's grants say nothing here: whether they reach the row a create makes is asked of that row. Outside an operation, and for the system actor, every row is one." (or (and .Access.Levels " One the caller sees and may not write, on a table with levels, is the *AccessRefusedError of the level.") "")) }}
+func requireParents(ctx context.Context, parent audienceParent, keys []any, reaches func(ctx context.Context, key any, {{ if .Access.Levels }}need string{{ else }}write bool{{ end }}) (bool, error)) error {
+	view, ok := ctx.Value(accessContextKey).(accessView)
+	if !ok || view.all {
+		return nil
+	}
+	view.caller.Grants = nil
+	ctx = context.WithValue(ctx, accessContextKey, view)
+	asked := map[any]bool{nil: true}
+	for _, key := range keys {
+		if asked[key] {
+			continue
+		}
+		asked[key] = true
+		reached, err := reaches(ctx, key, {{ if .Access.Levels }}accessEdit{{ else }}true{{ end }})
+		if err != nil {
+			return err
+		}
+		if reached {
+			continue
+		}
+		{{- if .Access.Levels }}
+		if level, ok := accessTables[parent.table].needed(accessEdit); ok {
+			if seen, err := reaches(ctx, key, accessRead); err != nil {
+				return err
+			} else if seen {
+				return lacksLevel(parent.table, key, level.name)
+			}
+		}
+		{{- end }}
+		return parent.notFound(key)
+	}
+	return nil
+}
+{{- end }}
+{{- if or .Access.Levels .Access.Parents }}
+
+// accessValue is what a write gives a column its audience asks about, as a
+// statement binds it: the column as the database names it and qualified,
+// and whether the write changes the column whatever it holds, as a list's
+// Add and Remove may.
+type accessValue struct {
+	name, column string
+	value        any
+	changes      bool
+}
+
+// heldValues is the condition of a row that holds each of values, which it
+// appends to args; same is a column's comparison with a parameter, null
+// equal to null.
+func heldValues(values []accessValue, same string, args *[]any) string {
+	held := make([]string, len(values))
+	for i, v := range values {
+		switch {
+		case v.changes:
+			held[i] = "FALSE"
+		case v.value == nil:
+			held[i] = v.column + " IS NULL"
+		default:
+			*args = append(*args, v.value)
+			held[i] = fmt.Sprintf(same, v.column, len(*args))
+		}
+	}
+	return strings.Join(held, " AND ")
+}
+{{- end }}
+{{- if .Access.Levels }}
+
+// accessShares is whether ctx's caller may change whom any row of table it
+// may write is shared with (#1324): it holds the permission the table's
+// @audience names, or ctx is outside any operation or the system actor's.
+func accessShares(ctx context.Context, table string) bool {
+	view, ok := ctx.Value(accessContextKey).(accessView)
+	if !ok || view.all {
+		return true
+	}
+	{{- if .Access.SharePermission }}
+	permission := accessTables[table].sharePermission
+	if permission == "" {
+		return false
+	}
+	{{- if .Rules }}
+	if caller, ok := ctx.Value(behaviorCallerKey).(rules.Caller); ok && caller.Holds(permission) {
+		return true
+	}
+	{{- end }}
+	return view.holds != nil && view.holds(permission)
+	{{- else }}
+	return false
+	{{- end }}
+}
+
+// ownedOr is the condition of a row of table that ctx's caller owns, or
+// that holds, a condition of its own, keeps: whom a change of what holds
+// compares may be made by. Each of the caller's ids is appended to args,
+// and placeholder is a parameter's.
+func ownedOr(ctx context.Context, table, holds, placeholder string, args *[]any) string {
+	caller, _ := PrincipalOf(ctx)
+	var ids []string
+	for _, subject := range access.AudienceSubjects(caller) {
+		if id, err := ParseUserID(subject); subject != "" && err == nil {
+			*args = append(*args, id.ToUUID().String())
+			ids = append(ids, fmt.Sprintf(placeholder, len(*args)))
+		}
+	}
+	if len(ids) == 0 {
+		return holds
+	}
+	return "(" + accessTables[table].owner + " IN (" + strings.Join(ids, ", ") + ") OR (" + holds + "))"
+}
+
+// refusesShare is the error of a change of whom subject, a row of a table
+// or the rows an update of many finds, is shared with, which rule says who
+// makes.
+func refusesShare(subject, rule string) error {
+	return &AccessRefusedError{Needs: "share", message: subject + ": " + rule}
+}
+{{- end }}
 
 // accessStep is a relation a path steps through: the table it reaches, the
 // condition that keeps the rows whose relation reaches a row of it of the
@@ -113,6 +386,13 @@ type accessTable struct {
 	effective, agents, probe string
 	key, keyKind             string
 	steps                    map[string]accessStep
+	{{- if .Access.Levels }}
+	// levels are the levels the table's @audience lists (#1324), in order;
+	// owner is the column of whom a row's owner is, and sharePermission the
+	// permission that lets another caller share it, "" for none.
+	levels                 []audienceLevel
+	owner, sharePermission string
+	{{- end }}
 }
 
 // accessTables are the database's tables, by type.
@@ -124,6 +404,17 @@ var accessTables = map[string]accessTable{
 		agents:    {{ goRawString .Agents }},
 		{{- if .Probe }}
 		probe:     {{ goRawString .Probe }},
+		{{- end }}
+		{{- if .Levels }}
+		levels: []audienceLevel{
+			{{- range .Levels }}
+			{ {{- printf "%q" .Name }}, {{ goRawString .Effective -}} },
+			{{- end }}
+		},
+		{{- with .Sharing }}
+		owner:           {{ goRawString .Owner }},
+		sharePermission: {{ printf "%q" .Permission }},
+		{{- end }}
 		{{- end }}
 		{{- end }}
 		key:     {{ goRawString .Key }},
@@ -197,6 +488,15 @@ func AccessConditions(ctx context.Context, table string, args *[]any, offset int
 // accessConditions is AccessConditions, numbering placeholders on from
 // *paramNum and leaving it at the last.
 func accessConditions(ctx context.Context, table string, args *[]any, paramNum *int, write bool) []string {
+{{- if .Access.Levels }}
+	return accessConditionsAt(ctx, table, args, paramNum, accessNeed(write))
+}
+
+// accessConditionsAt is accessConditions for a level (#1324): read is what
+// a read asks, and edit, which every table's last level answers, what a
+// write asks.
+func accessConditionsAt(ctx context.Context, table string, args *[]any, paramNum *int, need string) []string {
+{{- end }}
 {{- if .HasSeats }}
 	if table == "seatOccupant" {
 		return nil
@@ -209,7 +509,7 @@ func accessConditions(ctx context.Context, table string, args *[]any, paramNum *
 	def := accessTables[table]
 	var out []string
 	if def.effective != "" {
-		out = append(out, audienceCondition(def, caller, args, paramNum, write))
+		out = append(out, audienceCondition(def, caller, args, paramNum, {{ if .Access.Levels }}need{{ else }}write{{ end }}))
 	}
 	if caller.Grants == nil {
 		return out
@@ -249,7 +549,10 @@ func accessConditions(ctx context.Context, table string, args *[]any, paramNum *
 // of whom it acts for, and whose agent access lets an agent run read them,
 // or with write write them. A caller with no id that is a UUID sees the
 // rows everyone may.
-func audienceCondition(def accessTable, caller access.Principal, args *[]any, paramNum *int, write bool) string {
+{{- if .Access.Levels }} need is the level asked for (#1324), read for a
+// read.
+{{- end }}
+func audienceCondition(def accessTable, caller access.Principal, args *[]any, paramNum *int, {{ if .Access.Levels }}need string{{ else }}write bool{{ end }}) string {
 	// The caller's ids: its own, whom an agent run acts for, and its teams
 	// (#735).
 	subjects := access.AudienceSubjects(caller)
@@ -263,12 +566,23 @@ func audienceCondition(def accessTable, caller access.Principal, args *[]any, pa
 		*args = append(*args, id.ToUUID())
 		placeholders = append(placeholders, fmt.Sprintf("$%d", *paramNum))
 	}
+{{- if .Access.Levels }}
+	var parts []string
+	for _, effective := range def.audiences(need) {
+		if len(placeholders) == 0 {
+			parts = append(parts, effective+" IS NULL")
+			continue
+		}
+		parts = append(parts, "("+effective+" IS NULL OR "+effective+" && ARRAY["+strings.Join(placeholders, ", ")+"]::uuid[])")
+	}
+{{- else }}
 	parts := []string{def.effective + " IS NULL"}
 	if len(placeholders) > 0 {
 		parts[0] = "(" + def.effective + " IS NULL OR " + def.effective + " && ARRAY[" + strings.Join(placeholders, ", ") + "]::uuid[])"
 	}
+{{- end }}
 	if caller.Kind == access.KindAgent {
-		if write {
+		if {{ if .Access.Levels }}need != accessRead{{ else }}write{{ end }} {
 			parts = append(parts, def.agents+" = 'followRole'")
 		} else {
 			parts = append(parts, def.agents+" <> 'none'")

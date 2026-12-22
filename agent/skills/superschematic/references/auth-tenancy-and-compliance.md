@@ -16,7 +16,7 @@ Read this when configuring sign-in, roles, API keys, OAuth 2.1, keypair auth, mu
 
 ## Row-level access & multi-tenancy
 
-- **Per-record audience (`guides/api-routes/#per-record-access`):** `@audience<Doc>({ owner: "ownerId", inheritFrom: "folder", agents: "readOnly" })` enforces visibility on every repository read and cross-table search (not `@query`/raw SQL). Add `queue:` for wide parent-child trees (#734). External callers reach rows via `@accessGrants`; views reveal `Encrypted<T>` fields with `@decrypted({ permission })` and record reveals via `@accessLog` (D156).
+- **Per-record audience (`guides/api-routes/#per-record-access`):** `@audience<Doc>({ owner: "ownerId", inheritFrom: "folder", agents: "readOnly" })` enforces visibility on every repository read and cross-table search (not `@query`/raw SQL). Add `levels: ["read", "comment", "edit"]` for Google-Docs-style sharing: `audienceNamed` reads, `audienceComment` comments and proposes, `audienceEdit` updates; a reader's write is a 403 with `details.needs`; `sharePermission` lets non-owners share (#1324). Add `queue:` for wide parent-child trees (#734). External callers reach rows via `@accessGrants`; views reveal `Encrypted<T>` fields with `@decrypted({ permission })` and record reveals via `@accessLog` (D156).
 - **Row-level multi-tenancy (#923, `guides/multi-tenancy/`):**
   - DB schema: `@tenant({ hostField })` (UUID key), empty `@tenantMembers()`, `@tenantScoped()`, `@tenantGlobal()`, and `tenancy: { table, defaultScoped }` in DB `schema.config.ts`.
   - API schema: `tenancy: { resolve: "host" | "path-prefix" | "issuer-claim", failClosedOnUnknownHost?, issuerClaim? }` in API `schema.config.ts`.

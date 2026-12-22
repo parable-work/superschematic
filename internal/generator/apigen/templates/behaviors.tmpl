@@ -28,6 +28,9 @@ import (
 {{- if or .HasBehaviorEndpoints .HasWorkerEvents }}
 	"encoding/json"
 {{- end }}
+{{- if and .HasBehaviorEndpoints .AudienceParents }}
+	"errors"
+{{- end }}
 {{- if .HasAnyWorkerEvents }}
 	"fmt"
 {{- end }}
@@ -221,7 +224,23 @@ func convertBehaviorJSON(from, to any) error {
 // busy 503, ...); one of status 500, and any other error, the database's
 // among them, as the server's own internal error, logged, with none of its
 // text.
+{{- if .AudienceLevels }} An operation that needs a level of the row's
+// @audience its caller does not hold is 403 forbidden (levelRefusal).
+{{- end }}
+{{- if .AudienceParents }} A proposal that names a row to inherit from that
+// is not there, or that the caller does not see, is 404 not_found.
+{{- end }}
 func respondBehaviorError(w gohttp.ResponseWriter, r *gohttp.Request, err error) {
+{{- if .AudienceLevels }}
+	if refused := levelRefusal(err); refused != nil {
+		err = refused
+	}
+{{- end }}
+{{- if .AudienceParents }}
+	if missing := (*orm.ParentNotFoundError)(nil); errors.As(err, &missing) {
+		err = NotFoundError(missing.Type, err).WithCode("not_found")
+	}
+{{- end }}
 	refusal, ok := rules.AsRefusal(err)
 	if !ok || refusal.Status < 400 || refusal.Status == gohttp.StatusInternalServerError || refusal.Status > 599 {
 		RespondAppError(w, {{ appErrorContext }}LoggerFromContext(r.Context()), err)

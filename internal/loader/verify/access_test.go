@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -100,6 +101,30 @@ func TestAudienceDeclarationsHoldToTheirTables(t *testing.T) {
 		{"a column the table declares", func(s *ir.Schema, _ *Input) {
 			s.Types["Folder"].Fields = append(s.Types["Folder"].Fields, &ir.FieldDef{Name: ir.AudienceField, TypeRef: ir.TypeRef{Name: "string"}})
 		}, "declares audience, a column @audience adds"},
+		// Levels (#1324).
+		{"a parent of other levels", func(s *ir.Schema, _ *Input) {
+			s.Types["Folder"].Audience.Levels = []string{ir.LevelRead, ir.LevelEdit}
+			s.Types["Document"].Audience.Levels = ir.AudienceLevels
+		}, "whose @audience lists the levels read, edit, and this one lists the levels read, comment, edit"},
+		{"a parent of no levels", func(s *ir.Schema, _ *Input) {
+			s.Types["Document"].Audience.Levels = ir.AudienceLevels
+		}, "whose @audience lists no levels, and this one lists the levels read, comment, edit"},
+		{"a level's column the table declares", func(s *ir.Schema, _ *Input) {
+			leveled(s)
+			s.Types["Folder"].Fields = append(s.Types["Folder"].Fields, &ir.FieldDef{Name: ir.NamedField(ir.LevelEdit), TypeRef: ir.TypeRef{Name: "string"}})
+		}, "declares audienceEdit, a column @audience adds"},
+		{"an operation level of a behavior the table lacks", func(s *ir.Schema, _ *Input) {
+			leveled(s)
+			s.Types["Folder"].Audience.OperationLevels = map[string]string{"Revisions.propose": ir.LevelEdit}
+		}, "operationLevels names Revisions.propose, and Folder composes no such behavior"},
+		{"an operation level of no operation", func(s *ir.Schema, _ *Input) {
+			leveled(s)
+			s.Types["Folder"].Audience.OperationLevels = map[string]string{"Comments.shout": ir.LevelEdit}
+		}, "operationLevels names Comments.shout, and Comments declares no operation shout"},
+		{"an operation that writes at read", func(s *ir.Schema, _ *Input) {
+			leveled(s)
+			s.Types["Folder"].Audience.OperationLevels = map[string]string{"Comments.post": ir.LevelRead}
+		}, "operationLevels gives Comments.post the level read, and it writes"},
 		{"grants on the sqlite dialect with Python's types", func(s *ir.Schema, in *Input) {
 			s.Types["Grant"] = &ir.TypeDef{Name: "Grant", Role: ir.RoleDBTable, AccessGrants: &ir.AccessGrantsDef{}}
 			s.Types["Folder"].Audience, s.Types["Note"].Audience, s.Types["Document"].Audience = nil, nil, nil
@@ -128,6 +153,47 @@ func TestAudienceDeclarationsHoldToTheirTables(t *testing.T) {
 				t.Errorf("findings %v hold no %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// leveled gives the schema's audiences every level, and Folder comments.
+func leveled(s *ir.Schema) {
+	s.Types["Folder"].Audience.Levels = ir.AudienceLevels
+	s.Types["Document"].Audience.Levels = ir.AudienceLevels
+	s.Types["Folder"].Behaviors = append(s.Types["Folder"].Behaviors, ir.BehaviorRef{Name: "Comments", Implements: true})
+}
+
+// TestAudienceLevelsExpansion: levels add the level everyone holds, read
+// unless a write says otherwise, and each later level's named and resolved
+// lists, with an index over each resolved one (#1324).
+func TestAudienceLevelsExpansion(t *testing.T) {
+	schema, in := accessSchema()
+	leveled(schema)
+	schema.Types["Folder"].Audience.SharePermission = "docs.share"
+	schema.Types["Folder"].Audience.OperationLevels = map[string]string{"Comments.pin": ir.LevelEdit}
+	if got := checked(schema, in); len(got) != 0 {
+		t.Fatalf("a sound schema with levels has findings: %v", got)
+	}
+	for _, table := range []string{"Folder", "Document"} {
+		td := schema.Types[table]
+		for _, name := range []string{"audienceEveryone", "audienceComment", "effectiveComment", "audienceEdit", "effectiveEdit"} {
+			if fd := fieldNamed(td, name); fd == nil || fd.Origin != ir.OriginAccess {
+				t.Errorf("%s has no %s of the expansion's: %+v", table, name, fd)
+			}
+		}
+		if fd := fieldNamed(td, ir.AudienceEveryoneField); fd == nil || fd.Default == nil || *fd.Default != ir.LevelRead {
+			t.Errorf("%s.audienceEveryone does not default to read: %+v", table, fd)
+		}
+		for _, name := range []string{"effective_comment", "effective_edit"} {
+			if !slices.ContainsFunc(td.Indexes, func(idx ir.IndexDef) bool { return idx.Name == name && idx.Method == ir.IndexMethodGIN }) {
+				t.Errorf("%s has no GIN index %s: %+v", table, name, td.Indexes)
+			}
+		}
+	}
+	fields := len(schema.Types["Folder"].Fields)
+	access.Expand(schema)
+	if after := len(schema.Types["Folder"].Fields); after != fields {
+		t.Errorf("a second expansion took Folder from %d fields to %d", fields, after)
 	}
 }
 

@@ -201,7 +201,7 @@ export { seedRoles } from "./user";
 export { seedRows } from "./seed";
 export type { SeedRow, SeedRowsOptions, SeedValue } from "./seed";
 export { accessGrants, accessLog, audience, auditChain, calendarSource, classification, classificationPolicy, team, teamMembers } from "./access";
-export type { AccessLogOptions, AgentAccessValue, AudienceOptions, AudienceValue, AuditChainOptions, CalendarSourceOptions, ClassificationOptions, ClassificationPolicyOptions, IfcMode } from "./access";
+export type { AccessLogOptions, AgentAccessValue, AudienceLevelValue, AudienceOptions, AudienceValue, AuditChainOptions, CalendarSourceOptions, ClassificationOptions, ClassificationPolicyOptions, IfcMode } from "./access";
 export { tenant, tenantGlobal, tenantMembers, tenantScoped } from "./tenancy";
 export type { TenantOptions } from "./tenancy";
 export { erasure, erasureRoot } from "./erasure";

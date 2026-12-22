@@ -108,8 +108,10 @@ impl std::error::Error for AgentsError {}
 impl From<Error> for AgentsError {
     fn from(err: Error) -> Self {
         match &err {
-            Error::NotFound(_) => Self::new(404, "not_found", err.to_string()),
-            Error::AccessRefused(_) => Self::new(403, "forbidden", err.to_string()),
+            Error::NotFound(_) | Error::ParentNotFound { .. } => {
+                Self::new(404, "not_found", err.to_string())
+            }
+            Error::AccessRefused { .. } => Self::new(403, "forbidden", err.to_string()),
             Error::Refused(refusal) => Self::new(
                 refusal.status,
                 refusal.code.clone(),

@@ -294,6 +294,110 @@ func (r *DocumentRepository) requireReach(ctx context.Context, key any, write bo
 	return nil
 }
 
+// rowHolds reports whether a live row, or with includeDeleted any, holds
+// key, as a statement binds it, and meets conditions, which appends each
+// value it compares to args.
+func (r *DocumentRepository) rowHolds(ctx context.Context, key any, includeDeleted bool, conditions func(args *[]any) []string) (bool, error) {
+	args := []any{key}
+	where := append([]string{`document.id` + " = $1"}, conditions(&args)...)
+	query := "SELECT EXISTS (SELECT 1 FROM " + `document` + " WHERE " + strings.Join(where, " AND ") + ")"
+	var found bool
+	var row pgx.Row
+	if r.tx != nil {
+		row = r.tx.QueryRow(ctx, query, args...)
+	} else {
+		row = r.db.pool.QueryRow(ctx, query, args...)
+	}
+	err := row.Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("failed to read the access of Document: %w", err)
+	}
+	return found, nil
+}
+
+// reachesRow reports whether the live row whose key is key is one ctx's
+// caller sees, or with write may write.
+func (r *DocumentRepository) reachesRow(ctx context.Context, key any, write bool) (bool, error) {
+	return r.rowHolds(ctx, key, false, func(args *[]any) []string {
+		paramNum := len(*args)
+		return accessConditions(ctx, "Document", args, &paramNum, write)
+	})
+}
+
+// documentParent is the relation Document's audience is inherited through.
+var documentParent = audienceParent{member: "folderId", column: "folder_id", table: "Folder"}
+
+// documentParentKey is the key of the Folder a create of row puts it under, as
+// a statement binds it, or nil for none.
+func documentParentKey(row *types.Document) any {
+	var zero types.IdentityUUID
+	if row.Folder != nil {
+		if id, ok := documentUUIDValue(row.Folder.Id); ok && id != zero {
+			return id.ToUUID()
+		}
+	}
+	return nil
+}
+
+// requireParents holds a create of rows to a caller who may write each
+// Folder it puts one under (requireParents).
+func (r *DocumentRepository) requireParents(ctx context.Context, rows ...*types.Document) error {
+	keys := make([]any, len(rows))
+	for i, row := range rows {
+		keys[i] = documentParentKey(row)
+	}
+	return r.requireParentKeys(ctx, keys...)
+}
+
+func (r *DocumentRepository) requireParentKeys(ctx context.Context, keys ...any) error {
+	return requireParents(ctx, documentParent, keys, (&FolderRepository{db: r.db, tx: r.tx, txDB: r.txDB}).reachesRow)
+}
+
+// requireChange holds update, of the row whose key is key as a statement
+// binds it, to what the row's audience asks beside writing the row. A move
+// under another Folder needs a caller who may write that one
+// (requireParents). A member given the value it holds changes nothing.
+// Outside an operation, and for the system actor, every change is the
+// caller's to make.
+func (r *DocumentRepository) requireChange(ctx context.Context, key any, update *DocumentUpdate) error {
+	if _, ok := PrincipalOf(ctx); !ok || update == nil {
+		return nil
+	}
+	if update.FolderID != nil && !update.FolderIDSetNull {
+		if err := r.requireMove(ctx, key, update.FolderID.ToUUID()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// requireMove holds the row whose key is key, which a write puts under the
+// Folder whose key is parent, to a caller who may write that one, unless
+// the row is under it already.
+func (r *DocumentRepository) requireMove(ctx context.Context, key, parent any) error {
+	same, err := r.rowHolds(ctx, key, false, func(args *[]any) []string {
+		return []string{heldValues([]accessValue{{name: "folder_id", column: `document.folder_id`, value: parent}}, "%s IS NOT DISTINCT FROM $%d", args)}
+	})
+	if err != nil || same {
+		return err
+	}
+	return r.requireParentKeys(ctx, parent)
+}
+
+// requireChanges is requireChange of an update of many rows, which reads none
+// of them first.
+func (r *DocumentRepository) requireChanges(ctx context.Context, update *DocumentUpdate) error {
+	if _, ok := PrincipalOf(ctx); !ok || update == nil {
+		return nil
+	}
+	if update.FolderID != nil && !update.FolderIDSetNull {
+		if err := r.requireParentKeys(ctx, update.FolderID.ToUUID()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // requireCreatedKey returns ErrAccessRefused when a party or an agent run
 // made the row whose key is key, as a statement binds it, outside the rows
 // its grants reach (D156): in a transaction, the write rolls back with it.
@@ -1413,6 +1517,9 @@ func (r *DocumentRepository) CreateOne(ctx context.Context, input *types.Documen
 			return (&DocumentRepository{tx: tx, txDB: r.database()}).CreateOne(ctx, input)
 		})
 	}
+	if err := r.requireParents(ctx, input); err != nil {
+		return nil, err
+	}
 	// Set audit fields
 	if !HasUserID(ctx) {
 		return nil, ErrNoUserInContext
@@ -2416,6 +2523,9 @@ func (r *DocumentRepository) CreateMany(ctx context.Context, inputs []*types.Doc
 	if len(inputs) == 0 {
 		return []*types.Document{}, nil
 	}
+	if err := r.requireParents(ctx, inputs...); err != nil {
+		return nil, err
+	}
 
 	// Set audit fields
 	if !HasUserID(ctx) {
@@ -2588,6 +2698,9 @@ func (r *DocumentRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 		update = &DocumentUpdate{}
 	}
 	if err := r.requireReach(ctx, id.ToUUID(), true); err != nil {
+		return nil, err
+	}
+	if err := r.requireChange(ctx, id.ToUUID(), update); err != nil {
 		return nil, err
 	}
 	// Build UPDATE query
@@ -2867,6 +2980,9 @@ func (r *DocumentRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 
 // UpdateMany updates multiple Document records matching the filter
 func (r *DocumentRepository) UpdateMany(ctx context.Context, filter *DocumentFilter, update *DocumentUpdate) (int, error) {
+	if err := r.requireChanges(ctx, update); err != nil {
+		return 0, err
+	}
 	// Build UPDATE query
 	var setClauses []string
 	var values []interface{}

@@ -323,6 +323,12 @@ type BehaviorOperation struct {
 	// caller who may only read the instance may call. Empty, a writing
 	// operation asks write.
 	Asks string `json:"asks,omitempty"`
+	// Level is the level of a table's @audience an operation on a row needs
+	// when the table lists levels (#1324): read, comment for one that adds
+	// beside the row, or edit. Empty, one that writes needs edit, and one
+	// that reads, or asks read, needs read. A table without levels asks
+	// what Writes says.
+	Level string `json:"level,omitempty"`
 	// InvocationPolicy is the MCP invocation policy of the operation's
 	// tool: one of the values of the registry's ToolInvocationPolicy.
 	// Empty means the policy's default.
@@ -849,6 +855,9 @@ func checkBehaviorOperations(decl BehaviorDeclaration) error {
 		} else if err := checkBesideOperation(decl, op); err != nil {
 			return err
 		}
+		if err := checkLevel(decl, op); err != nil {
+			return err
+		}
 		if err := checkAsks(decl, op); err != nil {
 			return err
 		}
@@ -1029,6 +1038,36 @@ func checkAsks(decl BehaviorDeclaration, op BehaviorOperation) error {
 	}
 	if !op.Beside || op.Logged() {
 		return fmt.Errorf("registry: behavior %s operation %s asks %q and is not beside the instance with \"log\": false: only an operation that writes its caller's own state, and appends no event, asks read", decl.Name, op.Name, OperationAsksRead)
+	}
+	return nil
+}
+
+// AudienceLevel is the level of an @audience the operation needs on a row
+// of a table that lists levels (#1324): the one it declares, else read for
+// one that writes nothing or asks read, and edit for any other.
+func (op BehaviorOperation) AudienceLevel() string {
+	switch {
+	case op.Level != "":
+		return op.Level
+	case !op.Writes || op.AsksRead():
+		return ir.LevelRead
+	}
+	return ir.LevelEdit
+}
+
+// checkLevel holds an operation's level to its rule (#1324): a level of
+// @audience, on an operation of a row; one that writes other than its
+// caller's own state needs more than read.
+func checkLevel(decl BehaviorDeclaration, op BehaviorOperation) error {
+	switch {
+	case op.Level == "":
+		return nil
+	case !slices.Contains(ir.AudienceLevels, op.Level):
+		return fmt.Errorf("registry: behavior %s operation %s level %q is none of %v", decl.Name, op.Name, op.Level, ir.AudienceLevels)
+	case op.Scope != "" && op.Scope != OperationScopeInstance:
+		return fmt.Errorf("registry: behavior %s operation %s has the level %s and the scope %s: a level is what its caller needs on a row, so only an operation of one declares it", decl.Name, op.Name, op.Level, op.Scope)
+	case op.Level == ir.LevelRead && op.Writes && !op.AsksRead():
+		return fmt.Errorf("registry: behavior %s operation %s writes and has the level read: declare comment or edit, or \"asks\": \"read\" for one that writes its caller's own state", decl.Name, op.Name)
 	}
 	return nil
 }

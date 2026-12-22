@@ -1,0 +1,137 @@
+{
+  "dialect": "postgres",
+  "from": "a7e1d333ce3325b03ae8bd6d6a1629160d3854159432abe2a6d414f9450872ae",
+  "hash": "de2701dd90fda8ccc1473ddb7707d1a45af8beb97e91bc887bd1f45096f5e888",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD COLUMN audience_comment UUID[]"
+      ],
+      "subject": "table/order_line/column/audience_comment",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE order_line ADD COLUMN effective_comment UUID[]"
+      ],
+      "subject": "table/order_line/column/effective_comment",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product ADD COLUMN audience_comment UUID[]"
+      ],
+      "subject": "table/product/column/audience_comment",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "addColumn",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product ADD COLUMN effective_comment UUID[]"
+      ],
+      "subject": "table/product/column/effective_comment",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "createIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_order_line_effective_comment"
+      ],
+      "statements": [
+        "CREATE INDEX CONCURRENTLY idx_order_line_effective_comment ON order_line USING GIN (effective_comment)"
+      ],
+      "subject": "table/order_line/index/idx_order_line_effective_comment",
+      "transactional": false
+    },
+    {
+      "index": 6,
+      "op": "createIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_product_effective_comment"
+      ],
+      "statements": [
+        "CREATE INDEX CONCURRENTLY idx_product_effective_comment ON product USING GIN (effective_comment)"
+      ],
+      "subject": "table/product/index/idx_product_effective_comment",
+      "transactional": false
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:function/order_line_audience",
+          "reason": "Backfilling trg_order_line_audience resolves the audience of every row of order_line while the new trigger's lock blocks writes to order_line.",
+          "subject": "function/order_line_audience"
+        }
+      ],
+      "index": 7,
+      "op": "replaceFunction",
+      "phase": "expand",
+      "statements": [
+        "LOCK TABLE order_line IN SHARE ROW EXCLUSIVE MODE",
+        "CREATE OR REPLACE FUNCTION order_line_audience() RETURNS trigger AS $$\nDECLARE\n  parent_audience UUID[];\n  parent_comment UUID[];\n  parent_edit UUID[];\n  parent_agents TEXT;\n  has_parent BOOLEAN := FALSE;\n  own UUID[];\nBEGIN\n  -- The @audience of OrderLine (D156): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  IF NEW.audience IS NULL OR NEW.audience NOT IN ('everyone', 'private', 'named', 'inherit') THEN\n    RAISE EXCEPTION 'order_line.audience is none of everyone, private, named, inherit: %', NEW.audience\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_line_audience';\n  END IF;\n  IF NEW.agent_access IS NULL OR NEW.agent_access NOT IN ('followRole', 'readOnly', 'none') THEN\n    RAISE EXCEPTION 'order_line.agent_access is none of followRole, readOnly, none: %', NEW.agent_access\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_line_audience';\n  END IF;\n  IF NEW.audience_everyone IS NULL OR NEW.audience_everyone NOT IN ('read', 'comment', 'edit') THEN\n    RAISE EXCEPTION 'order_line.audience_everyone is none of read, comment, edit: %', NEW.audience_everyone\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'order_line_audience';\n  END IF;\n  own := array_remove(ARRAY[NEW.id]::UUID[], NULL);\n  IF NEW.audience = 'inherit' AND NEW.product_id IS NOT NULL THEN\n    SELECT p.effective_audience, p.effective_comment, p.effective_edit, p.effective_agents INTO parent_audience, parent_comment, parent_edit, parent_agents\n      FROM product p WHERE p.id = NEW.product_id;\n    has_parent := FOUND;\n  END IF;\n  NEW.effective_audience := CASE NEW.audience\n    WHEN 'everyone' THEN NULL\n    WHEN 'private' THEN own\n    WHEN 'named' THEN own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    -- inherit: the parent's, or the owner's alone with no parent.\n    ELSE CASE WHEN has_parent THEN parent_audience ELSE own END\n  END;\n  -- comment: whoever holds it, or a later level.\n  NEW.effective_comment := CASE\n    WHEN NEW.audience = 'everyone' AND NEW.audience_everyone IN ('comment', 'edit') THEN NULL\n    WHEN NEW.audience IN ('everyone', 'named') THEN own || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    WHEN NEW.audience = 'inherit' AND has_parent THEN parent_comment\n    ELSE own\n  END;\n  -- edit: whoever holds it, or a later level.\n  NEW.effective_edit := CASE\n    WHEN NEW.audience = 'everyone' AND NEW.audience_everyone IN ('edit') THEN NULL\n    WHEN NEW.audience IN ('everyone', 'named') THEN own || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    WHEN NEW.audience = 'inherit' AND has_parent THEN parent_edit\n    ELSE own\n  END;\n  NEW.effective_agents := NEW.agent_access;\n  -- An inherited agent access is the least open of the two.\n  IF has_parent AND array_position(ARRAY['followRole', 'readOnly', 'none'], parent_agents) \u003e array_position(ARRAY['followRole', 'readOnly', 'none'], NEW.agent_access) THEN\n    NEW.effective_agents := parent_agents;\n  END IF;\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql",
+        "UPDATE order_line SET audience = audience"
+      ],
+      "subject": "function/order_line_audience",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:function/product_audience",
+          "reason": "Backfilling trg_product_audience resolves the audience of every row of product while the new trigger's lock blocks writes to product.",
+          "subject": "function/product_audience"
+        }
+      ],
+      "index": 8,
+      "op": "replaceFunction",
+      "phase": "expand",
+      "statements": [
+        "LOCK TABLE product IN SHARE ROW EXCLUSIVE MODE",
+        "CREATE OR REPLACE FUNCTION product_audience() RETURNS trigger AS $$\nDECLARE\n  parent_audience UUID[];\n  parent_comment UUID[];\n  parent_edit UUID[];\n  parent_agents TEXT;\n  has_parent BOOLEAN := FALSE;\n  own UUID[];\nBEGIN\n  -- The @audience of Product (D156): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  IF NEW.audience IS NULL OR NEW.audience NOT IN ('everyone', 'private', 'named') THEN\n    RAISE EXCEPTION 'product.audience is none of everyone, private, named: %', NEW.audience\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'product_audience';\n  END IF;\n  IF NEW.agent_access IS NULL OR NEW.agent_access NOT IN ('followRole', 'readOnly', 'none') THEN\n    RAISE EXCEPTION 'product.agent_access is none of followRole, readOnly, none: %', NEW.agent_access\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'product_audience';\n  END IF;\n  IF NEW.audience_everyone IS NULL OR NEW.audience_everyone NOT IN ('read', 'comment', 'edit') THEN\n    RAISE EXCEPTION 'product.audience_everyone is none of read, comment, edit: %', NEW.audience_everyone\n      USING ERRCODE = 'check_violation', CONSTRAINT = 'product_audience';\n  END IF;\n  own := array_remove(ARRAY[NEW.id]::UUID[], NULL);\n  NEW.effective_audience := CASE NEW.audience\n    WHEN 'everyone' THEN NULL\n    WHEN 'private' THEN own\n    WHEN 'named' THEN own || array_remove(COALESCE(NEW.audience_named, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    -- inherit: the parent's, or the owner's alone with no parent.\n    ELSE CASE WHEN has_parent THEN parent_audience ELSE own END\n  END;\n  -- comment: whoever holds it, or a later level.\n  NEW.effective_comment := CASE\n    WHEN NEW.audience = 'everyone' AND NEW.audience_everyone IN ('comment', 'edit') THEN NULL\n    WHEN NEW.audience IN ('everyone', 'named') THEN own || array_remove(COALESCE(NEW.audience_comment, '{}'::UUID[]), NULL) || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    WHEN NEW.audience = 'inherit' AND has_parent THEN parent_comment\n    ELSE own\n  END;\n  -- edit: whoever holds it, or a later level.\n  NEW.effective_edit := CASE\n    WHEN NEW.audience = 'everyone' AND NEW.audience_everyone IN ('edit') THEN NULL\n    WHEN NEW.audience IN ('everyone', 'named') THEN own || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)\n    WHEN NEW.audience = 'inherit' AND has_parent THEN parent_edit\n    ELSE own\n  END;\n  NEW.effective_agents := NEW.agent_access;\n  -- An inherited agent access is the least open of the two.\n  IF has_parent AND array_position(ARRAY['followRole', 'readOnly', 'none'], parent_agents) \u003e array_position(ARRAY['followRole', 'readOnly', 'none'], NEW.agent_access) THEN\n    NEW.effective_agents := parent_agents;\n  END IF;\n  RETURN NEW;\nEND;\n$$ LANGUAGE plpgsql",
+        "UPDATE product SET audience = audience"
+      ],
+      "subject": "function/product_audience",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:function/product_audience_cascade",
+          "reason": "Backfilling trg_product_audience_cascade resolves the audience of every row that inherits from product while the new trigger's lock blocks writes to product.",
+          "subject": "function/product_audience_cascade"
+        }
+      ],
+      "index": 9,
+      "op": "replaceFunction",
+      "phase": "expand",
+      "statements": [
+        "LOCK TABLE product IN SHARE ROW EXCLUSIVE MODE",
+        "CREATE OR REPLACE FUNCTION product_audience_cascade() RETURNS trigger AS $$\nBEGIN\n  -- The children that inherit the audience of Product (D156), resolved\n  -- again when its own resolved audience changes.\n  IF NEW.effective_audience IS DISTINCT FROM OLD.effective_audience OR NEW.effective_comment IS DISTINCT FROM OLD.effective_comment OR NEW.effective_edit IS DISTINCT FROM OLD.effective_edit OR NEW.effective_agents IS DISTINCT FROM OLD.effective_agents THEN\n    UPDATE order_line SET audience = audience WHERE product_id = NEW.id AND audience = 'inherit';\n  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql",
+        "UPDATE order_line SET audience = audience WHERE audience = 'inherit'"
+      ],
+      "subject": "function/product_audience_cascade",
+      "transactional": true
+    }
+  ],
+  "to": "5999cde7ce0bf80a3a37c96a21820589f195467a3ab7898f24dabec0b8a46325",
+  "toModel": null,
+  "version": 1
+}

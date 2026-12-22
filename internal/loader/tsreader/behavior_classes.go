@@ -41,6 +41,7 @@ const (
 	tagBeside     = "@beside"
 	tagLog        = "@log"
 	tagAsks       = "@asks"
+	tagLevel      = "@level"
 	tagInvocation = "@invocation"
 	tagChecks     = "@checks"
 	tagReturns    = "@returns"
@@ -536,6 +537,7 @@ func (r *behaviorClassReader) readMethod(class string, member *astNode, decl *re
 	op.Beside = doc.has(tagBeside)
 	op.Scope = doc.tag(tagScope)
 	op.Asks = doc.tag(tagAsks)
+	op.Level = doc.tag(tagLevel)
 	op.InvocationPolicy = doc.tag(tagInvocation)
 	if doc.has(tagLog) {
 		if doc.tag(tagLog) != "false" {
@@ -562,7 +564,7 @@ func (r *behaviorClassReader) raw(node *astNode, schema map[string]any) json.Raw
 
 // classTags are the JSDoc tags a behavior's class reads.
 var classTags = map[string]bool{
-	tagWrites: true, tagScope: true, tagBeside: true, tagLog: true, tagAsks: true, tagInvocation: true,
+	tagWrites: true, tagScope: true, tagBeside: true, tagLog: true, tagAsks: true, tagLevel: true, tagInvocation: true,
 	tagChecks: true, tagReturns: true, tagParam: true, tagEvent: true, tagSignal: true,
 }
 

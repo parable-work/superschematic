@@ -652,6 +652,9 @@ func checkMemberColumn(owner string, result *tableView, member string, r *Result
 	case col.Field == ir.EffectiveAudienceField:
 		r.errorf("", "%s: member %q is trigger-maintained and cannot be mutated directly; target %q instead", owner, member, ir.AudienceNamedField)
 		return nil
+	case resolvedLevel(result.source, col.Field) != "":
+		r.errorf("", "%s: member %q is trigger-maintained and cannot be mutated directly; target %q instead", owner, member, ir.NamedField(resolvedLevel(result.source, col.Field)))
+		return nil
 	case col.Key:
 		r.errorf("", "%s: member %q is the key of %s and cannot be mutated as a member list", owner, member, result.source.Name)
 		return nil
@@ -675,6 +678,20 @@ func checkMemberColumn(owner string, result *tableView, member string, r *Result
 		return nil
 	}
 	return col
+}
+
+// resolvedLevel is the level of td's @audience whose resolved column field
+// is (#1324), or "" for any other field.
+func resolvedLevel(td *ir.TypeDef, field string) string {
+	if td.Audience == nil {
+		return ""
+	}
+	for _, level := range td.Audience.Levels {
+		if ir.EffectiveField(level) == field {
+			return level
+		}
+	}
+	return ""
 }
 
 // relationKeys lists the keys of a table's to-one relations, for a

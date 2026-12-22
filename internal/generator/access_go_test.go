@@ -27,6 +27,7 @@ var goAccessCases = []string{
 	"a member of a nested team sees a row named for the outer team, and stops seeing it once removed",
 	"team memberships validate team and member and clean up on user or team delete",
 	"a document inherits its folder's audience, and follows it when the folder's changes",
+	"a create under a folder, and a move there, needs its caller to be able to write the folder",
 	"a table operation writes a named audience, a list, and reads it back",
 	"an agent run sees what whom it acts for sees, and writes no read-only row",
 	"a row rule follows a path through the table's relations",
@@ -129,6 +130,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -715,6 +717,40 @@ func TestAccess(t *testing.T) {
 		as(owner).ok(http.MethodPatch, path, map[string]any{"audience": "everyone"})
 		as(owner).ok(http.MethodPatch, "/folders/"+team["id"].(string), map[string]any{"audience": "private"})
 		is(t, "a read of a document with its own audience", as(named).status(http.MethodGet, path, nil), http.StatusOK)
+	})
+
+	t.Run("a create under a folder, and a move there, needs its caller to be able to write the folder", func(t *testing.T) {
+		kept := as(owner).ok(http.MethodPost, "/folders", map[string]any{"name": "Kept", "owner": ownerID, "audience": "private"})["id"].(string)
+		open := as(owner).ok(http.MethodPost, "/folders", map[string]any{"name": "Open", "owner": ownerID})["id"].(string)
+		nowhere := id(t, uuidOf(0xff)).String()
+		// A folder its caller does not see is answered as one that is not
+		// there.
+		under := func(folder string) map[string]any { return map[string]any{"folderId": folder, "title": "Under"} }
+		hidden, missing := as(other).do(http.MethodPost, "/documents", under(kept)), as(other).do(http.MethodPost, "/documents", under(nowhere))
+		is(t, "a create under a private folder", hidden.status, http.StatusBadRequest)
+		is(t, "a create under no folder", missing.status, http.StatusBadRequest)
+		if fmt.Sprint(hidden.body["errors"]) != fmt.Sprint(missing.body["errors"]) || !strings.Contains(hidden.raw, "names no Folder") {
+			t.Errorf("a private folder answers %s, no folder %s", hidden.raw, missing.raw)
+		}
+		doc := as(other).ok(http.MethodPost, "/documents", under(open))
+		as(owner).ok(http.MethodPost, "/documents", under(kept))
+		documents := db.GetDocumentRepository()
+		otherCtx := orm.WithPrincipal(context.Background(), access.Principal{Subject: otherID, Kind: access.KindUser})
+		move := func(ctx context.Context, folder string) error {
+			to := id(t, folder)
+			_, err := documents.UpdateOne(ctx, id(t, doc["id"].(string)), &orm.DocumentUpdate{FolderID: &to})
+			return err
+		}
+		var gone *orm.ParentNotFoundError
+		if err := move(otherCtx, kept); !errors.As(err, &gone) || gone.Member != "folderId" || gone.Type != "Folder" {
+			t.Errorf("a move to a private folder: %v", err)
+		}
+		if err := move(otherCtx, open); err != nil {
+			t.Errorf("a write of the folder the row is under: %v", err)
+		}
+		if err := move(orm.AsSystem(context.Background()), kept); err != nil {
+			t.Errorf("the system actor's move: %v", err)
+		}
 	})
 
 	t.Run("a table operation writes a named audience, a list, and reads it back", func(t *testing.T) {
