@@ -264,6 +264,15 @@ type EndpointInfo struct {
 	// than as the operation's parameters.
 	BehaviorPreconditions bool
 
+	// BatchOf is the endpoint whose operation a batch repeats (#819), and
+	// ExportOf the list an export streams (#820), nil for every other
+	// endpoint and in the output Generate returns; ImplementedOutput sets
+	// them. ExportTimeout is the export's @timeout, in seconds, which its
+	// handler applies.
+	BatchOf       *EndpointInfo
+	ExportOf      *EndpointInfo
+	ExportTimeout *int
+
 	// Docs is the operation's @docs record; nil without it.
 	Docs *ir.OperationDocs
 	// MCP is the operation's resolved @mcp record: for a visible tool, Name
@@ -509,6 +518,12 @@ type APIOutput struct {
 	// sets (#931), which moderation.go serves through Config.Moderation.
 	ModerationEndpoints []EndpointInfo
 
+	// RepeatedEndpoints are the API's batches (#819) and exports (#820)
+	// whose handlers run what serves the operation they repeat:
+	// ImplementedOutput moves them here from Endpoints, so the Go server
+	// implements none of them. Nil in the output Generate returns.
+	RepeatedEndpoints []EndpointInfo
+
 	// graphOwner is the API's schema, which holds each @graphOperations
 	// set, and graphSchemas its dependencies, its database's among them,
 	// which graphs.go is modelled from.
@@ -709,10 +724,10 @@ func (o *APIOutput) TypesModuleReplaces() []string {
 // TableEndpoints, in Generate's order (by path, then method). Without the
 // last three they are Endpoints.
 func (o *APIOutput) RoutedEndpoints() []EndpointInfo {
-	if len(o.IdentityEndpoints) == 0 && len(o.BehaviorEndpoints) == 0 && len(o.TableEndpoints) == 0 && len(o.GraphEndpoints) == 0 && len(o.RowFeatureEndpoints) == 0 && len(o.AccessGrantEndpoints) == 0 && len(o.TriageEndpoints) == 0 && len(o.ErasureEndpoints) == 0 && len(o.ModerationEndpoints) == 0 {
+	if len(o.IdentityEndpoints) == 0 && len(o.BehaviorEndpoints) == 0 && len(o.TableEndpoints) == 0 && len(o.GraphEndpoints) == 0 && len(o.RowFeatureEndpoints) == 0 && len(o.AccessGrantEndpoints) == 0 && len(o.TriageEndpoints) == 0 && len(o.ErasureEndpoints) == 0 && len(o.ModerationEndpoints) == 0 && len(o.RepeatedEndpoints) == 0 {
 		return o.Endpoints
 	}
-	return sortedEndpoints(o.Endpoints, o.IdentityEndpoints, o.BehaviorEndpoints, o.TableEndpoints, o.GraphEndpoints, o.RowFeatureEndpoints, o.AccessGrantEndpoints, o.TriageEndpoints, o.ErasureEndpoints, o.ModerationEndpoints)
+	return sortedEndpoints(o.Endpoints, o.IdentityEndpoints, o.BehaviorEndpoints, o.TableEndpoints, o.GraphEndpoints, o.RowFeatureEndpoints, o.AccessGrantEndpoints, o.TriageEndpoints, o.ErasureEndpoints, o.ModerationEndpoints, o.RepeatedEndpoints)
 }
 
 // ManualEndpoints are the @manualRouteRegistration endpoints among
@@ -880,7 +895,7 @@ func (e EndpointInfo) ArgumentsInBody() bool {
 // of a paged or unpaged-sorted endpoint reads its page or sort, an
 // implemented one's and a table operation's alike (D60, D106).
 func (o *APIOutput) RoutesNeedPaging() bool {
-	return slices.ContainsFunc(o.HandlerEndpoints(), func(ep EndpointInfo) bool { return ep.Page != nil || ep.Sort != nil })
+	return slices.ContainsFunc(o.HandlerEndpoints(), func(ep EndpointInfo) bool { return ep.Page != nil || ep.Sort != nil || ep.ExportOf != nil })
 }
 
 // RoutesNeedFilters gates the filterparse import in routes.go: a handler
@@ -930,8 +945,9 @@ func (e EndpointInfo) handlerUsesTypes() bool {
 	if e.HasInput || (len(e.ScalarArgs) > 0 && e.ArgumentsInBody()) {
 		return true
 	}
-	// A filter's values collect types.ValidationErrors (D106).
-	if e.Filter != nil {
+	// A filter's values collect types.ValidationErrors (D106), and an
+	// export's page is of the list's views (#820).
+	if e.Filter != nil || e.ExportOf != nil {
 		return true
 	}
 	// A nil inner list of a list-of-lists response is sent as []<Output>{}.

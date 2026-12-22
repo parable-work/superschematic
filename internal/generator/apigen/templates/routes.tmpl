@@ -30,7 +30,7 @@ package {{ toPackageName .SchemaName }}
 {{- end }}
 
 import (
-{{- if or .HasSubscribableEndpoints .DefaultTenantLookupFromDB }}
+{{- if or .HasSubscribableEndpoints .DefaultTenantLookupFromDB .RepeatedEndpoints }}
 	"context"
 {{- end }}
 	"encoding/json"
@@ -76,6 +76,9 @@ import (
 {{- end }}
 {{- if .Auth.Identity }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/identity"
+{{- end }}
+{{- if .HasBatches }}
+	"{{ $.Naming.HTTPRuntimeGoModule }}/batch"
 {{- end }}
 {{- if .HasTriageEndpoints }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/inbound"
@@ -930,6 +933,7 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 {{- define "routeHandler" }}
 {{- if .IdentityOperation }}identityHandler(cfg.Identity, {{ printf "%q" .IdentityOperation }})
 {{- else if .BehaviorOperation }}create{{ .HandlerName }}(cfg.DB{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
+{{- else if or .BatchOf .ExportOf }}{{ if .TableRequiresCaller }}requireTableCaller({{ end }}create{{ .HandlerName }}(cfg.DB){{ if .TableRequiresCaller }}){{ end }}
 {{- else if .TableRequiresCaller }}requireTableCaller(create{{ .HandlerName }}(cfg.DB{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }}))
 {{- else if .ServedTable }}create{{ .HandlerName }}(cfg.DB{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .GraphRoutes }}create{{ .HandlerName }}(&{{ .GraphRoutes }}{db: cfg.Graphs.DB, graph: cfg.Graphs.{{ .GraphMember }}}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
@@ -1163,6 +1167,18 @@ var {{ .VarName }} = {{ .Literal }}
 // repository in one transaction (D106): no implementation method serves
 // it.
 {{- end }}
+{{- if .BatchOf }}
+//
+// It runs {{ .BatchOf.Name }} for each id of its request (#819), in the order asked
+// and in one transaction, a savepoint of it for each row: no implementation
+// method serves it.
+{{- end }}
+{{- if .ExportOf }}
+//
+// It streams every row {{ .ExportOf.Name }} lists, one JSON value a line (#820), read a
+// page at a time as the client takes them: no implementation method serves
+// it.
+{{- end }}
 {{- if .GraphRoutes }}
 //
 // It runs {{ .GraphOperation.Graph }}'s {{ .GraphOperation.Operation }}, an operation of a version graph of
@@ -1195,7 +1211,7 @@ var {{ .VarName }} = {{ .Literal }}
 // It runs {{ .Operation }} for {{ .Table }} (#931), through the method of
 // moderation.go that serves it: no implementation method serves it.
 {{- end }}
-{{- if or .BehaviorOperation .ServedTable }}
+{{- if or .BehaviorOperation .ServedTable .BatchOf .ExportOf }}
 func create{{ .HandlerName }}(db orm.DatabaseInterface{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else if .GraphRoutes }}
 func create{{ .HandlerName }}(impl *{{ .GraphRoutes }}{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
@@ -2346,7 +2362,48 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 		}
 {{- end }}
 
-		{{- if .BehaviorOperation }}
+		{{- if .BatchOf }}
+		{{- $of := .BatchOf }}
+		{{- $key := .BatchKey }}
+		{{- $table := $of.ServedTable }}
+
+		// Run {{ $of.Name }} once for each id, in one transaction (#819)
+		{{- if $of.HasInput }}
+		{{ if $table }}rowInput{{ else }}_{{ end }}, refusal {{ if $table }}:{{ end }}= batch.Input(rawInput)
+		if refusal != nil {
+			RespondInputRefusal(w, r, refusal)
+			return
+		}
+		{{- end }}
+		result, ok := batch.Run(w, r, batch.Batch[{{ $key.GoType }}]{
+			Operation: {{ printf "%q" $of.Name }},
+			IDs:       input.Ids,
+			Continue:  input.OnError.IsSet() && !input.OnError.IsNull() && string(*input.OnError.Value) == "continue",
+			Respond:   {{ if $table }}respondTableError{{ else }}respondBehaviorError{{ end }},
+		}, func(ctx context.Context, fn func(tx orm.TxInterface) error) error {
+			return db.Transaction(callerContext(ctx), fn)
+		}, func(ctx context.Context, tx orm.TxInterface, id {{ $key.GoType }}) (result {{ if $table }}{{ $of.GoResultType }}{{ else }}{{ $of.BehaviorResultGoType }}{{ end }}, err error) {
+			{{- if $table }}
+			return {{ $of.TableFunc }}(ctx, batchRows{db, tx}{{- range $of.PathParams }}, {{ if eq .Name $key.Name }}id{{ else }}{{ .GoName }}{{ end }}{{- end }}{{- if $of.HasInput }}, &input.Input, rowInput{{- end }})
+			{{- else }}
+			err = tx.Transaction(callerContext(ctx), func(tx orm.TxInterface) error {
+				return {{ $of.BehaviorRunner }}(ctx, tx.{{ $of.BehaviorRepositoryCall }}{{- range $of.PathParams }}, {{ if eq .Name $key.Name }}id{{ else }}{{ .GoName }}{{ end }}{{- end }}, {{ if $of.HasInput }}input.Input{{ else }}nil{{ end }}, &result)
+			})
+			return result, err
+			{{- end }}
+		})
+		if !ok {
+			return
+		}
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+		{{- else if .ExportOf }}
+		{{- $of := .ExportOf }}
+
+		// Stream every row of the list, a page at a time (#820)
+		paging.Export(w, r, paging.ExportOptions{Spec: {{ $of.Page.GoSpec }}{{ if .ExportTimeout }}, Timeout: {{ .ExportTimeout }} * time.Second{{ end }}}, func(ctx context.Context, page paging.Request) ({{ $of.GoResultType }}, error) {
+			return {{ $of.TableFunc }}(ctx, db{{- range $of.PathParams }}, {{ .GoName }}{{- end }}{{- range $of.ArgQueryParams }}, {{ .GoName }}{{- end }}{{- if $of.Filter }}, filters{{- end }}, page)
+		}, respondTableError)
+		{{- else if .BehaviorOperation }}
 
 		// Run the operation through the ORM, as the request's caller (D103)
 		var result {{ .BehaviorResultGoType }}
@@ -2423,6 +2480,21 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 		{{- end }}
 		{{- end }}
 	}
+}
+{{- end }}
+
+{{- if .HasTableBatches }}
+
+// batchRows is a batch's transaction (#819) as the function that serves a
+// table's operation takes its database: the transaction the function opens
+// is a savepoint of the batch's.
+type batchRows struct {
+	orm.DatabaseInterface
+	tx orm.TxInterface
+}
+
+func (b batchRows) Transaction(ctx context.Context, fn func(orm.TxInterface) error) error {
+	return b.tx.Transaction(ctx, fn)
 }
 {{- end }}
 

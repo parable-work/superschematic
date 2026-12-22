@@ -107,7 +107,7 @@ export class Tasks extends Authenticated {
   @requirePermission(["tasks.read"])
   @tableOperation({ export: true })
   @paginated({ defaultLimit: 2, maxLimit: 3, defaultSort: "createdAt" })
-  listTasks(boardId: Identity.UUID, sort: SortBy<TaskView, ["createdAt", "priority", "title"]>, filter: FilterBy<TaskView, ["status", "priority", "title"]>): TaskView[] {
+  listTasks(boardId: Identity.UUID, sort: SortBy<TaskView, ["createdAt", "priority", "title"]>, filter: FilterBy<TaskView, ["priority", "title"]>): TaskView[] {
     throw new Error("schema declaration only");
   }
 

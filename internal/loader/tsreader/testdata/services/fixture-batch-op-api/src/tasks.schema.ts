@@ -102,7 +102,7 @@ export class Tasks extends Authenticated {
   listTasks(
     boardId: Identity.UUID,
     sort: SortBy<TaskView, ["createdAt", "priority", "title"]>,
-    filter: FilterBy<TaskView, ["status", "priority", "title"]>
+    filter: FilterBy<TaskView, ["priority", "title"]>
   ): TaskView[] {
     throw new Error("schema declaration only");
   }
