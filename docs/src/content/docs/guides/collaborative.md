@@ -65,6 +65,7 @@ Each named field maps deterministically to a Loro container inside the row's `Lo
 | --- | --- | --- |
 | `string` and string scalars (`Markdown`, `Name`, etc.) | `LoroText` | Rich text / ProseMirror (`loro-prosemirror`) and CodeMirror (`loro-codemirror`) compatible |
 | `@jsonField` structs, maps (`Record<K, V>`), `Generic.JSON` | `LoroMap` | Nested objects and arrays become nested Loro containers |
+| `RichText` | `LoroTree` | One node per block of the [document](/superschematic/guides/rich-text/), its text a `LoroText` (#1348) |
 | Lists (`T[]`) | `LoroMovableList` | Supports concurrent inserts, deletes, and index moves |
 
 The schema verifier refuses fields that cannot be collaboratively merged: `@key` columns, relations and relation FK columns, `@stateMachine` columns, `@fenced` counters, behavior-owned columns, `Constants` fields, `Secret<T>`, and `Encrypted<T>`.

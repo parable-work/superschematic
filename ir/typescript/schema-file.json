@@ -5404,6 +5404,18 @@
       ],
       "type": "object"
     },
+    "BlockDef": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "content"
+      ],
+      "type": "object"
+    },
     "BundleRef": {
       "additionalProperties": false,
       "allOf": [
@@ -6886,6 +6898,9 @@
         "revealPermission": {
           "default": "",
           "type": "string"
+        },
+        "richText": {
+          "$ref": "#/$defs/RichTextDef"
         },
         "runtime": {
           "default": false,
@@ -8938,6 +8953,19 @@
       },
       "type": "object"
     },
+    "RichTextDef": {
+      "additionalProperties": false,
+      "properties": {
+        "blocks": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "RoleReviewConfig": {
       "additionalProperties": false,
       "properties": {
@@ -10356,6 +10384,9 @@
             "$ref": "#/$defs/BehaviorRef"
           },
           "type": "array"
+        },
+        "block": {
+          "$ref": "#/$defs/BlockDef"
         },
         "bundles": {
           "default": [],

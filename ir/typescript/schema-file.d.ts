@@ -187,6 +187,10 @@ export interface BehaviorWorkerConfig {
   type: string;
 }
 
+export interface BlockDef {
+  content: string;
+}
+
 export interface BundleRef {
   /**
    * The bundle's registered name (D103, step 5). A registry admits the bundles
@@ -508,6 +512,7 @@ export interface FieldDef {
   restMethod?: string;
   restPath?: string;
   revealPermission?: string;
+  richText?: RichTextDef;
   runtime?: boolean;
   searchField?: boolean;
   secret?: boolean;
@@ -1069,6 +1074,10 @@ export interface RelationDef {
   type?: string;
 }
 
+export interface RichTextDef {
+  blocks?: string[];
+}
+
 export interface RoleReviewConfig {
   permission: string;
 }
@@ -1419,6 +1428,7 @@ export interface TypeDef {
    * admits the behaviors it registers: the core's and its extensions'.
    */
   behaviors?: BehaviorRef[];
+  block?: BlockDef;
   bundles?: BundleRef[];
   calendarSources?: CalendarSourceDef[];
   channelIdentities?: ChannelIdentitiesDef;
