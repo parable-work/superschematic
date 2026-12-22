@@ -207,7 +207,11 @@ type ORMOutput struct {
 	// replace target, relative to the output directory; empty omits it.
 	HasEncryptedFields      bool
 	HasTypedEncryptedFields bool
-	HasBlindIndexFields     bool
+	// QueryPackage is go.orm_query_package = "on" (PARABLE-14140): query.go
+	// and search.go go to the package query/, with exports.go, and the
+	// ORM's package gets query_aliases.go.
+	QueryPackage        bool
+	HasBlindIndexFields bool
 
 	// HasMergeable is true when a table implements Mergeable (D147):
 	// merge.go then holds each one's MergeInto.
@@ -2034,8 +2038,36 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 	if err := checkNotifierQueuesOnSQLite(output); err != nil {
 		return nil, err
 	}
+	if opts.Naming.Go.WritesQueryPackage() {
+		output.QueryPackage = len(queryPackageRefusals(output)) == 0
+	}
 
 	return output, nil
+}
+
+// queryPackageRefusals are the reasons a database keeps its filters in the
+// ORM's package under go.orm_query_package = "on" (PARABLE-14140): the ORM's
+// package must reach inside them. A filter of a
+// database held by access carries the caller's access scope, and one with
+// encrypted fields carries the keys: in the package query/ the ORM could set
+// them only through exported fields that every caller could also set. The
+// SQLite repositories declare a method on each filter, and FindPage builds
+// its terms from query.go's unexported page types; neither is split yet.
+func queryPackageRefusals(output *ORMOutput) []string {
+	var refused []string
+	if output.HeldByAccess() {
+		refused = append(refused, "its reads keep to an access scope")
+	}
+	if output.HasEncryptedFields {
+		refused = append(refused, "it has encrypted fields")
+	}
+	if output.SQLite {
+		refused = append(refused, "it lists the sqlite dialect")
+	}
+	if !output.OmitFindPage {
+		refused = append(refused, `its go.orm_find_page is "on"`)
+	}
+	return refused
 }
 
 // actorOf is actor with the system actor defaulted: the ID the generated
