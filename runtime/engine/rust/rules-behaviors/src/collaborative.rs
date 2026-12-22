@@ -748,8 +748,18 @@ fn json_to_loro_primitive(val: &Value) -> LoroValue {
     }
 }
 
+/// How many lists and maps deep a value of the draft is read: past it is
+/// null. JSON readers stop near it (serde_json at 128), and an update can
+/// nest a value as deep as it has bytes.
+const DEEPEST_VALUE: usize = 100;
+
 fn loro_to_json(val: &LoroValue) -> Value {
+    loro_to_json_at(val, 0)
+}
+
+fn loro_to_json_at(val: &LoroValue, depth: usize) -> Value {
     match val {
+        LoroValue::List(_) | LoroValue::Map(_) if depth == DEEPEST_VALUE => Value::Null,
         LoroValue::Null => Value::Null,
         LoroValue::Bool(b) => Value::Bool(*b),
         LoroValue::I64(i) => Value::from(*i),
@@ -758,7 +768,12 @@ fn loro_to_json(val: &LoroValue) -> Value {
             .unwrap_or(Value::Null),
         LoroValue::String(s) => Value::String(s.as_ref().to_owned()),
         LoroValue::Binary(b) => Value::String(BASE64.encode(b.as_slice())),
-        LoroValue::List(items) => Value::Array(items.iter().map(loro_to_json).collect()),
+        LoroValue::List(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| loro_to_json_at(item, depth + 1))
+                .collect(),
+        ),
         LoroValue::Map(entries) => {
             let mut sorted: BTreeMap<&String, &LoroValue> = BTreeMap::new();
             for (k, v) in entries.iter() {
@@ -766,7 +781,7 @@ fn loro_to_json(val: &LoroValue) -> Value {
             }
             let mut out = Map::new();
             for (k, v) in sorted {
-                out.insert(k.clone(), loro_to_json(v));
+                out.insert(k.clone(), loro_to_json_at(v, depth + 1));
             }
             Value::Object(out)
         }
@@ -2500,5 +2515,34 @@ fn new_blocks(node: &Value, known: &HashSet<String>, made: &mut Vec<Value>) {
             Some(_) => new_blocks(child, known, made),
             None => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_nested_as_deep_as_an_update_can_is_read_on_a_small_stack() {
+        let author = std::thread::Builder::new().stack_size(512 << 20);
+        let update = author.spawn(|| {
+            let doc = LoroDoc::new();
+            let deep = (0..130_000).fold(LoroValue::Null, |held, _| LoroValue::from(vec![held]));
+            let map = doc.get_map("m");
+            map.insert("deep", deep).expect("set");
+            map.insert("kept", vec![LoroValue::from("a")]).expect("set");
+            doc.commit();
+            doc.export(ExportMode::all_updates()).expect("an update")
+        });
+        let update = update.expect("a thread").join().expect("it ends");
+        let reader = std::thread::Builder::new().stack_size(1 << 20);
+        let read = reader.spawn(move || {
+            let doc = LoroDoc::new();
+            doc.import(&update).expect("it loads");
+            loro_to_json(&doc.get_map("m").get_deep_value())
+        });
+        let read = read.expect("a thread").join().expect("it ends");
+        assert_eq!(read["kept"], serde_json::json!(["a"]));
+        assert!(read["deep"].is_array());
     }
 }

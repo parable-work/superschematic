@@ -37,9 +37,19 @@ const ATOM_MARK: &str = "atom";
 /// another, so nothing walks as deep as an update can nest them.
 const DEEPEST: usize = 64;
 
+/// How many lists and maps deep a value of the draft is read: past it is
+/// null. No attribute or mark goes as deep, and an update can nest a value as
+/// deep as it has bytes.
+const DEEPEST_VALUE: usize = 32;
+
 /// A value of the draft as JSON.
 pub fn from_loro(value: &LoroValue) -> Value {
+    json_of(value, 0)
+}
+
+fn json_of(value: &LoroValue, depth: usize) -> Value {
     let json = match value {
+        LoroValue::List(_) | LoroValue::Map(_) if depth == DEEPEST_VALUE => Value::Null,
         LoroValue::Null | LoroValue::Container(_) | LoroValue::Binary(_) => Value::Null,
         LoroValue::Bool(flag) => Value::Bool(*flag),
         LoroValue::I64(whole) => Value::from(*whole),
@@ -47,13 +57,15 @@ pub fn from_loro(value: &LoroValue) -> Value {
             serde_json::Number::from_f64(*float).map_or(Value::Null, Value::Number)
         }
         LoroValue::String(text) => Value::from(text.as_str()),
-        LoroValue::List(items) => Value::Array(items.iter().map(from_loro).collect()),
+        LoroValue::List(items) => {
+            Value::Array(items.iter().map(|item| json_of(item, depth + 1)).collect())
+        }
         LoroValue::Map(members) => {
             let sorted: BTreeMap<&String, &LoroValue> = members.iter().collect();
             Value::Object(
                 sorted
                     .into_iter()
-                    .map(|(name, value)| (name.clone(), from_loro(value)))
+                    .map(|(name, value)| (name.clone(), json_of(value, depth + 1)))
                     .collect(),
             )
         }
@@ -295,6 +307,21 @@ impl Tree {
         }
     }
 
+    // above is each node's nearest block over it that a document wants.
+    fn above(&self, want: &Doc) -> HashMap<TreeID, TreeID> {
+        let mut wanted = HashSet::new();
+        want.walk(&mut |block| wanted.extend(block.id.as_deref().and_then(tree_id)));
+        let mut above = HashMap::new();
+        let mut open: Vec<(TreeID, Option<TreeID>)> =
+            self.roots.iter().map(|root| (*root, None)).collect();
+        while let Some((id, over)) = open.pop() {
+            above.extend(over.map(|over| (id, over)));
+            let over = if wanted.contains(&id) { Some(id) } else { over };
+            open.extend(self.children(id).iter().map(|child| (*child, over)));
+        }
+        above
+    }
+
     fn children(&self, id: TreeID) -> &[TreeID] {
         self.nodes.get(&id).map_or(&[], |node| &node.children)
     }
@@ -434,6 +461,7 @@ pub fn write(tree: &LoroTree, want: &Doc, spec: &Spec) -> LoroResult<()> {
     let mut writer = Writer {
         tree,
         spec,
+        above: held.above(want),
         held,
         shown,
         seen: HashSet::new(),
@@ -466,6 +494,10 @@ struct Writer<'w> {
     shown: HashMap<TreeID, &'w Block>,
     /// The blocks the document has.
     seen: HashSet<TreeID>,
+    /// Of each node under a block the document wants, the nearest such block
+    /// before the write. Between the two are only nodes that have left or
+    /// that no reader knows, which no write moves.
+    above: HashMap<TreeID, TreeID>,
 }
 
 impl Writer<'_> {
@@ -473,6 +505,19 @@ impl Writer<'_> {
     fn named(&mut self, block: &Block) -> Option<TreeID> {
         let id = block.id.as_deref().and_then(tree_id)?;
         (self.held.nodes.contains_key(&id) && self.seen.insert(id)).then_some(id)
+    }
+
+    // stands says whether a block is under its parent and under no other
+    // block the document has: one shown there from inside a block that left
+    // would go along with that block, which the document may have elsewhere.
+    fn stands(&self, block: &Block, parent: Option<TreeID>) -> bool {
+        match block.id.as_deref().and_then(tree_id) {
+            Some(id) => self.above.get(&id).copied() == parent,
+            None => block
+                .children()
+                .iter()
+                .all(|inner| self.stands(inner, parent)),
+        }
     }
 
     // list makes a parent's blocks the ones the document gives it. A list
@@ -490,7 +535,7 @@ impl Writer<'_> {
                     Some(_) => have.id == want.id,
                     None => have == want,
                 })
-        });
+        }) && want.iter().all(|block| self.stands(block, parent));
         if stays {
             for block in want {
                 match self.named(block) {

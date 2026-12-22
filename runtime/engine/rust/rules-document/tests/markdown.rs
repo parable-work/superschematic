@@ -570,6 +570,10 @@ fn a_hostile_text_costs_what_its_length_does() {
         format!("{}{}", long("[", 90_000), long("</u>", 90_000)),
         (1..600).map(|i| format!("{}a", "`".repeat(i))).collect(),
         format!("{}{}", long("*a_ ", 90_000), long("a* ", 90_000)),
+        format!("{}a{}", long("*", 1_000_000), long("*", 1_000_000)),
+        format!("{}![a](/b)", long("\\\n", 200_000)),
+        format!("![a](/b){}c", long("\\\n", 200_000)),
+        format!("{}![a](/b)", long("<br>", 200_000)),
     ])
     .collect();
     for text in &texts {

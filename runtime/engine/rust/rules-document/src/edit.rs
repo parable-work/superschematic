@@ -306,13 +306,15 @@ impl Doc {
             {
                 return;
             }
-            let units = units(block.runs());
-            let same = |(unit, c): (&(Unit, &Marks), &char)| unit.0.shows() == Some(*c);
-            for at in 0..(units.len() + 1).saturating_sub(wanted.len()) {
-                if !wanted.is_empty() && units[at..].iter().zip(&wanted).all(same) {
-                    hits.push((path.to_vec(), at));
-                }
-            }
+            let shown: Vec<Option<char>> = units(block.runs())
+                .iter()
+                .map(|(unit, _)| unit.shows())
+                .collect();
+            hits.extend(
+                places(&shown, &wanted)
+                    .into_iter()
+                    .map(|at| (path.to_vec(), at)),
+            );
         });
         let (path, at) = match hits.as_slice() {
             [hit] => hit.clone(),
@@ -558,6 +560,33 @@ fn units(runs: &[Inline]) -> Vec<(Unit, &Marks)> {
     out
 }
 
+// places is each place a text stands in another, overlapping ones too, read
+// once over (Knuth, Morris and Pratt): both may be long and repeat a letter.
+fn places(text: &[Option<char>], wanted: &[char]) -> Vec<usize> {
+    // For each start of the wanted text, how much of it also ends there.
+    let mut back = vec![0; wanted.len()];
+    let mut held = 0;
+    for at in 1..wanted.len() {
+        while held > 0 && wanted[at] != wanted[held] {
+            held = back[held - 1];
+        }
+        held += usize::from(wanted[at] == wanted[held]);
+        back[at] = held;
+    }
+    let mut out = Vec::new();
+    held = 0;
+    for (at, c) in text.iter().enumerate() {
+        while held > 0 && (held == wanted.len() || *c != Some(wanted[held])) {
+            held = back[held - 1];
+        }
+        held += usize::from(wanted.first().is_some() && *c == Some(wanted[held]));
+        if held > 0 && held == wanted.len() {
+            out.push(at + 1 - held);
+        }
+    }
+    out
+}
+
 fn push_unit(runs: &mut Vec<Inline>, unit: Unit, marks: &Marks) {
     match unit {
         Unit::Char(c) => model::push_text(runs, c.encode_utf8(&mut [0; 4]), marks),
@@ -585,5 +614,41 @@ fn texts(blocks: &[Block], path: &mut Path, visit: &mut impl FnMut(&[usize], &Bl
         }
         texts(block.children(), path, visit);
         path.pop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::places;
+
+    #[test]
+    fn a_text_is_found_at_every_place_it_stands() {
+        // Every text of up to seven letters, with a mention among them, and
+        // every wanted one of up to four.
+        let words = |most: u32, letters: &[Option<char>]| {
+            let mut all = vec![Vec::new()];
+            let mut last = all.clone();
+            for _ in 0..most {
+                last = last
+                    .iter()
+                    .flat_map(|word: &Vec<Option<char>>| {
+                        letters.iter().map(move |c| [&word[..], &[*c]].concat())
+                    })
+                    .collect();
+                all.extend(last.iter().cloned());
+            }
+            all
+        };
+        let wanted = words(4, &[Some('a'), Some('b')]);
+        for text in words(7, &[Some('a'), Some('b'), None]) {
+            for wanted in &wanted {
+                let each = 0..(text.len() + 1).saturating_sub(wanted.len().max(1));
+                let want: Vec<usize> = each
+                    .filter(|&at| !wanted.is_empty() && text[at..].starts_with(wanted))
+                    .collect();
+                let wanted: Vec<char> = wanted.iter().copied().flatten().collect();
+                assert_eq!(places(&text, &wanted), want, "{wanted:?} in {text:?}");
+            }
+        }
     }
 }

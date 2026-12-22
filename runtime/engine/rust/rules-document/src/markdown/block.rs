@@ -1094,9 +1094,7 @@ fn trimmed(mut runs: Vec<Inline>) -> Vec<Inline> {
         model::Piece::Text(text) => text.trim().is_empty(),
         model::Piece::Atom { kind, .. } => kind == "hardBreak",
     };
-    while runs.first().is_some_and(bare) {
-        runs.remove(0);
-    }
+    runs.drain(..runs.iter().take_while(|run| bare(run)).count());
     while runs.last().is_some_and(bare) {
         runs.pop();
     }

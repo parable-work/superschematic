@@ -268,3 +268,79 @@ fn a_tree_nested_past_all_sense_shows_every_block() {
     tree::write(&body, &want, &spec).expect("the write runs");
     assert!(tree::read(&body, &spec).same(&want, &spec));
 }
+
+#[test]
+fn a_value_nested_as_deep_as_an_update_can_be_read_on_a_small_stack() {
+    let deep = |depth: usize| {
+        (0..depth).fold(loro::LoroValue::Null, |held, _| {
+            loro::LoroValue::from(vec![held])
+        })
+    };
+    let author = std::thread::Builder::new().stack_size(512 << 20);
+    let update = author.spawn(move || {
+        let doc = draft(1);
+        let body = doc.get_tree("body");
+        let node = body.create(None).expect("a node");
+        let data = body.get_meta(node).expect("its data");
+        data.insert("type", "paragraph").expect("set");
+        data.insert("a:x", deep(130_000)).expect("set");
+        let text = data
+            .insert_container("text", loro::LoroText::new())
+            .expect("its text");
+        text.insert(0, "words").expect("typed");
+        text.mark(0..5, "bold", deep(120_000)).expect("marked");
+        doc.commit();
+        doc.export(ExportMode::all_updates()).expect("an update")
+    });
+    let update = update.expect("a thread").join().expect("it ends");
+    let reader = std::thread::Builder::new().stack_size(1 << 20);
+    let shown = reader.spawn(move || {
+        let doc = draft(2);
+        doc.import(&update).expect("it loads");
+        read(&doc, &spec())
+    });
+    let shown = shown.expect("a thread").join().expect("it ends");
+    assert_eq!(
+        shown.pointer("/content/0/content/0/text"),
+        Some(&json!("words"))
+    );
+}
+
+#[test]
+fn a_block_that_left_comes_back_inside_the_one_it_held() {
+    let spec = spec();
+    let quote = |id: &str, content: Vec<Value>| json!({ "type": "blockquote", "attrs": { "id": id }, "content": content });
+    let doc = draft(1);
+    let body = doc.get_tree("body");
+    let new = json!({ "type": "blockquote", "content": [
+        { "type": "blockquote", "content": [para("b")] }, { "type": "blockquote", "content": [para("c")] }
+    ] });
+    let shown = written(&doc, &page(vec![new]), &spec);
+    let id = |at: &str| id_at(&shown, at);
+    let (a, b, c) = (
+        id("/content/0"),
+        id("/content/0/content/0"),
+        id("/content/0/content/1"),
+    );
+    let left = loro::TreeID::try_from(a.as_str()).expect("an id");
+    let data = body.get_meta(left).expect("its data");
+    data.insert("gone", true).expect("set");
+    doc.commit();
+    // It shows what it held in its place: b and c.
+    let now = read(&doc, &spec);
+    assert_eq!(
+        [id_at(&now, "/content/0"), id_at(&now, "/content/1")],
+        [b.clone(), c.clone()]
+    );
+    let inner = |at: &str| now.pointer(at).expect("a block").clone();
+    let (words_b, words_c) = (inner("/content/0/content/0"), inner("/content/1/content/0"));
+    // The first list is as it was, and a is wanted inside b.
+    let want = page(vec![
+        quote(&b, vec![words_b, quote(&a, vec![para("a")])]),
+        quote(&c, vec![words_c]),
+    ]);
+    let shown = written(&doc, &want, &spec);
+    let ids = ["/content/0", "/content/0/content/1", "/content/1"].map(|at| id_at(&shown, at));
+    assert_eq!(ids, [b, a, c]);
+    assert_eq!(shown["content"].as_array().map(Vec::len), Some(2));
+}

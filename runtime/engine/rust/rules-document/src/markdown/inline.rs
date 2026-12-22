@@ -372,11 +372,8 @@ impl<'t> Reader<'t> {
                     key,
                     attrs: Map::new(),
                 });
-                for one in [opener, at] {
-                    delims[one].count -= used;
-                    let left = delims[one].sign.to_string().repeat(delims[one].count);
-                    self.nodes[delims[one].node] = Node::Text(left);
-                }
+                delims[opener].count -= used;
+                delims[at].count -= used;
                 if delims[opener].count == 0 {
                     open.pop();
                 }
@@ -384,6 +381,10 @@ impl<'t> Reader<'t> {
             if delims[at].opens && delims[at].count > 0 {
                 open.push(at);
             }
+        }
+        for delim in delims.iter().filter(|delim| delim.count < delim.was) {
+            let left = delim.sign.to_string().repeat(delim.count);
+            self.nodes[delim.node] = Node::Text(left);
         }
     }
 
