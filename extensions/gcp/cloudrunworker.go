@@ -119,7 +119,7 @@ func lowerWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
 //     takes a count outside it to its bound within a minute;
 //   - `<worker>.scaler`, the migrator's role on this pool alone: the
 //     stack's worker pool scaler role, which bootstrap creates with
-//     run.workerPools.get and run.workerPools.update and nothing else
+//     run.workerpools.get and run.workerpools.update and nothing else
 //     (scalerRole). Update is the narrowest permission that sets a count;
 //     it does not let the migrator change the pool's image or
 //     environment, which makes a revision that runs as the worker's
@@ -182,7 +182,7 @@ func scalerRole(v values, stack string) string {
 
 // scalerPermissions are the scaler role's permissions: read a worker pool
 // and set its instance count.
-var scalerPermissions = []string{"run.workerPools.get", "run.workerPools.update"}
+var scalerPermissions = []string{"run.workerpools.get", "run.workerpools.update"}
 
 // scalerNodes annotates pool with its scale document, ignores its count,
 // and returns the scaler's grants and its scheduler job.

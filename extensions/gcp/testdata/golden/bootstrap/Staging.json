@@ -944,8 +944,8 @@
         "properties": {
           "description": "Reads a worker pool of stack Shop and sets its instance count, as the migration job's scale command does",
           "permissions": [
-            "run.workerPools.get",
-            "run.workerPools.update"
+            "run.workerpools.get",
+            "run.workerpools.update"
           ],
           "project": "acme-staging",
           "roleId": "shop_worker_pool_scaler",
