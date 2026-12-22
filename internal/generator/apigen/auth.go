@@ -98,6 +98,26 @@ func ExternalUsers(provider AuthProvider) bool {
 	return ok && p.ExternalUsers()
 }
 
+// DirectoryUserProvider is an optional interface an ExternalUserProvider
+// implements to say that the issuer's directory, and not a first sign-in,
+// creates the project's users (#1323). The loader then adds what the
+// directory sync writes: the deactivatedAt and removedAt of
+// UserExternalIdentity, and in a schema with a @team table the marks on the
+// directory's teams and their members, and DirectorySync. A generated
+// server mounts the identity runtime's SCIM routes, and the API's package
+// exports syncDirectory. The provider's externalSignIn carries the issuer
+// and the SCIM routes' secret (the runtime's DirectorySettings).
+type DirectoryUserProvider interface {
+	DirectoryUsers() bool
+}
+
+// DirectoryUsers reports whether provider signs its users in over the core
+// user model and the issuer's directory creates them (DirectoryUserProvider).
+func DirectoryUsers(provider AuthProvider) bool {
+	p, ok := provider.(DirectoryUserProvider)
+	return ok && ExternalUsers(provider) && p.DirectoryUsers()
+}
+
 // checkExternalUsers holds an API to what a provider that signs users in
 // over the user model needs (ExternalUserProvider): a public API's authDb
 // has a User table to find them in, and no route set takes a password,

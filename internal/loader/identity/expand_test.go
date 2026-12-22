@@ -438,3 +438,53 @@ func TestExpandExternalIdentity(t *testing.T) {
 		t.Errorf("indexes = %+v, want a unique (issuer, subject) and one on user", td.Indexes)
 	}
 }
+
+// TestExpandDirectoryUsers: a project whose issuer's directory creates its
+// users gets the two times the sync keeps on an identity, the marks on the
+// @team and @teamMembers tables, and DirectorySync (#1323). A schema with no
+// teams gets the first alone, and no other project any of them.
+func TestExpandDirectoryUsers(t *testing.T) {
+	names := func(td *ir.TypeDef) []string {
+		var out []string
+		for _, fd := range td.Fields {
+			out = append(out, fd.Name)
+		}
+		return out
+	}
+	withTeams := func() *ir.Schema {
+		schema := userSchema(true)
+		key := func() *ir.FieldDef {
+			return &ir.FieldDef{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true}
+		}
+		schema.Types["Team"] = &ir.TypeDef{Name: "Team", Role: ir.RoleDBTable, Team: &ir.TeamDef{}, Fields: []*ir.FieldDef{key(), {Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true}}}
+		schema.Types["TeamMember"] = &ir.TypeDef{Name: "TeamMember", Role: ir.RoleDBTable, TeamMembers: &ir.TeamMembersDef{}, Fields: []*ir.FieldDef{key()}}
+		return schema
+	}
+
+	login := withTeams()
+	Expand(login, Options{ExternalUsers: true})
+	if login.Types[ir.IdentityDirectorySyncTable] != nil || len(login.Types["Team"].Fields) != 2 || len(login.Types["TeamMember"].Fields) != 1 {
+		t.Errorf("a project whose sign-ins create its users got the directory's tables or marks")
+	}
+
+	directory := withTeams()
+	Expand(directory, Options{ExternalUsers: true, DirectoryUsers: true})
+	if got := names(directory.Types[ir.IdentityExternalIdentityTable]); !slices.Equal(got, []string{"id", "user", "issuer", "subject", "createdAt", "lastSeenAt", "deactivatedAt", "removedAt"}) {
+		t.Errorf("%s has %v", ir.IdentityExternalIdentityTable, got)
+	}
+	if got := names(directory.Types["Team"]); !slices.Equal(got, []string{"id", "name", "directoryExternalId", "directorySyncedAt"}) {
+		t.Errorf("Team has %v", got)
+	}
+	if got := names(directory.Types["TeamMember"]); !slices.Equal(got, []string{"id", "directorySyncedAt"}) {
+		t.Errorf("TeamMember has %v", got)
+	}
+	if td := directory.Types[ir.IdentityDirectorySyncTable]; td == nil || td.Origin != ir.OriginIdentity || !slices.Equal(names(td), []string{"id", "startedAt"}) {
+		t.Errorf("%s = %+v", ir.IdentityDirectorySyncTable, td)
+	}
+
+	alone := userSchema(true)
+	Expand(alone, Options{ExternalUsers: true, DirectoryUsers: true})
+	if alone.Types[ir.IdentityDirectorySyncTable] != nil {
+		t.Errorf("%s was added to a schema with no teams", ir.IdentityDirectorySyncTable)
+	}
+}
