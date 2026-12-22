@@ -16,6 +16,13 @@ import { takeAttrs, type BlockRule, type BlockRules } from './spec.js';
 
 const ATTR = 'a:';
 
+/**
+ * How deep in the tree a block is still shown inside its parent, the core's
+ * number. Below it the blocks of a hostile tree show one after another, so
+ * nothing here or in the editor walks as deep as an update can nest them.
+ */
+const DEEPEST = 64;
+
 /** One node of the tree, as the draft holds it. */
 export interface TreeBlock {
   readonly id: TreeID;
@@ -28,6 +35,9 @@ export interface TreeBlock {
   text: LoroText | undefined;
   /** What the block shows, and what its children show with it. Undefined until it is read again. */
   shown: readonly ProseNode[] | undefined;
+  /** How deep in the tree it was read, and how many levels it is itself: where it stands matters only near the deepest. */
+  depth: number;
+  height: number;
 }
 
 /** What a block is in the editor: the type, attributes and rule it is shown by. */
@@ -71,14 +81,17 @@ export class BlockTree {
       readonly id: TreeID;
       readonly children: readonly Shallow[];
     }
-    const add = (nodes: readonly Shallow[], parent: TreeBlock | undefined): void => {
-      for (const node of nodes) {
-        const block = this.add(node.id, parent, this.childrenOf(parent).length);
+    const open: { readonly nodes: readonly Shallow[]; readonly parent: TreeBlock | undefined }[] = [
+      { nodes: this.tree.getShallowValue() as unknown as readonly Shallow[], parent: undefined },
+    ];
+    for (let next = open.pop(); next !== undefined; next = open.pop()) {
+      for (const node of next.nodes) {
+        const block = this.block(node.id, next.parent);
+        this.childrenOf(next.parent).push(block);
         this.readData(block);
-        add(node.children, block);
+        if (node.children.length > 0) open.push({ nodes: node.children, parent: block });
       }
-    };
-    add(this.tree.getShallowValue() as unknown as readonly Shallow[], undefined);
+    }
   }
 
   private readData(block: TreeBlock): void {
@@ -102,10 +115,26 @@ export class BlockTree {
   // to the Loro tree.
 
   add(id: TreeID, parent: TreeBlock | undefined, index: number): TreeBlock {
-    const block: TreeBlock = { id, parent, children: [], type: undefined, gone: false, attrs: new Map(), text: undefined, shown: undefined };
+    const block = this.block(id, parent);
     this.childrenOf(parent).splice(index, 0, block);
-    this.blocks.set(id, block);
     this.changed(parent);
+    return block;
+  }
+
+  private block(id: TreeID, parent: TreeBlock | undefined): TreeBlock {
+    const block: TreeBlock = {
+      id,
+      parent,
+      children: [],
+      type: undefined,
+      gone: false,
+      attrs: new Map(),
+      text: undefined,
+      shown: undefined,
+      depth: 0,
+      height: 1,
+    };
+    this.blocks.set(id, block);
     return block;
   }
 
@@ -125,11 +154,11 @@ export class BlockTree {
 
   private drop(block: TreeBlock): void {
     this.detach(block);
-    const forget = (gone: TreeBlock): void => {
-      if (this.blocks.get(gone.id) === gone) this.blocks.delete(gone.id);
-      gone.children.forEach(forget);
-    };
-    forget(block);
+    const gone = [block];
+    for (let next = gone.pop(); next !== undefined; next = gone.pop()) {
+      if (this.blocks.get(next.id) === next) this.blocks.delete(next.id);
+      gone.push(...next.children);
+    }
   }
 
   /** A block changed: it and all it stands in are read again. */
@@ -195,7 +224,7 @@ export class BlockTree {
   /** The document the tree shows. An empty one has no block. */
   read(): ProseNode {
     if (this.document === undefined) {
-      const blocks = fit(this.schema, undefined, this.roots.length === 1 ? this.show(this.roots[0]!) : this.roots.flatMap(root => this.show(root)));
+      const blocks = fit(this.schema, undefined, this.roots.flatMap(root => this.show(root, 1)));
       this.document = this.schema.topNodeType.create(null, Fragment.fromArray(blocks));
     }
     return this.document;
@@ -203,28 +232,44 @@ export class BlockTree {
 
   /** Keeps the editor's own node as what a block shows, so the next read compares equal at a glance. */
   prime(block: TreeBlock, node: ProseNode): void {
-    if (block.children.length === 0) block.shown = [node];
+    if (block.children.length > 0 || block.depth === 0) return;
+    block.shown = [node];
   }
 
-  private show(block: TreeBlock): readonly ProseNode[] {
-    if (block.shown === undefined) block.shown = this.build(block);
-    return block.shown;
+  private show(block: TreeBlock, depth: number): readonly ProseNode[] {
+    const shallow = depth + block.height - 1 <= DEEPEST && block.depth + block.height - 1 <= DEEPEST;
+    if (block.shown !== undefined && (block.depth === depth || shallow)) return block.shown;
+    block.depth = depth;
+    if (depth > DEEPEST) return (block.shown = this.flat(block));
+    const kids = block.children.length === 0 ? [] : block.children.flatMap(child => this.show(child, depth + 1));
+    block.height = 1 + block.children.reduce((most, child) => Math.max(most, child.height), 0);
+    return (block.shown = this.build(block, kids));
   }
 
-  private build(block: TreeBlock): ProseNode[] {
+  /** A block below the deepest, and all that is in it, one after another. */
+  private flat(top: TreeBlock): ProseNode[] {
+    const out: ProseNode[] = [];
+    const open = [top];
+    for (let block = open.pop(); block !== undefined; block = open.pop()) {
+      out.push(...this.build(block, []));
+      for (let i = block.children.length - 1; i >= 0; i--) open.push(block.children[i]!);
+    }
+    return out;
+  }
+
+  private build(block: TreeBlock, kids: ProseNode[]): ProseNode[] {
     const { type, rule, attrs } = this.shownAs(block);
-    const kids = block.children.length === 0 ? [] : block.children.flatMap(child => this.show(child));
     const node = (content?: Fragment): ProseNode => this.schema.node(type, { ...attrs, id: block.id }, content);
     if (rule.content === 'text') {
       const content = toContent(this.schema, readText(block.text, type === 'codeBlock'));
       if (block.gone && content.size === 0) return kids;
       return [node(content), ...kids];
     }
-    if (rule.content === 'none') return [node(), ...kids];
     if (this.strayText(block)) {
       const content = toContent(this.schema, readText(block.text, false));
       if (content.size > 0) kids.unshift(this.schema.node(PARAGRAPH, null, content));
     }
+    if (rule.content === 'none') return [node(), ...kids];
     return [node(Fragment.fromArray(fit(this.schema, rule.item, kids)))];
   }
 }

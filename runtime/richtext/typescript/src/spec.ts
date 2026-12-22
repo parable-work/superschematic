@@ -98,10 +98,10 @@ export function codePoints(text: string): number {
  */
 export function isSafeUrl(value: unknown, use: 'href' | 'src'): value is string {
   if (typeof value !== 'string') return false;
-  const url = value.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  const url = value.replace(/[\u0000-\u001f\u007f]/g, '').replace(/^ +| +$/g, '');
   if (url.startsWith('/')) return !/^\/[/\\]/.test(url);
   if (url.startsWith('#')) return use === 'href';
-  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url)?.[1]?.toLowerCase();
+  const scheme = /^([a-z][a-z0-9+.-]*):./is.exec(url)?.[1]?.toLowerCase();
   return scheme === 'http' || scheme === 'https' || (use === 'href' && scheme === 'mailto');
 }
 

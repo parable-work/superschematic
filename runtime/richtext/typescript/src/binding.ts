@@ -283,7 +283,7 @@ export class RichTextBinding {
     if (differs === undefined) return;
     // The edit was one the smallest write does not cover, such as a copy of
     // a block beside the block itself. Every block is looked at once.
-    if (!whole && !refused) {
+    if (!whole && !refused && doc.childCount > 0) {
       this.repairs++;
       this.write(view, true);
     } else this.dispatch(view, differs);

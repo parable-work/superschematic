@@ -377,7 +377,9 @@ export class Writer {
           this.tree.tree.move(want.block.id, parent?.id, cursor);
           this.tree.move(want.block, parent, cursor);
         }
-        if (want.before !== want.node) this.rewrite(want.block, want);
+        // A divider's own text, which shows after it, is now a block's.
+        const stray = this.ruleOf(want.node).content === 'none' && this.tree.strayText(want.block);
+        if (want.before !== want.node || stray) this.rewrite(want.block, want);
       }
       if (want.level) this.place(want.block, want.level);
     }
