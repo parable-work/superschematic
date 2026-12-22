@@ -282,6 +282,29 @@ fn block_tag<'n>(name: &'n str, spec: &'n Spec) -> Option<&'n str> {
     }
 }
 
+// closed_in is what stands before a tag's closing one on its line, and what
+// stands after it.
+fn closed_in<'t>(text: &'t str, name: &str) -> Option<(&'t str, &'t str)> {
+    let mut open = 1;
+    let mut from = 0;
+    while let Some(at) = text[from..].find('<').map(|at| at + from) {
+        from = at + 1;
+        if text[..at].ends_with('\\') {
+            continue;
+        }
+        if let Some((_, len)) = tag::close(&text[at..]).filter(|(one, _)| *one == name) {
+            open -= 1;
+            if open == 0 {
+                return Some((&text[..at], &text[at + len..]));
+            }
+        } else if let Some(tag) = tag::open(&text[at..]) {
+            open += usize::from(tag.name == name && !tag.closed);
+            from = at + tag.len;
+        }
+    }
+    None
+}
+
 // language is a fence's: the first word after it.
 fn language(info: &str) -> Option<String> {
     let word = info.split_whitespace().next()?;
@@ -520,12 +543,17 @@ impl Blocks<'_> {
             column: 0,
             spare: 0,
         };
-        let mut keep = self.continued(&mut cursor);
+        let keep = self.continued(&mut cursor);
         // Whether the line stands where the last one did.
-        let mut same = keep == self.open.len();
+        let same = keep == self.open.len();
         if same && self.leaf_line(&mut cursor) {
             return;
         }
+        self.starts(cursor, keep, same);
+    }
+
+    // starts reads what is left of a line: the blocks it starts, and text.
+    fn starts(&mut self, mut cursor: Cursor<'_>, mut keep: usize, mut same: bool) {
         // Closing tags at the end of the line, for after what is before them.
         let mut closing = Vec::new();
         self.strip_closing(&mut cursor, &mut closing);
@@ -598,7 +626,7 @@ impl Blocks<'_> {
                 self.settle(keep);
                 self.item(&mut cursor, found);
             } else if words.starts_with('<') && !deep {
-                if !self.tag_line(&mut cursor, keep, &mut closing) {
+                if !self.tag_line(&mut cursor, keep) {
                     break;
                 }
             } else {
@@ -736,12 +764,7 @@ impl Blocks<'_> {
 
     // tag_line reads a tag that stands where a block starts: it answers false
     // for one that is no block's, which is text.
-    fn tag_line(
-        &mut self,
-        cursor: &mut Cursor<'_>,
-        keep: usize,
-        closing: &mut Vec<String>,
-    ) -> bool {
+    fn tag_line(&mut self, cursor: &mut Cursor<'_>, keep: usize) -> bool {
         let words = cursor.words();
         if let Some((id, len)) = tag::id(words) {
             cursor.skip_indent();
@@ -841,7 +864,16 @@ impl Blocks<'_> {
         if let Some(open) = self.open.last_mut() {
             open.id = id;
         }
-        self.strip_closing(cursor, closing);
+        // One that closes on its own line, which may have more after it.
+        if let Some((inner, after)) = closed_in(cursor.rest, name) {
+            let place = self.open.len();
+            let mut inside = *cursor;
+            inside.rest = inner;
+            self.starts(inside, place, false);
+            self.settle(place - 1);
+            cursor.take(cursor.rest.len() - after.len());
+            cursor.spare = 0;
+        }
         true
     }
 
