@@ -131,6 +131,10 @@ func TestAUnitWithAFailedStatementRollsBackAndReturnsTheError(t *testing.T) {
 		if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
 			t.Fatalf("err = %v, want the unique violation, wrapped", err)
 		}
+		var refused *rules.ConstraintError
+		if !errors.As(err, &refused) || refused.Message != pgErr.Message {
+			t.Errorf("err = %#v, want it told as a constraint's refusal", err)
+		}
 		want(t, rec.statements, "SAVEPOINT rules_apply", `UPDATE t SET v = $1 WHERE id = $2`, `INSERT INTO t (id, v) VALUES ('b', 0)`, "ROLLBACK TO SAVEPOINT rules_apply", "RELEASE SAVEPOINT rules_apply")
 		// The transaction goes on.
 		if _, err := tx.Exec(ctx, `UPDATE t SET v = 5 WHERE id = 'b'`); err != nil {

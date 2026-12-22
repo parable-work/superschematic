@@ -456,6 +456,16 @@ impl<C: GenericClient + Sync> Store for PgStore<'_, C> {
     fn busy(&self, error: &Error) -> bool {
         busy(error)
     }
+
+    fn constraint(&self, error: &Error) -> Option<String> {
+        let Error::Database(error) = error else {
+            return None;
+        };
+        let db = error
+            .downcast_ref::<tokio_postgres::Error>()?
+            .as_db_error()?;
+        (classify(db) == Class::Conflict).then(|| db.message().to_owned())
+    }
 }
 
 /// Whether an error is another transaction's keeping this one from the

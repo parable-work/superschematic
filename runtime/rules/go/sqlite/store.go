@@ -113,21 +113,31 @@ func (s *store) Apply(ctx context.Context, statements []rules.Statement) (bool, 
 // extended codes (SQLITE_BUSY_SNAPSHOT, ...) hold in their low byte.
 const sqliteBusy = 5
 
+// sqliteConstraint is the primary result code SQLITE_CONSTRAINT, which a
+// trigger's RAISE(ABORT) gives too.
+const sqliteConstraint = 19
+
 // failed is a driver's error as the store returns it: wrapped, and
 // wrapping rules.ErrBusy too when it is SQLITE_BUSY in any of its extended
 // forms. A driver's error with a Code() int, as modernc.org/sqlite's, says
 // so by its code; any other by the text sqlite3_errstr gives the code,
-// "database is locked", which every driver's message carries.
+// "database is locked", which every driver's message carries. A constraint's
+// refusal it wraps in a rules.ConstraintError, told in the same way.
 func failed(err error) error {
 	var coded interface{ Code() int }
-	busy := false
+	busy, constraint := false, false
 	if errors.As(err, &coded) {
 		busy = coded.Code()&0xff == sqliteBusy
+		constraint = coded.Code()&0xff == sqliteConstraint
 	} else {
 		busy = strings.Contains(err.Error(), "database is locked")
+		constraint = strings.Contains(err.Error(), "constraint failed")
 	}
 	if busy {
 		return fmt.Errorf("%w: %w", rules.ErrBusy, err)
+	}
+	if constraint {
+		return fmt.Errorf("rules: %w", &rules.ConstraintError{Message: err.Error(), Err: err})
 	}
 	return fmt.Errorf("rules: %w", err)
 }

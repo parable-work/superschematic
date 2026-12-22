@@ -89,6 +89,10 @@ impl<S: Store> Store for TenantStore<'_, S> {
     fn busy(&self, error: &Error) -> bool {
         self.inner.busy(error)
     }
+
+    fn constraint(&self, error: &Error) -> Option<String> {
+        self.inner.constraint(error)
+    }
 }
 
 fn placeholder(dialect: Dialect, n: usize) -> String {

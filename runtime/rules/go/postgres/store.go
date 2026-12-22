@@ -7,7 +7,9 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -96,7 +98,7 @@ func (s *store) Apply(ctx context.Context, statements []rules.Statement) (bool, 
 		held, err := s.run(ctx, statement)
 		if err != nil {
 			s.undo(ctx)
-			return false, fmt.Errorf("rules: %w", err)
+			return false, fmt.Errorf("rules: %w", constrained(err))
 		}
 		if !held {
 			s.undo(ctx)
@@ -107,6 +109,16 @@ func (s *store) Apply(ctx context.Context, statements []rules.Statement) (bool, 
 		return false, fmt.Errorf("rules: %w", err)
 	}
 	return true, nil
+}
+
+// constrained is a driver's error, in a rules.ConstraintError when a
+// constraint refused the statement: SQLSTATE class 23.
+func constrained(err error) error {
+	var refused *pgconn.PgError
+	if errors.As(err, &refused) && strings.HasPrefix(refused.Code, "23") {
+		return &rules.ConstraintError{Message: refused.Message, Err: err}
+	}
+	return err
 }
 
 // run runs one statement of a unit: whether its check held, or whether its

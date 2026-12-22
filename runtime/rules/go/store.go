@@ -43,6 +43,22 @@ const AnyRows = -1
 // transaction, rolled back, may be tried again.
 var ErrBusy = errors.New("rules: the database is busy")
 
+// ConstraintError is what a store's error wraps when a constraint of the
+// database, or a trigger that raises one, refused a statement of a unit:
+// the unit is undone, and the caller's transaction goes on. A merge into a
+// Collaborative draft whose commit is refused so stays in the draft (#697,
+// #1348).
+type ConstraintError struct {
+	// Message is the database's own account of the refusal.
+	Message string
+	// Err is the driver's error.
+	Err error
+}
+
+func (e *ConstraintError) Error() string { return e.Err.Error() }
+
+func (e *ConstraintError) Unwrap() error { return e.Err }
+
 // Statement is one statement of a change set's apply, its placeholders
 // the store's dialect's ($n or ?n).
 type Statement struct {

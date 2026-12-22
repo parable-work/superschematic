@@ -4377,3 +4377,49 @@ fn run_update_forwards_list_ops_and_skips_sql_on_idempotent_noop() {
         Bind::Uuids(vec![KEY_COLUMN.to_owned(), erin.to_owned()])
     );
 }
+
+/// What follows a constraint's refusal of a command's unit (#697, #1348).
+/// `TestRichHostRustServer` (internal/generator) runs the same on real
+/// databases.
+#[test]
+fn a_merge_the_database_refuses_to_commit_runs_again_held_in_the_draft() {
+    let mut table = order_table();
+    table.uses[0].id = "Collaborative".into();
+    table.uses[0].behavior = "Collaborative".into();
+    let command = |operation: &str| {
+        command(Action::Operation {
+            key: KEY.into(),
+            use_id: "Collaborative".into(),
+            operation: operation.into(),
+            params: json!({"field": "body"}),
+        })
+    };
+    for operation in [
+        "applyUpdate",
+        "editDocument",
+        "annotate",
+        "removeAnnotation",
+    ] {
+        let mut run = command(operation);
+        assert!(run::held_in_draft(&table, &mut run, "title is taken").expect("runs again"));
+        let Action::Operation { params, .. } = &run.action else {
+            panic!("still the operation");
+        };
+        assert_eq!(
+            *params,
+            json!({
+                "field": "body",
+                "_deferCommitReason": {"code": "db_constraint", "message": "title is taken"},
+            })
+        );
+        // Put off already, the refusal stands.
+        assert!(!run::held_in_draft(&table, &mut run, "title is taken").expect("stands"));
+    }
+    let refused = run::held_in_draft(&table, &mut command("commit"), "title is taken")
+        .expect_err("an invalid draft");
+    let refusal = refused.refusal().expect("a refusal");
+    assert_eq!((refusal.code, refusal.status), (Code::Vetoed, 422));
+    assert!(!run::held_in_draft(&table, &mut command("readDraft"), "x").expect("stands"));
+    table.uses[0].behavior = "Workflow".into();
+    assert!(!run::held_in_draft(&table, &mut command("applyUpdate"), "x").expect("stands"));
+}
