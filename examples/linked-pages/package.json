@@ -1,0 +1,8 @@
+{
+  "name": "linked-pages",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A small wiki: pages people write together, with links between them, comments on their words, a block of the wiki's own and a search. A generated TypeScript server over a SQLite file, and a web page with Tiptap and @superschematic/richtext. scripts/build.sh generates the code and puts the packages into node_modules from this checkout; see README.md.",
+  "type": "module",
+  "license": "Apache-2.0"
+}

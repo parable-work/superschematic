@@ -33,7 +33,7 @@ export abstract class Page {
 }
 ```
 
-The column is `JSONB` on Postgres and `TEXT` on SQLite and D1. An optional field with no document is SQL `NULL`, and `null` in JSON. An empty document is `{"type":"doc"}`.
+The column is `JSONB` on Postgres and `TEXT` on SQLite and D1. An optional field with no document is SQL `NULL`, and `null` in JSON. An empty document is `{"type":"doc"}`. To empty the document of a [`Collaborative`](/superschematic/guides/collaborative/) table, write `{"type":"doc","content":[]}`: its fields change by a merge patch, which keeps the old blocks when `content` is left out.
 
 An API's `@source` view or input declares the field as `RichText`, imported from `@superschematic/schema`, and takes its column's blocks.
 
@@ -95,7 +95,7 @@ The generated validators check a document, and so do the repositories before the
 { "field": "body", "validator": "richText", "message": "/content/0/attrs/level: bad_attr" }
 ```
 
-The path is a JSON Pointer into the document. The codes are `not_a_document`, `unknown_version`, `unknown_type`, `wrong_place`, `unknown_attr`, `bad_attr`, `unknown_mark`, `duplicate_mark`, `duplicate_id`, `bad_url`, `empty_text`, `too_deep` and `too_large`. An API answers a body with one with 400. An error lists 20 problems at most and says how many are left.
+The path is a JSON Pointer into the document. The codes are `not_a_document`, `unknown_version`, `unknown_type`, `wrong_place`, `unknown_attr`, `bad_attr`, `unknown_mark`, `duplicate_mark`, `duplicate_id`, `bad_url`, `empty_text`, `too_deep` and `too_large`. An API answers a body with one with 400, and so it does when an operation you wrote hands a repository such a document. An error lists 20 problems at most and says how many are left.
 
 A link's `href` is an `http`, `https` or `mailto` address, a path that starts with one `/`, or a `#` anchor. An image's `src` is an `http` or `https` address or such a path. Any other scheme is `bad_url`, `javascript:` among them however it is written.
 
@@ -123,3 +123,53 @@ A generated record or page shows a document as read-only plain text. A generated
 ## Edit together
 
 A table's [`Collaborative`](/superschematic/guides/collaborative/) may name a `RichText` field among its `fields`.
+
+## In the browser
+
+`@superschematic/richtext` is an editor's half of the field. It binds a [ProseMirror](https://prosemirror.net/) or [Tiptap](https://tiptap.dev/) editor to the draft of a `Collaborative` table, so several people edit one document at once, and it renders a document to HTML. [Build linked, collaborative pages](/superschematic/guides/linked-pages/) goes from a schema to such an editor, and the package's [README](https://github.com/parable-work/superschematic/tree/main/runtime/richtext/typescript#readme) has the whole API.
+
+```ts
+import { Editor } from '@tiptap/core';
+import { LoroDoc } from 'loro-crdt';
+import { bindRichText, type RichTextBinding } from '@superschematic/richtext';
+import { richTextExtensions } from '@superschematic/richtext/tiptap';
+import '@superschematic/richtext/style.css';
+
+let binding: RichTextBinding | undefined;
+const session = createCollaborativeSession(bindCollaborativeRow(sdk.page.collaborative, pageId), {
+  createDoc: () => new LoroDoc(),
+  onPresence: event => binding?.receivePresence(event),
+  onReset: ({ doc }) => binding?.rebind(doc),
+});
+await session.connect();
+
+binding = bindRichText({
+  doc: session.doc,
+  field: 'body',
+  spec: PageViewBodyRichText['x-rich-text'], // from the types package's validators
+  user: { name: 'Ann' },
+  sendPresence: state => session.sendPresence(state),
+});
+const editor = new Editor({ element, extensions: richTextExtensions(binding) });
+```
+
+- Bind after `session.connect()`, which replaces `session.doc`. After a second `connect`, and in `onReset`, call `binding.rebind(session.doc)`.
+- `richTextExtensions` stands in for StarterKit. Leave out extensions that edit the document on their own, such as `TrailingNode` and `UniqueID`, and any second history.
+- With ProseMirror alone, give `binding.plugins()` to the editor's state and open it on `binding.document()`.
+- A mention shows `@`, and a block of your own its name, until you draw it with a node view. A document holds a row's id and not its title.
+
+### Comments
+
+`annotate` hangs a comment's thread on a phrase, and `binding.selectedPhrase()` reads the selection as `annotate` takes it. `commentRanges(editor.state.doc)` lists the phrases under comments, for a sidebar. A person with the level `comment` may annotate a document they cannot edit. Any of them may also take away the mark of another person's thread.
+
+### A document as HTML
+
+`renderRichText` from `@superschematic/richtext/render` needs no DOM, no editor and no Loro, so it runs in a server or a Worker. It escapes every value and checks every url. You give it a row's title and address, and the HTML of your own blocks.
+
+### Limits
+
+- An edit you made in a block that someone has moved since cannot be undone. Undo takes back your own edits alone.
+- When two people cut the same block and each pastes it, its text is there twice. Dragging a block moves it, whoever else drags it.
+- Text that someone types right beside a word you are composing with an input method ends the composition, and the word may show twice.
+- There are no Markdown shortcuts: `# ` at the start of a line makes no heading.
+- A cursor's name comes from the other person's browser, and proves nothing about who it is.

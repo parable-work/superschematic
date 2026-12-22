@@ -63,7 +63,7 @@ Each named field maps deterministically to a Loro container inside the row's `Lo
 
 | Schema field shape | Loro container | Notes |
 | --- | --- | --- |
-| `string` and string scalars (`Markdown`, `Name`, etc.) | `LoroText` | Rich text / ProseMirror (`loro-prosemirror`) and CodeMirror (`loro-codemirror`) compatible |
+| `string` and string scalars (`Markdown`, `Name`, etc.) | `LoroText` | Plain text, for a text box or a code editor (`loro-codemirror`). For headings, lists and links, use a [`RichText`](/superschematic/guides/rich-text/) field |
 | `@jsonField` structs, maps (`Record<K, V>`), `Generic.JSON` | `LoroMap` | Nested objects and arrays become nested Loro containers |
 | Lists (`T[]`) | `LoroMovableList` | Supports concurrent inserts, deletes, and index moves |
 | `RichText` | `LoroTree` | One node per block, with its text and marks. See [Documents](#documents) |
@@ -246,6 +246,7 @@ session.disconnect();
 ### Offline queue and reset on refusal
 
 - **Local-echo deduplication**: Each session tags outbound updates with a `clientId` and ignores its own echoed `draftUpdate` signals.
+- **Lost signals**: A session that misses a `draftUpdate` notices the gap at the next one, or at the stream's next frame, and reads what it lacks from the server. The stream does not have to reconnect.
 - **Offline queue**: Local binary updates queue in FIFO order while offline or experiencing transient 5xx failures and drain automatically with exponential backoff once connectivity returns.
 - **Reset on refusal**: If the server refuses an update with `403`, `404`, `stale_base`, `invalid_update`, `update_too_large`, `document_too_large`, or `rate_limited` — or emits `draftDiscarded` — the session drops its rejected queue, fetches the authoritative snapshot from `readDraft`, recreates its local `LoroDoc`, and invokes `onReset` so editors rebind cleanly.
 

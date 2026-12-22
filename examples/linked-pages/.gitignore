@@ -1,0 +1,5 @@
+# What the web page's script is built to.
+/web/dist/
+# The database the server README.md runs by hand opens.
+/wiki.db
+/wiki.db-*
