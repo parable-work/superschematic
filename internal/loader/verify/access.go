@@ -2,12 +2,14 @@ package verify
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // checkAccess checks a schema's per-record access declarations (D156)
@@ -78,7 +80,7 @@ func checkAudience(schema *ir.Schema, in Input, td *ir.TypeDef, bases map[string
 	}
 	refuseSQLiteReaders(schema, in, td, "@audience", r)
 	for _, fd := range td.Fields {
-		if fd != nil && slices.Contains(ir.AudienceFields, fd.Name) && fd.Origin != ir.OriginAccess {
+		if fd != nil && slices.Contains(td.Audience.Fields(), fd.Name) && fd.Origin != ir.OriginAccess {
 			fail("%s declares %s, a column @audience adds; rename the field", td.Name, fd.Name)
 		}
 	}
@@ -113,8 +115,12 @@ func checkAudience(schema *ir.Schema, in Input, td *ir.TypeDef, bases map[string
 			fail("inheritFrom %s is no to-one relation of %s; name the relation to the row whose audience a row inherits", a.InheritFrom, td.Name)
 		case schema.Types[parent.Relation.Type] == nil || schema.Types[parent.Relation.Type].Audience == nil:
 			fail("inheritFrom %s is a relation to %s, which is no @audience table, so it has no audience to inherit; mark %s @audience", a.InheritFrom, parent.Relation.Type, parent.Relation.Type)
+		case !slices.Equal(schema.Types[parent.Relation.Type].Audience.Levels, a.Levels):
+			fail("inheritFrom %s is a relation to %s, whose @audience lists %s, and this one lists %s; a row that inherits holds its parent's level for level, so give both the same levels",
+				a.InheritFrom, parent.Relation.Type, levelList(schema.Types[parent.Relation.Type].Audience.Levels), levelList(a.Levels))
 		}
 	}
+	checkOperationLevels(in, td, fail)
 	if a.Queue != "" {
 		q := schema.Types[a.Queue]
 		switch {
@@ -122,6 +128,47 @@ func checkAudience(schema *ir.Schema, in Input, td *ir.TypeDef, bases map[string
 			fail("queue names %s, which is no @queue class of %s", a.Queue, schema.Name)
 		case len(q.Fields) == 0 || q.Fields[0].Origin != ir.OriginAccess:
 			fail("queue names %s, which declares fields of its own; declare it with none, and the build fills them", a.Queue)
+		}
+	}
+}
+
+// levelList names an @audience's levels in a message.
+func levelList(levels []string) string {
+	if len(levels) == 0 {
+		return "no levels"
+	}
+	return "the levels " + strings.Join(levels, ", ")
+}
+
+// checkOperationLevels holds each entry of an @audience's operationLevels
+// (#1324) to an operation of a row that a behavior of the table declares,
+// and to no less than a write asks: at read, whoever sees the row could
+// change it.
+func checkOperationLevels(in Input, td *ir.TypeDef, fail func(string, ...any)) {
+	for _, name := range slices.Sorted(maps.Keys(td.Audience.OperationLevels)) {
+		behavior, operation, ok := strings.Cut(name, ".")
+		used := slices.ContainsFunc(td.TableBehaviors(), func(ref ir.BehaviorRef) bool { return ref.Name == behavior })
+		// An extension's behavior is named with its extension: acme.Rating.rate.
+		if i := strings.LastIndex(name, "."); !used && i > 0 {
+			behavior, operation = name[:i], name[i+1:]
+			used = slices.ContainsFunc(td.TableBehaviors(), func(ref ir.BehaviorRef) bool { return ref.Name == behavior })
+		}
+		if !ok || !used {
+			fail("operationLevels names %s, and %s composes no such behavior; name an operation of a behavior it composes, as Comments.pin", name, td.Name)
+			continue
+		}
+		declared, ok := in.registry().Behavior(behavior)
+		if !ok {
+			continue // the behaviors' own check names it
+		}
+		i := slices.IndexFunc(declared.Operations, func(op registry.BehaviorOperation) bool { return op.Name == operation })
+		switch {
+		case i < 0:
+			fail("operationLevels names %s, and %s declares no operation %s", name, behavior, operation)
+		case declared.Operations[i].Scope != "" && declared.Operations[i].Scope != registry.OperationScopeInstance:
+			fail("operationLevels names %s, which runs on no row of %s, so no level of one applies to it", name, td.Name)
+		case td.Audience.OperationLevels[name] == ir.LevelRead && declared.Operations[i].AudienceLevel() != ir.LevelRead:
+			fail("operationLevels gives %s the level read, and it writes; give it comment or edit", name)
 		}
 	}
 }

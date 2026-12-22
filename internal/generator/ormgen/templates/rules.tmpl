@@ -317,6 +317,12 @@ func behaviorOutOfReach(err error, typeName, key string, id any) error {
 	if !errors.Is(err, ErrNotFound) {
 		return err
 	}
+	{{- if .HasAudienceParents }}
+	// A row a proposal's patch names is another's than id's (#1324).
+	if parent := (*ParentNotFoundError)(nil); errors.As(err, &parent) {
+		return err
+	}
+	{{- end }}
 	return behaviorNotFound(&rules.Refusal{Code: rules.CodeNotFound, Status: 404, Class: "EngineError", Message: typeName + " " + key + " does not exist"}, typeName, id)
 }
 {{- end }}

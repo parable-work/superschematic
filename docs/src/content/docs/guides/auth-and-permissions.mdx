@@ -256,7 +256,8 @@ apart from it:
   ([Row rules](/superschematic/guides/api-routes/#row-rules)).
 - `@audience` keeps every read and write of a table in an operation to
   the rows its caller may see, a hand-written implementation's among
-  them. A grant lets a caller who is no user reach a target row and the
+  them, and with `levels` tells who may read a row from who may comment on
+  it and edit it. A grant lets a caller who is no user reach a target row and the
   rows its role reaches from it. `@decrypted({ permission })` makes
   revealing an encrypted field a permission of its own, and the access
   log records each reveal, an agent run's reads, and each call with an

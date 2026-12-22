@@ -216,8 +216,7 @@ pub fn search_tables(
     let copied = Audience {
         effective: "si.audience".to_owned(),
         agents: "si.agents".to_owned(),
-        probe: None,
-        resolve: None,
+        ..Audience::default()
     };
     conditions.extend(audience_conditions(
         definition, &copied, &caller, &mut args, false,

@@ -355,6 +355,16 @@ where
     {{- if .BehaviorsHeld }}
     reach(&tx, ctx, type_name, &key, use_id, operation).await?;
     {{- end }}
+    {{- if .BehaviorLevels }}
+    if let Some(change) = proposed(type_name, use_id, operation, &params) {
+        {{- if .BehaviorMatcher }}
+        let sharer = sharer(behaviors, ctx, type_name)?;
+        {{- else }}
+        let sharer = sharer(ctx);
+        {{- end }}
+        require_change(&tx, ctx, sharer, type_name, &key, change).await?;
+    }
+    {{- end }}
     {{- if .BehaviorStamps }}
     let options = stamped(ctx, type_name, ExecuteOptions::default());
     {{- end }}
@@ -597,6 +607,16 @@ where
     {{- if .BehaviorsHeld }}
     reach(&tx, ctx, type_name, &key, use_id, operation).await?;
     {{- end }}
+    {{- if .BehaviorLevels }}
+    if let Some(change) = proposed(type_name, use_id, operation, &params) {
+        {{- if .BehaviorMatcher }}
+        let sharer = sharer(behaviors, ctx, type_name)?;
+        {{- else }}
+        let sharer = sharer(ctx);
+        {{- end }}
+        require_change(&tx, ctx, sharer, type_name, &key, change).await?;
+    }
+    {{- end }}
     {{- if .BehaviorStamps }}
     let options = stamped(ctx, type_name, options);
     {{- end }}
@@ -703,6 +723,11 @@ fn now_stamped(column: &str) -> ExecuteOptions {
 /// their update and their operation do. A row out of reach is the core's
 /// not_found of a row no live row holds, in its words, so its 404 is a
 /// missing row's; a failure of the check is the server's internal error.
+{{- if .BehaviorLevels }}
+/// On a table whose `@audience` lists levels (#1324) the operation needs
+/// the one RULES_LAYOUT gives it, and a row its caller sees and does not
+/// hold it on is 403, with the level as `needs`.
+{{- end }}
 async fn reach(
     tx: &deadpool_postgres::Transaction<'_>,
     ctx: &RequestContext,
@@ -711,6 +736,20 @@ async fn reach(
     use_id: &str,
     operation: &str,
 ) -> Result<(), ApiError> {
+    {{- if .BehaviorLevels }}
+    let declared = layout()
+        .table(type_name)
+        .and_then(|table| table.uses.iter().find(|used| used.id == use_id))
+        .and_then(|used| {
+            used.operations
+                .iter()
+                .find(|declared| declared.name == operation)
+        });
+    let needs = orm::AudienceNeed::of_operation(
+        declared.and_then(|declared| declared.level.as_deref()),
+        declared.is_none_or(|declared| declared.writes),
+    );
+    {{- else }}
     let writes = layout()
         .table(type_name)
         .and_then(|table| table.uses.iter().find(|used| used.id == use_id))
@@ -720,7 +759,8 @@ async fn reach(
                 .find(|declared| declared.name == operation)
         })
         .is_none_or(|declared| declared.writes);
-    reach_row(tx, ctx, type_name, key, writes).await
+    {{- end }}
+    reach_row(tx, ctx, type_name, key, {{ if .BehaviorLevels }}needs{{ else }}writes{{ end }}).await
 }
 
 /// Refuses a call on the row of `type_name` whose key is `key` when the
@@ -730,7 +770,7 @@ async fn reach_row(
     ctx: &RequestContext,
     type_name: &str,
     key: &str,
-    writes: bool,
+    {{ if .BehaviorLevels }}needs: impl Into<orm::AudienceNeed>{{ else }}writes: bool{{ end }},
 ) -> Result<(), ApiError> {
     let definition = crate::database_types::orm::postgres_definition().map_err(internal)?;
     let {{ if .HasTenancy }}mut {{ end }}repositories = orm::postgres::Repositories::new(tx, definition)
@@ -743,16 +783,111 @@ async fn reach_row(
     {{- end }}
     let repository = repositories.table(type_name).map_err(internal)?;
     match repository
-        .reach(&Value::String(key.to_owned()), writes)
+        .reach(&Value::String(key.to_owned()), {{ if .BehaviorLevels }}needs{{ else }}writes{{ end }})
         .await
     {
         Ok(()) => Ok(()),
         Err(orm::Error::NotFound(_)) => Err(problem(Refusal::not_found(format!(
             "{type_name} {key} does not exist"
         )))),
+        {{- if .BehaviorLevels }}
+        Err(err @ orm::Error::AccessRefused { needs: Some(_), .. }) => Err(err.into()),
+        {{- end }}
         Err(err) => Err(internal(err)),
     }
 }
+{{- if .BehaviorLevels }}
+
+/// The caller a proposal's change of whom a row{{ if .BehaviorMatcher }} of `type_name`{{ end }} is shared with is
+/// held to (#1324): the route's principal with the permissions it holds.
+{{- if .BehaviorMatcher }}
+/// Under an authenticator whose rule is the project's own, it holds the
+/// one the table's `@audience` names when that rule grants it.
+fn sharer(
+    behaviors: &Behaviors,
+    ctx: &RequestContext,
+    type_name: &str,
+) -> Result<orm::Caller, ApiError> {
+    let mut caller = orm::Caller::of(ctx.principal.as_ref());
+    if let Some(authenticator) = &behaviors.matcher {
+        let definition = crate::database_types::orm::postgres_definition().map_err(internal)?;
+        let permission = definition
+            .tables
+            .iter()
+            .find(|table| table.name == type_name)
+            .and_then(|table| table.audience.as_ref())
+            .and_then(|audience| audience.sharing.as_ref())
+            .and_then(|sharing| sharing.permission.as_deref());
+        caller.permissions = matched_permissions(
+            authenticator.as_ref(),
+            &caller.permissions,
+            permission.as_slice(),
+        );
+    }
+    Ok(caller)
+}
+{{- else }}
+fn sharer(ctx: &RequestContext) -> orm::Caller {
+    orm::Caller::of(ctx.principal.as_ref())
+}
+{{- end }}
+
+/// The change `operation` of the use `use_id` proposes to the row, when it
+/// is Revisions' proposal: its approval writes the change, whoever settles
+/// it, so its caller is held as an update that makes it is (#1324).
+fn proposed<'p>(
+    type_name: &str,
+    use_id: &str,
+    operation: &str,
+    params: &'p Value,
+) -> Option<&'p orm::Values> {
+    let proposes = operation == "propose"
+        && layout().table(type_name).is_some_and(|table| {
+            table
+                .uses
+                .iter()
+                .any(|used| used.id == use_id && used.behavior == "Revisions")
+        });
+    params
+        .get("patch")
+        .filter(|_| proposes)
+        .and_then(Value::as_object)
+}
+
+/// Refuses `change`, a proposal's to the row of `type_name` whose key is
+/// `key`, when an update that makes it would be (#1324): 403 for whom the
+/// row is shared with, which its owner changes, and for a row it would move
+/// under that `sharer` reads and may not write; 404 for one that is not
+/// there or it does not see.
+async fn require_change(
+    tx: &deadpool_postgres::Transaction<'_>,
+    ctx: &RequestContext,
+    sharer: orm::Caller,
+    type_name: &str,
+    key: &str,
+    change: &orm::Values,
+) -> Result<(), ApiError> {
+    let definition = crate::database_types::orm::postgres_definition().map_err(internal)?;
+    let {{ if .HasTenancy }}mut {{ end }}repositories = orm::postgres::Repositories::new(tx, definition)
+        .map_err(internal)?
+        .with_access(orm::AccessCaller::of(ctx.principal.as_ref()))
+        .with_caller(sharer);
+    {{- if .HasTenancy }}
+    if let Some(tenant) = ctx.tenant().cloned() {
+        repositories = repositories.with_tenant(tenant);
+    }
+    {{- end }}
+    let repository = repositories.table(type_name).map_err(internal)?;
+    repository
+        .require_change(&Value::String(key.to_owned()), change)
+        .await
+        .map_err(|err| match err {
+            orm::Error::AccessRefused { needs: Some(_), .. }
+            | orm::Error::ParentNotFound { .. } => err.into(),
+            _ => internal(err),
+        })
+}
+{{- end }}
 {{- end }}
 
 /// Whether a refusal of `status` is answered as its problem: an error

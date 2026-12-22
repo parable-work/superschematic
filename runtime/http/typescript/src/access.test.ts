@@ -49,6 +49,38 @@ describe('the audience predicate (D156)', () => {
     const probe = { ...definition, probe: '"doc_view"."id" IN (SELECT "doc"."id" FROM "doc"%s)' };
     expect(audienceConditions(probe, accessCallerOf(null), [], 0)).toEqual(['"doc_view"."id" IN (SELECT "doc"."id" FROM "doc" WHERE "doc"."effective_audience" IS NULL)']);
   });
+
+  // A table whose @audience lists levels (#1324).
+  const leveled = {
+    ...definition,
+    levels: [
+      { level: 'read' as const, effective: '"doc"."effective_audience"' },
+      { level: 'comment' as const, effective: '"doc"."effective_comment"' },
+      { level: 'edit' as const, effective: '"doc"."effective_edit"' },
+    ],
+  };
+  const holds = (column: string) => `("doc"."${column}" IS NULL OR "doc"."${column}" && ARRAY[$1]::uuid[])`;
+
+  test('a level compares its own list beside read, and a write the last', () => {
+    const caller = accessCallerOf({ subject: OWNER });
+    for (const [need, want] of [
+      [false, holds('effective_audience')],
+      ['read', holds('effective_audience')],
+      ['comment', `${holds('effective_audience')} AND ${holds('effective_comment')}`],
+      ['edit', `${holds('effective_audience')} AND ${holds('effective_edit')}`],
+      [true, `${holds('effective_audience')} AND ${holds('effective_edit')}`],
+    ] as const) {
+      const args: unknown[] = [];
+      expect(audienceConditions(leveled, caller, args, 0, need)).toEqual([want]);
+      expect(args).toEqual([OWNER]);
+    }
+    expect(audienceConditions(leveled, accessCallerOf(null), [], 0, 'comment')).toEqual(['"doc"."effective_audience" IS NULL AND "doc"."effective_comment" IS NULL']);
+  });
+
+  test('a level the table does not list is the next one it does', () => {
+    const two = { ...leveled, levels: [leveled.levels[0]!, leveled.levels[2]!] };
+    expect(audienceConditions(two, accessCallerOf({ subject: OWNER }), [], 0, 'comment')).toEqual([`${holds('effective_audience')} AND ${holds('effective_edit')}`]);
+  });
 });
 
 describe("the operation's caller (D156)", () => {

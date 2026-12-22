@@ -63,6 +63,8 @@ export abstract class CreateWorkspaceInput {
   audience: Nullable<string>;
 
   audienceNamed: Nullable<Identity.UUID[]>;
+
+  audienceEdit: Nullable<Identity.UUID[]>;
 }
 
 // The keys of records-db's Encrypted<T> fields, which its config names
@@ -107,12 +109,14 @@ export abstract class PageView {
   audience: string;
 }
 
-// Who may see a workspace.
+// Who may read a workspace, and who may edit it.
 @source(Workspace)
 export abstract class ShareWorkspaceInput {
   audience: Nullable<string>;
 
   audienceNamed: Nullable<Identity.UUID[]>;
+
+  audienceEdit: Nullable<Identity.UUID[]>;
 }
 
 // A ticket.
@@ -125,7 +129,7 @@ export abstract class TicketView {
   title: string;
 }
 
-// A workspace, with who may see it.
+// A workspace, with who may read it and who may edit it.
 @source(Workspace)
 export abstract class WorkspaceView {
   id: Identity.UUID;
@@ -137,6 +141,8 @@ export abstract class WorkspaceView {
   audience: string;
 
   audienceNamed: Nullable<Identity.UUID[]>;
+
+  audienceEdit: Nullable<Identity.UUID[]>;
 }
 
 export class Workspaces extends Authenticated {
@@ -159,11 +165,12 @@ export class Workspaces extends Authenticated {
     throw new Error("schema declaration only");
   }
 
-  // Changes who may see a workspace: its owner alone.
-  @apiDocs({ title: "Share workspace", description: "Changes who may see a workspace: its owner alone.", capability: "workspaces.share-workspace", lifecycle: "active", visibility: "public" })
+  // Changes who may read and edit a workspace: its owner, or an editor who
+  // holds workspaces.share, as the table's @audience says.
+  @apiDocs({ title: "Share workspace", description: "Changes who may read and edit a workspace: its owner, or an editor who holds workspaces.share, as the table's @audience says.", capability: "workspaces.share-workspace", lifecycle: "active", visibility: "public" })
   @mcp({ handle: "share_workspace", invocationPolicy: "auto" })
   @rest(HttpMethod.PATCH, "workspaces/{id}")
-  @tableOperation({ by: ["owner"] })
+  @tableOperation()
   shareWorkspace(id: Identity.UUID, input: ShareWorkspaceInput): WorkspaceView {
     throw new Error("schema declaration only");
   }

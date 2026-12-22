@@ -1648,7 +1648,10 @@ key and a search. Every write keeps to the same rows, and so does a
 behavior's operation on a row: a transition or a Comments post the caller
 may not make is the 404 of a row that is not there. A job, a worker and
 `orm.asSystem()` read every row, and an upsert of an `@audience` table in
-an operation is refused. The TypeScript, Go and Rust repositories apply
+an operation is refused. With `levels` a row says who may read it, who may
+comment on it and who may edit it
+([Read, comment, edit](/superschematic/guides/api-routes/#read-comment-edit)).
+The TypeScript, Go and Rust repositories apply
 the audience on Postgres and on SQLite, a behavior's operation on a row
 among their reads and writes (D201; Rust's on SQLite since #1077), and
 TypeScript's on D1

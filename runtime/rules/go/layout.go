@@ -303,6 +303,11 @@ type Operation struct {
 	// declaration's scope schema: a repository method that takes no key,
 	// which the adapter runs as a command without a row (RunTableOperation).
 	Table bool `json:"table,omitempty"`
+	// Level is, on a table whose @audience lists levels (#1324), the level
+	// the operation's caller needs on the row: read, comment or edit. Empty
+	// on any other table, where Writes says whether the caller must be able
+	// to write the row.
+	Level string `json:"level,omitempty"`
 }
 
 // ParseLayout reads a layout document, refusing one whose table names no

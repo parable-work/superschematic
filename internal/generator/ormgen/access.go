@@ -59,6 +59,13 @@ type AccessModel struct {
 	// ResolveAudience runs it.
 	Resolves []AudienceResolve
 
+	// Levels reports whether a table's @audience lists levels (#1324), and
+	// Parents whether a table's rows inherit an audience from another's: a
+	// write then answers which level it lacks, and holds the row it goes
+	// under to the caller. SharePermission is a table whose @audience names
+	// the permission that shares its rows.
+	Levels, Parents, SharePermission bool
+
 	// Teams and SQLiteTeams are the statement that reads the teams ids are
 	// members of, through every nesting, over the @teamMembers table (#735,
 	// sqlutil.TeamsSQL), on Postgres and on SQLite; empty for a database
@@ -84,6 +91,12 @@ type AccessTable struct {
 	// on a projection of one, holds the view to the source's rows of the
 	// WHERE %s.
 	Effective, Agents, Probe string
+
+	// Levels are the levels a table's @audience lists (#1324), in order,
+	// each with its resolved column, and Sharing who may change whom a row
+	// is shared with; none for a table with no levels.
+	Levels  []sqlutil.AudienceLevel
+	Sharing *sqlutil.AudienceSharing
 
 	// Key is the table's key column, qualified, and KeyKind how a grant's
 	// target id binds to it: uuid, text or int. KeyGo is the key's member
@@ -172,6 +185,10 @@ func accessOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories []Rep
 		}
 		if table.Audience != nil {
 			at.Effective, at.Agents = table.Audience.Effective, table.Audience.Agents
+			at.Levels, at.Sharing = table.Audience.Levels, table.Audience.Sharing
+			model.Levels = model.Levels || len(at.Levels) > 0
+			model.Parents = model.Parents || table.Audience.Parent != nil
+			model.SharePermission = model.SharePermission || at.Sharing != nil && at.Sharing.Permission != ""
 			if table.Audience.Resolve != "" {
 				model.Resolves = append(model.Resolves, AudienceResolve{Type: table.Type, Statement: table.Audience.Resolve, SQLiteStatement: table.Audience.SQLiteResolve})
 			}
@@ -315,3 +332,154 @@ func (o *ORMOutput) HasSQLiteAccess() bool {
 // the Go ones' on SQLite alike.
 func (o *ORMOutput) SQLiteAudienceContains() string    { return sqlutil.SQLiteAudienceContains }
 func (o *ORMOutput) SQLiteAudiencePlaceholder() string { return sqlutil.SQLiteAudiencePlaceholder }
+
+// AudienceWrites is what holds a write of an @audience table's rows beside
+// each row's own audience: the row it inherits through, and on a table with
+// levels (#1324) who changes whom it is shared with.
+type AudienceWrites struct {
+	// Levels reports whether the table's @audience lists levels.
+	Levels bool
+
+	// Parent is the relation the audience is inherited through; nil
+	// without one.
+	Parent *AudienceParentWrite
+
+	// Shared are the members that say whom a row is shared with, and
+	// SharedBy who changes them, as the refusal of another caller words it;
+	// none on a table with no levels.
+	Shared   []AudienceMember
+	SharedBy string
+
+	// Permission is the permission that lets another caller than a row's
+	// owner share it; "" for none.
+	Permission string
+}
+
+// AudienceParentWrite is the relation an audience is inherited through as
+// a write names it, and the type whose row the caller must be able to
+// write.
+type AudienceParentWrite struct {
+	AudienceMember
+	Type string
+}
+
+// AudienceMember is a member a write names: its name in a write (folderId),
+// its column as the database names it and qualified by the table, and the
+// field or the to-one relation that holds it.
+type AudienceMember struct {
+	Member, Column, Qualified string
+	Field                     *Field
+	Relationship              *Relationship
+}
+
+// attachAudiences gives each repository of an @audience table with a parent
+// or levels what holds its writes (AudienceWrites), and marks each table
+// another inherits an audience from (AudienceParent).
+func attachAudiences(repositories []Repository) error {
+	parents := map[string]bool{}
+	for i := range repositories {
+		repo := &repositories[i]
+		model := repo.Table.Audience
+		if model == nil || model.Parent == nil && len(model.Levels) == 0 {
+			continue
+		}
+		writes := &AudienceWrites{Levels: len(model.Levels) > 0}
+		if model.Parent != nil {
+			member, err := repo.audienceMember(model.Parent.Member)
+			if err != nil {
+				return err
+			}
+			if member.Relationship == nil {
+				return fmt.Errorf("ormgen: %s inherits its audience through %s, which is no relation", repo.TypeName, model.Parent.Field)
+			}
+			writes.Parent = &AudienceParentWrite{AudienceMember: member, Type: model.Parent.Type}
+			parents[model.Parent.Type] = true
+		}
+		if model.Sharing != nil {
+			for _, name := range model.Sharing.Members {
+				member, err := repo.audienceMember(name)
+				if err != nil {
+					return err
+				}
+				writes.Shared = append(writes.Shared, member)
+			}
+			writes.SharedBy, writes.Permission = "its owner", model.Sharing.Permission
+			if model.Sharing.Permission != "" {
+				writes.SharedBy += ", or a caller with permission " + model.Sharing.Permission + ","
+			}
+		}
+		repo.AudienceWrites = writes
+	}
+	for i := range repositories {
+		repositories[i].AudienceParent = parents[repositories[i].TypeName]
+	}
+	return nil
+}
+
+// audienceMember is the member of a write of the repository's table named
+// name, a field or a to-one relation's key (folderId).
+func (r *Repository) audienceMember(name string) (AudienceMember, error) {
+	for i := range r.Fields {
+		if f := &r.Fields[i]; f.Name == name {
+			return AudienceMember{Member: name, Column: f.DBName, Qualified: sqlutil.Qualify(r.TableName, f.DBName), Field: f}, nil
+		}
+	}
+	for i := range r.Relationships {
+		if rel := &r.Relationships[i]; !rel.IsArray && rel.FieldName+"Id" == name {
+			return AudienceMember{Member: name, Column: rel.DBColumnName, Qualified: sqlutil.Qualify(r.TableName, rel.DBColumnName), Relationship: rel}, nil
+		}
+	}
+	return AudienceMember{}, fmt.Errorf("ormgen: the @audience of %s names %s, which its repository writes no member of", r.TypeName, name)
+}
+
+// GoField is the member of the table's <Type>Update that sets the member.
+func (m AudienceMember) GoField() string {
+	if m.Relationship != nil {
+		return codegen.ToPascalCase(m.Relationship.FieldName) + "ID"
+	}
+	return codegen.ToPascalCase(m.Field.Name)
+}
+
+// Nullable reports whether an update may clear the member (<GoField>SetNull).
+func (m AudienceMember) Nullable() bool {
+	if m.Relationship != nil {
+		return !m.Relationship.IsRequired
+	}
+	return !m.Field.IsRequired
+}
+
+// IDList reports whether an update may add to the member and take from it
+// (<GoField>Add, <GoField>Remove).
+func (m AudienceMember) IDList() bool { return m.Field != nil && m.Field.IsIDList }
+
+// HasAudienceLevels reports whether a table's @audience lists levels
+// (#1324).
+func (o *ORMOutput) HasAudienceLevels() bool { return o.Access != nil && o.Access.Levels }
+
+// HasAudienceParents reports whether a table's rows inherit an audience
+// from another row, which a write that names it needs its caller to be able
+// to write.
+func (o *ORMOutput) HasAudienceParents() bool { return o.Access != nil && o.Access.Parents }
+
+// HoldsRows reports whether the repository asks of one row, by its key,
+// whether conditions keep it (rowHolds): a table whose rows others inherit
+// from, and one whose own writes ask more than their row's audience.
+func (r Repository) HoldsRows() bool { return r.AudienceWrites != nil || r.AudienceParent }
+
+// HasLevels reports whether the table's @audience lists levels (#1324).
+func (r Repository) HasLevels() bool { return r.AudienceWrites != nil && r.AudienceWrites.Levels }
+
+// AudienceProposes reports whether op, an operation of use, proposes a
+// change of the row's fields, which its approval writes: Revisions'
+// propose, on a table whose audience asks more of an update than its row's.
+func (r Repository) AudienceProposes(use RepositoryUse, op RepositoryOperation) bool {
+	return r.AudienceWrites != nil && use.Behavior == "Revisions" && op.Name == "propose"
+}
+
+// HasAudienceProposals reports whether an operation of the table proposes
+// such a change.
+func (r Repository) HasAudienceProposals() bool {
+	return slices.ContainsFunc(r.Uses, func(use RepositoryUse) bool {
+		return slices.ContainsFunc(use.Operations, func(op RepositoryOperation) bool { return r.AudienceProposes(use, op) })
+	})
+}

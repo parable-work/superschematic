@@ -962,7 +962,8 @@
         "type": "object"
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "level": "comment"
     },
     {
       "name": "begin",
@@ -1155,7 +1156,8 @@
         "type": "object"
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "level": "comment"
     },
     {
       "name": "appendDraft",
@@ -1206,7 +1208,8 @@
       },
       "writes": true,
       "beside": true,
-      "log": false
+      "log": false,
+      "level": "comment"
     },
     {
       "name": "finish",
@@ -1587,7 +1590,8 @@
         "type": "object"
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "level": "comment"
     },
     {
       "name": "interrupt",
@@ -1773,6 +1777,7 @@
       },
       "writes": true,
       "beside": true,
+      "level": "comment",
       "permissions": [
         "moderatePermission"
       ]
@@ -2157,6 +2162,7 @@
       },
       "writes": true,
       "beside": true,
+      "level": "comment",
       "permissions": [
         "moderatePermission"
       ]
@@ -2345,6 +2351,7 @@
       },
       "writes": true,
       "beside": true,
+      "level": "comment",
       "permissions": [
         "moderatePermission"
       ]
@@ -2390,6 +2397,7 @@
       },
       "writes": true,
       "beside": true,
+      "level": "comment",
       "permissions": [
         "moderatePermission"
       ]
@@ -2585,7 +2593,8 @@
         "type": "object"
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "level": "comment"
     },
     {
       "name": "unreact",
@@ -2778,7 +2787,8 @@
         "type": "object"
       },
       "writes": true,
-      "beside": true
+      "beside": true,
+      "level": "comment"
     },
     {
       "name": "pin",
@@ -2964,6 +2974,7 @@
       },
       "writes": true,
       "beside": true,
+      "level": "comment",
       "permissions": [
         "pinPermission"
       ]
@@ -3152,6 +3163,7 @@
       },
       "writes": true,
       "beside": true,
+      "level": "comment",
       "permissions": [
         "pinPermission"
       ]
@@ -3345,6 +3357,7 @@
       },
       "writes": true,
       "beside": true,
+      "level": "comment",
       "permissions": [
         "resolvePermission"
       ]
@@ -3533,6 +3546,7 @@
       },
       "writes": true,
       "beside": true,
+      "level": "comment",
       "permissions": [
         "resolvePermission"
       ]
@@ -3748,6 +3762,7 @@
       },
       "writes": true,
       "beside": true,
+      "level": "comment",
       "permissions": [
         "anchorPermission",
         "moderatePermission"

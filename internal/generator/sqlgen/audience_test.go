@@ -80,6 +80,60 @@ func TestAudienceTriggersOfTheFixture(t *testing.T) {
 	}
 }
 
+// TestAudienceLevelsTriggers: each level of fixture-audience-levels-db has
+// its own resolved list, on Postgres and on SQLite: null up to the level
+// audienceEveryone gives, else the owner and the lists of the level and the
+// later ones, or the parent's of the same level (#1324). The cascade fires
+// on a change of any of them.
+func TestAudienceLevelsTriggers(t *testing.T) {
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-audience-levels-db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := Generate(schema, Options{SchemaName: "fixture-audience-levels-db"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	triggers := map[string]AudienceTrigger{}
+	for _, trigger := range out.AudienceTriggers {
+		triggers[trigger.Table] = trigger
+	}
+	document, sheet := triggers["document"], triggers["sheet"]
+	sqlite := func(trigger AudienceTrigger) string {
+		var b strings.Builder
+		for _, each := range trigger.SQLiteTriggers(sqliteQuote) {
+			b.WriteString(each.Definition)
+		}
+		return b.String()
+	}
+	var cascades strings.Builder
+	for _, cascade := range out.AudienceCascades {
+		cascades.WriteString(cascade.FunctionSQL())
+	}
+	for _, tc := range []struct{ name, body, want string }{
+		{"document", document.FunctionSQL(), `NOT IN ('read', 'comment', 'edit')`},
+		{"document", document.FunctionSQL(), `SELECT p.effective_audience, p.effective_comment, p.effective_edit, p.effective_agents INTO parent_audience, parent_comment, parent_edit, parent_agents`},
+		{"document", document.FunctionSQL(), `WHEN NEW.audience = 'everyone' AND NEW.audience_everyone IN ('comment', 'edit') THEN NULL`},
+		{"document", document.FunctionSQL(), `WHEN NEW.audience = 'everyone' AND NEW.audience_everyone IN ('edit') THEN NULL`},
+		{"document", document.FunctionSQL(), `WHEN NEW.audience IN ('everyone', 'named') THEN own || array_remove(COALESCE(NEW.audience_edit, '{}'::UUID[]), NULL)` + "\n"},
+		{"document", document.FunctionSQL(), `WHEN NEW.audience = 'inherit' AND has_parent THEN parent_edit`},
+		{"sheet", sheet.FunctionSQL(), `NOT IN ('read', 'edit')`},
+		{"document on SQLite", sqlite(document), `SELECT RAISE(ABORT, 'document.audience_everyone is none of read, comment, edit')`},
+		{"document on SQLite", sqlite(document), `"effective_edit" = CASE WHEN "document"."audience" = 'everyone' AND "document"."audience_everyone" IN ('edit') THEN NULL`},
+		{"document on SQLite", sqlite(document), `(SELECT audience_parent."effective_edit" FROM "folder" AS audience_parent`},
+		{"document on SQLite", sqlite(document), `OR NEW."effective_comment" IS NOT CASE`},
+		{"the cascade", cascades.String(), `NEW.effective_edit IS DISTINCT FROM OLD.effective_edit`},
+		{"the cascade", cascades.String(), `NEW.effective_comment IS DISTINCT FROM OLD.effective_comment`},
+	} {
+		if !strings.Contains(tc.body, tc.want) {
+			t.Errorf("%s lacks %s:\n%s", tc.name, tc.want, tc.body)
+		}
+	}
+	if strings.Contains(sheet.FunctionSQL(), "effective_comment") {
+		t.Errorf("sheet lists no comment, and its function resolves it:\n%s", sheet.FunctionSQL())
+	}
+}
+
 // TestAudienceIndexOfTheFixture: each @audience table of fixture-access-db
 // has a GIN index over its effective audience, which create.sql writes
 // (D156).

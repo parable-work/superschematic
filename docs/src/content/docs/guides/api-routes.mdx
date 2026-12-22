@@ -2467,6 +2467,9 @@ the last two.
 | `default` | the audience of a row whose create names none | `inherit` with `inheritFrom`, else `everyone` |
 | `agents` | the agent access of a row whose create names none | `followRole` |
 | `queue` | a `@queue` class, beside `inheritFrom`, whose worker resolves the rows that inherit from a changed parent after the parent's write (#734) | none: in the parent's transaction |
+| `levels` | what a caller may do with a row, from the least: `["read", "comment", "edit"]` or `["read", "edit"]` ([Read, comment, edit](#read-comment-edit)) | none: who sees a row may write it |
+| `sharePermission` | with `levels`, the permission that lets an editor who does not own a row change whom it is shared with | none: the owner alone |
+| `operationLevels` | with `levels`, the level of a behavior's operation where it differs from the operation's own | the operation's own |
 
 A row that inherits and has no parent is its owner's alone, so a row a
 deleted parent leaves behind is not shown to everyone. When a parent's
@@ -2487,6 +2490,12 @@ is the 404 of one that is not there. An agent run sees a row its own id
 or the id of whom it acts for is in the audience of, and writes it only
 when its agent access is `followRole`. A route with no caller sees the
 rows everyone may.
+
+A create that names a row to inherit from, and an update that moves a row
+under one, needs a caller who may write that row (#1324). A folder the
+caller does not see is answered as one that is not there: a 404 when the
+path names it, and the 400 of a reference to no row when the body does. An
+update that gives the parent the row already has asks nothing.
 
 A table that composes behaviors ([A table's behavior
 operations](#a-tables-behavior-operations)) holds their operations to the
@@ -2528,8 +2537,96 @@ from `@superschematic/http-runtime/postgres`, or `/d1`, with
 `currentAccess()` for the caller of the operation being run.
 
 The build checks that `owner` holds an id, that `inheritFrom` is a to-one
-relation to an `@audience` table, that the table declares none of the five
-columns, and that a projection of the table holds its key.
+relation to an `@audience` table, that the table declares none of the
+columns the build adds, and that a projection of the table holds its key.
+
+#### Read, comment, edit
+
+Without `levels`, whoever sees a row may write it, as far as their
+permissions allow. `levels` says who may do what (#1324):
+
+```ts
+@audience<Document>({
+  inheritFrom: "folder",
+  levels: ["read", "comment", "edit"],
+  sharePermission: "documents.share",
+  operationLevels: { "Comments.pin": "edit" },
+})
+export abstract class Document
+  implements Comments<Document, {}>, Revisions<Document, {}> { ... }
+```
+
+Each level includes the ones before it.
+
+| Level | Lets a caller | Named in | Resolved to |
+| --- | --- | --- | --- |
+| `read` | see the row, and run the operations that write nothing | `audienceNamed` | `effectiveAudience` |
+| `comment` | run the operations that add beside the row: Comments' `post`, `edit`, `react`, `pin`, `resolve` and the rest, and Revisions' `propose` | `audienceComment` | `effectiveComment` |
+| `edit` | update and delete the row, and run every other operation that writes | `audienceEdit` | `effectiveEdit` |
+
+The build adds the columns of the levels the table lists, a GIN index over
+each resolved list on Postgres, and `audienceEveryone`. What each
+`audience` gives:
+
+| `audience` | Who holds each level |
+| --- | --- |
+| `private` | the owner holds every level, and no one else any |
+| `named` | the owner holds every level, and each named principal, a user or a team, the level of its list |
+| `everyone` | everyone holds the levels up to `audienceEveryone`, `read` unless a write sets another; the lists add those who hold more |
+| `inherit` | what the parent gives, level for level |
+
+A row anyone in the company may read and two people may edit is
+`{ audience: "everyone", audienceEdit: [ada, grace] }`. The owner always
+holds the last level. A table and the one it inherits from list the same
+levels, which the build checks.
+
+A caller who sees a row and lacks a level is refused with a 403 that says
+which. One who does not see it gets the 404 of a row that is not there, as
+without levels.
+
+```json
+{
+  "type": "about:blank",
+  "title": "Forbidden",
+  "status": 403,
+  "code": "forbidden",
+  "detail": "Document 0198...: the caller needs the level edit on the row",
+  "details": { "needs": "edit" }
+}
+```
+
+An operation of a behavior needs the level its declaration gives. A table
+that does not list that level asks for the next one it does: with
+`["read", "edit"]`, a comment needs `edit`. `operationLevels` sets another
+for one table, by `Behavior.operation`, and never `read` for one that
+writes. A level only opens the operation, and the behavior's own rules
+still hold: Comments lets a thread's author, or a holder of its
+`resolvePermission`, resolve it.
+
+An agent run holds the levels of its own id and of whom it acts for, and a
+level above `read` only when the row's agent access is `followRole`.
+
+**Sharing.** An update of `audience`, `audienceEveryone`, one of the lists
+or the owner needs the row's owner, or an editor who holds
+`sharePermission`; for anyone else it is a 403 whose `details.needs` is
+`share`. A member sent with the value the row already has changes nothing
+and is not refused, so a client may send back the row it read. A change
+proposed through Revisions is held to the same when it is proposed. An
+`updateMany` that sets one of them needs the permission.
+
+**Adding levels to a table that has rows.** Every row starts with
+`audienceEveryone: "read"` and empty comment and edit lists, so until you
+fill them each row is written by its owner alone. To keep what your
+callers can do today, copy each named row's readers into the last level's
+list, and open the last level of the rows everyone sees, in the migration
+that adds the columns:
+
+```sql
+UPDATE document SET audience_edit = audience_named WHERE audience = 'named';
+UPDATE document SET audience_everyone = 'edit' WHERE audience = 'everyone';
+```
+
+The rows that inherit follow their parents'.
 
 #### On SQLite and D1
 

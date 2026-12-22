@@ -489,6 +489,13 @@ function refusalOf(
   if (error instanceof HttpProblem) return error;
   const name = error instanceof Error ? error.name : undefined;
   if (name === 'NoTenantError') return forbidden('Tenant context is required', { cause: error });
+  // A create or a move under a row the caller does not see, or none holds:
+  // answered as the foreign key's violation is.
+  if (name === 'NotFoundError' && typeof (error as { member?: unknown }).member === 'string') {
+    const { member, type } = error as { member: string; type?: string };
+    if (!operation.parents?.includes(member) && operation.body?.includes(member)) return memberRefusal(member, 'reference', `names no ${type ?? 'row'}`, error);
+    return notFound(`${type ?? 'row'} not found`, { cause: error });
+  }
   if (name === 'NotFoundError') return notFound(`${operation.type} not found`, { cause: error });
   if (name === 'VersionConflictError') {
     return conflict(error instanceof Error && error.message !== '' ? error.message : `${operation.type} conflicts with a concurrent write`, { cause: error });

@@ -421,7 +421,7 @@ fn per_record_access_on_sqlite() {
     let made = file.create(&holder, "Request", json!({"unitId": unit_a, "title": "Leaking tap"})).unwrap();
     assert_eq!(made["unitId"], Value::from(unit_a.clone()));
     let refused = file.create(&holder, "Request", json!({"unitId": unit_b, "title": "Not mine"}));
-    assert!(matches!(refused, Err(Error::AccessRefused(_))), "{refused:?}");
+    assert!(matches!(refused, Err(Error::AccessRefused { needs: None, .. })), "{refused:?}");
     assert!(!file.titles(&system, "Request").contains(&"Not mine".to_owned()));
     case("a party with a grant reaches only the rows its role's paths allow");
 

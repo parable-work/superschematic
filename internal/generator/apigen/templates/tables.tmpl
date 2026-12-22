@@ -179,6 +179,10 @@ func tableLiveParent(parent string, err error) error {
 // after it rolled back, as the route answers it (D106, D42): 404 not_found
 // for a key that holds no live row under the path's parents, 401
 // unauthorized for a write that records its caller and has none
+{{- if .AudienceLevels }}, 403
+// forbidden for one of a row the caller sees and does not hold the level
+// on that it needs (levelRefusal)
+{{- end }}
 {{- if .Tables.UsesPaging }}, and the
 // refused cursor's 400 for a page key no row holds
 {{- end }}. Any other error is
@@ -190,6 +194,11 @@ func tableReadError(err error, rows tableRows) error {
 {{- if .Tables.Rules }}
 	if _, refused := rules.AsRefusal(err); refused {
 		return err
+	}
+{{- end }}
+{{- if .AudienceLevels }}
+	if refusal := levelRefusal(err); refusal != nil {
+		return refusal
 	}
 {{- end }}
 	switch {
@@ -236,6 +245,21 @@ func tableWriteError(err error, rows tableRows, parents ...string) error {
 	if errors.Is(err, orm.ErrListLimit) {
 		return UnprocessableEntityError(err.Error(), err).WithCode("unprocessable_entity")
 	}
+	{{- if .AudienceParents }}
+	var missing *orm.ParentNotFoundError
+	if errors.As(err, &missing) {
+		// The row an @audience's inheritFrom names is not there, or is not
+		// one the caller sees: a foreign key that names no row.
+		member, known := rows.Members[missing.Column]
+		for _, parent := range parents {
+			known = known && parent != missing.Column
+		}
+		if !known {
+			return NotFoundError(missing.Type, err).WithCode("not_found")
+		}
+		return refuseTableMember(member, "reference", "names no "+missing.Type)
+	}
+	{{- end }}
 	var refused *pgconn.PgError
 	if !errors.As(err, &refused) {
 		{{- if .DBHasTenancy }}

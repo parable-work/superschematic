@@ -14,10 +14,11 @@ use serde_json::Value;
 
 use super::plan::{key_text, row_key_text, DeletePlan, Plan, PlannedListOp, Statement, UpdatePlan};
 use super::{
-    Column, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreTableOperation,
-    CoreUpdate, CreateOptions, DeadlineClaim, DeadlineRun, Dialect, Error, Fence, FindOptions,
-    Found, MergeResult, PageOptions, RowPage, Table, UpsertManyOptions, UpsertOptions,
-    UpsertStatus, Upserted, Values, WriteOptions, VERSION,
+    AudienceLevel, AudienceNeed, AudienceParent, AudienceSharing, Column, CoreCreate, CoreDeadline,
+    CoreDelete, CoreOperation, CoreRead, CoreTableOperation, CoreUpdate, CreateOptions,
+    DeadlineClaim, DeadlineRun, Dialect, Error, Fence, FindOptions, Found, MergeResult,
+    PageOptions, RowPage, Table, UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values,
+    WriteOptions, VERSION,
 };
 use crate::uuid62::{parse_uuid, uuid_to_base62};
 
@@ -97,6 +98,29 @@ pub(crate) trait Client {
     ) -> impl Future<Output = Result<DeadlineRun, Error>>;
 }
 
+/// The refusal of a write of the row of `table` whose key is `key`, which
+/// the caller reads and does not hold `level` on (#1324).
+fn lacks_level(table: &str, key: &Value, level: AudienceLevel) -> Error {
+    Error::AccessRefused {
+        message: format!(
+            "{table} {}: the caller needs the level {} on the row",
+            text_of(key),
+            level.as_str()
+        ),
+        needs: Some(level.as_str()),
+    }
+}
+
+/// The members of `change` that say whom a row is shared with.
+fn shared_members<'s>(sharing: &'s AudienceSharing, change: &Values) -> Vec<&'s str> {
+    sharing
+        .members
+        .iter()
+        .map(String::as_str)
+        .filter(|member| change.contains_key(*member))
+        .collect()
+}
+
 /// The repository of one table over a client.
 pub(crate) struct Runner<'a, C> {
     pub(crate) plan: Plan<'a>,
@@ -130,12 +154,18 @@ impl<C: Client> Runner<'_, C> {
 
     /// Refuses, as not found, a write of the row whose key is `key` that
     /// the caller may not write (D156): a row the caller may not write is
-    /// not there.
-    pub(crate) async fn require_reach(&self, key: &Value, write: bool) -> Result<(), Error> {
+    /// not there. On a table with levels (#1324) `write` may be one, and a
+    /// row the caller sees and may not write so is the refusal of access
+    /// that names the level it lacks.
+    pub(crate) async fn require_reach(
+        &self,
+        key: &Value,
+        write: impl Into<AudienceNeed>,
+    ) -> Result<(), Error> {
         if !self.plan.kept(self.table) {
             return Ok(());
         }
-        self.reached(key, write).await
+        self.reached(key, write.into()).await
     }
 
     /// [`Self::require_reach`] before a write whose statements name the
@@ -146,22 +176,226 @@ impl<C: Client> Runner<'_, C> {
     /// is (#923): another tenant's row is not there, as for a read of it,
     /// and with no tenant and no system bypass the read is
     /// [`Error::NoTenant`], as any read is.
-    pub(crate) async fn require_tenant_reach(&self, key: &Value, write: bool) -> Result<(), Error> {
+    pub(crate) async fn require_tenant_reach(
+        &self,
+        key: &Value,
+        write: impl Into<AudienceNeed>,
+    ) -> Result<(), Error> {
         if !self.plan.kept(self.table) && !self.table.tenant_scoped {
             return Ok(());
         }
-        self.reached(key, write).await
+        self.reached(key, write.into()).await
     }
 
     /// Reads the live row whose key is `key` as [`Plan::reach`] finds it,
     /// in the active tenant and within the caller's reach, and is not
-    /// found when there is none.
-    async fn reached(&self, key: &Value, write: bool) -> Result<(), Error> {
-        let found = self.rows(&self.plan.reach(key, write)?, 0).await?;
-        if found.is_empty() {
-            return Err(self.not_found(key));
+    /// found when there is none, or on a table with levels the refusal of
+    /// the level the caller lacks on a row it reads.
+    async fn reached(&self, key: &Value, need: AudienceNeed) -> Result<(), Error> {
+        if self.finds(self.table, &self.plan.reach(key, need)?).await? {
+            return Ok(());
+        }
+        let level = self
+            .table
+            .audience
+            .as_ref()
+            .filter(|_| self.plan.session.access.is_some())
+            .and_then(|audience| audience.needed_level(need))
+            .map(|level| level.level);
+        match level {
+            Some(level)
+                if level != AudienceLevel::Read
+                    && self
+                        .finds(self.table, &self.plan.reach(key, false)?)
+                        .await? =>
+            {
+                Err(lacks_level(&self.table.name, key, level))
+            }
+            _ => Err(self.not_found(key)),
+        }
+    }
+
+    /// Whether `statement` reads a row of `table`.
+    async fn finds(&self, table: &Table, statement: &Statement) -> Result<bool, Error> {
+        self.plan.session.traced(&statement.sql);
+        Ok(!self.client.rows(table, statement, 0).await?.is_empty())
+    }
+
+    /// Holds a write of rows that name a row to inherit an audience from to
+    /// the callers who may write that row: a create, and an update that
+    /// moves a row. A parent the caller does not see is the
+    /// [`Error::ParentNotFound`] of one that is not there; one it sees and
+    /// may not write, on a table with levels, the refusal of the level.
+    async fn require_parents(&self, rows: &[Values]) -> Result<(), Error> {
+        let Some(parent) = self
+            .table
+            .audience
+            .as_ref()
+            .and_then(|audience| audience.parent.as_ref())
+            .filter(|_| self.plan.session.access.is_some())
+        else {
+            return Ok(());
+        };
+        let mut keys: Vec<&Value> = Vec::new();
+        for key in rows.iter().filter_map(|row| row.get(&parent.member)) {
+            if !key.is_null() && key.as_str() != Some("") && !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let target = self.plan.definition.table(&parent.table)?;
+        for key in keys {
+            if self
+                .parent_admits(target, parent, key, AudienceNeed::Write)
+                .await?
+            {
+                continue;
+            }
+            let level = target
+                .audience
+                .as_ref()
+                .and_then(|audience| audience.needed_level(AudienceNeed::Write))
+                .map(|level| level.level);
+            if let Some(level) = level {
+                if self
+                    .parent_admits(target, parent, key, AudienceNeed::Read)
+                    .await?
+                {
+                    return Err(lacks_level(&target.name, key, level));
+                }
+            }
+            return Err(Error::ParentNotFound {
+                member: parent.member.clone(),
+                table: target.name.clone(),
+                message: format!("{} {} not found", target.name, text_of(key)),
+            });
         }
         Ok(())
+    }
+
+    /// Whether the audience of the row of `target` whose key is `key` admits
+    /// the caller to `need`; every row of a table without one does.
+    async fn parent_admits(
+        &self,
+        target: &Table,
+        parent: &AudienceParent,
+        key: &Value,
+        need: AudienceNeed,
+    ) -> Result<bool, Error> {
+        match self.plan.parent_reach(target, &parent.member, key, need)? {
+            Some(read) => self.finds(target, &read).await,
+            None => Ok(true),
+        }
+    }
+
+    /// Holds an update of the row whose key is `key`, `change` its members
+    /// by name, to what its audience asks beside writing the row: a move
+    /// under another row to inherit from needs that row
+    /// ([`Self::require_parents`]), and on a table with levels (#1324) a
+    /// change of whom the row is shared with needs its owner, or a caller
+    /// who holds the permission the `@audience` names. A member given the
+    /// value it holds changes nothing, so a client that writes back a row
+    /// it read is held to neither.
+    pub(crate) async fn require_change(&self, key: &Value, change: &Values) -> Result<(), Error> {
+        let Some(audience) = self
+            .table
+            .audience
+            .as_ref()
+            .filter(|_| self.plan.session.access.is_some())
+        else {
+            return Ok(());
+        };
+        if let Some(parent) = &audience.parent {
+            let moved = change
+                .get(&parent.member)
+                .is_some_and(|value| !value.is_null());
+            if moved {
+                let read = self
+                    .plan
+                    .holds_values(key, change, &[&parent.member], None)?;
+                if !self.finds(self.table, &read).await? {
+                    self.require_parents(std::slice::from_ref(change)).await?;
+                }
+            }
+        }
+        let Some(sharing) = &audience.sharing else {
+            return Ok(());
+        };
+        let shared = shared_members(sharing, change);
+        if shared.is_empty() || self.shares_any(sharing) {
+            return Ok(());
+        }
+        let read = self
+            .plan
+            .holds_values(key, change, &shared, Some(&sharing.owner))?;
+        if self.finds(self.table, &read).await? {
+            return Ok(());
+        }
+        Err(Error::AccessRefused {
+            message: format!("{} {}: {}", self.table.name, text_of(key), sharing.rule()),
+            needs: Some("share"),
+        })
+    }
+
+    /// Whether the caller holds the permission that lets it change whom any
+    /// row is shared with.
+    fn shares_any(&self, sharing: &AudienceSharing) -> bool {
+        sharing
+            .permission
+            .as_ref()
+            .is_some_and(|permission| self.plan.session.caller().holds(permission))
+    }
+
+    /// Holds an update of many rows to what the table's audience asks of
+    /// one ([`Self::require_change`]): the row it moves them under is one
+    /// the caller may write, and a change of whom they are shared with
+    /// needs the permission to share any, since they may have many owners.
+    async fn require_change_of_many(&self, update: &Values) -> Result<(), Error> {
+        self.require_parents(std::slice::from_ref(update)).await?;
+        let Some(sharing) = self
+            .table
+            .audience
+            .as_ref()
+            .and_then(|audience| audience.sharing.as_ref())
+            .filter(|_| self.plan.session.access.is_some())
+        else {
+            return Ok(());
+        };
+        if shared_members(sharing, update).is_empty() || self.shares_any(sharing) {
+            return Ok(());
+        }
+        Err(Error::AccessRefused {
+            message: format!(
+                "{}: {}; an update_many that does needs the permission, or update each row by its key",
+                self.table.name,
+                sharing.rule()
+            ),
+            needs: Some("share"),
+        })
+    }
+
+    /// Holds a proposal of Revisions to what an update of its fields asks of
+    /// the row's audience ([`Self::require_change`]): its approval writes
+    /// them, whoever settles it, so who may propose them is asked here.
+    async fn require_proposal(
+        &self,
+        member: &str,
+        operation: &str,
+        key: &Value,
+        params: &Value,
+    ) -> Result<(), Error> {
+        let proposes = operation == "propose"
+            && self
+                .table
+                .behaviors
+                .as_ref()
+                .is_some_and(|behaviors| behaviors.proposals.as_deref() == Some(member));
+        match params.get("patch") {
+            Some(Value::Object(patch)) if proposes => self.require_change(key, patch).await,
+            _ => Ok(()),
+        }
     }
 
     /// Refuses a row a party or an agent run created that its grants do
@@ -178,7 +412,7 @@ impl<C: Client> Runner<'_, C> {
         }
         let key = row.get(&self.table.key).cloned().unwrap_or(Value::Null);
         match self.require_reach(&key, true).await {
-            Err(Error::NotFound(_)) => Err(self.unreached()),
+            Err(Error::NotFound(_) | Error::AccessRefused { .. }) => Err(self.unreached()),
             other => other,
         }
     }
@@ -217,10 +451,13 @@ impl<C: Client> Runner<'_, C> {
     }
 
     fn unreached(&self) -> Error {
-        Error::AccessRefused(format!(
-            "{}: the row is not one the caller's grants reach",
-            self.table.name
-        ))
+        Error::AccessRefused {
+            message: format!(
+                "{}: the row is not one the caller's grants reach",
+                self.table.name
+            ),
+            needs: None,
+        }
     }
 
     /// Refuses an upsert, `upsert_one` or `upsert_many`, of a table whose
@@ -600,6 +837,17 @@ impl<C: Client> Runner<'_, C> {
         input: &Values,
         options: &CreateOptions,
     ) -> Result<Values, Error> {
+        self.require_parents(std::slice::from_ref(input)).await?;
+        self.create_checked(input, options).await
+    }
+
+    /// [`Self::create_one_with`] of a row under a parent the caller may
+    /// write ([`Self::require_parents`]).
+    async fn create_checked(
+        &self,
+        input: &Values,
+        options: &CreateOptions,
+    ) -> Result<Values, Error> {
         let created = if let Some(behaviors) = &self.table.behaviors {
             let mut create = self.plan.core_create(input)?;
             for (member, entry) in &options.behaviors {
@@ -710,11 +958,15 @@ impl<C: Client> Runner<'_, C> {
     }
 
     pub(crate) async fn create_many(&self, inputs: &[Values]) -> Result<Vec<Values>, Error> {
+        self.require_parents(inputs).await?;
         if self.table.behaviors.is_some() {
             // Each row a create of the core's, in order.
             let mut rows = Vec::with_capacity(inputs.len());
             for input in inputs {
-                rows.push(self.create_one(input).await?);
+                rows.push(
+                    self.create_checked(input, &CreateOptions::default())
+                        .await?,
+                );
             }
             return Ok(rows);
         }
@@ -757,6 +1009,7 @@ impl<C: Client> Runner<'_, C> {
             // neither is another tenant's, which the core's update reads by
             // its key (#923).
             self.require_tenant_reach(key, true).await?;
+            self.require_change(key, update).await?;
             let core = self.plan.core_update(key, update, options)?;
             if !options.expected_fences.is_empty() {
                 let expected_fences = self.plan.resolve_expected_fences(options, update)?;
@@ -796,6 +1049,7 @@ impl<C: Client> Runner<'_, C> {
         }
         // A row the caller may not write is not there (D156).
         self.require_reach(key, true).await?;
+        self.require_change(key, update).await?;
         self.plan.refuse_preconditions(options)?;
         match self.plan.update_one(key, update, options)? {
             UpdatePlan::ReadOnly {
@@ -993,6 +1247,7 @@ impl<C: Client> Runner<'_, C> {
         // The statement first, which checks the update and the filter
         // whatever the table.
         let statement = self.plan.update_many(filter, update)?;
+        self.require_change_of_many(update).await?;
         if self.table.behaviors.is_none() {
             let updated = self.execute(&statement).await?;
             if updated > 0 {
@@ -1519,7 +1774,9 @@ impl<C: Client> Runner<'_, C> {
     /// Opened for a caller (D156), it runs only on a row the caller may
     /// write, or for an operation that writes nothing, a row the caller
     /// sees, as an update and a read are held: any other row is not found
-    /// before the core runs. A `@tenantScoped` table's row is its tenant's
+    /// before the core runs. On a table with levels (#1324) it asks the
+    /// level the build gives it, and a proposal of Revisions what an update
+    /// of its fields would. A `@tenantScoped` table's row is its tenant's
     /// (#923): another tenant's is not found in the same words.
     pub(crate) async fn operation(
         &self,
@@ -1529,12 +1786,16 @@ impl<C: Client> Runner<'_, C> {
         params: &Value,
         options: &WriteOptions,
     ) -> Result<Value, Error> {
-        let writes = self
+        let needs = self
             .table
             .behaviors
             .as_ref()
-            .is_none_or(|behaviors| behaviors.writes(member, operation));
-        self.require_tenant_reach(key, writes).await?;
+            .map_or(AudienceNeed::Write, |behaviors| {
+                behaviors.needs(member, operation)
+            });
+        self.require_tenant_reach(key, needs).await?;
+        self.require_proposal(member, operation, key, params)
+            .await?;
         let command = self
             .plan
             .core_operation(member, operation, key, params, options)?;

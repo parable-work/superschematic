@@ -89,7 +89,8 @@ fn refusal(err: &Error) -> Value {
         Error::Encryption(_) => json!("encryption"),
         Error::Definition(message) => json!({"definition": message}),
         Error::Database(message) => json!({"database": message}),
-        Error::AccessRefused(_) => json!("access refused"),
+        Error::AccessRefused { .. } => json!("access refused"),
+        Error::ParentNotFound { .. } => json!("parent not found"),
     }
 }
 

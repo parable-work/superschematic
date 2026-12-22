@@ -1,0 +1,1599 @@
+{
+  "database": "fixture-audience-levels-db",
+  "types": {
+    "Document": {
+      "type": "Document",
+      "table": "document",
+      "key": {
+        "field": "id",
+        "column": "id",
+        "type": "Identity.UUID"
+      },
+      "version": "_version",
+      "own": [
+        {
+          "field": "folderId",
+          "column": "folder_id",
+          "type": "Identity.UUID"
+        },
+        {
+          "field": "title",
+          "column": "title",
+          "type": "string"
+        },
+        {
+          "field": "body",
+          "column": "body",
+          "type": "string"
+        },
+        {
+          "field": "audience",
+          "column": "audience",
+          "type": "string"
+        },
+        {
+          "field": "audienceNamed",
+          "column": "audience_named",
+          "type": "Identity.UUID",
+          "list": true
+        },
+        {
+          "field": "agentAccess",
+          "column": "agent_access",
+          "type": "string"
+        },
+        {
+          "field": "effectiveAudience",
+          "column": "effective_audience",
+          "type": "Identity.UUID",
+          "list": true
+        },
+        {
+          "field": "effectiveAgents",
+          "column": "effective_agents",
+          "type": "string"
+        },
+        {
+          "field": "audienceEveryone",
+          "column": "audience_everyone",
+          "type": "string"
+        },
+        {
+          "field": "audienceComment",
+          "column": "audience_comment",
+          "type": "Identity.UUID",
+          "list": true
+        },
+        {
+          "field": "effectiveComment",
+          "column": "effective_comment",
+          "type": "Identity.UUID",
+          "list": true
+        },
+        {
+          "field": "audienceEdit",
+          "column": "audience_edit",
+          "type": "Identity.UUID",
+          "list": true
+        },
+        {
+          "field": "effectiveEdit",
+          "column": "effective_edit",
+          "type": "Identity.UUID",
+          "list": true
+        }
+      ],
+      "uses": [
+        {
+          "id": "Comments",
+          "behavior": "Comments",
+          "member": "comments",
+          "fields": [],
+          "operations": [
+            {
+              "name": "post",
+              "writes": true,
+              "level": "comment"
+            },
+            {
+              "name": "edit",
+              "writes": true,
+              "level": "comment"
+            },
+            {
+              "name": "deleteMessage",
+              "writes": true,
+              "level": "comment"
+            },
+            {
+              "name": "purge",
+              "writes": true,
+              "level": "comment"
+            },
+            {
+              "name": "react",
+              "writes": true,
+              "level": "comment"
+            },
+            {
+              "name": "unreact",
+              "writes": true,
+              "level": "comment"
+            },
+            {
+              "name": "pin",
+              "writes": true,
+              "level": "edit"
+            },
+            {
+              "name": "unpin",
+              "writes": true,
+              "level": "comment"
+            },
+            {
+              "name": "resolve",
+              "writes": true,
+              "level": "comment"
+            },
+            {
+              "name": "reopen",
+              "writes": true,
+              "level": "comment"
+            },
+            {
+              "name": "markRead",
+              "writes": true,
+              "level": "read"
+            },
+            {
+              "name": "follow",
+              "writes": true,
+              "level": "read"
+            },
+            {
+              "name": "listMessages",
+              "writes": false,
+              "level": "read"
+            },
+            {
+              "name": "getMessage",
+              "writes": false,
+              "level": "read"
+            },
+            {
+              "name": "listEdits",
+              "writes": false,
+              "level": "read"
+            },
+            {
+              "name": "listReactions",
+              "writes": false,
+              "level": "read"
+            },
+            {
+              "name": "listPinned",
+              "writes": false,
+              "level": "read"
+            }
+          ],
+          "tables": [
+            {
+              "name": "messages",
+              "table": "document_comments_messages",
+              "row": "document_id",
+              "key": {
+                "name": "message",
+                "field": "message",
+                "column": "message",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "thread",
+                  "field": "thread",
+                  "column": "thread",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "quotes",
+                  "field": "quotes",
+                  "column": "quotes",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "author",
+                  "field": "author",
+                  "column": "author",
+                  "type": "string"
+                },
+                {
+                  "name": "forSubject",
+                  "field": "forSubject",
+                  "column": "for_subject",
+                  "type": "string"
+                },
+                {
+                  "name": "via",
+                  "field": "via",
+                  "column": "via",
+                  "type": "string"
+                },
+                {
+                  "name": "state",
+                  "field": "state",
+                  "column": "state",
+                  "type": "string"
+                },
+                {
+                  "name": "body",
+                  "field": "body",
+                  "column": "body",
+                  "type": "Text.Markdown"
+                },
+                {
+                  "name": "blocks",
+                  "field": "blocks",
+                  "column": "blocks",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "mentions",
+                  "field": "mentions",
+                  "column": "mentions",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "createdAt",
+                  "field": "createdAt",
+                  "column": "created_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "postedAt",
+                  "field": "postedAt",
+                  "column": "posted_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "stand",
+                  "field": "stand",
+                  "column": "stand",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "editedAt",
+                  "field": "editedAt",
+                  "column": "edited_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "edits",
+                  "field": "edits",
+                  "column": "edits",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "pinned",
+                  "field": "pinned",
+                  "column": "pinned",
+                  "type": "boolean"
+                },
+                {
+                  "name": "clientId",
+                  "field": "clientId",
+                  "column": "client_id",
+                  "type": "string"
+                },
+                {
+                  "name": "resolvedBy",
+                  "field": "resolvedBy",
+                  "column": "resolved_by",
+                  "type": "string"
+                },
+                {
+                  "name": "resolvedFor",
+                  "field": "resolvedFor",
+                  "column": "resolved_for",
+                  "type": "string"
+                },
+                {
+                  "name": "resolvedAt",
+                  "field": "resolvedAt",
+                  "column": "resolved_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "draftLength",
+                  "field": "draftLength",
+                  "column": "draft_length",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "lastAppendAt",
+                  "field": "lastAppendAt",
+                  "column": "last_append_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                }
+              ]
+            },
+            {
+              "name": "drafts",
+              "table": "document_comments_drafts",
+              "row": "document_id",
+              "key": {
+                "name": "chunk",
+                "field": "chunk",
+                "column": "chunk",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "message",
+                  "field": "message",
+                  "column": "message",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "chunkOffset",
+                  "field": "chunkOffset",
+                  "column": "chunk_offset",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "text",
+                  "field": "text",
+                  "column": "text",
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "name": "reads",
+              "table": "document_comments_reads",
+              "row": "document_id",
+              "key": {
+                "name": "subject",
+                "field": "subject",
+                "column": "subject",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "upTo",
+                  "field": "upTo",
+                  "column": "up_to",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "readAt",
+                  "field": "readAt",
+                  "column": "read_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                }
+              ]
+            },
+            {
+              "name": "follows",
+              "table": "document_comments_follows",
+              "row": "document_id",
+              "key": {
+                "name": "follow",
+                "field": "follow",
+                "column": "follow",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "thread",
+                  "field": "thread",
+                  "column": "thread",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "subject",
+                  "field": "subject",
+                  "column": "subject",
+                  "type": "string"
+                },
+                {
+                  "name": "followed",
+                  "field": "followed",
+                  "column": "followed",
+                  "type": "boolean"
+                },
+                {
+                  "name": "readUpTo",
+                  "field": "readUpTo",
+                  "column": "read_up_to",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "updatedAt",
+                  "field": "updatedAt",
+                  "column": "updated_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                }
+              ]
+            },
+            {
+              "name": "deliveries",
+              "table": "document_comments_deliveries",
+              "row": "document_id",
+              "key": {
+                "name": "delivery",
+                "field": "delivery",
+                "column": "delivery",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "message",
+                  "field": "message",
+                  "column": "message",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "subject",
+                  "field": "subject",
+                  "column": "subject",
+                  "type": "string"
+                },
+                {
+                  "name": "mention",
+                  "field": "mention",
+                  "column": "mention",
+                  "type": "boolean"
+                },
+                {
+                  "name": "reply",
+                  "field": "reply",
+                  "column": "reply",
+                  "type": "boolean"
+                },
+                {
+                  "name": "state",
+                  "field": "state",
+                  "column": "state",
+                  "type": "string"
+                },
+                {
+                  "name": "dueAt",
+                  "field": "dueAt",
+                  "column": "due_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "token",
+                  "field": "token",
+                  "column": "token",
+                  "type": "string"
+                },
+                {
+                  "name": "claimedBy",
+                  "field": "claimedBy",
+                  "column": "claimed_by",
+                  "type": "string"
+                },
+                {
+                  "name": "attempts",
+                  "field": "attempts",
+                  "column": "attempts",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "error",
+                  "field": "error",
+                  "column": "error",
+                  "type": "string"
+                },
+                {
+                  "name": "createdAt",
+                  "field": "createdAt",
+                  "column": "created_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "settledAt",
+                  "field": "settledAt",
+                  "column": "settled_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                }
+              ]
+            },
+            {
+              "name": "edits",
+              "table": "document_comments_edits",
+              "row": "document_id",
+              "key": {
+                "name": "edit",
+                "field": "edit",
+                "column": "edit",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "message",
+                  "field": "message",
+                  "column": "message",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "number",
+                  "field": "number",
+                  "column": "number",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "body",
+                  "field": "body",
+                  "column": "body",
+                  "type": "Text.Markdown"
+                },
+                {
+                  "name": "blocks",
+                  "field": "blocks",
+                  "column": "blocks",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "mentions",
+                  "field": "mentions",
+                  "column": "mentions",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "by",
+                  "field": "by",
+                  "column": "by",
+                  "type": "string"
+                },
+                {
+                  "name": "forSubject",
+                  "field": "forSubject",
+                  "column": "for_subject",
+                  "type": "string"
+                },
+                {
+                  "name": "at",
+                  "field": "at",
+                  "column": "at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                }
+              ]
+            },
+            {
+              "name": "reactions",
+              "table": "document_comments_reactions",
+              "row": "document_id",
+              "key": {
+                "name": "reaction",
+                "field": "reaction",
+                "column": "reaction",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "message",
+                  "field": "message",
+                  "column": "message",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "emoji",
+                  "field": "emoji",
+                  "column": "emoji",
+                  "type": "string"
+                },
+                {
+                  "name": "subject",
+                  "field": "subject",
+                  "column": "subject",
+                  "type": "string"
+                },
+                {
+                  "name": "forSubject",
+                  "field": "forSubject",
+                  "column": "for_subject",
+                  "type": "string"
+                },
+                {
+                  "name": "at",
+                  "field": "at",
+                  "column": "at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                }
+              ]
+            }
+          ],
+          "shared": [
+            {
+              "name": "conversations",
+              "table": "document_comments_conversations",
+              "key": {
+                "name": "conversation",
+                "field": "conversation",
+                "column": "conversation",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "lastMessage",
+                  "field": "lastMessage",
+                  "column": "last_message",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "lastReaction",
+                  "field": "lastReaction",
+                  "column": "last_reaction",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "lastStand",
+                  "field": "lastStand",
+                  "column": "last_stand",
+                  "type": "Generic.Int64"
+                }
+              ],
+              "version": "_version"
+            }
+          ],
+          "view": [
+            "messages",
+            "unread"
+          ]
+        },
+        {
+          "id": "Revisions",
+          "behavior": "Revisions",
+          "member": "revisions",
+          "fields": [
+            {
+              "name": "revision",
+              "field": "revisionsRevision",
+              "column": "revisions_revision",
+              "type": "Generic.Int64"
+            }
+          ],
+          "operations": [
+            {
+              "name": "listRevisions",
+              "writes": false,
+              "level": "read"
+            },
+            {
+              "name": "getRevision",
+              "writes": false,
+              "level": "read"
+            },
+            {
+              "name": "propose",
+              "writes": true,
+              "level": "comment"
+            },
+            {
+              "name": "approve",
+              "writes": true,
+              "level": "edit"
+            },
+            {
+              "name": "reject",
+              "writes": true,
+              "level": "edit"
+            },
+            {
+              "name": "listProposals",
+              "writes": false,
+              "level": "read"
+            }
+          ],
+          "tables": [
+            {
+              "name": "revisions",
+              "table": "document_revisions_revisions",
+              "row": "document_id",
+              "key": {
+                "name": "revision",
+                "field": "revision",
+                "column": "revision",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "data",
+                  "field": "data",
+                  "column": "data",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "createdBy",
+                  "field": "createdBy",
+                  "column": "created_by",
+                  "type": "string"
+                },
+                {
+                  "name": "createdAt",
+                  "field": "createdAt",
+                  "column": "created_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "proposal",
+                  "field": "proposal",
+                  "column": "proposal",
+                  "type": "Generic.Int64"
+                }
+              ]
+            },
+            {
+              "name": "proposals",
+              "table": "document_revisions_proposals",
+              "row": "document_id",
+              "key": {
+                "name": "proposal",
+                "field": "proposal",
+                "column": "proposal",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "patch",
+                  "field": "patch",
+                  "column": "patch",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "note",
+                  "field": "note",
+                  "column": "note",
+                  "type": "string"
+                },
+                {
+                  "name": "evidence",
+                  "field": "evidence",
+                  "column": "evidence",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "base",
+                  "field": "base",
+                  "column": "base",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "state",
+                  "field": "state",
+                  "column": "state",
+                  "type": "string"
+                },
+                {
+                  "name": "createdBy",
+                  "field": "createdBy",
+                  "column": "created_by",
+                  "type": "string"
+                },
+                {
+                  "name": "createdAt",
+                  "field": "createdAt",
+                  "column": "created_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "reviewedBy",
+                  "field": "reviewedBy",
+                  "column": "reviewed_by",
+                  "type": "string"
+                },
+                {
+                  "name": "reviewedAt",
+                  "field": "reviewedAt",
+                  "column": "reviewed_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "reason",
+                  "field": "reason",
+                  "column": "reason",
+                  "type": "string"
+                },
+                {
+                  "name": "revision",
+                  "field": "revision",
+                  "column": "revision",
+                  "type": "Generic.Int64"
+                }
+              ]
+            }
+          ],
+          "view": [
+            "pendingProposals"
+          ]
+        }
+      ],
+      "spec": {
+        "name": "Document",
+        "uses": [
+          {
+            "behavior": "Comments",
+            "config": {
+              "resolvePermission": "library.resolve"
+            },
+            "anchor": "type"
+          },
+          {
+            "behavior": "Revisions",
+            "config": {
+              "review": {
+                "permission": "library.review"
+              }
+            },
+            "anchor": "type"
+          }
+        ],
+        "fields": [
+          {
+            "name": "folderId",
+            "type": "Identity.UUID",
+            "relation": {
+              "name": "folder",
+              "type": "Folder"
+            }
+          },
+          {
+            "name": "title",
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "type": "string"
+          },
+          {
+            "name": "audience",
+            "type": "string"
+          },
+          {
+            "name": "audienceNamed",
+            "type": "Identity.UUID"
+          },
+          {
+            "name": "agentAccess",
+            "type": "string"
+          },
+          {
+            "name": "effectiveAudience",
+            "type": "Identity.UUID"
+          },
+          {
+            "name": "effectiveAgents",
+            "type": "string"
+          },
+          {
+            "name": "audienceEveryone",
+            "type": "string"
+          },
+          {
+            "name": "audienceComment",
+            "type": "Identity.UUID"
+          },
+          {
+            "name": "effectiveComment",
+            "type": "Identity.UUID"
+          },
+          {
+            "name": "audienceEdit",
+            "type": "Identity.UUID"
+          },
+          {
+            "name": "effectiveEdit",
+            "type": "Identity.UUID"
+          }
+        ]
+      }
+    },
+    "Sheet": {
+      "type": "Sheet",
+      "table": "sheet",
+      "key": {
+        "field": "id",
+        "column": "id",
+        "type": "Identity.UUID"
+      },
+      "version": "_version",
+      "own": [
+        {
+          "field": "owner",
+          "column": "owner",
+          "type": "Identity.UUID"
+        },
+        {
+          "field": "title",
+          "column": "title",
+          "type": "string"
+        },
+        {
+          "field": "audience",
+          "column": "audience",
+          "type": "string"
+        },
+        {
+          "field": "audienceNamed",
+          "column": "audience_named",
+          "type": "Identity.UUID",
+          "list": true
+        },
+        {
+          "field": "agentAccess",
+          "column": "agent_access",
+          "type": "string"
+        },
+        {
+          "field": "effectiveAudience",
+          "column": "effective_audience",
+          "type": "Identity.UUID",
+          "list": true
+        },
+        {
+          "field": "effectiveAgents",
+          "column": "effective_agents",
+          "type": "string"
+        },
+        {
+          "field": "audienceEveryone",
+          "column": "audience_everyone",
+          "type": "string"
+        },
+        {
+          "field": "audienceEdit",
+          "column": "audience_edit",
+          "type": "Identity.UUID",
+          "list": true
+        },
+        {
+          "field": "effectiveEdit",
+          "column": "effective_edit",
+          "type": "Identity.UUID",
+          "list": true
+        }
+      ],
+      "uses": [
+        {
+          "id": "Comments",
+          "behavior": "Comments",
+          "member": "comments",
+          "fields": [],
+          "operations": [
+            {
+              "name": "post",
+              "writes": true,
+              "level": "edit"
+            },
+            {
+              "name": "edit",
+              "writes": true,
+              "level": "edit"
+            },
+            {
+              "name": "deleteMessage",
+              "writes": true,
+              "level": "edit"
+            },
+            {
+              "name": "purge",
+              "writes": true,
+              "level": "edit"
+            },
+            {
+              "name": "react",
+              "writes": true,
+              "level": "edit"
+            },
+            {
+              "name": "unreact",
+              "writes": true,
+              "level": "edit"
+            },
+            {
+              "name": "pin",
+              "writes": true,
+              "level": "edit"
+            },
+            {
+              "name": "unpin",
+              "writes": true,
+              "level": "edit"
+            },
+            {
+              "name": "resolve",
+              "writes": true,
+              "level": "edit"
+            },
+            {
+              "name": "reopen",
+              "writes": true,
+              "level": "edit"
+            },
+            {
+              "name": "markRead",
+              "writes": true,
+              "level": "read"
+            },
+            {
+              "name": "follow",
+              "writes": true,
+              "level": "read"
+            },
+            {
+              "name": "listMessages",
+              "writes": false,
+              "level": "read"
+            },
+            {
+              "name": "getMessage",
+              "writes": false,
+              "level": "read"
+            },
+            {
+              "name": "listEdits",
+              "writes": false,
+              "level": "read"
+            },
+            {
+              "name": "listReactions",
+              "writes": false,
+              "level": "read"
+            },
+            {
+              "name": "listPinned",
+              "writes": false,
+              "level": "read"
+            }
+          ],
+          "tables": [
+            {
+              "name": "messages",
+              "table": "sheet_comments_messages",
+              "row": "sheet_id",
+              "key": {
+                "name": "message",
+                "field": "message",
+                "column": "message",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "thread",
+                  "field": "thread",
+                  "column": "thread",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "quotes",
+                  "field": "quotes",
+                  "column": "quotes",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "author",
+                  "field": "author",
+                  "column": "author",
+                  "type": "string"
+                },
+                {
+                  "name": "forSubject",
+                  "field": "forSubject",
+                  "column": "for_subject",
+                  "type": "string"
+                },
+                {
+                  "name": "via",
+                  "field": "via",
+                  "column": "via",
+                  "type": "string"
+                },
+                {
+                  "name": "state",
+                  "field": "state",
+                  "column": "state",
+                  "type": "string"
+                },
+                {
+                  "name": "body",
+                  "field": "body",
+                  "column": "body",
+                  "type": "Text.Markdown"
+                },
+                {
+                  "name": "blocks",
+                  "field": "blocks",
+                  "column": "blocks",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "mentions",
+                  "field": "mentions",
+                  "column": "mentions",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "createdAt",
+                  "field": "createdAt",
+                  "column": "created_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "postedAt",
+                  "field": "postedAt",
+                  "column": "posted_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "stand",
+                  "field": "stand",
+                  "column": "stand",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "editedAt",
+                  "field": "editedAt",
+                  "column": "edited_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "edits",
+                  "field": "edits",
+                  "column": "edits",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "pinned",
+                  "field": "pinned",
+                  "column": "pinned",
+                  "type": "boolean"
+                },
+                {
+                  "name": "clientId",
+                  "field": "clientId",
+                  "column": "client_id",
+                  "type": "string"
+                },
+                {
+                  "name": "resolvedBy",
+                  "field": "resolvedBy",
+                  "column": "resolved_by",
+                  "type": "string"
+                },
+                {
+                  "name": "resolvedFor",
+                  "field": "resolvedFor",
+                  "column": "resolved_for",
+                  "type": "string"
+                },
+                {
+                  "name": "resolvedAt",
+                  "field": "resolvedAt",
+                  "column": "resolved_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "draftLength",
+                  "field": "draftLength",
+                  "column": "draft_length",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "lastAppendAt",
+                  "field": "lastAppendAt",
+                  "column": "last_append_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                }
+              ]
+            },
+            {
+              "name": "drafts",
+              "table": "sheet_comments_drafts",
+              "row": "sheet_id",
+              "key": {
+                "name": "chunk",
+                "field": "chunk",
+                "column": "chunk",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "message",
+                  "field": "message",
+                  "column": "message",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "chunkOffset",
+                  "field": "chunkOffset",
+                  "column": "chunk_offset",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "text",
+                  "field": "text",
+                  "column": "text",
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "name": "reads",
+              "table": "sheet_comments_reads",
+              "row": "sheet_id",
+              "key": {
+                "name": "subject",
+                "field": "subject",
+                "column": "subject",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "upTo",
+                  "field": "upTo",
+                  "column": "up_to",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "readAt",
+                  "field": "readAt",
+                  "column": "read_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                }
+              ]
+            },
+            {
+              "name": "follows",
+              "table": "sheet_comments_follows",
+              "row": "sheet_id",
+              "key": {
+                "name": "follow",
+                "field": "follow",
+                "column": "follow",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "thread",
+                  "field": "thread",
+                  "column": "thread",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "subject",
+                  "field": "subject",
+                  "column": "subject",
+                  "type": "string"
+                },
+                {
+                  "name": "followed",
+                  "field": "followed",
+                  "column": "followed",
+                  "type": "boolean"
+                },
+                {
+                  "name": "readUpTo",
+                  "field": "readUpTo",
+                  "column": "read_up_to",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "updatedAt",
+                  "field": "updatedAt",
+                  "column": "updated_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                }
+              ]
+            },
+            {
+              "name": "deliveries",
+              "table": "sheet_comments_deliveries",
+              "row": "sheet_id",
+              "key": {
+                "name": "delivery",
+                "field": "delivery",
+                "column": "delivery",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "message",
+                  "field": "message",
+                  "column": "message",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "subject",
+                  "field": "subject",
+                  "column": "subject",
+                  "type": "string"
+                },
+                {
+                  "name": "mention",
+                  "field": "mention",
+                  "column": "mention",
+                  "type": "boolean"
+                },
+                {
+                  "name": "reply",
+                  "field": "reply",
+                  "column": "reply",
+                  "type": "boolean"
+                },
+                {
+                  "name": "state",
+                  "field": "state",
+                  "column": "state",
+                  "type": "string"
+                },
+                {
+                  "name": "dueAt",
+                  "field": "dueAt",
+                  "column": "due_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "token",
+                  "field": "token",
+                  "column": "token",
+                  "type": "string"
+                },
+                {
+                  "name": "claimedBy",
+                  "field": "claimedBy",
+                  "column": "claimed_by",
+                  "type": "string"
+                },
+                {
+                  "name": "attempts",
+                  "field": "attempts",
+                  "column": "attempts",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "error",
+                  "field": "error",
+                  "column": "error",
+                  "type": "string"
+                },
+                {
+                  "name": "createdAt",
+                  "field": "createdAt",
+                  "column": "created_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                },
+                {
+                  "name": "settledAt",
+                  "field": "settledAt",
+                  "column": "settled_at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                }
+              ]
+            },
+            {
+              "name": "edits",
+              "table": "sheet_comments_edits",
+              "row": "sheet_id",
+              "key": {
+                "name": "edit",
+                "field": "edit",
+                "column": "edit",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "message",
+                  "field": "message",
+                  "column": "message",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "number",
+                  "field": "number",
+                  "column": "number",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "body",
+                  "field": "body",
+                  "column": "body",
+                  "type": "Text.Markdown"
+                },
+                {
+                  "name": "blocks",
+                  "field": "blocks",
+                  "column": "blocks",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "mentions",
+                  "field": "mentions",
+                  "column": "mentions",
+                  "type": "Generic.JSON"
+                },
+                {
+                  "name": "by",
+                  "field": "by",
+                  "column": "by",
+                  "type": "string"
+                },
+                {
+                  "name": "forSubject",
+                  "field": "forSubject",
+                  "column": "for_subject",
+                  "type": "string"
+                },
+                {
+                  "name": "at",
+                  "field": "at",
+                  "column": "at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                }
+              ]
+            },
+            {
+              "name": "reactions",
+              "table": "sheet_comments_reactions",
+              "row": "sheet_id",
+              "key": {
+                "name": "reaction",
+                "field": "reaction",
+                "column": "reaction",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "message",
+                  "field": "message",
+                  "column": "message",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "emoji",
+                  "field": "emoji",
+                  "column": "emoji",
+                  "type": "string"
+                },
+                {
+                  "name": "subject",
+                  "field": "subject",
+                  "column": "subject",
+                  "type": "string"
+                },
+                {
+                  "name": "forSubject",
+                  "field": "forSubject",
+                  "column": "for_subject",
+                  "type": "string"
+                },
+                {
+                  "name": "at",
+                  "field": "at",
+                  "column": "at",
+                  "type": "Temporal.DateTime",
+                  "convert": "epochMillis"
+                }
+              ]
+            }
+          ],
+          "shared": [
+            {
+              "name": "conversations",
+              "table": "sheet_comments_conversations",
+              "key": {
+                "name": "conversation",
+                "field": "conversation",
+                "column": "conversation",
+                "type": "string"
+              },
+              "fields": [
+                {
+                  "name": "lastMessage",
+                  "field": "lastMessage",
+                  "column": "last_message",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "lastReaction",
+                  "field": "lastReaction",
+                  "column": "last_reaction",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "lastStand",
+                  "field": "lastStand",
+                  "column": "last_stand",
+                  "type": "Generic.Int64"
+                }
+              ],
+              "version": "_version"
+            }
+          ],
+          "view": [
+            "messages",
+            "unread"
+          ]
+        }
+      ],
+      "spec": {
+        "name": "Sheet",
+        "uses": [
+          {
+            "behavior": "Comments",
+            "anchor": "type"
+          }
+        ],
+        "fields": [
+          {
+            "name": "owner",
+            "type": "Identity.UUID"
+          },
+          {
+            "name": "title",
+            "type": "string"
+          },
+          {
+            "name": "audience",
+            "type": "string"
+          },
+          {
+            "name": "audienceNamed",
+            "type": "Identity.UUID"
+          },
+          {
+            "name": "agentAccess",
+            "type": "string"
+          },
+          {
+            "name": "effectiveAudience",
+            "type": "Identity.UUID"
+          },
+          {
+            "name": "effectiveAgents",
+            "type": "string"
+          },
+          {
+            "name": "audienceEveryone",
+            "type": "string"
+          },
+          {
+            "name": "audienceEdit",
+            "type": "Identity.UUID"
+          },
+          {
+            "name": "effectiveEdit",
+            "type": "Identity.UUID"
+          }
+        ]
+      }
+    }
+  }
+}

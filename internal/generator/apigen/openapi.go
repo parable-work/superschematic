@@ -612,6 +612,9 @@ func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, sc
 		if endpoint.BehaviorOperation() != nil || (endpoint.TableOperation() != nil && len(endpoint.TableOperation().Behaviors) > 0) {
 			addBehaviorErrorResponses(operation["responses"].(map[string]interface{}))
 		}
+		// An operation on a table whose @audience lists levels declares the
+		// 403 of a caller who holds a lower one (#1324).
+		addAudienceErrorResponses(operation["responses"].(map[string]interface{}), endpoint, schema, dependencies)
 		// A graph operation declares the refusals of the graph's engine and
 		// of its route (D138).
 		if graph := endpoint.GraphOperation(); graph != nil {

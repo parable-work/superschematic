@@ -998,6 +998,13 @@ func tablesOf(schema *ir.Schema, dependencies map[string]*ir.Schema, first bool)
 		case td == nil:
 		case td.Audience != nil:
 			tables[i].Audience = AudienceOf(td)
+			if err := audienceWrites(tables[i].Audience, &tables[i], td); err != nil {
+				refused[td.Name] = fmt.Errorf("table %s: %w", td.Name, err)
+				if first {
+					return nil, refused
+				}
+				continue
+			}
 			if td.Audience.Queue != "" && td.Audience.InheritFrom != "" {
 				var parent TableModel
 				for _, fd := range td.Fields {
@@ -1138,6 +1145,45 @@ type AudienceModel struct {
 	// row; none once no row is left. A repository on SQLite carries it as
 	// its Resolve.
 	SQLiteResolve string
+
+	// Parent is the to-one relation a table's audience is inherited
+	// through, nil without one and on a view: a create under a row, and an
+	// update that moves a row under another, needs the caller to be able to
+	// write that row.
+	Parent *AudienceParent
+
+	// Levels are the levels of a table whose @audience lists some (#1324),
+	// in order, read first, whose column is Effective; none on any other
+	// table and on a view, which is only read.
+	Levels []AudienceLevel
+
+	// Sharing is who may change whom a row is shared with, on a table with
+	// Levels; nil on any other.
+	Sharing *AudienceSharing
+}
+
+// AudienceParent is the relation an @audience table inherits through: the
+// relation's field, the member its key is written as (folderId), the
+// quoted column that holds it, and the table it names, by type.
+type AudienceParent struct {
+	Field, Member, Column, Type string
+}
+
+// AudienceLevel is one level of an @audience table (#1324): its name, and
+// the resolved column of the principals who hold it, qualified.
+type AudienceLevel struct {
+	Name, Effective string
+}
+
+// AudienceSharing is who may change whom a row of a table with levels is
+// shared with (#1324): the owner, whose column Owner is, qualified, and a
+// caller who holds Permission, if the @audience names one. Members are the
+// members that say it, by their names in a write, the owner's among them
+// when a write may set it: an editor who could name another owner could
+// share the row.
+type AudienceSharing struct {
+	Owner, Permission string
+	Members           []string
 }
 
 // audienceResolveColumns are the columns a Resolve statement of table,
@@ -1218,6 +1264,56 @@ func AudienceOf(td *ir.TypeDef) *AudienceModel {
 		Effective: Qualify(table, codegen.ToSnakeCase(ir.EffectiveAudienceField)),
 		Agents:    Qualify(table, codegen.ToSnakeCase(ir.EffectiveAgentsField)),
 	}
+}
+
+// audienceWrites fills model, the audience of the table td, with what holds
+// a write of it: its parent, and its levels and who shares a row (#1324).
+func audienceWrites(model *AudienceModel, table *TableModel, td *ir.TypeDef) error {
+	member := func(c *ColumnModel) string {
+		if c.Relation != "" {
+			return c.Field + "Id"
+		}
+		return c.Field
+	}
+	column := func(field string) (*ColumnModel, error) {
+		for i := range table.Columns {
+			if c := &table.Columns[i]; c.Field == field || member(c) == field {
+				return c, nil
+			}
+		}
+		return nil, fmt.Errorf("@audience names %s, which has no column", field)
+	}
+	if from := td.Audience.InheritFrom; from != "" {
+		c, err := column(from)
+		if err != nil {
+			return err
+		}
+		model.Parent = &AudienceParent{Field: c.Field, Member: member(c), Column: c.Quoted, Type: c.Relation}
+	}
+	if len(td.Audience.Levels) == 0 {
+		return nil
+	}
+	for _, name := range td.Audience.Levels {
+		c, err := column(ir.EffectiveField(name))
+		if err != nil {
+			return err
+		}
+		model.Levels = append(model.Levels, AudienceLevel{Name: name, Effective: c.Qualified})
+	}
+	model.Sharing = &AudienceSharing{Permission: td.Audience.SharePermission, Members: td.Audience.SharingFields()}
+	owner := td.Audience.Owner
+	if owner == "" {
+		owner = AuditCreatedBy
+	}
+	c, err := column(owner)
+	if err != nil {
+		return err
+	}
+	model.Sharing.Owner = c.Qualified
+	if c.Audit == "" {
+		model.Sharing.Members = append(model.Sharing.Members, member(c))
+	}
+	return nil
 }
 
 func tableOf(td *ir.TypeDef, schema *ir.Schema, sqlTypes map[string]string, scalars map[string]ScalarClass, enums, unions map[string]bool) (TableModel, error) {

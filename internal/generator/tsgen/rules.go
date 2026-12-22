@@ -88,6 +88,8 @@ var repositoryMembers = []string{
 	"withTenantTransaction", "keyRowsIncludesTenant",
 	// A tenant's row before a write that names it by its key alone (#923).
 	"requireTenantReach", "onReachedRow",
+	// The levels of an @audience and its parent (#1324).
+	"unreached", "requireParents", "requireChange", "requireProposal", "holdsValues", "sharesAny", "shareRule",
 	// Tamper-evident hash-chained audit logs (#925).
 	"append", "verifyChain", "exportChain", "readChainEntries",
 }

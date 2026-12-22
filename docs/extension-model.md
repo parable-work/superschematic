@@ -926,7 +926,7 @@ shape is `BehaviorDeclaration`:
 | `tables` | the sub-tables it keeps per row on a table that composes it (D103): each `name` (camelCase, unique among its tables), `description`, `key`, the field whose value keys a row within its row, of type `string`, and `fields`, each typed, the key among them and none named `id`; the loader adds each as a child table of the row, deleted with it, which only the behavior's operations write |
 | `armsDeadlines` | true for a behavior that arms deadlines: a table that composes it gets a deadline queue, `<Type>Deadline`, which an API's `@behaviorWorker` runs (D103) |
 | `hearsChanges` | true for a behavior that hears the writes of its table's rows: a table that composes it gets a change queue, `<Type>Change`, which its change trigger writes on every insert, update and delete, whoever makes it, and an API's `@behaviorWorker` runs (D103) |
-| `operations` | the operations it adds: `name` (camelCase), `description`, `paramsSchema` (an object schema with `"additionalProperties": false`), `resultSchema`, `writes`, `scope` (`instance`, the default, `schema` or `namespace`), `beside`, `log` and `asks` (below), and `invocationPolicy`, a value of the registry's policy (section 3.15) or absent for its default |
+| `operations` | the operations it adds: `name` (camelCase), `description`, `paramsSchema` (an object schema with `"additionalProperties": false`), `resultSchema`, `writes`, `scope` (`instance`, the default, `schema` or `namespace`), `beside`, `log`, `asks` and `level` (below), and `invocationPolicy`, a value of the registry's policy (section 3.15) or absent for its default |
 | `events` | the events it emits about a row (D104, `superschematic_rules::Cx::emit`): each `kind` (camelCase, unique among its events), `description` and `payloadSchema`, an object schema with `"additionalProperties": false`; a table that composes it gets an event queue, `<Type>Event`, whose messages an API's `@behaviorWorker` hands to a method of the API's `Workers`, one per kind (`ProblemWakeUpsSchedulesRun`). The core refuses an emit of a kind its declaration does not list. `RegisterBehavior` refuses the member on a behavior whose package is not `registry.RulesPackage`, an extension's among them, a rule kept from the engine's declaration parser (D103, #587) |
 | `contracts` | the contracts between behaviors it implements or asks (D104): each `name`, one of `registry.Contracts` (`Capacity`), `role`, `implements` (the behavior answers the contract's queries about a row, `superschematic_rules::Behavior::answer`) or `asks` (it asks them of the type's other uses, `View::ask`), and `description`. The core finds a type's implementers by these, never by a behavior's name: Budget implements `Capacity` (`hasRoom`, whether a row has room in every meter now), and Pool asks it. `RegisterBehavior` refuses a name it does not list, another role, a name given twice, the member on an extension's behavior, and `asks` on a behavior whose package is not `registry.RulesPackage`; `implements` is taken on any core package's behavior, as the engine's declaration parser took it (D103, #587) |
 | `signals` | the messages about an instance development mode delivers to the event streams open on it and keeps nowhere (D77): `name` (camelCase, unique among its signals), `description`, `paramsSchema` (the JSON Schema of its data) and `access`, who may send it: `read` or `write`, a caller the policy lets read or write the schema, or `operation`, the behavior's own operations alone |
@@ -963,6 +963,17 @@ with `"log": false` that writes only its caller's own state, a read
 marker, may say `"asks": "read"`: an engine asks the access policy
 `read` for it rather than `write`. `RegisterBehavior` refuses any other
 value of `asks`, and `asks` on any other operation.
+
+An instance operation may say the `level` its caller needs on a row of a
+table whose `@audience` lists levels (#1324): `read`, `comment` for one
+that adds beside the row, as a comment or a proposed change does, or
+`edit`. Without it, one that writes needs `edit`, and one that reads, or
+says `"asks": "read"`, needs `read`. A table that does not list the level
+asks for the next one it does, and its `operationLevels` may name another.
+On any other table the level says nothing: an operation that writes needs
+a row its caller may write. `RegisterBehavior` refuses any other value,
+`level` on an operation of the schema or a namespace, and `read` on one
+that writes and does not say `"asks": "read"`.
 
 A field carries a name, a description and whether it is volatile. On a
 General schema's type it needs no type: its type can depend on the

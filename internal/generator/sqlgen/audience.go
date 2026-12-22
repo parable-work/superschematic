@@ -23,6 +23,12 @@ import (
 //     alone for a row with no parent, so a row a deleted parent leaves
 //     behind is not shown to everyone. An inherited agent access is the
 //     least open of the row's own and the parent's.
+//     On a table whose @audience lists levels (#1324) each level has its
+//     own resolved column, the principals who hold it or a later one:
+//     everyone is null up to the level audienceEveryone gives, and beyond it
+//     and on a named row the owner and the lists of the level and the later
+//     ones; private is the owner alone at each, and inherit the parent's
+//     column of the same level.
 //   - AudienceCascade, on a table another inherits from, after each update
 //     that changes the row's resolved columns, updates each child row that
 //     inherits, so its own Audience trigger resolves it again from the
@@ -56,6 +62,12 @@ type AudienceTrigger struct {
 	// The quoted columns of the table's audience and of its owner.
 	Audience, Named, Agents, Effective, EffectiveAgents, Owner string
 
+	// Everyone is the level everyone holds, and Levels the levels after
+	// read, in order, on a table whose @audience lists some (#1324). Read's
+	// columns are Named and Effective.
+	Everyone string
+	Levels   []AudienceLevel
+
 	// Parent is the table inheritFrom names, with its key's quoted column,
 	// and ParentColumn the row's foreign key to it; empty for a table that
 	// inherits from none.
@@ -67,6 +79,14 @@ type AudienceTrigger struct {
 	ParentTenantScoped bool
 }
 
+// AudienceLevel is one level after read of an @audience table (#1324): its
+// name and the quoted columns of the principals a row names at it and of
+// the resolved ones. The parent a row inherits from has the same levels,
+// so its columns have the same names.
+type AudienceLevel struct {
+	Name, Named, Effective string
+}
+
 // AudienceCascade is the cascade trigger of a table others inherit from:
 // each child table, with the child's foreign key to the row.
 type AudienceCascade struct {
@@ -76,6 +96,8 @@ type AudienceCascade struct {
 	// Key is the table's key's quoted column, and Effective and
 	// EffectiveAgents its resolved columns'.
 	Key, Effective, EffectiveAgents string
+	// Levels are the resolved columns of the levels after read (#1324).
+	Levels []string
 
 	FunctionName string
 	TriggerName  string
@@ -151,6 +173,21 @@ func buildAudience(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Table) 
 				return nil, nil, err
 			}
 		}
+		if levels := td.Audience.Levels; len(levels) > 0 {
+			if t.Everyone, err = column(ir.AudienceEveryoneField); err != nil {
+				return nil, nil, err
+			}
+			for _, name := range levels[1:] {
+				level := AudienceLevel{Name: name}
+				if level.Named, err = column(ir.NamedField(name)); err != nil {
+					return nil, nil, err
+				}
+				if level.Effective, err = column(ir.EffectiveField(name)); err != nil {
+					return nil, nil, err
+				}
+				t.Levels = append(t.Levels, level)
+			}
+		}
 		if from := td.Audience.InheritFrom; from != "" {
 			fd := fieldOf(td, from)
 			if fd == nil || fd.Relation == nil {
@@ -203,6 +240,9 @@ func buildAudience(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Table) 
 		for _, t := range triggers {
 			if t.Table == cascade.Table {
 				cascade.Effective, cascade.EffectiveAgents = t.Effective, t.EffectiveAgents
+				for _, level := range t.Levels {
+					cascade.Levels = append(cascade.Levels, level.Effective)
+				}
 			}
 		}
 		out = append(out, *cascade)
@@ -264,6 +304,16 @@ func (t AudienceTrigger) BackfillSQL() string {
 	return fmt.Sprintf("UPDATE %s SET %s = %s", t.QuotedTable, t.Audience, t.Audience)
 }
 
+// LevelsKey says what the resolved lists of a table with levels (#1324)
+// hold: its levels, its owner and its parent, written as one predicate. A
+// plan that changes it resolves every row again. Empty without levels.
+func (t AudienceTrigger) LevelsKey() string {
+	if len(t.Levels) == 0 {
+		return ""
+	}
+	return "audience_levels = " + sqlutil.QuoteLiteral(strings.Join(t.levelNames(), ",")+" of "+t.Owner+" in "+t.Parent+"."+t.ParentColumn)
+}
+
 // FunctionSQL renders the Postgres trigger function of the table's
 // audience: it refuses an unknown audience or agent access with
 // check_violation (23514) under the function's name, and sets the
@@ -275,12 +325,20 @@ func (t AudienceTrigger) FunctionSQL() string {
 	if t.Parent != "" {
 		audiences = append(audiences, ir.AudienceInherit)
 	}
-	b.WriteString("DECLARE\n  parent_audience UUID[];\n  parent_agents TEXT;\n  has_parent BOOLEAN := FALSE;\n  own UUID[];\n")
+	b.WriteString("DECLARE\n  parent_audience UUID[];\n")
+	for _, level := range t.Levels {
+		fmt.Fprintf(&b, "  parent_%s UUID[];\n", level.Name)
+	}
+	b.WriteString("  parent_agents TEXT;\n  has_parent BOOLEAN := FALSE;\n  own UUID[];\n")
 	fmt.Fprintf(&b, "BEGIN\n  -- The @audience of %s (D156): the row's audience resolved into\n  -- %s and %s, whatever writes the row.\n", t.Origin, t.Effective, t.EffectiveAgents)
 	fmt.Fprintf(&b, "  IF NEW.%s IS NULL OR NEW.%s NOT IN (%s) THEN\n    RAISE EXCEPTION '%s.%s is none of %s: %%', NEW.%s\n      %s\n  END IF;\n",
 		t.Audience, t.Audience, literals(audiences), raiseFormat(t.Table), raiseFormat(sqlutil.Unquote(t.Audience)), raiseFormat(strings.Join(audiences, ", ")), t.Audience, using)
 	fmt.Fprintf(&b, "  IF NEW.%s IS NULL OR NEW.%s NOT IN (%s) THEN\n    RAISE EXCEPTION '%s.%s is none of %s: %%', NEW.%s\n      %s\n  END IF;\n",
 		t.Agents, t.Agents, literals(ir.AgentAccesses), raiseFormat(t.Table), raiseFormat(sqlutil.Unquote(t.Agents)), raiseFormat(strings.Join(ir.AgentAccesses, ", ")), t.Agents, using)
+	if len(t.Levels) > 0 {
+		fmt.Fprintf(&b, "  IF NEW.%s IS NULL OR NEW.%s NOT IN (%s) THEN\n    RAISE EXCEPTION '%s.%s is none of %s: %%', NEW.%s\n      %s\n  END IF;\n",
+			t.Everyone, t.Everyone, literals(t.levelNames()), raiseFormat(t.Table), raiseFormat(sqlutil.Unquote(t.Everyone)), raiseFormat(strings.Join(t.levelNames(), ", ")), t.Everyone, using)
+	}
 	fmt.Fprintf(&b, "  own := array_remove(ARRAY[NEW.%s]::UUID[], NULL);\n", t.Owner)
 	if t.Parent != "" {
 		fmt.Fprintf(&b, "  IF NEW.%s = 'inherit' AND NEW.%s IS NOT NULL THEN\n", t.Audience, t.ParentColumn)
@@ -288,15 +346,27 @@ func (t AudienceTrigger) FunctionSQL() string {
 		if t.TenantScoped && t.ParentTenantScoped {
 			parentWhere = fmt.Sprintf("p.%s = NEW.%s AND %s", tenantIDQuoted, tenantIDQuoted, parentWhere)
 		}
-		fmt.Fprintf(&b, "    SELECT p.%s, p.%s INTO parent_audience, parent_agents\n      FROM %s p WHERE %s;\n    has_parent := FOUND;\n  END IF;\n",
-			t.Effective, t.EffectiveAgents, t.Parent, parentWhere)
+		var columns, into strings.Builder
+		for _, level := range t.Levels {
+			fmt.Fprintf(&columns, " p.%s,", level.Effective)
+			fmt.Fprintf(&into, " parent_%s,", level.Name)
+		}
+		fmt.Fprintf(&b, "    SELECT p.%s,%s p.%s INTO parent_audience,%s parent_agents\n      FROM %s p WHERE %s;\n    has_parent := FOUND;\n  END IF;\n",
+			t.Effective, columns.String(), t.EffectiveAgents, into.String(), t.Parent, parentWhere)
 	}
 	fmt.Fprintf(&b, "  NEW.%s := CASE NEW.%s\n", t.Effective, t.Audience)
 	fmt.Fprintf(&b, "    WHEN 'everyone' THEN NULL\n")
 	fmt.Fprintf(&b, "    WHEN 'private' THEN own\n")
-	fmt.Fprintf(&b, "    WHEN 'named' THEN own || array_remove(COALESCE(NEW.%s, '{}'::UUID[]), NULL)\n", t.Named)
+	fmt.Fprintf(&b, "    WHEN 'named' THEN %s\n", t.namedFrom(0))
 	b.WriteString("    -- inherit: the parent's, or the owner's alone with no parent.\n")
 	b.WriteString("    ELSE CASE WHEN has_parent THEN parent_audience ELSE own END\n  END;\n")
+	for i, level := range t.Levels {
+		// Everyone holds the levels up to the one audienceEveryone gives.
+		fmt.Fprintf(&b, "  -- %s: whoever holds it, or a later level.\n  NEW.%s := CASE\n", level.Name, level.Effective)
+		fmt.Fprintf(&b, "    WHEN NEW.%s = 'everyone' AND NEW.%s IN (%s) THEN NULL\n", t.Audience, t.Everyone, literals(t.levelNames()[i+1:]))
+		fmt.Fprintf(&b, "    WHEN NEW.%s IN ('everyone', 'named') THEN %s\n", t.Audience, t.namedFrom(i+1))
+		fmt.Fprintf(&b, "    WHEN NEW.%s = 'inherit' AND has_parent THEN parent_%s\n    ELSE own\n  END;\n", t.Audience, level.Name)
+	}
 	fmt.Fprintf(&b, "  NEW.%s := NEW.%s;\n", t.EffectiveAgents, t.Agents)
 	b.WriteString("  -- An inherited agent access is the least open of the two.\n")
 	fmt.Fprintf(&b, "  IF has_parent AND array_position(ARRAY[%s], parent_agents) > array_position(ARRAY[%s], NEW.%s) THEN\n    NEW.%s := parent_agents;\n  END IF;\n",
@@ -305,6 +375,36 @@ func (t AudienceTrigger) FunctionSQL() string {
 	body := b.String()
 	tag := dollarQuote(body)
 	return fmt.Sprintf("CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS %s\n%s%s LANGUAGE plpgsql", sqlutil.QuoteIdentifier(t.FunctionName), tag, body, tag)
+}
+
+// levelNames are the table's levels, in order, read first.
+func (t AudienceTrigger) levelNames() []string {
+	names := []string{ir.LevelRead}
+	for _, level := range t.Levels {
+		names = append(names, level.Name)
+	}
+	return names
+}
+
+// namedLists are the columns of the principals a row names at each level,
+// in order, read's first.
+func (t AudienceTrigger) namedLists() []string {
+	lists := []string{t.Named}
+	for _, level := range t.Levels {
+		lists = append(lists, level.Named)
+	}
+	return lists
+}
+
+// namedFrom is the owner and the principals NEW names at the i-th level
+// or a later one, a level's holders on a named row.
+func (t AudienceTrigger) namedFrom(i int) string {
+	var b strings.Builder
+	b.WriteString("own")
+	for _, list := range t.namedLists()[i:] {
+		fmt.Fprintf(&b, " || array_remove(COALESCE(NEW.%s, '{}'::UUID[]), NULL)", list)
+	}
+	return b.String()
 }
 
 // Trigger is the Postgres trigger that executes the cascade after each
@@ -319,6 +419,23 @@ func (c AudienceCascade) Trigger() Trigger {
 	}
 }
 
+// BackfillSQL resolves every child row that inherits, once, when the
+// cascade is created or replaced: a child resolved before its parent was
+// read the parent's columns as they stood then. One statement, a DO block
+// for several children.
+func (c AudienceCascade) BackfillSQL() string {
+	updates := make([]string, len(c.Children))
+	for i, child := range c.Children {
+		updates[i] = fmt.Sprintf("UPDATE %s SET %s = %s WHERE %s = 'inherit'", child.QuotedTable, child.Audience, child.Audience, child.Audience)
+	}
+	if len(updates) == 1 {
+		return updates[0]
+	}
+	body := "BEGIN\n  " + strings.Join(updates, ";\n  ") + ";\nEND"
+	tag := dollarQuote(body)
+	return "DO " + tag + "\n" + body + "\n" + tag
+}
+
 // FunctionSQL renders the cascade: when an update changes the row's
 // resolved columns, each child row that inherits is updated with no
 // change, so its own trigger resolves it again; or, for a child table
@@ -327,7 +444,11 @@ func (c AudienceCascade) Trigger() Trigger {
 func (c AudienceCascade) FunctionSQL() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "BEGIN\n  -- The children that inherit the audience of %s (D156), resolved\n  -- again when its own resolved audience changes.\n", c.Origin)
-	fmt.Fprintf(&b, "  IF NEW.%s IS DISTINCT FROM OLD.%s OR NEW.%s IS DISTINCT FROM OLD.%s THEN\n", c.Effective, c.Effective, c.EffectiveAgents, c.EffectiveAgents)
+	b.WriteString("  IF ")
+	for _, column := range slices.Concat([]string{c.Effective}, c.Levels) {
+		fmt.Fprintf(&b, "NEW.%s IS DISTINCT FROM OLD.%s OR ", column, column)
+	}
+	fmt.Fprintf(&b, "NEW.%s IS DISTINCT FROM OLD.%s THEN\n", c.EffectiveAgents, c.EffectiveAgents)
 	for _, child := range c.Children {
 		if child.Queue != nil {
 			fmt.Fprintf(&b, "    -- %s's rows are resolved by its queue's worker, after the commit.\n", child.Origin)

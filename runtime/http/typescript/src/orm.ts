@@ -721,18 +721,93 @@ export interface AudienceDefinition {
    * (#734): resolveAudience runs it (sqlutil.AudienceModel's Resolve).
    */
   readonly resolve?: string;
+  /**
+   * The column of the to-one relation the audience is inherited through, by
+   * its member (folderId), and the type it names: a create that names one,
+   * and an update that moves the row under another, needs the caller to be
+   * able to write that row.
+   */
+  readonly parent?: { readonly column: string; readonly type: string };
+  /**
+   * The levels of a table whose @audience lists some (#1324), in order, the
+   * first read, each with the column of the principals who hold it or a
+   * later one, null for everyone. Absent, whoever sees a row may write it.
+   */
+  readonly levels?: readonly AudienceLevelDefinition[];
+  /** Who may change whom a row of a table with levels is shared with (#1324). */
+  readonly sharing?: AudienceSharingDefinition;
+}
+
+/** What a caller may do with a row of an @audience table that lists levels (#1324), from the least: each includes the ones before it. */
+export type AudienceLevel = 'read' | 'comment' | 'edit';
+
+/** The levels an @audience may list, from the least. */
+const AUDIENCE_LEVELS: readonly AudienceLevel[] = ['read', 'comment', 'edit'];
+
+/** One level of an @audience table (#1324): its name and its resolved column. */
+export interface AudienceLevelDefinition {
+  readonly level: AudienceLevel;
+  readonly effective: string;
+}
+
+/**
+ * Who may change whom a row is shared with (#1324): its owner, whom owner's
+ * column holds, and a caller who holds permission, when the table's
+ * @audience names one. fields are the members that say it, the owner's
+ * among them when a write may set it.
+ */
+export interface AudienceSharingDefinition {
+  readonly owner: string;
+  readonly permission?: string;
+  readonly fields: readonly string[];
+}
+
+/**
+ * What a read or a write needs of a row (#1324): a level, or as the
+ * predicate took it before levels, false for a read and true for a write,
+ * which needs the table's last level.
+ */
+export type AudienceNeed = boolean | AudienceLevel;
+
+/**
+ * The level of definition need asks for: the first it lists at need or
+ * above, or its last when it lists none that high. undefined for a table
+ * with no levels, whose readers are its writers.
+ */
+function neededLevel(definition: AudienceDefinition, need: AudienceNeed): AudienceLevelDefinition | undefined {
+  const levels = definition.levels;
+  if (levels === undefined || levels.length === 0) return undefined;
+  if (need === false) return levels[0];
+  if (need === true) return levels[levels.length - 1];
+  const rank = AUDIENCE_LEVELS.indexOf(need);
+  return levels.find(each => AUDIENCE_LEVELS.indexOf(each.level) >= rank) ?? levels[levels.length - 1];
+}
+
+/** The ids an audience admits caller by, as the database holds them: its own, whom an agent run acts for, and the teams it belongs to, directly or through another team (#735). */
+function audienceIds(caller: AccessCaller): string[] {
+  const ids: string[] = [];
+  for (const subject of [caller.subject, caller.kind === 'agent' ? caller.actingFor?.subject : undefined, ...(caller.teams ?? [])]) {
+    const value = subject === undefined ? undefined : uuidValue(subject);
+    if (value !== undefined) ids.push(uuidToDb(subject!));
+  }
+  return ids;
 }
 
 /**
  * Thrown by a write of a party or an agent run that leaves a row its
- * grants do not reach (D156): a create under a target no grant names. A
- * table operation answers it 403 forbidden; in a transaction the write
- * rolls back with it.
+ * grants do not reach (D156): a create under a target no grant names; and
+ * by a write of a row the caller reads and may not write so (#1324), with
+ * what it lacks: the level the write needs, or for a change of whom the
+ * row is shared with, `share`. A route answers it 403 forbidden; in a
+ * transaction the write rolls back with it.
  */
 export class AccessRefusedError extends Error {
-  constructor(message: string) {
+  /** What the caller lacks on a row it reads: a level of the table's @audience, or share. */
+  readonly needs?: AudienceLevel | 'share';
+  constructor(message: string, needs?: AudienceLevel | 'share') {
     super(message);
     this.name = 'AccessRefusedError';
+    if (needs !== undefined) this.needs = needs;
   }
 }
 
@@ -744,31 +819,34 @@ export class AccessRefusedError extends Error {
  * applies as a repository does. For an @audience table, the rows whose
  * effective audience is everyone or holds the caller's id, or for an agent
  * run its own or the id of whom it acts for, and whose agent access lets an
- * agent run read them, or with write write them. A caller with no id, an
- * anonymous one or one whose subject is no UUID, sees the rows everyone
- * may. definition.probe, a projection's, holds the view to its source's
- * rows that do.
+ * agent run read them, or with write write them. On a table with levels
+ * (#1324) write may name one, and the audience compared is that level's:
+ * read is what false asks, and true asks the table's last. A caller with no
+ * id, an anonymous one or one whose subject is no UUID, sees the rows
+ * everyone may. definition.probe, a projection's, holds the view to its
+ * source's rows that do.
  */
-export function audienceConditions(definition: AudienceDefinition, caller: AccessCaller, args: unknown[], offset: number, write = false): string[] {
+export function audienceConditions(definition: AudienceDefinition, caller: AccessCaller, args: unknown[], offset: number, write: AudienceNeed = false): string[] {
   let n = offset;
-  const ids: string[] = [];
-  // The caller's ids: its own, whom an agent run acts for, and the teams it
-  // belongs to, directly or through another team (#735).
-  for (const subject of [caller.subject, caller.kind === 'agent' ? caller.actingFor?.subject : undefined, ...(caller.teams ?? [])]) {
-    const value = subject === undefined ? undefined : uuidValue(subject);
-    if (value !== undefined) ids.push(uuidToDb(subject!));
-  }
+  const ids = audienceIds(caller);
+  const effective = neededLevel(definition, write)?.effective ?? definition.effective;
+  // A level after read asks read too, which whoever holds it has: a row
+  // whose level a migration has yet to resolve holds a null there, and
+  // stays with those who see it.
+  const lists = effective === definition.effective ? [effective] : [definition.effective, effective];
   const parts: string[] = [];
-  if (ids.length === 0) parts.push(`${definition.effective} IS NULL`);
+  if (ids.length === 0) parts.push(...lists.map(list => `${list} IS NULL`));
   else {
     const placeholders = ids.map(id => {
       args.push(id);
       return fill(definition.placeholder ?? '$%d', ++n);
     });
-    const contains = fill(definition.contains ?? '%s && ARRAY[%s]::uuid[]', definition.effective, placeholders.join(', '));
-    parts.push(`(${definition.effective} IS NULL OR ${contains})`);
+    for (const list of lists) {
+      const contains = fill(definition.contains ?? '%s && ARRAY[%s]::uuid[]', list, placeholders.join(', '));
+      parts.push(`(${list} IS NULL OR ${contains})`);
+    }
   }
-  if (caller.kind === 'agent') parts.push(write ? `${definition.agents} = 'followRole'` : `${definition.agents} <> 'none'`);
+  if (caller.kind === 'agent') parts.push(write !== false && write !== 'read' ? `${definition.agents} = 'followRole'` : `${definition.agents} <> 'none'`);
   const text = parts.join(' AND ');
   return [definition.probe ? fill(definition.probe, ` WHERE ${text}`) : text];
 }
@@ -1078,6 +1156,22 @@ export class NotFoundError extends Error {
   constructor(message = 'record not found') {
     super(message);
     this.name = 'NotFoundError';
+  }
+}
+
+/**
+ * The error of a create or a move under a row that is not there for its
+ * caller: member holds the key of a row of type that does not exist, or that
+ * the caller does not see. A table operation answers both as it answers a
+ * key no row holds.
+ */
+export class ParentNotFoundError extends NotFoundError {
+  constructor(
+    readonly member: string,
+    readonly type: string,
+    key: unknown
+  ) {
+    super(`${type} ${String(key)} not found`);
   }
 }
 
@@ -2750,7 +2844,7 @@ class TableRepository implements PlainRepository<Values> {
    * its grants reaches. None outside an operation, for the system actor,
    * and on a table no audience holds for a caller with no grants.
    */
-  private accessConditions(args: unknown[], offset: number, write: boolean): string[] {
+  private accessConditions(args: unknown[], offset: number, write: AudienceNeed): string[] {
     const sees = this.sees;
     if (sees === ALL) return [];
     const out: string[] = [];
@@ -2772,7 +2866,7 @@ class TableRepository implements PlainRepository<Values> {
         for (const path of grant.reaches[this.def.name] ?? []) {
           // Every row of the table (`*` for read+write, or `read:*` for read-only discovery):
           // no grant branch is kept, while audienceConditions already pushed into `out` still hold.
-          if (path === '*' || (!write && path === 'read:*')) {
+          if (path === '*' || ((write === false || write === 'read') && path === 'read:*')) {
             args.length = bound;
             return out;
           }
@@ -2816,10 +2910,148 @@ class TableRepository implements PlainRepository<Values> {
     return filter;
   }
 
-  /** Throws NotFoundError unless the row whose key is id is one the caller sees, or with write may write (D156). */
-  private async requireReach(id: unknown, write: boolean, includeDeleted = false): Promise<void> {
+  /**
+   * Throws NotFoundError unless the row whose key is id is one the caller
+   * sees, or with write may write (D156). On a table with levels (#1324), a
+   * row the caller sees and may not write so is an AccessRefusedError that
+   * names the level it lacks.
+   */
+  private async requireReach(id: unknown, write: AudienceNeed, includeDeleted = false): Promise<void> {
     if (!this.held) return;
-    if (!(await this.reachesRow(id, write, includeDeleted))) throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+    if (!(await this.reachesRow(id, write, includeDeleted))) throw await this.unreached(id, write, includeDeleted);
+  }
+
+  /** The error of a row the caller does not reach as write asks: the level it lacks when it sees the row, else not found. */
+  private async unreached(id: unknown, write: AudienceNeed, includeDeleted = false): Promise<Error> {
+    const level = this.held && this.def.audience ? neededLevel(this.def.audience, write)?.level : undefined;
+    if (level !== undefined && level !== 'read' && (await this.reachesRow(id, false, includeDeleted))) {
+      return new AccessRefusedError(`${this.def.name} ${String(id)}: the caller needs the level ${level} on the row`, level);
+    }
+    return new NotFoundError(`${this.def.name} ${String(id)} not found`);
+  }
+
+  /**
+   * Holds a write of rows that name a row to inherit an audience from to
+   * the callers who may write that row: a create, and an update that moves
+   * a row. A parent the caller does not see is the ParentNotFoundError of
+   * one that is not there; one it sees and may not write, on a table with
+   * levels, the AccessRefusedError of the level. A caller's grants say
+   * nothing here: what they reach, requireCreatedReach asks of the row.
+   */
+  private async requireParents(rows: readonly Values[]): Promise<void> {
+    const parent = this.def.audience?.parent;
+    const sees = this.sees;
+    if (parent === undefined || sees === ALL) return;
+    const keys = new Map<string, unknown>();
+    for (const row of rows) {
+      const key = row[parent.column];
+      if (key !== undefined && key !== null && key !== '') keys.set(String(key), key);
+    }
+    if (keys.size === 0) return;
+    const held = this.peerOfType(parent.type);
+    const audience = held.def.audience;
+    if (audience === undefined) return;
+    const admits = async (key: unknown, write: AudienceNeed): Promise<boolean> => {
+      const tenant = held.resolveTenantForReadOrModify();
+      const column = held.keyColumn();
+      const args: unknown[] = [held.encode(key, column, parent.column)];
+      const conditions = [fill(held.clauses.eq, column.qualified, 1), ...audienceConditions(audience, sees, args, 1, write)];
+      if (tenant) {
+        args.push(tenant.tenantId);
+        conditions.push(held.tenantConditionSql(args.length));
+      }
+      const s = held.def.statements;
+      const found = await run(this.runner, fill(s.findOne, s.columns, held.liveWhere(held.whereOf(conditions), false), ''), args);
+      return found.rows.length > 0;
+    };
+    for (const key of keys.values()) {
+      if (await admits(key, true)) continue;
+      const level = neededLevel(audience, true)?.level;
+      if (level !== undefined && (await admits(key, false))) {
+        throw new AccessRefusedError(`${parent.type} ${String(key)}: the caller needs the level ${level} on the row`, level);
+      }
+      throw new ParentNotFoundError(parent.column, parent.type, key);
+    }
+  }
+
+  /**
+   * Holds an update of the row whose key is id, change its members by name,
+   * to what its audience asks beside writing the row: a move under another
+   * row to inherit from needs that row (requireParents), and on a table
+   * with levels (#1324) a change of whom the row is shared with needs its
+   * owner, or a caller who holds the @audience's sharePermission. A member
+   * given the value it holds changes nothing, so a client that writes back
+   * a row it read is held to neither. caller is whose permissions are
+   * asked, the one a behavior's operation runs as.
+   */
+  private async requireChange(id: unknown, change: Values, caller: CoreCaller = this.caller()): Promise<void> {
+    const sees = this.sees;
+    const audience = this.def.audience;
+    if (audience === undefined || sees === ALL) return;
+    const parent = audience.parent;
+    if (parent !== undefined && change[parent.column] !== undefined && change[parent.column] !== null && !(await this.holdsValues(id, change, [parent.column]))) {
+      await this.requireParents([change]);
+    }
+    const sharing = audience.sharing;
+    const shared = sharing?.fields.filter(name => change[name] !== undefined) ?? [];
+    if (sharing === undefined || shared.length === 0 || this.sharesAny(sharing, caller)) return;
+    if (await this.holdsValues(id, change, shared, sharing.owner)) return;
+    throw new AccessRefusedError(`${this.def.name} ${String(id)}: ${this.shareRule(sharing)}`, 'share');
+  }
+
+  /** Whether caller holds the permission that lets it change whom any row is shared with. */
+  private sharesAny(sharing: AudienceSharingDefinition, caller: CoreCaller): boolean {
+    return sharing.permission !== undefined && callerHolds(caller, sharing.permission);
+  }
+
+  private shareRule(sharing: AudienceSharingDefinition): string {
+    return `its owner${sharing.permission === undefined ? '' : `, or a caller with permission ${sharing.permission},`} changes whom it is shared with`;
+  }
+
+  /**
+   * Whether the row whose key is id holds the value change gives each of
+   * the members named, or, with owner, is one whose owner's column names
+   * the caller.
+   */
+  private async holdsValues(id: unknown, change: Values, members: readonly string[], owner?: string): Promise<boolean> {
+    const sees = this.sees;
+    const tenant = this.resolveTenantForReadOrModify();
+    const key = this.keyColumn();
+    const args: unknown[] = [this.encode(id, key, 'key')];
+    const same: string[] = [];
+    for (const member of members) {
+      const column = this.def.columns.find(each => each.name === member);
+      if (column === undefined) throw new Error(`orm: ${this.def.name}: its audience names ${member}, which it has no column of`);
+      const value = change[member];
+      // A list's delta ({ add, remove }) may change it whatever it holds.
+      if (isListUpdateValue(column, value)) {
+        same.push('FALSE');
+        continue;
+      }
+      if (value === null || value === undefined) {
+        same.push(`${column.qualified} IS NULL`);
+        continue;
+      }
+      args.push(this.encode(value, column, 'update'));
+      same.push(this.orm.dialect === 'sqlite' ? `${column.qualified} IS ${fill(this.clauses.placeholder, args.length)}` : `${column.qualified} IS NOT DISTINCT FROM ${fill(this.clauses.placeholder, args.length)}`);
+    }
+    let held = same.join(this.clauses.and);
+    const ids = owner !== undefined && sees !== ALL ? audienceIds(sees) : [];
+    if (ids.length > 0) {
+      const mine = ids.map(each => {
+        args.push(each);
+        return fill(this.clauses.placeholder, args.length);
+      });
+      held = `(${owner} IN (${mine.join(', ')}) OR ${fill(this.group, held)})`;
+    }
+    const conditions = [fill(this.clauses.eq, key.qualified, 1), held];
+    if (tenant) {
+      args.push(tenant.tenantId);
+      conditions.push(this.tenantConditionSql(args.length));
+    }
+    const s = this.def.statements;
+    const { rows } = await run(this.runner, fill(s.findOne, s.columns, this.liveWhere(this.whereOf(conditions), false), ''), args);
+    return rows.length > 0;
   }
 
   /**
@@ -2831,9 +3063,9 @@ class TableRepository implements PlainRepository<Values> {
    * is not there, as for a read of it, and with no tenant and no system
    * bypass it is NoTenantError, as a read is.
    */
-  private async requireTenantReach(id: unknown, write: boolean): Promise<void> {
+  private async requireTenantReach(id: unknown, write: AudienceNeed): Promise<void> {
     if (!this.held && !this.def.tenantScoped) return;
-    if (!(await this.reachesRow(id, write))) throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+    if (!(await this.reachesRow(id, write))) throw await this.unreached(id, write);
   }
 
   /**
@@ -2843,7 +3075,7 @@ class TableRepository implements PlainRepository<Values> {
    * The behaviors' host asks it of a version graph's root for a member a
    * ref block names (#1037).
    */
-  private async reachesRow(id: unknown, write: boolean, includeDeleted = false): Promise<boolean> {
+  private async reachesRow(id: unknown, write: AudienceNeed, includeDeleted = false): Promise<boolean> {
     const tenant = this.resolveTenantForReadOrModify();
     const key = this.keyColumn();
     const args: unknown[] = [this.encode(id, key, 'key')];
@@ -2865,7 +3097,7 @@ class TableRepository implements PlainRepository<Values> {
       await this.requireReach(row[this.def.key], true);
       return;
     } catch (error) {
-      if (!(error instanceof NotFoundError)) throw error;
+      if (!(error instanceof NotFoundError || error instanceof AccessRefusedError)) throw error;
     }
     const createGrant = sees.grants.find(grant => (grant.reaches[this.def.name] ?? []).includes('create'));
     if (!createGrant) {
@@ -4348,7 +4580,10 @@ class TableRepository implements PlainRepository<Values> {
     const tenant = this.requireTenantForInsert();
     if (this.behaviors) {
       const params = this.createParams(options?.behaviors);
-      const created = await this.atomically(repo => repo.createThroughCore(input, params, times));
+      const created = await this.atomically(async repo => {
+        await repo.requireParents([input]);
+        return repo.createThroughCore(input, params, times);
+      });
       await this.requireCreatedReach(created);
       recordConformanceWrite(this.def, String(created[this.def.key] ?? ''), 'created', tenant);
       return created;
@@ -4356,6 +4591,7 @@ class TableRepository implements PlainRepository<Values> {
     const given = Object.keys(options?.behaviors ?? {});
     if (given.length > 0) throw new Error(`orm: createOne of ${this.def.name} gives behaviors ${given.join(', ')}, and ${this.def.name} composes none (#729)`);
     return this.withTenantTransaction(async repo => {
+      await repo.requireParents([input]);
       const args: unknown[] = [];
       const { columns, placeholders } = repo.insertOne(await repo.sealed(repo.stamped(input), 'create'), args, times);
       const s = repo.def.statements;
@@ -4374,8 +4610,10 @@ class TableRepository implements PlainRepository<Values> {
     if (this.behaviors) {
       // Each row a create of the core's, in order, in one transaction.
       return this.atomically(async repo => {
+        await repo.requireParents(inputs);
         const rows: Values[] = [];
         for (const input of inputs) rows.push(await repo.createThroughCore(input));
+        for (const row of rows) await repo.requireCreatedReach(row);
         return rows;
       });
     }
@@ -4393,6 +4631,7 @@ class TableRepository implements PlainRepository<Values> {
     );
     const s = this.def.statements;
     const writeChunks = async (repo: TableRepository): Promise<Values[]> => {
+      await repo.requireParents(inputs);
       const created: Values[] = [];
       for (let start = 0; start < rows.length; start += batch) {
         const chunk = rows.slice(start, start + batch);
@@ -4412,6 +4651,7 @@ class TableRepository implements PlainRepository<Values> {
 
   /** createMany on SQLite (D182): an insert per row, in order, as one unit, which a batch holds on D1. */
   private async createRows(inputs: readonly Values[]): Promise<Values[]> {
+    await this.requireParents(inputs);
     const s = this.def.statements;
     const statements = await Promise.all(
       inputs.map(async input => {
@@ -4706,6 +4946,7 @@ class TableRepository implements PlainRepository<Values> {
       // A row the caller may not write is not there (D156), and neither is
       // another tenant's, which the core's update would read by its key.
       await (repo.behaviors ? repo.requireTenantReach(id, true) : repo.requireReach(id, true));
+      await repo.requireChange(id, update);
       const fences = resolveExpectedFences(repo.def, options.expectedFences, update);
       if (repo.behaviors) return repo.atomically(r => r.updateThroughCore(id, update, options.preconditions, fences, expectedVersion));
       repo.refusePreconditions(options.preconditions);
@@ -4894,6 +5135,11 @@ class TableRepository implements PlainRepository<Values> {
       throw new Error(`orm: updateMany of ${this.def.name} cannot set ${encrypted.name}, an Encrypted<T> field: each row's envelope is bound to its key; set it with updateOne`);
     }
     return this.withTenantTransaction(async repo => {
+      await repo.requireParents([update]);
+      const sharing = repo.sees === ALL ? undefined : repo.def.audience?.sharing;
+      if (sharing?.fields.some(name => update[name] !== undefined) && !repo.sharesAny(sharing, repo.caller())) {
+        throw new AccessRefusedError(`${repo.def.name}: ${repo.shareRule(sharing)}; an updateMany that does needs the permission, or update each row by its key`, 'share');
+      }
       const args: unknown[] = [];
       const sets = repo.setClauses(update, args, true, undefined, 'updateMany');
       if (sets.length === 0) throw new Error(`orm: update ${repo.def.name}: no fields to update`);
@@ -6863,7 +7109,7 @@ class TableRepository implements PlainRepository<Values> {
    * Postgres, which names the tenant to the database's row-level security
    * first, as a read's does (#923).
    */
-  private async onReachedRow<T>(key: unknown, write: boolean, run: (repo: TableRepository) => Promise<T>): Promise<T> {
+  private async onReachedRow<T>(key: unknown, write: AudienceNeed, run: (repo: TableRepository) => Promise<T>): Promise<T> {
     this.resolveTenantForReadOrModify();
     return this.withTenantTransaction(async scoped => {
       try {
@@ -6883,19 +7129,43 @@ class TableRepository implements PlainRepository<Values> {
    * (D156), as a read, an updateOne and a deleteOne of it are, each over
    * the core's not_found refusal. A @tenantScoped table's row is its
    * tenant's (#923): another tenant's is not found in the same words, and
-   * with no tenant the call is NoTenantError.
+   * with no tenant the call is NoTenantError. needs is what the operation
+   * asks of the row's audience: on a table with levels (#1324) the level the
+   * build gives it, else whether it writes.
    */
-  private async operate(useId: string, operation: string, writes: boolean, key: unknown, params: unknown, options: RulesCallOptions = {}): Promise<unknown> {
-    return this.onReachedRow(key, writes, async repo => {
+  private async operate(useId: string, operation: string, needs: AudienceNeed, key: unknown, params: unknown, options: RulesCallOptions = {}): Promise<unknown> {
+    return this.onReachedRow(key, needs, async repo => {
+      const caller = options.caller ?? repo.caller();
+      await repo.requireProposal(useId, operation, key, params, caller);
       const host = repo.rulesHost();
       const action = { kind: 'operation' as const, key: repo.wireKey(key), useId, operation, params: params ?? {} };
-      const command = { caller: options.caller ?? repo.caller(), now: Date.now(), action };
+      const command = { caller, now: Date.now(), action };
       try {
         return (await execute(host, repo.def.name, command, { ownColumns: repo.operationColumns(), nowColumns: repo.nowColumns(), preconditions: options.preconditions })).result;
       } catch (error) {
         throw repo.notFound(error, key);
       }
     });
+  }
+
+  /**
+   * Holds a proposal of Revisions to what an update of its fields asks of
+   * the row's audience (requireChange): its approval writes them, whoever
+   * settles it, so who may propose them is asked here. A parent the patch
+   * names that is not there for the caller is refused as the core refuses a
+   * key no row holds.
+   */
+  private async requireProposal(useId: string, operation: string, key: unknown, params: unknown, caller: CoreCaller): Promise<void> {
+    if (operation !== 'propose' || this.behaviors?.uses.find(use => use.id === useId)?.behavior !== 'Revisions') return;
+    const patch = (params as { readonly patch?: unknown } | null | undefined)?.patch;
+    if (patch === null || typeof patch !== 'object') return;
+    try {
+      await this.requireChange(key, patch as Values, caller);
+    } catch (error) {
+      if (!(error instanceof ParentNotFoundError)) throw error;
+      const refusal = new RulesRefusal({ code: 'not_found', status: 404, class: 'EngineError', message: `${error.type} not found` });
+      throw Object.assign(error, { cause: refusal });
+    }
   }
 
   /**
@@ -7156,7 +7426,7 @@ class TableRepository implements PlainRepository<Values> {
       for (const operation of use.operations) {
         operations[operation.name] = operation.table
           ? (params: unknown, options?: RulesTableCallOptions) => this.operateTable(use.id, operation.name, params, options)
-          : (key: unknown, params: unknown, options?: RulesCallOptions) => this.operate(use.id, operation.name, operation.writes, key, params, options);
+          : (key: unknown, params: unknown, options?: RulesCallOptions) => this.operate(use.id, operation.name, operation.level ?? operation.writes, key, params, options);
       }
       // The fields the core's read computes, read through the core as the
       // caller (#713, #812): a reader's own unread, a rollup's values.

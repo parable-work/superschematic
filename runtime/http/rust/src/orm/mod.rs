@@ -753,7 +753,7 @@ pub struct Many {
 /// principals it is visible to, and its effective agent access, each a
 /// column qualified by its table. On a projection, `probe` is the view's
 /// key in the keys of its source's rows of the WHERE `%s`.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct Audience {
     /// The effective audience's column: a `UUID[]` on Postgres, a JSON
     /// array of the ids' text on SQLite.
@@ -769,6 +769,162 @@ pub struct Audience {
     /// (#734): [`resolve_audience`] runs it.
     #[serde(default)]
     pub resolve: Option<String>,
+    /// The to-one relation the audience is inherited through: a create
+    /// that names a row by it, and an update that moves the row under
+    /// another, needs the caller to be able to write that row.
+    #[serde(default)]
+    pub parent: Option<AudienceParent>,
+    /// The levels of a table whose `@audience` lists some (#1324), in
+    /// order, the first [`AudienceLevel::Read`]. None on any other, where
+    /// whoever sees a row may write it.
+    #[serde(default)]
+    pub levels: Vec<LevelColumn>,
+    /// Who may change whom a row of a table with levels is shared with
+    /// (#1324).
+    #[serde(default)]
+    pub sharing: Option<AudienceSharing>,
+}
+
+impl Audience {
+    /// The level `need` asks for: the first the table lists at it or above,
+    /// or its last when it lists none that high; none for a table with no
+    /// levels, whose readers are its writers.
+    pub fn needed_level(&self, need: AudienceNeed) -> Option<&LevelColumn> {
+        match need {
+            AudienceNeed::Read => self.levels.first(),
+            AudienceNeed::Write => self.levels.last(),
+            AudienceNeed::Level(level) => self
+                .levels
+                .iter()
+                .find(|listed| listed.level >= level)
+                .or(self.levels.last()),
+        }
+    }
+}
+
+/// The to-one relation an `@audience` is inherited through
+/// ([`Audience::parent`]).
+#[derive(Clone, Debug, Deserialize)]
+pub struct AudienceParent {
+    /// The member that holds its key, `<field>Id`.
+    pub member: String,
+    /// The type of the table it names.
+    #[serde(rename = "type")]
+    pub table: String,
+}
+
+/// What a caller may do with a row of an `@audience` table that lists
+/// levels (#1324), from the least: each includes the ones before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AudienceLevel {
+    /// Sees the row.
+    Read,
+    /// Also runs the operations that write beside the row: a comment on
+    /// it, a change proposed to it.
+    Comment,
+    /// Also changes the row and deletes it.
+    Edit,
+}
+
+impl AudienceLevel {
+    /// The level's name: `read`, `comment` or `edit`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AudienceLevel::Read => "read",
+            AudienceLevel::Comment => "comment",
+            AudienceLevel::Edit => "edit",
+        }
+    }
+}
+
+/// One level of an `@audience` table (#1324) and its resolved column: the
+/// principals who hold it or a later one, null for everyone.
+#[derive(Clone, Debug, Deserialize)]
+pub struct LevelColumn {
+    /// The level.
+    pub level: AudienceLevel,
+    /// Its column, qualified by its table, in the form of
+    /// [`Audience::effective`].
+    pub effective: String,
+}
+
+/// Who may change whom a row is shared with (#1324): its owner, and a
+/// caller who holds `permission`, when the table's `@audience` names one.
+#[derive(Clone, Debug, Deserialize)]
+pub struct AudienceSharing {
+    /// The column of the row's owner, qualified by its table.
+    pub owner: String,
+    /// The permission.
+    #[serde(default)]
+    pub permission: Option<String>,
+    /// The members that say whom a row is shared with, the owner's among
+    /// them when a write may set it.
+    pub members: Vec<String>,
+}
+
+impl AudienceSharing {
+    /// Who changes whom a row is shared with, as a refusal says it.
+    fn rule(&self) -> String {
+        let holder = self
+            .permission
+            .as_ref()
+            .map(|permission| format!(", or a caller with permission {permission},"))
+            .unwrap_or_default();
+        format!("its owner{holder} changes whom it is shared with")
+    }
+}
+
+/// What a caller needs of a row (D156, #1324): `false` and `true` are a
+/// read and a write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudienceNeed {
+    /// To see it.
+    Read,
+    /// To write it: on a table with levels, its last.
+    Write,
+    /// One level of a table with levels; on any other, `Read` is a read and
+    /// a later one a write.
+    Level(AudienceLevel),
+}
+
+impl AudienceNeed {
+    /// What a behavior's operation needs of its row: the level the build
+    /// gives it on a table with levels, else whether it writes. A level
+    /// this runtime does not know is a write's.
+    pub fn of_operation(level: Option<&str>, writes: bool) -> Self {
+        match level {
+            None => writes.into(),
+            Some("read") => AudienceNeed::Level(AudienceLevel::Read),
+            Some("comment") => AudienceNeed::Level(AudienceLevel::Comment),
+            Some("edit") => AudienceNeed::Level(AudienceLevel::Edit),
+            Some(_) => AudienceNeed::Write,
+        }
+    }
+
+    /// Whether seeing the row is enough.
+    fn reads(self) -> bool {
+        matches!(
+            self,
+            AudienceNeed::Read | AudienceNeed::Level(AudienceLevel::Read)
+        )
+    }
+}
+
+impl From<bool> for AudienceNeed {
+    fn from(write: bool) -> Self {
+        if write {
+            AudienceNeed::Write
+        } else {
+            AudienceNeed::Read
+        }
+    }
+}
+
+impl From<AudienceLevel> for AudienceNeed {
+    fn from(level: AudienceLevel) -> Self {
+        AudienceNeed::Level(level)
+    }
 }
 
 /// What [`Table::access`] names: the table of grants (D156).
@@ -834,6 +990,17 @@ pub struct Behaviors {
     /// member a create's behaviors name them by: their use ids.
     #[serde(default)]
     pub creates: BTreeMap<String, String>,
+    /// On a table whose `@audience` lists levels (#1324), the level each
+    /// operation on a row needs, by the member it sits under. Empty on any
+    /// other.
+    #[serde(default)]
+    pub levels: BTreeMap<String, BTreeMap<String, AudienceLevel>>,
+    /// On a table whose `@audience` holds a write of some of its members to
+    /// more than writing the row (a parent to inherit from, or sharing),
+    /// the member its Revisions use's operations sit under: a change it
+    /// proposes is held as an update that makes it.
+    #[serde(default)]
+    pub proposals: Option<String>,
 }
 
 /// An operation of a table as a whole whose answer names one of the
@@ -860,6 +1027,18 @@ impl Behaviors {
             .reads
             .get(member)
             .is_some_and(|reads| reads.iter().any(|read| read == operation))
+    }
+
+    /// What `operation` under `member` needs of its row: its level on a
+    /// table with levels (#1324), else whether it writes.
+    pub fn needs(&self, member: &str, operation: &str) -> AudienceNeed {
+        self.levels
+            .get(member)
+            .and_then(|levels| levels.get(operation))
+            .map_or_else(
+                || self.writes(member, operation).into(),
+                |level| (*level).into(),
+            )
     }
 }
 
@@ -1125,9 +1304,29 @@ pub enum Error {
         message: String,
     },
     /// A party's or an agent run's write that leaves a row its grants do
-    /// not reach (D156): a create under a target no grant names. A table
-    /// operation answers it 403, and its transaction keeps nothing.
-    AccessRefused(String),
+    /// not reach (D156): a create under a target no grant names; or a write
+    /// of a row the caller reads and may not write so (#1324), with what it
+    /// lacks. A table operation answers it 403, and its transaction keeps
+    /// nothing.
+    AccessRefused {
+        /// What it says.
+        message: String,
+        /// What the caller lacks on a row it reads: a level of the table's
+        /// `@audience`, `comment` or `edit`, or `share`.
+        needs: Option<&'static str>,
+    },
+    /// A create or a move under a row to inherit an audience from that is
+    /// not there for the caller: none holds the key, or the caller does not
+    /// see the one that does. A table operation answers both as it answers
+    /// a key no row holds.
+    ParentNotFound {
+        /// The member that holds the key.
+        member: String,
+        /// The type of the table it names.
+        table: String,
+        /// What it says.
+        message: String,
+    },
     /// An `Encrypted<T>` column's value could not be sealed or opened.
     Encryption(String),
     /// The definition, or a row the database holds, is not what the
@@ -1190,7 +1389,6 @@ impl fmt::Display for Error {
             | Error::ListLimit(message)
             | Error::Invalid(message)
             | Error::Busy(message)
-            | Error::AccessRefused(message)
             | Error::Encryption(message)
             | Error::Definition(message)
             | Error::Database(message) => f.write_str(message),
@@ -1199,7 +1397,9 @@ impl fmt::Display for Error {
             ),
             Error::Constraint(constraint) => f.write_str(&constraint.message),
             Error::Refused(refusal) => write!(f, "{}: {}", refusal.code, refusal.message),
-            Error::Merge { message, .. } => f.write_str(message),
+            Error::Merge { message, .. }
+            | Error::AccessRefused { message, .. }
+            | Error::ParentNotFound { message, .. } => f.write_str(message),
         }
     }
 }
@@ -1955,6 +2155,17 @@ impl Caller {
         }
     }
 
+    /// Whether the caller holds `permission`, itself or one it is nested
+    /// under, as the behaviors' core asks it: a service standing in for an
+    /// end user holds none.
+    pub fn holds(&self, permission: &str) -> bool {
+        !self.stands_in
+            && self
+                .permissions
+                .iter()
+                .any(|held| crate::auth::covers(held, permission))
+    }
+
     /// The caller of a route: the principal when present, else a calling
     /// service standing in for an end user (D37), else no one.
     pub fn of_request(
@@ -2420,9 +2631,11 @@ impl AccessCaller {
 /// `audienceConditions` writes it. The rows whose effective audience is
 /// everyone or holds the caller's id, or for an agent run its own or the
 /// id of whom it acts for, and whose agent access lets an agent run read
-/// them, or with `write` write them. A caller with no id, an anonymous one
-/// or one whose subject is no UUID, sees the rows everyone may. A
-/// projection's probe holds the view to its source's rows that do.
+/// them, or with `write` write them. On a table with levels (#1324) `write`
+/// may be one, and the audience compared is that level's beside the read's:
+/// `false` asks the first, and `true` the last. A caller with no id, an anonymous one or one
+/// whose subject is no UUID, sees the rows everyone may. A projection's
+/// probe holds the view to its source's rows that do.
 /// On Postgres an audience is a `UUID[]` compared by array overlap; on
 /// SQLite it is a JSON array of the ids' hyphenated text, which a trigger
 /// keeps and `json_each` reads (D182, #611), sqlutil's
@@ -2432,12 +2645,22 @@ pub fn audience_conditions(
     audience: &Audience,
     caller: &AccessCaller,
     args: &mut Vec<Bound>,
-    write: bool,
+    write: impl Into<AudienceNeed>,
 ) -> Result<Vec<String>, Error> {
+    let need = write.into();
+    // A level after read asks read too, which whoever holds it has: a row
+    // whose level a migration has yet to resolve holds a null there, and
+    // stays with those who see it.
+    let mut lists = vec![&audience.effective];
+    if let Some(level) = audience.needed_level(need) {
+        if level.effective != audience.effective {
+            lists.push(&level.effective);
+        }
+    }
     let ids = caller.audience_ids();
     let mut parts = Vec::new();
     if ids.is_empty() {
-        parts.push(format!("{} IS NULL", audience.effective));
+        parts.extend(lists.iter().map(|list| format!("{list} IS NULL")));
     } else {
         let mut placeholders = Vec::with_capacity(ids.len());
         for id in ids {
@@ -2451,21 +2674,20 @@ pub fn audience_conditions(
             placeholders.push(plan::fill(&definition.clauses.placeholder, &[&args.len()])?);
         }
         let ids = placeholders.join(", ");
-        let effective = &audience.effective;
-        parts.push(match definition.dialect {
+        parts.extend(lists.iter().map(|list| match definition.dialect {
             Dialect::Postgres => {
-                format!("({effective} IS NULL OR {effective} && ARRAY[{ids}]::uuid[])")
+                format!("({list} IS NULL OR {list} && ARRAY[{ids}]::uuid[])")
             }
             Dialect::Sqlite => format!(
-                "({effective} IS NULL OR EXISTS (SELECT 1 FROM json_each({effective}) WHERE json_each.value IN ({ids})))"
+                "({list} IS NULL OR EXISTS (SELECT 1 FROM json_each({list}) WHERE json_each.value IN ({ids})))"
             ),
-        });
+        }));
     }
     if caller.kind == PrincipalKind::Agent {
-        parts.push(if write {
-            format!("{} = 'followRole'", audience.agents)
-        } else {
+        parts.push(if need.reads() {
             format!("{} <> 'none'", audience.agents)
+        } else {
+            format!("{} = 'followRole'", audience.agents)
         });
     }
     let text = parts.join(" AND ");
@@ -2723,6 +2945,197 @@ mod tests {
             AccessCaller::of(Some(&principal)).audience_ids(),
             [user, team, outer]
         );
+    }
+
+    /// A definition of `dialect` with no table, its placeholders `mark` and
+    /// their number.
+    fn definition(dialect: &str, mark: &str) -> Definition {
+        let json = r#"{
+          "dialect": "@dialect",
+          "clauses": {
+            "eq": "%s = @%d", "ne": "%s IS DISTINCT FROM @%d", "gt": "%s > @%d", "gte": "%s >= @%d",
+            "lt": "%s < @%d", "lte": "%s <= @%d", "ilike": "%s LIKE @%d", "in": "%s IN (%s)",
+            "noneOf": "(%s IN (%s)) IS NOT TRUE", "isNull": "%s IS NULL", "isNotNull": "%s IS NOT NULL",
+            "search": "%s LIKE @%d", "exists": "EXISTS (%s)", "notExists": "NOT EXISTS (%s)",
+            "set": "%s = @%d", "setNull": "%s = NULL", "pageKey": "page_key.%s", "placeholder": "@%d",
+            "default": "", "or": " OR ", "group": "(%s)", "where": " WHERE ", "and": " AND ",
+            "orderBy": " ORDER BY ", "orderTerm": "%s %s", "limit": " LIMIT %d", "offset": " OFFSET %d",
+            "changed": "(%s) IS DISTINCT FROM (%s)", "never": "FALSE", "null": "NULL"
+          },
+          "defaultLimit": 100,
+          "tables": []
+        }"#;
+        let json = json.replace("@dialect", dialect).replace('@', mark);
+        Definition::parse(&json).expect("the definition")
+    }
+
+    fn levels_audience(levels: &[&str]) -> Audience {
+        let levels: Vec<Value> = levels
+            .iter()
+            .map(|level| match *level {
+                "read" => serde_json::json!({"level": level, "effective": "doc.effective_audience"}),
+                _ => serde_json::json!({"level": level, "effective": format!("doc.effective_{level}")}),
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "effective": "doc.effective_audience",
+            "agents": "doc.effective_agents",
+            "levels": levels,
+        }))
+        .expect("the audience")
+    }
+
+    #[test]
+    fn an_audience_with_levels_asks_the_levels_list_beside_the_reads() {
+        let user = "11111111-1111-4111-8111-111111111111";
+        let owner = "22222222-2222-4222-8222-222222222222";
+        let postgres = definition("postgres", "$");
+        let sqlite = definition("sqlite", "?");
+        let audience = levels_audience(&["read", "comment", "edit"]);
+        let caller = AccessCaller::of(Some(&Principal::new(user, Vec::<String>::new())));
+        let conditions = |definition: &Definition,
+                          audience: &Audience,
+                          caller: &AccessCaller,
+                          need: AudienceNeed| {
+            // Placeholders are numbered after what the statement binds.
+            let mut args = vec![Bound {
+                value: Value::from("before"),
+                marks: Marks::TEXT,
+            }];
+            let sql = audience_conditions(definition, audience, caller, &mut args, need)
+                .expect("the conditions");
+            let ids: Vec<Value> = args.into_iter().skip(1).map(|bound| bound.value).collect();
+            (sql.join(" AND "), ids)
+        };
+        let read =
+            "(doc.effective_audience IS NULL OR doc.effective_audience && ARRAY[$2]::uuid[])";
+        let list = |level: &str| {
+            format!("(doc.effective_{level} IS NULL OR doc.effective_{level} && ARRAY[$2]::uuid[])")
+        };
+        // Read is the read's list alone, whichever way it is asked.
+        for need in [AudienceNeed::Read, AudienceLevel::Read.into(), false.into()] {
+            assert_eq!(
+                conditions(&postgres, &audience, &caller, need),
+                (read.to_owned(), vec![Value::from(user)])
+            );
+        }
+        // A later level is both, over one placeholder an id; a write is the
+        // last level.
+        for (need, level) in [
+            (AudienceLevel::Comment.into(), "comment"),
+            (AudienceLevel::Edit.into(), "edit"),
+            (AudienceNeed::Write, "edit"),
+        ] {
+            assert_eq!(
+                conditions(&postgres, &audience, &caller, need),
+                (
+                    format!("{read} AND {}", list(level)),
+                    vec![Value::from(user)]
+                )
+            );
+        }
+        // A level the table does not list is the next one it does.
+        let pair = levels_audience(&["read", "edit"]);
+        assert_eq!(
+            conditions(&postgres, &pair, &caller, AudienceLevel::Comment.into()).0,
+            format!("{read} AND {}", list("edit"))
+        );
+        let on_sqlite = |list: &str| {
+            format!("(doc.{list} IS NULL OR EXISTS (SELECT 1 FROM json_each(doc.{list}) WHERE json_each.value IN (?2)))")
+        };
+        assert_eq!(
+            conditions(&sqlite, &audience, &caller, AudienceNeed::Write).0,
+            format!(
+                "{} AND {}",
+                on_sqlite("effective_audience"),
+                on_sqlite("effective_edit")
+            )
+        );
+        // A caller with no id holds what everyone does.
+        assert_eq!(
+            conditions(
+                &postgres,
+                &audience,
+                &AccessCaller::of(None),
+                AudienceNeed::Write
+            ),
+            (
+                "doc.effective_audience IS NULL AND doc.effective_edit IS NULL".to_owned(),
+                vec![]
+            )
+        );
+        // An agent run writes only where the row's agent access follows the
+        // role of whom it acts for, and comments no less than it edits.
+        let run = AccessCaller::of(Some(
+            &Principal::new(user, Vec::<String>::new())
+                .of_kind(PrincipalKind::Agent)
+                .acting_for(ActingFor::user(owner)),
+        ));
+        let agents = |need: AudienceNeed| {
+            let (sql, ids) = conditions(&postgres, &audience, &run, need);
+            assert_eq!(ids, [Value::from(user), Value::from(owner)]);
+            sql.rsplit(" AND ").next().unwrap_or_default().to_owned()
+        };
+        assert_eq!(
+            agents(AudienceLevel::Read.into()),
+            "doc.effective_agents <> 'none'"
+        );
+        for need in [AudienceLevel::Comment.into(), AudienceNeed::Write] {
+            assert_eq!(agents(need), "doc.effective_agents = 'followRole'");
+        }
+        // A table with no levels asks its one list, of a read and a write.
+        for need in [AudienceNeed::Read, AudienceNeed::Write] {
+            assert_eq!(
+                conditions(&postgres, &levels_audience(&[]), &caller, need).0,
+                read
+            );
+        }
+    }
+
+    #[test]
+    fn a_behavior_operation_needs_its_level_else_whether_it_writes() {
+        let behaviors: Behaviors = serde_json::from_str(
+            r#"{"owned": [], "reads": {"comments": ["listMessages"]}, "levels": {"comments": {"post": "comment", "markRead": "read"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            behaviors.needs("comments", "post"),
+            AudienceNeed::Level(AudienceLevel::Comment)
+        );
+        assert_eq!(
+            behaviors.needs("comments", "markRead"),
+            AudienceNeed::Level(AudienceLevel::Read)
+        );
+        assert_eq!(
+            behaviors.needs("comments", "listMessages"),
+            AudienceNeed::Read
+        );
+        assert_eq!(behaviors.needs("status", "transition"), AudienceNeed::Write);
+        // As a server's route reads it of the layout.
+        assert_eq!(
+            AudienceNeed::of_operation(Some("edit"), false),
+            AudienceNeed::Level(AudienceLevel::Edit)
+        );
+        assert_eq!(AudienceNeed::of_operation(None, false), AudienceNeed::Read);
+        assert_eq!(
+            AudienceNeed::of_operation(Some("later"), false),
+            AudienceNeed::Write
+        );
+    }
+
+    #[test]
+    fn a_caller_holds_a_permission_itself_or_one_it_is_nested_under() {
+        let caller = |held: &str| Caller::of(Some(&Principal::new("kim", [held.to_owned()])));
+        assert!(caller("library.share").holds("library.share"));
+        assert!(caller("library").holds("library.share"));
+        assert!(!caller("library.read").holds("library.share"));
+        assert!(!Caller::default().holds("library.share"));
+        // A service standing in for an end user holds none.
+        let service = Caller {
+            stands_in: true,
+            ..caller("library")
+        };
+        assert!(!service.holds("library.share"));
     }
 
     #[test]

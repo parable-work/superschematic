@@ -614,6 +614,13 @@ export interface RulesOperation {
    * row the caller does not see. Absent for any other operation.
    */
   readonly answersRow?: string;
+  /**
+   * On a table whose @audience lists levels (#1324), the level the caller
+   * needs on the row: the table's operationLevels', else the declaration's,
+   * raised to one the table lists. Absent on any other table, where an
+   * operation that writes needs a row its caller may write.
+   */
+  readonly level?: 'read' | 'comment' | 'edit';
 }
 
 /**

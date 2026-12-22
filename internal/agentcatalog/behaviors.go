@@ -147,6 +147,9 @@ func renderBehaviors(exports []export, reg *registry.Registry) ([]byte, error) {
 				if op.AsksRead() {
 					traits = append(traits, "asks read")
 				}
+				if op.Level != "" {
+					traits = append(traits, "level "+op.Level)
+				}
 				fmt.Fprintf(&b, "- `%s` (%s)", op.Name, strings.Join(traits, ", "))
 				if op.Description != "" {
 					b.WriteString(": " + cell(op.Description))

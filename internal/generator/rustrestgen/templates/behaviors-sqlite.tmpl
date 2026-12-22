@@ -356,6 +356,13 @@ where
     });
     {{- end }}
     {{- end }}
+    {{- if .BehaviorLevels }}
+    {{- if .BehaviorMatcher }}
+    let sharer = sharer(behaviors, ctx, type_name)?;
+    {{- else }}
+    let sharer = sharer(ctx);
+    {{- end }}
+    {{- end }}
     let (type_name, use_id, operation) = (
         type_name.to_owned(),
         use_id.to_owned(),
@@ -373,7 +380,31 @@ where
         .db
         .write_async(move |connection| {
             {{- if .BehaviorsHeld }}
+            {{- if .BehaviorLevels }}
             {{- if .HasTenancy }}
+            reach(
+                connection,
+                access.clone(),
+                tenant.clone(),
+                &type_name,
+                &key,
+                &use_id,
+                &operation,
+            )?;
+            {{- else }}
+            reach(
+                connection,
+                access.clone(),
+                &type_name,
+                &key,
+                &use_id,
+                &operation,
+            )?;
+            {{- end }}
+            if let Some(change) = proposed(&type_name, &use_id, &operation, &params) {
+                require_change(connection, access, {{ if .HasTenancy }}tenant, {{ end }}sharer, &type_name, &key, change)?;
+            }
+            {{- else if .HasTenancy }}
             reach(
                 connection, access, tenant, &type_name, &key, &use_id, &operation,
             )?;
@@ -703,6 +734,13 @@ where
     });
     {{- end }}
     {{- end }}
+    {{- if .BehaviorLevels }}
+    {{- if .BehaviorMatcher }}
+    let sharer = sharer(behaviors, ctx, type_name)?;
+    {{- else }}
+    let sharer = sharer(ctx);
+    {{- end }}
+    {{- end }}
     let (type_name, use_id, operation) = (
         type_name.to_owned(),
         use_id.to_owned(),
@@ -720,7 +758,31 @@ where
         .db
         .write_async(move |connection| {
             {{- if .BehaviorsHeld }}
+            {{- if .BehaviorLevels }}
             {{- if .HasTenancy }}
+            reach(
+                connection,
+                access.clone(),
+                tenant.clone(),
+                &type_name,
+                &key,
+                &use_id,
+                &operation,
+            )?;
+            {{- else }}
+            reach(
+                connection,
+                access.clone(),
+                &type_name,
+                &key,
+                &use_id,
+                &operation,
+            )?;
+            {{- end }}
+            if let Some(change) = proposed(&type_name, &use_id, &operation, &params) {
+                require_change(connection, access, {{ if .HasTenancy }}tenant, {{ end }}sharer, &type_name, &key, change)?;
+            }
+            {{- else if .HasTenancy }}
             reach(
                 connection, access, tenant, &type_name, &key, &use_id, &operation,
             )?;
@@ -776,6 +838,11 @@ fn presented(input: &mut Value) -> Map<String, Value> {
 /// their update and their operation do. A row out of reach is the core's
 /// not_found of a row no live row holds, in its words, so its 404 is a
 /// missing row's; a failure of the check is the server's internal error.
+{{- if .BehaviorLevels }}
+/// On a table whose `@audience` lists levels (#1324) the operation needs
+/// the one RULES_LAYOUT gives it, and a row its caller sees and does not
+/// hold it on is 403, with the level as `needs`.
+{{- end }}
 fn reach(
     connection: &Connection,
     access: orm::AccessCaller,
@@ -787,6 +854,20 @@ fn reach(
     use_id: &str,
     operation: &str,
 ) -> Result<(), Failure> {
+    {{- if .BehaviorLevels }}
+    let declared = layout()
+        .table(type_name)
+        .and_then(|table| table.uses.iter().find(|used| used.id == use_id))
+        .and_then(|used| {
+            used.operations
+                .iter()
+                .find(|declared| declared.name == operation)
+        });
+    let needs = orm::AudienceNeed::of_operation(
+        declared.and_then(|declared| declared.level.as_deref()),
+        declared.is_none_or(|declared| declared.writes),
+    );
+    {{- else }}
     let writes = layout()
         .table(type_name)
         .and_then(|table| table.uses.iter().find(|used| used.id == use_id))
@@ -796,7 +877,8 @@ fn reach(
                 .find(|declared| declared.name == operation)
         })
         .is_none_or(|declared| declared.writes);
-    reach_row(connection, access, {{ if .HasTenancy }}tenant, {{ end }}type_name, key, writes)
+    {{- end }}
+    reach_row(connection, access, {{ if .HasTenancy }}tenant, {{ end }}type_name, key, {{ if .BehaviorLevels }}needs{{ else }}writes{{ end }})
 }
 
 /// Refuses a call on the row of `type_name` whose key is `key` when the
@@ -809,7 +891,7 @@ fn reach_row(
     {{- end }}
     type_name: &str,
     key: &str,
-    writes: bool,
+    {{ if .BehaviorLevels }}needs: impl Into<orm::AudienceNeed>{{ else }}writes: bool{{ end }},
 ) -> Result<(), Failure> {
     let definition = crate::database_types::orm::sqlite_definition()?;
     {{- if .HasTenancy }}
@@ -822,7 +904,7 @@ fn reach_row(
     let repositories = orm::sqlite::Repositories::new(connection, definition)?.with_access(access);
     {{- end }}
     let repository = repositories.table(type_name)?;
-    match repository.reach(&Value::String(key.to_owned()), writes) {
+    match repository.reach(&Value::String(key.to_owned()), {{ if .BehaviorLevels }}needs{{ else }}writes{{ end }}) {
         Ok(()) => Ok(()),
         Err(orm::Error::NotFound(_)) => Err(Failure::Rules(Error::from(Refusal::not_found(
             format!("{type_name} {key} does not exist"),
@@ -830,6 +912,94 @@ fn reach_row(
         Err(err) => Err(Failure::File(err)),
     }
 }
+{{- if .BehaviorLevels }}
+
+/// The caller a proposal's change of whom a row{{ if .BehaviorMatcher }} of `type_name`{{ end }} is shared with is
+/// held to (#1324): the route's principal with the permissions it holds.
+{{- if .BehaviorMatcher }}
+/// Under an authenticator whose rule is the project's own, it holds the
+/// one the table's `@audience` names when that rule grants it.
+fn sharer(
+    behaviors: &Behaviors,
+    ctx: &RequestContext,
+    type_name: &str,
+) -> Result<orm::Caller, ApiError> {
+    let mut caller = orm::Caller::of(ctx.principal.as_ref());
+    if let Some(authenticator) = &behaviors.matcher {
+        let definition = crate::database_types::orm::sqlite_definition().map_err(internal)?;
+        let permission = definition
+            .tables
+            .iter()
+            .find(|table| table.name == type_name)
+            .and_then(|table| table.audience.as_ref())
+            .and_then(|audience| audience.sharing.as_ref())
+            .and_then(|sharing| sharing.permission.as_deref());
+        caller.permissions = matched_permissions(
+            authenticator.as_ref(),
+            &caller.permissions,
+            permission.as_slice(),
+        );
+    }
+    Ok(caller)
+}
+{{- else }}
+fn sharer(ctx: &RequestContext) -> orm::Caller {
+    orm::Caller::of(ctx.principal.as_ref())
+}
+{{- end }}
+
+/// The change `operation` of the use `use_id` proposes to the row, when it
+/// is Revisions' proposal: its approval writes the change, whoever settles
+/// it, so its caller is held as an update that makes it is (#1324).
+fn proposed<'p>(
+    type_name: &str,
+    use_id: &str,
+    operation: &str,
+    params: &'p Value,
+) -> Option<&'p orm::Values> {
+    let proposes = operation == "propose"
+        && layout().table(type_name).is_some_and(|table| {
+            table
+                .uses
+                .iter()
+                .any(|used| used.id == use_id && used.behavior == "Revisions")
+        });
+    params
+        .get("patch")
+        .filter(|_| proposes)
+        .and_then(Value::as_object)
+}
+
+/// Refuses `change`, a proposal's to the row of `type_name` whose key is
+/// `key`, when an update that makes it would be (#1324): 403 for whom the
+/// row is shared with, which its owner changes, and for a row it would move
+/// under that `sharer` reads and may not write; 404 for one that is not
+/// there or it does not see.
+fn require_change(
+    connection: &Connection,
+    access: orm::AccessCaller,
+    {{- if .HasTenancy }}
+    tenant: Option<TenantContext>,
+    {{- end }}
+    sharer: orm::Caller,
+    type_name: &str,
+    key: &str,
+    change: &orm::Values,
+) -> Result<(), Failure> {
+    let definition = crate::database_types::orm::sqlite_definition()?;
+    let {{ if .HasTenancy }}mut {{ end }}repositories = orm::sqlite::Repositories::new(connection, definition)?
+        .with_access(access)
+        .with_caller(sharer);
+    {{- if .HasTenancy }}
+    if let Some(tenant) = tenant {
+        repositories = repositories.with_tenant(tenant);
+    }
+    {{- end }}
+    let repository = repositories.table(type_name)?;
+    repository.require_change(&Value::String(key.to_owned()), change)?;
+    Ok(())
+}
+{{- end }}
 {{- end }}
 {{- with .BehaviorStamps }}
 
@@ -886,6 +1056,14 @@ fn answer<R: DeserializeOwned>(ran: Result<Value, Failure>) -> Result<R, ApiErro
         }
         Err(Failure::Rules(err)) => Err(internal(err)),
         Err(Failure::File(err @ orm::Error::Busy(_))) => Err(err.into()),
+        {{- if .BehaviorLevels }}
+        // A row the caller reads and may not write so, and a row a proposal
+        // would move it under that is not there for the caller (#1324).
+        Err(Failure::File(
+            err @ (orm::Error::AccessRefused { needs: Some(_), .. }
+            | orm::Error::ParentNotFound { .. }),
+        )) => Err(err.into()),
+        {{- end }}
         Err(Failure::File(err)) => Err(internal(err)),
     }
 }

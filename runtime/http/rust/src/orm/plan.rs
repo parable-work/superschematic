@@ -10,10 +10,10 @@ use std::fmt::Display;
 use serde_json::Value;
 
 use super::{
-    audience_conditions, invalid, Bound, Column, CoreCreate, CoreDeadline, CoreDelete,
-    CoreOperation, CoreRead, CoreTableOperation, CoreUpdate, DeadlineClaim, Definition, Dialect,
-    Error, Fence, FieldCell, FieldKeys, FindOptions, ListOp, Marks, OrderBy, PageOptions, Session,
-    Table, UniqueKey, UpsertStatus, Upserted, Values, WriteOptions,
+    audience_conditions, invalid, AudienceNeed, Bound, Column, CoreCreate, CoreDeadline,
+    CoreDelete, CoreOperation, CoreRead, CoreTableOperation, CoreUpdate, DeadlineClaim, Definition,
+    Dialect, Error, Fence, FieldCell, FieldKeys, FindOptions, ListOp, Marks, OrderBy, PageOptions,
+    Session, Table, UniqueKey, UpsertStatus, Upserted, Values, WriteOptions,
 };
 use crate::search::{like_pattern, terms};
 use crate::uuid62::{parse_uuid, uuid_to_base62};
@@ -722,7 +722,7 @@ impl<'a> Plan<'a> {
         &self,
         table: &Table,
         args: &mut Vec<Bound>,
-        write: bool,
+        write: impl Into<AudienceNeed>,
     ) -> Result<Vec<String>, Error> {
         let Some(sees) = &self.session.access else {
             return Ok(Vec::new());
@@ -869,9 +869,14 @@ impl<'a> Plan<'a> {
     }
 
     /// The read of the live row whose key is `key` if the caller sees it,
-    /// or with `write` may write it (D156): what a write of a row checks
-    /// first, so a row the caller may not write is not there.
-    pub(crate) fn reach(&self, key: &Value, write: bool) -> Result<Statement, Error> {
+    /// or with `write` may write it (D156), at a level on a table with some
+    /// (#1324): what a write of a row checks first, so a row the caller may
+    /// not write is not there.
+    pub(crate) fn reach(
+        &self,
+        key: &Value,
+        write: impl Into<AudienceNeed>,
+    ) -> Result<Statement, Error> {
         let table = self.table;
         let column = table.key_column();
         let mut args = vec![self.key(key)?];
@@ -885,6 +890,120 @@ impl<'a> Plan<'a> {
         conditions.extend(self.access_conditions(table, &mut args, write)?);
         let where_ = self.live_where(self.where_of(&conditions), false);
         let s = &table.statements;
+        let sql = fill(&s.find_one, &[&s.columns, &where_, &""])?;
+        Ok(Statement { sql, args })
+    }
+
+    /// The read of the live row of `target`, the table this one inherits its
+    /// audience from, whose key `key` is, as `member` holds it, if its
+    /// audience admits the caller to `need`. The caller's grants say
+    /// nothing here: what they reach is asked of the row written. None when
+    /// no audience holds `target`'s rows, or the repositories were opened
+    /// for no caller.
+    pub(crate) fn parent_reach(
+        &self,
+        target: &Table,
+        member: &str,
+        key: &Value,
+        need: AudienceNeed,
+    ) -> Result<Option<Statement>, Error> {
+        let (Some(sees), Some(audience)) = (&self.session.access, &target.audience) else {
+            return Ok(None);
+        };
+        let mut args = vec![self.bind(key, self.member(member)?, "key")?];
+        let mut conditions = vec![fill(
+            &self.definition.clauses.eq,
+            &[&target.key_column().qualified, &1],
+        )?];
+        if let Some(cond) = self.tenant_condition(target, &mut args)? {
+            conditions.push(cond);
+        }
+        conditions.extend(audience_conditions(
+            self.definition,
+            audience,
+            sees,
+            &mut args,
+            need,
+        )?);
+        let s = &target.statements;
+        if target.soft_delete {
+            conditions.push(s.live_condition.clone());
+        }
+        let where_ = self.where_of(&conditions);
+        let sql = fill(&s.find_one, &[&s.columns, &where_, &""])?;
+        Ok(Some(Statement { sql, args }))
+    }
+
+    /// The column of `name`, a member the table's audience names.
+    fn member(&self, name: &str) -> Result<&'a Column, Error> {
+        self.table.column(name).ok_or_else(|| {
+            Error::Definition(format!(
+                "{}: its audience names {name}, which it has no column of",
+                self.table.name
+            ))
+        })
+    }
+
+    /// The read of the live row whose key is `key` when it holds the value
+    /// `change` gives each of `members`, as the database compares them, or,
+    /// with `owner`, when that column names the caller. A list's delta may
+    /// change it whatever it holds.
+    pub(crate) fn holds_values(
+        &self,
+        key: &Value,
+        change: &Values,
+        members: &[&str],
+        owner: Option<&str>,
+    ) -> Result<Statement, Error> {
+        let c = &self.definition.clauses;
+        let mut args = vec![self.key(key)?];
+        let mut same = Vec::with_capacity(members.len());
+        for member in members {
+            let column = self.member(member)?;
+            let value = change.get(*member).unwrap_or(&Value::Null);
+            if value.is_object() && (column.list || !(column.json || column.point)) {
+                same.push("FALSE".to_owned());
+                continue;
+            }
+            let held = if value.is_null() {
+                c.null.clone()
+            } else {
+                args.push(self.bind(value, column, "update")?);
+                self.placeholder(args.len())?
+            };
+            same.push(format!(
+                "NOT ({})",
+                fill(&c.changed, &[&column.qualified, &held])?
+            ));
+        }
+        let mut held = same.join(&c.and);
+        let ids = match (owner, &self.session.access) {
+            (Some(_), Some(sees)) => sees.audience_ids(),
+            _ => Vec::new(),
+        };
+        if let (Some(owner), false) = (owner, ids.is_empty()) {
+            let mut mine = Vec::with_capacity(ids.len());
+            for id in ids {
+                args.push(Bound {
+                    value: Value::String(id),
+                    marks: Marks {
+                        uuid: true,
+                        ..Marks::TEXT
+                    },
+                });
+                mine.push(self.placeholder(args.len())?);
+            }
+            held = format!("({owner} IN ({}) OR ({held}))", mine.join(", "));
+        }
+        let mut conditions = vec![
+            fill(&c.eq, &[&self.table.key_column().qualified, &1])?,
+            held,
+        ];
+        if let Some(cond) = self.tenant_condition(self.table, &mut args)? {
+            conditions.push(cond);
+        }
+        let where_ = self.live_where(self.where_of(&conditions), false);
+        let s = &self.table.statements;
         let sql = fill(&s.find_one, &[&s.columns, &where_, &""])?;
         Ok(Statement { sql, args })
     }

@@ -17,6 +17,10 @@ section covers it in full.
 - A page in a private workspace is not in another user's list, read or
   search. Making the workspace private hides its pages at once: a trigger
   resolves each page's audience again when its workspace's changes.
+- A workspace names who reads it (`audienceNamed`) and who edits it
+  (`audienceEdit`). A reader who creates a page in it is answered 403 with
+  the level it lacks, and only the owner, or an editor who holds
+  `workspaces.share`, changes whom it is shared with.
 - An agent run sees what whom it acts for sees, and writes a page only
   when the page lets agent runs follow their role.
 - `GET my/tickets` holds a user to the tickets of the agreements that list

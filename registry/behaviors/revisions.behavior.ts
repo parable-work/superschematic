@@ -232,6 +232,7 @@ export abstract class Revisions<C extends RevisionsConfig> {
    * a reviewer to approve or reject. The patch must change the instance and
    * leave it valid; nothing changes until a reviewer approves it.
    * @writes
+   * @level comment
    * @returns The proposal.
    */
   abstract propose(params: ProposeParams): ProposeResult;

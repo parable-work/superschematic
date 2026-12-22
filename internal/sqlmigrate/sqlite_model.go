@@ -65,9 +65,13 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 			// An @audience table's effective audience has a GIN index on
 			// Postgres; on SQLite it is a JSON array a read takes apart
 			// with json_each, which no index serves (D182).
-			effective := sqlutil.QuoteIdentifier(codegen.ToSnakeCase(ir.EffectiveAudienceField))
+			// Each level's resolved list has one too (#1324).
+			effective := []string{sqlutil.QuoteIdentifier(codegen.ToSnakeCase(ir.EffectiveAudienceField))}
+			for _, level := range td.Audience.Levels {
+				effective = append(effective, sqlutil.QuoteIdentifier(codegen.ToSnakeCase(ir.EffectiveField(level))))
+			}
 			out.Tables[i].Indexes = slices.DeleteFunc(out.Tables[i].Indexes, func(idx sqlgen.Index) bool {
-				return idx.Type == "GIN" && slices.Equal(idx.Columns, []string{effective})
+				return idx.Type == "GIN" && len(idx.Columns) == 1 && slices.Contains(effective, idx.Columns[0])
 			})
 		}
 	}
