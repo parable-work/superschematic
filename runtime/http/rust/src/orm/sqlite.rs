@@ -1457,7 +1457,10 @@ fn directory_guard_target(message: &str) -> Option<&str> {
     let before = message
         .split_once(" is the directory's: only the directory sync writes the row")?
         .0;
-    before.rsplit([' ', '\t', '\n']).next().filter(|table| !table.is_empty())
+    before
+        .rsplit([' ', '\t', '\n'])
+        .next()
+        .filter(|table| !table.is_empty())
 }
 
 const SQLITE_STATE_GUARD_SUFFIX: &str =
@@ -1776,6 +1779,14 @@ fn count_param_refs(sql: &str, param_num: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_directory_guards_abort_names_its_table() {
+        let message =
+            "team_member is the directory's: only the directory sync writes the row (code 1811)";
+        assert_eq!(directory_guard_target(message), Some("team_member"));
+        assert_eq!(directory_guard_target("team is kept"), None);
+    }
 
     #[test]
     fn a_timestamp_is_bound_to_the_millisecond() {

@@ -179,10 +179,16 @@ pub fn sqlite_file(path: &std::path::Path) -> TestDb {
 /// The databases a test runs on: SQLite, and Postgres when
 /// [`POSTGRES_URL_ENV`] names one.
 pub async fn databases() -> Vec<TestDb> {
-    let mut dbs = vec![sqlite()];
-    if let Some(db) = postgres().await {
+    databases_of("create.sql", "sqlite/create.sql").await
+}
+
+/// [`databases`] holding the tables of two other fixtures: one of the
+/// Postgres DDL and one of the SQLite.
+pub async fn databases_of(postgres_ddl: &str, sqlite_ddl: &str) -> Vec<TestDb> {
+    let mut dbs = vec![sqlite_with(&fixture(sqlite_ddl))];
+    if let Some(db) = postgres(postgres_ddl).await {
         dbs.push(db);
-        dbs.extend(postgres_pool().await);
+        dbs.extend(postgres_pool(postgres_ddl).await);
     } else {
         eprintln!(
             "{POSTGRES_URL_ENV} is unset or identity-postgres is off: the test runs on SQLite alone"
@@ -192,20 +198,20 @@ pub async fn databases() -> Vec<TestDb> {
 }
 
 #[cfg(not(all(feature = "identity-postgres", feature = "postgres")))]
-async fn postgres_pool() -> Option<TestDb> {
+async fn postgres_pool(_ddl: &str) -> Option<TestDb> {
     None
 }
 
 /// The server's pool (the `postgres` feature) over a schema of its own
-/// holding the fixture's `create.sql`, through the identity store's pool
+/// holding the fixture `ddl`, through the identity store's pool
 /// client.
 #[cfg(all(feature = "identity-postgres", feature = "postgres"))]
-async fn postgres_pool() -> Option<TestDb> {
+async fn postgres_pool(ddl: &str) -> Option<TestDb> {
     use superschematic_http_runtime::identity::PostgresPool;
     use superschematic_http_runtime::postgres::connect;
     use superschematic_http_runtime::stackconfig::Database;
 
-    let mut db = postgres().await?;
+    let mut db = postgres(ddl).await?;
     let (_, schema) = db.cleanup.as_ref()?;
     let url = std::env::var(POSTGRES_URL_ENV).ok()?;
     let separator = if url.contains('?') { '&' } else { '?' };
@@ -217,14 +223,14 @@ async fn postgres_pool() -> Option<TestDb> {
 }
 
 #[cfg(not(feature = "identity-postgres"))]
-async fn postgres() -> Option<TestDb> {
+async fn postgres(_ddl: &str) -> Option<TestDb> {
     None
 }
 
 /// A Postgres connection whose search path is a schema of its own holding
-/// the fixture's `create.sql`.
+/// the fixture `ddl`.
 #[cfg(feature = "identity-postgres")]
-async fn postgres() -> Option<TestDb> {
+async fn postgres(ddl: &str) -> Option<TestDb> {
     use std::sync::atomic::{AtomicU64, Ordering};
     use superschematic_http_runtime::identity::TokioPostgres;
 
@@ -276,9 +282,9 @@ async fn postgres() -> Option<TestDb> {
     config.options(format!("-c search_path={schema},public"));
     let client = connect(config).await;
     client
-        .batch_execute(&fixture("create.sql"))
+        .batch_execute(&fixture(ddl))
         .await
-        .unwrap_or_else(|err| panic!("apply create.sql: {err}"));
+        .unwrap_or_else(|err| panic!("apply {ddl}: {err}"));
     Some(TestDb {
         name: "postgres",
         client: Arc::new(TokioPostgres::new(client)),

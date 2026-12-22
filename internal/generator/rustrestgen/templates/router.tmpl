@@ -648,6 +648,9 @@ fn mount(
 {{- if .Identity.OAuth }}
         .merge(identity_service.oauth_router(&options))
 {{- end }}
+{{- if .Identity.Directory }}
+        .merge(identity_service.scim_router(&options))
+{{- end }}
 {{- end }}
 {{- if .HasTenancy }}
         .layer(tenant_layer(tenancy))
@@ -1962,6 +1965,11 @@ impl Api {
         let identity_service = Arc::clone(self.state.implementations.authenticator.service());
 {{- if .Identity.OAuth }}
         if let Some(response) = identity_service.handle_oauth_bytes(&request).await {
+            return response;
+        }
+{{- end }}
+{{- if .Identity.Directory }}
+        if let Some(response) = identity_service.handle_scim_bytes(&request).await {
             return response;
         }
 {{- end }}

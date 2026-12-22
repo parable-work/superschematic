@@ -2235,6 +2235,36 @@ mod tests {
     }
 
     #[test]
+    fn a_write_of_a_row_the_directory_keeps_is_a_conflict() {
+        let operation = TableOperation::parse(
+            r#"{"kind":"update","type":"Team","table":"Team","view":["id"],"body":["name"]}"#,
+        )
+        .unwrap();
+        let table: Table = serde_json::from_value(serde_json::json!({
+            "name": "Team",
+            "table": "team",
+            "key": "id",
+            "columns": [],
+            "statements": {
+                "columns": "", "qualifiedColumns": "", "getOne": "", "findOne": "",
+                "findMany": "", "count": ""
+            }
+        }))
+        .unwrap();
+        let refused = check_constraint_refusal(
+            &operation,
+            &table,
+            Some("team_directory_guard"),
+            "team is the directory's: only the directory sync writes the row".to_owned(),
+        );
+        assert_eq!(refused.status, http::StatusCode::CONFLICT);
+        assert_eq!(
+            refused.message,
+            "the issuer's directory keeps the Team: only the directory sync writes it"
+        );
+    }
+
+    #[test]
     fn table_operation_parses_behaviors_flag() {
         let with_behaviors = TableOperation::parse(
             r#"{"kind":"create","type":"Filing","view":["id","title"],"body":["title"],"behaviors":true}"#,
