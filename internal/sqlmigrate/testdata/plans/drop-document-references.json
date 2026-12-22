@@ -1,8 +1,8 @@
 {
   "dialect": "postgres",
-  "expanded": "20a3d33049cb7938014f173f02f1cb82a70abeda171f960804880c27023de0c5",
-  "from": "d07c82ef7f08daa1ba7ad842d9de57112b9d0c2fa39d1f6ec7a3e750770a5836",
-  "hash": "831108fe50be3c6eb28f69cefe285bfda2fe8c73966cdc7505ea0fcd1b72e7ca",
+  "expanded": "4f6cabc07973d776f4600800c1262d72dbcc1b090331612051ba76dca9a6a586",
+  "from": "859936e77d02168c4a6c6d1ea79e131804be367fa8cf812cac197b71f5498722",
+  "hash": "478deaf29fff2a4da5a9ccca6ef8e9d0cca5b5bc01294de9db10cd0e6f647e4a",
   "service": "fixture-rich-derive-db",
   "steps": [
     {
@@ -73,7 +73,7 @@
       "transactional": true
     }
   ],
-  "to": "bfc6751bb2e9d39673cdcb2d0614ae68a817eaa867749f3d62d3871f25603449",
+  "to": "aa424e775eaaf9c8f6273dcd377e04c3c655f439c39d6de0a36c903930009691",
   "toModel": null,
   "version": 1
 }
