@@ -90,6 +90,9 @@ type FieldInfo struct {
 	Type     string
 	GoType   string
 	Required bool
+	// RichText is set for a field that holds a document (#1348): its value
+	// is a RichText, whose null is no document, and Validate checks it.
+	RichText *codegen.RichTextInfo
 	// RequiredNull marks a field present with null and nothing else (D130):
 	// its GoType is RequiredNull, and the decoder refuses its absence.
 	RequiredNull     bool
@@ -582,6 +585,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		PrimitiveMapper: goTypes.InferType,
 		FieldTypeMapper: goTypes.FieldType,
 		FieldNameMapper: codegen.ToPascalCase,
+		RichTextType:    func(*codegen.RichTextInfo) string { return "RichText" },
 	}
 
 	codegenScalars := codegen.ExtractScalars(schema, extraction)
@@ -1131,6 +1135,7 @@ func convertFields(codegenFields []codegen.FieldInfo, scalarMap map[string]*Scal
 			GoType:           goType,
 			Required:         cf.Required,
 			RequiredNull:     cf.RequiredNull,
+			RichText:         cf.RichText,
 			InternalMetadata: cf.InternalMetadata,
 			IsInput:          isInput,
 			UsesWrapper:      usesWrapper,

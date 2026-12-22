@@ -119,17 +119,46 @@ func ParseSpec(schema []byte) (*Spec, error) {
 	return spec, nil
 }
 
-// MustSpec is [ParseSpec] for the schema a generated validator holds, read
-// on first use. It panics on one that does not parse, which only a
-// generator writes.
-func MustSpec(schema string) func() *Spec {
-	return sync.OnceValue(func() *Spec {
+// Field is a RichText field of a generated type: its name, and what its
+// documents are checked against.
+type Field struct {
+	Name string
+	spec func() *Spec
+}
+
+// NewField is the field whose JSON Schema a generator wrote, which it reads
+// on first use. Spec panics on one that does not parse.
+func NewField(name, schema string) *Field {
+	return &Field{Name: name, spec: sync.OnceValue(func() *Spec {
 		spec, err := ParseSpec([]byte(schema))
 		if err != nil {
 			panic(err)
 		}
 		return spec
-	})
+	})}
+}
+
+// Spec is what the field's documents are checked against, for
+// [Document.Refs] too.
+func (f *Field) Spec() *Spec { return f.spec() }
+
+// Refuse is an [Error] for a document the field may not hold, else nil. No
+// document is one that a required field may not.
+func (f *Field) Refuse(document Document) error {
+	if problems := Check(document, f.Spec()); len(problems) > 0 {
+		return &Error{Field: f.Name, Problems: problems}
+	}
+	return nil
+}
+
+// Error refuses a document a field may not hold.
+type Error struct {
+	Field    string
+	Problems []Problem
+}
+
+func (e *Error) Error() string {
+	return e.Field + " is no document of the field: " + strings.Join(Messages(e.Problems), "; ")
 }
 
 // attrSchema is the part of JSON Schema the build writes for an attribute.

@@ -159,7 +159,7 @@ func (t TypeInfo) KeptNullJSONFields() []FieldInfo {
 // scalar that holds any JSON value (Generic.JSON) and a pointer to it, and
 // go.optional_json_null = "absent" does not read its null as absent.
 func keepsJSONNull(field FieldInfo) bool {
-	return !field.Required && !field.UsesWrapper && !field.IsArray && !field.IsMap && !field.ReadsJSONNullAsAbsent &&
+	return field.RichText == nil && !field.Required && !field.UsesWrapper && !field.IsArray && !field.IsMap && !field.ReadsJSONNullAsAbsent &&
 		field.IsScalar && field.ScalarInfo != nil && field.ScalarInfo.Traits.IsAnyJSON &&
 		strings.HasPrefix(field.GoType, "*")
 }
@@ -357,6 +357,26 @@ func (o *ModuleOutput) NeedsVectorDimensions() bool {
 		}
 	}
 	return false
+}
+
+// RichTextField is a RichText field of one of the module's types (#1348).
+type RichTextField struct {
+	// Var is the package variable that checks its documents, and Spec the
+	// JSON Schema it checks them against.
+	Var, Name, Spec string
+}
+
+// RichTextFields lists the RichText fields of the module's types.
+func (o *ModuleOutput) RichTextFields() []RichTextField {
+	var fields []RichTextField
+	for _, typeInfo := range o.Types {
+		for _, field := range typeInfo.Fields {
+			if field.RichText != nil {
+				fields = append(fields, RichTextField{Var: codegen.GoRichTextVar(typeInfo.Name, field.Name), Name: field.Name, Spec: field.RichText.Spec})
+			}
+		}
+	}
+	return fields
 }
 
 // NeedsJSONValueMissing reports whether types.go's Validate checks a

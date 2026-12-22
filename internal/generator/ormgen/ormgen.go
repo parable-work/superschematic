@@ -950,6 +950,9 @@ type Field struct {
 	// PreservesExplicitJSONNull is true only for a direct Generic.JSON scalar.
 	// Its four-byte JSON `null` token is a value, distinct from SQL NULL.
 	PreservesExplicitJSONNull bool
+	// IsRichText marks a document's column (#1348): its value is a
+	// types.RichText, which every write checks.
+	IsRichText bool
 
 	// IsGenericJSONList is true for a list (T[]) or a list of lists (T[][])
 	// of a scalar that holds any JSON value (Generic.JSON). Its elements are
@@ -1338,6 +1341,28 @@ func (r Repository) GenericJSONListFields() []Field {
 		}
 	}
 	return fields
+}
+
+// RichTextFields returns the repository's document fields (#1348), which
+// every create and update checks before it writes.
+func (r Repository) RichTextFields() []Field {
+	var fields []Field
+	for _, field := range r.Fields {
+		if field.IsRichText {
+			fields = append(fields, field)
+		}
+	}
+	return fields
+}
+
+// HasRichText reports whether a table holds a document (#1348).
+func (o *ORMOutput) HasRichText() bool {
+	return slices.ContainsFunc(o.Repositories, func(r Repository) bool { return len(r.RichTextFields()) > 0 })
+}
+
+// RichTextVar is the types package's variable that checks a document field.
+func (r Repository) RichTextVar(field Field) string {
+	return "types." + codegen.GoRichTextVar(r.TypeName, field.Name)
 }
 
 // UpdatableIDListFields returns the repository's mutable ID-list fields that
@@ -2557,7 +2582,10 @@ func extractField(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]s
 	isNullableScalar := !isRequired && !isArray && !isMap && isScalar &&
 		(!traits.IsIntegerLike || shapes.IntegerScalarIsPointer(isRequired, isArray, isMap, fieldDef.Default, fieldDef.DistinctNull))
 	isNullableBool := shapes.PrimitiveIsPointer(irType, isRequired, isArray, isMap, fieldDef.Default, false)
-	preservesExplicitJSONNull := isScalar && irType == "Generic.JSON" && !isArray && !isMap
+	// A document's JSON null is no document (#1348), so its column is SQL
+	// NULL and its decoder keeps no null token.
+	isRichText := fieldDef.IsRichText()
+	preservesExplicitJSONNull := isScalar && irType == "Generic.JSON" && !isArray && !isMap && !isRichText
 
 	field := Field{
 		Name:                      fieldDef.Name,
@@ -2613,6 +2641,10 @@ func extractField(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]s
 		PreservesExplicitJSONNull: preservesExplicitJSONNull,
 		IsGenericJSONList:         class.AnyJSON && isArray && !isMap,
 		KeepsNullJSONElements:     shapes.KeepNullJSONListElements && class.AnyJSON && isArray && !isMap,
+		IsRichText:                isRichText,
+	}
+	if isRichText {
+		field.GoType = codegen.RichTextTargetType(field.GoType, "RichText")
 	}
 	field.FilterKind = fieldFilterKind(fieldDef, class)
 	// Default<T, "now"> (D88): the database fills the column in when a
