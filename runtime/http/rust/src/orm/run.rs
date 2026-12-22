@@ -1371,7 +1371,7 @@ impl<C: Client> Runner<'_, C> {
                 let mut update = Values::new();
                 for column in &chosen {
                     let value = match input.get(&column.name) {
-                        Some(Value::Null) if column.json && column.required => Value::Null,
+                        Some(Value::Null) if column.json_null() => Value::Null,
                         Some(value)
                             if !value.is_null()
                                 && !(column.default.is_some() && value.as_str() == Some("")) =>

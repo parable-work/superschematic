@@ -323,6 +323,11 @@ pub const {{.FieldsID}}: &[&str] = &[{{fieldNames .Fields}}];
 static {{.ID}}: rt::Pattern = rt::Pattern::new({{rustString .Source}});
 {{- end}}
 {{- range .Fields}}
+{{- if .RichTextID}}
+
+/// The documents `{{$type.Name}}.{{.Name}}` may hold.
+pub static {{.RichTextID}}: rt::RichTextField = rt::RichTextField::new({{rustString .RichTextSpec}});
+{{- end}}
 {{- if .RulesID}}
 
 static {{.RulesID}}: &[rt::Rule] = &[{{join .Rules ", "}}];
@@ -611,6 +616,17 @@ pub fn {{.NormalizeFn}}_by(by: Option<&str>, value: &mut Value) {
 {{- define "fieldChecks"}}
 {{- $f := .Field}}
 {{- $name := rustString $f.Name}}
+{{- if $f.RichTextID}}
+        match field.filter(|document| !document.is_null()) {
+            Some(document) => {
+                // A message for each problem, at its place in the document.
+                for message in rt::rich_text_messages(&{{$f.RichTextID}}.check(document)) {
+                    errors.add({{$name}}, "richText", message);
+                }
+            }
+            None => {{if $f.Required}}errors.push({{$name}}, ValidationError::required()){{else}}{}{{end}},
+        }
+{{- end}}
 {{- /* tsgen: expectList for a list field. */}}
 {{- if and $f.IsArray (not $f.IsMap)}}
         rt::expect_list(&mut errors, {{$name}}, field);

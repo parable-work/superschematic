@@ -18,6 +18,9 @@ use crate::enums::*;
 {{if .UsesUnions -}}
 use crate::unions::*;
 {{end -}}
+{{if .HasRichText -}}
+pub use {{.Naming.SchemaRuntimeRustCrateIdent}}::{RichText, RichTextMark, RichTextNode, RichTextRef};
+{{end -}}
 {{range .TypeImports -}}
 use {{.CrateModule}} as {{.Alias}};
 {{end}}
