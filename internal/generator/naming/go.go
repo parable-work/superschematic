@@ -150,6 +150,21 @@ type GoConfig struct {
 	// Limit and Offset, is the same under either value.
 	ORMFindPage string `toml:"orm_find_page"`
 
+	// ORMQueryPackage is "off" (default) or "on". "on"
+	// writes the Go ORM's filters, sorts, pages and search helpers
+	// (query.go and search.go) to a package of their own, query/, and
+	// gives the ORM's package an alias of each exported name, so callers
+	// do not change. The Go compiler holds a whole package in memory, so
+	// the ORM's package then compiles with less memory. The ORM calls the
+	// filters' clause builders by exported functions. A database keeps one
+	// package under "on" when the ORM's package must reach inside its
+	// filters: its reads keep to an access scope, it has encrypted fields
+	// (the filters carry the scope and the keys, which only the ORM's
+	// package may set), it lists the sqlite dialect, its orm_find_page is
+	// "on", or a table implements Seats. So one project-wide value fits
+	// databases that differ.
+	ORMQueryPackage string `toml:"orm_query_package"`
+
 	// EnumTextMethods is "off" (default) or "on" (D165). "on" gives a Go
 	// enum whose members' comments carry a `title:` or an `action:` line
 	// the methods Title() and Action(), which return the member's line, or
@@ -351,6 +366,7 @@ func defaultGoConfig() GoConfig {
 		ORMUUIDIn:            GoORMUUIDInPlaceholders,
 		ORMUpserts:           GoORMUpsertsOn,
 		ORMFindPage:          GoORMFindPageOn,
+		ORMQueryPackage:      GoOff,
 		EnumTextMethods:      GoOff,
 		EnumsPackage:         GoOff,
 		EnumJSON:             GoEnumJSONStrict,
@@ -376,6 +392,7 @@ func (c *GoConfig) fill(d GoConfig, fill func(dst *string, def string)) {
 	fill(&c.ORMUUIDIn, d.ORMUUIDIn)
 	fill(&c.ORMUpserts, d.ORMUpserts)
 	fill(&c.ORMFindPage, d.ORMFindPage)
+	fill(&c.ORMQueryPackage, d.ORMQueryPackage)
 	fill(&c.EnumTextMethods, d.EnumTextMethods)
 	fill(&c.EnumsPackage, d.EnumsPackage)
 	fill(&c.EnumJSON, d.EnumJSON)
@@ -387,7 +404,7 @@ func (c *GoConfig) fill(d GoConfig, fill func(dst *string, def string)) {
 
 // check refuses a value the [go] table does not take.
 func (c GoConfig) check() error {
-	for _, kv := range [][2]string{{"limit_constants", c.LimitConstants}, {"enum_text_methods", c.EnumTextMethods}, {"enums_package", c.EnumsPackage}, {"required_enum_omitzero", c.RequiredEnumOmitZero}} {
+	for _, kv := range [][2]string{{"limit_constants", c.LimitConstants}, {"enum_text_methods", c.EnumTextMethods}, {"enums_package", c.EnumsPackage}, {"required_enum_omitzero", c.RequiredEnumOmitZero}, {"orm_query_package", c.ORMQueryPackage}} {
 		if kv[1] != "" && kv[1] != GoOn && kv[1] != GoOff {
 			return fmt.Errorf("go.%s is %q: use %q or %q", kv[0], kv[1], GoOn, GoOff)
 		}
@@ -477,6 +494,9 @@ func (c GoConfig) ValidatesJSONScalars() bool { return c.ValidateJSONScalars != 
 
 // WritesDecodeStateFields reports whether decode_state_fields is "on".
 func (c GoConfig) WritesDecodeStateFields() bool { return c.DecodeStateFields != GoOff }
+
+// WritesQueryPackage reports whether orm_query_package is "on".
+func (c GoConfig) WritesQueryPackage() bool { return c.ORMQueryPackage == GoOn }
 
 // OmitsFindPage reports whether orm_find_page is "off".
 func (c GoConfig) OmitsFindPage() bool { return c.ORMFindPage == GoORMFindPageOff }

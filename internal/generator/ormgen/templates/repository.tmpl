@@ -2316,7 +2316,7 @@ func (r *{{ .Name }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 	{{- if $.SchemaHasBlindIndexFields }}
 	filterKeyErr := filter.bindFieldKeys(dbFieldKeys(r.db, r.txDB))
 	{{- end }}
-	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, 0, false){{ else }}filter.buildWhereClause(&args, 0){{ end }}
+	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, 0, false){{ else }}{{ if $.QueryPackage }}filterWhereClause(filter, {{ else }}filter.buildWhereClause({{ end }}&args, 0){{ end }}
 	{{- if $.SchemaHasBlindIndexFields }}
 	if filterKeyErr != nil && *filterKeyErr != nil {
 		return nil, *filterKeyErr
@@ -2576,7 +2576,7 @@ func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	{{- if $.SchemaHasBlindIndexFields }}
 	filterKeyErr := filter.bindFieldKeys(dbFieldKeys(r.db, r.txDB))
 	{{- end }}
-	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, 0, false){{ else }}filter.buildWhereClause(&args, 0){{ end }}
+	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, 0, false){{ else }}{{ if $.QueryPackage }}filterWhereClause(filter, {{ else }}filter.buildWhereClause({{ end }}&args, 0){{ end }}
 	{{- if $.SchemaHasBlindIndexFields }}
 	if filterKeyErr != nil && *filterKeyErr != nil {
 		return nil, 0, *filterKeyErr
@@ -2714,7 +2714,7 @@ func (r *{{ .Name }}) findRelated(ctx context.Context, filter *{{ .TypeName }}Fi
 	{{- if $.SchemaHasBlindIndexFields }}
 	filterKeyErr := filter.bindFieldKeys(dbFieldKeys(r.db, r.txDB))
 	{{- end }}
-	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, 0, false){{ else }}filter.buildWhereClause(&args, 0){{ end }}
+	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, 0, false){{ else }}{{ if $.QueryPackage }}filterWhereClause(filter, {{ else }}filter.buildWhereClause({{ end }}&args, 0){{ end }}
 	{{- if $.SchemaHasBlindIndexFields }}
 	if filterKeyErr != nil && *filterKeyErr != nil {
 		return nil, *filterKeyErr
@@ -2776,7 +2776,7 @@ func (r *{{ .Name }}) findRelatedPerParent(ctx context.Context, partitionBy stri
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
-	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, 0, false){{ else }}filter.buildWhereClause(&args, 0){{ end }}
+	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, 0, false){{ else }}{{ if $.QueryPackage }}filterWhereClause(filter, {{ else }}filter.buildWhereClause({{ end }}&args, 0){{ end }}
 	{{- if .TenantScoped }}
 	if hasTenant {
 		args = append(args, tenantID)
@@ -3465,7 +3465,7 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	{{- if $.SchemaHasBlindIndexFields }}
 	filterKeyErr := filter.bindFieldKeys(dbFieldKeys(r.db, r.txDB))
 	{{- end }}
-	conditions := {{ if $.HeldByAccess }}r.accessConditions(ctx, filter, &args, 0, false){{ else }}filter.conditions(&args, 0){{ end }}
+	conditions := {{ if $.HeldByAccess }}r.accessConditions(ctx, filter, &args, 0, false){{ else }}{{ if $.QueryPackage }}filterConditions(filter, {{ else }}filter.conditions({{ end }}&args, 0){{ end }}
 	{{- if $.SchemaHasBlindIndexFields }}
 	if filterKeyErr != nil && *filterKeyErr != nil {
 		return nil, *filterKeyErr
@@ -6763,7 +6763,7 @@ func (r *{{ .Name }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	{{- if $.SchemaHasBlindIndexFields }}
 	filterKeyErr := filter.bindFieldKeys(dbFieldKeys(r.db, r.txDB))
 	{{- end }}
-	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &values, paramNum, true){{ else }}filter.buildWhereClause(&values, paramNum){{ end }}
+	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &values, paramNum, true){{ else }}{{ if $.QueryPackage }}filterWhereClause(filter, {{ else }}filter.buildWhereClause({{ end }}&values, paramNum){{ end }}
 	{{- if $.SchemaHasBlindIndexFields }}
 	if filterKeyErr != nil && *filterKeyErr != nil {
 		return 0, *filterKeyErr
@@ -6972,10 +6972,10 @@ func (r *{{ .Name }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	{{- end }}
 	{{- if .HasDeletedBy }}
 	values := []interface{}{time.Now(), GetUserID(ctx)}
-	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &values, 2, true){{ else }}filter.buildWhereClause(&values, 2){{ end }}
+	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &values, 2, true){{ else }}{{ if $.QueryPackage }}filterWhereClause(filter, {{ else }}filter.buildWhereClause({{ end }}&values, 2){{ end }}
 	{{- else }}
 	values := []interface{}{time.Now()}
-	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &values, 1, true){{ else }}filter.buildWhereClause(&values, 1){{ end }}
+	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &values, 1, true){{ else }}{{ if $.QueryPackage }}filterWhereClause(filter, {{ else }}filter.buildWhereClause({{ end }}&values, 1){{ end }}
 	{{- end }}
 	{{- if $.SchemaHasBlindIndexFields }}
 	if filterKeyErr != nil && *filterKeyErr != nil {
@@ -7268,7 +7268,7 @@ func (r *{{ .Name }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	filterKeyErr := filter.bindFieldKeys(dbFieldKeys(r.db, r.txDB))
 	{{- end }}
 	values := []interface{}{historyActor(ctx)}
-	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &values, 1, true){{ else }}filter.buildWhereClause(&values, 1){{ end }}
+	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &values, 1, true){{ else }}{{ if $.QueryPackage }}filterWhereClause(filter, {{ else }}filter.buildWhereClause({{ end }}&values, 1){{ end }}
 	{{- if $.SchemaHasBlindIndexFields }}
 	if filterKeyErr != nil && *filterKeyErr != nil {
 		return 0, *filterKeyErr
@@ -7302,7 +7302,7 @@ func (r *{{ .Name }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	{{- if $.SchemaHasBlindIndexFields }}
 	filterKeyErr := filter.bindFieldKeys(dbFieldKeys(r.db, r.txDB))
 	{{- end }}
-	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &values, 0, true){{ else }}filter.buildWhereClause(&values, 0){{ end }}
+	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &values, 0, true){{ else }}{{ if $.QueryPackage }}filterWhereClause(filter, {{ else }}filter.buildWhereClause({{ end }}&values, 0){{ end }}
 	{{- if $.SchemaHasBlindIndexFields }}
 	if filterKeyErr != nil && *filterKeyErr != nil {
 		return 0, *filterKeyErr
