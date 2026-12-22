@@ -48,7 +48,7 @@ use super::{
     UpsertManyOptions, UpsertOptions, Upserted, Values, WriteOptions,
 };
 use crate::auth::Principal;
-use crate::batch::{run_on_sqlite, Batch, BatchResult};
+use crate::batch::{run_on_file, Batch, BatchResult};
 use crate::error::{chain, ApiError};
 use crate::queue::sqlite::{column_value, member_value, utc_timestamp};
 use crate::queue::QueueField;
@@ -419,16 +419,13 @@ impl Tables {
         batch: Batch,
     ) -> Result<BatchResult, ApiError> {
         let tables = self.clone();
-        self.database
-            .write_async(move |connection| {
-                run_on_sqlite(connection, &batch, |connection, id| {
-                    request.path.insert(key.to_owned(), id.clone());
-                    tables
-                        .serve_on(connection, operation, principal.as_ref(), &request)?
-                        .row()
-                })
-            })
-            .await
+        run_on_file(&self.database, batch, move |connection, id| {
+            request.path.insert(key.to_owned(), id.clone());
+            tables
+                .serve_on(connection, operation, principal.as_ref(), &request)?
+                .row()
+        })
+        .await
     }
 
     /// Runs `operation` for `principal` on `connection`.

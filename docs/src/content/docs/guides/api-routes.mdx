@@ -2360,16 +2360,30 @@ it writes nothing, whatever `onError` says.
 | --- | --- |
 | no ids, more than `max`, or an id twice | 400 `bad_request`, at `ids` |
 | rows that other writes held each of the five times the batch ran | 503 `busy`, and nothing is written |
+| more time than its `@timeout` | 504 `gateway_timeout`, and nothing is written, with the exception below |
 | a batch over a D1 database, which runs no interactive transaction | 501 `not_implemented` |
 
 Two batches that write the same rows in opposite orders each wait for the
 other, until Postgres ends one of them. The server runs that one again
-from its start, up to five times, so neither client sees it.
+from its start, up to five times, so neither client sees it. It runs a
+batch again for nothing else: any other 503 is answered as it is.
+
+Two ids that name one row are refused, however they are spelled. A UUID may
+be written in base62, or with hyphens in upper or lower case, and the
+answer names it in base62. A text key names the row of that text alone, so
+the slugs `7` and `07` are two rows.
 
 - A batch of an [`@idempotent`](#a-call-that-runs-once) operation is
-  idempotent, with one key for the whole request.
+  idempotent, with one key for the whole request. The server holds a key
+  for the route's `@timeout`, or for 60 seconds on a route without one, and
+  a repeat after that runs again. So a batch of an `@idempotent` operation
+  without a `@timeout` gets one of 60 seconds: a batch that takes longer is
+  rolled back before a repeat may run it.
 - A rate limit counts a batch as one request, and `@timeout` bounds all of
   it. Set `max` with both in mind.
+- A batch whose time runs out while the database commits it may be kept,
+  though its caller was answered 504. Read the rows before you send it
+  again without a key.
 - One `If-Match` cannot fence many rows. The TypeScript server refuses the
   header on a batch with a 400. The Go and Rust servers read it on no
   route.
@@ -2435,6 +2449,15 @@ the last line for you, and raise an error unless it is `$end`
 - A refusal that comes before the first row, such as a 403, is a problem
   body, as the list's is. The route ignores `cursor` and `limit`.
 - `@timeout` bounds the first page, not the stream.
+- The server checks the caller again before each page after the first, as
+  it does for a subscription. A caller who has lost the permission, or
+  whose token has expired, gets no more rows, and the 403 or 401 as the
+  `$error` line. So a token must outlive the export it is used for. A page
+  that is already on its way is still sent.
+- The Go server checks again with the `AuthMiddleware` of its `Config`. When
+  you leave that out, and put a middleware of your own in front of
+  `RegisterRoutes`, the server cannot run it again, and an export keeps the
+  caller it began with.
 - An export is no MCP tool: an agent pages the list.
 - Take `@tableOperation` off, and you write the export as well as the list.
 

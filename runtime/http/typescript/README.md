@@ -105,7 +105,8 @@ Its entry points:
   database ends it to break a deadlock. `exportStream`
   (`src/export-routes.ts`) streams a list's pages as NDJSON, a page each
   time its client has taken the one before, and ends with an `$end` or an
-  `$error` line (#820).
+  `$error` line; a route's establishes its caller anew before each page
+  after the first (#820).
   `behaviorCaller` and `behaviorOperation` (`src/behavior-routes.ts`) are
   the handlers of a generated router's behavior operations (D103), the
   routes an API's `@behaviorOperations` sets add, which run each operation

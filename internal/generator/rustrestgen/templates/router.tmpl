@@ -987,16 +987,65 @@ async fn run_{{ .SnakeName }}(
     method: &Method,
     request_headers: &HeaderMap,
 {{- end }}
+{{- if and .ExportOf (or .ServiceStep .RequiresAuth) }}
+    parts: http::request::Parts,
+{{- end }}
     request_id: Option<&str>,
 ) -> http::Response<{{ if .ExportOf }}{{ $.RuntimeCrateIdent }}::export::Lines{{ else }}Bytes{{ end }}> {
 {{- if .ExportOf }}
     // Every row {{ .ExportOf.Name }} lists (#820), read a page at a time as the client
     // takes them, each by the list's own handler.
     let tables = state.implementations.tables.clone();
+{{- if or .ServiceStep .RequiresAuth }}
+    let parts = Arc::new(parts);
+{{- if .ServiceStep }}
+    let service_authenticator = Arc::clone(&state.implementations.service_authenticator);
+{{- end }}
+{{- if .RequiresAuth }}
+    let authenticator = Arc::clone(&state.implementations.authenticator);
+{{- end }}
+{{- end }}
     {{ $.RuntimeCrateIdent }}::export::export_response(args.page.clone(), request_id, move |page| {
+{{- if or .ServiceStep .RequiresAuth }}
+        let later = page.cursor.is_some();
+        let (tables, mut ctx, parts) = (tables.clone(), ctx.clone(), Arc::clone(&parts));
+{{- if .ServiceStep }}
+        let service_authenticator = Arc::clone(&service_authenticator);
+{{- end }}
+{{- if .RequiresAuth }}
+        let authenticator = Arc::clone(&authenticator);
+{{- end }}
+{{- else }}
         let (tables, ctx) = (tables.clone(), ctx.clone());
+{{- end }}
         let args = {{ .ArgsName }} { page{{ if .ExportOf.HasMoreThanAPage }}, ..args.clone(){{ end }} };
         async move {
+{{- if or .ServiceStep .RequiresAuth }}
+            // A page after the first is the caller's as it is now, as a
+            // subscription's run is, and no page once it may not read.
+            if later {
+                (ctx.service_caller, ctx.principal) = check_service_and_auth(
+                    parts.as_ref(),
+{{- if .ServiceStep }}
+                    Some(service_authenticator.as_ref()),
+                    {{ .ServiceExpr }},
+{{- else }}
+                    None,
+                    None,
+{{- end }}
+{{- if .RequiresAuth }}
+                    Some(authenticator.as_ref() as &dyn Authenticator),
+                    {{ .RequiredPermsExpr }},
+                    Some({{ rustString .Name }}),
+{{- else }}
+                    None,
+                    &[],
+                    None,
+{{- end }}
+                )
+                .await?;
+            }
+{{- end }}
             crate::tables::{{ .ExportOf.SnakeName }}(
                 &tables,
                 ctx.principal.clone(),
@@ -1182,6 +1231,9 @@ async fn handle_{{ .SnakeName }}(
 {{- end }}
 {{- if and .Subscribable $.SubscriptionsSSEEnabled }}
     extensions: http::Extensions,
+{{- end }}
+{{- if and .ExportOf (or .ServiceStep .RequiresAuth) }}
+    parts: http::request::Parts,
 {{- end }}
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 {{- if .ReadsBody }}
@@ -1435,6 +1487,9 @@ async fn handle_{{ .SnakeName }}(
         &method,
         &headers,
 {{- end }}
+{{- if and .ExportOf (or .ServiceStep .RequiresAuth) }}
+        parts,
+{{- end }}
         request_id.as_deref(),
     )
     .await
@@ -1629,6 +1684,9 @@ async fn dispatch_{{ .SnakeName }}(
 {{- if .Download }}
             &parts.method,
             &parts.headers,
+{{- end }}
+{{- if and .ExportOf (or .ServiceStep .RequiresAuth) }}
+            parts.clone(),
 {{- end }}
             request_id.as_deref(),
         )

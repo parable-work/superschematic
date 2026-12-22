@@ -684,7 +684,7 @@ impl From<Error> for ApiError {
             Error::ListLimit(message) => ApiError::unprocessable_entity(message),
             Error::Invalid(message) => ApiError::bad_request(message),
             Error::Constraint(constraint) => sanitized_constraint_error(&constraint),
-            Error::Busy(_) => ApiError::service_unavailable("The database is busy; try again"),
+            Error::Busy(_) => crate::batch::database_busy(),
             Error::Merge {
                 code: MERGE_OUT_OF_REACH,
                 message,

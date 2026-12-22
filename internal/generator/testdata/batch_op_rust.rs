@@ -10,7 +10,8 @@
 
 mod store;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use api::runtime::{bearer_token, ApiError, Authenticator, Principal};
 use api::{build_router, Handlers};
@@ -36,19 +37,34 @@ fn wire(mut number: u128) -> String {
     String::from_utf8(digits).unwrap()
 }
 
+/// The UUID of the wire form `text`, hyphenated.
+fn hyphenated(text: &str) -> String {
+    let number = text.bytes().fold(0u128, |number, digit| {
+        number * 62 + BASE62.iter().position(|known| *known == digit).unwrap() as u128
+    });
+    let hex = format!("{number:032x}");
+    [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-")
+}
+
 /// The UUID 00000000-0000-4000-8000-<n> in its wire form.
 fn uuid(n: u128) -> String {
     wire((0x4000u128 << 64) | (0x8000u128 << 48) | n)
 }
 
-struct Callers;
+/// Reads a token's caller, with the permissions `changed` holds for its
+/// subject now: none is a subject that is signed out.
+#[derive(Clone, Default)]
+struct Callers {
+    changed: Arc<Mutex<HashMap<String, Option<&'static str>>>>,
+}
 
 #[async_trait]
 impl Authenticator for Callers {
     async fn authenticate(&self, request: &http::request::Parts) -> Result<Option<Principal>, ApiError> {
-        Ok(bearer_token(&request.headers).map(|token| {
+        Ok(bearer_token(&request.headers).and_then(|token| {
             let (who, held) = token.split_once(':').unwrap_or((token, ""));
-            Principal::new(who, held.split(',').filter(|permission| !permission.is_empty()))
+            let held = self.changed.lock().unwrap().get(who).copied().unwrap_or(Some(held))?;
+            Some(Principal::new(who, held.split(',').filter(|permission| !permission.is_empty())))
         }))
     }
 }
@@ -218,7 +234,8 @@ fn case(name: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn batches_and_an_export() {
     let store = Store::open().await;
-    let router = build_router(store.implementations(Handlers { authenticator: Arc::new(Callers) }));
+    let callers = Callers::default();
+    let router = build_router(store.implementations(Handlers { authenticator: Arc::new(callers.clone()) }));
     let guest_id = uuid(0xa2);
     let app = App {
         router,
@@ -339,11 +356,9 @@ async fn batches_and_an_export() {
     case("each row written leaves its own event, and a row rolled back leaves none");
 
     let a = &app.task(&board, "a", json!({})).await;
-    let twice = app.post(BATCH_UPDATE, owner, json!({"ids": [a, nowhere, a], "input": {"title": "x"}})).await;
-    assert_eq!(
-        (twice.status, &twice.body["errors"]),
-        (400, &json!({"ids[2]": [{"validator": "unique", "message": "names the row ids[0] names"}]}))
-    );
+    let twice = app.post(BATCH_UPDATE, owner, json!({"ids": [a, nowhere, a, a], "input": {"title": "x"}})).await;
+    let first = json!([{"validator": "unique", "message": "names the row ids[0] names"}]);
+    assert_eq!((twice.status, &twice.body["errors"]), (400, &json!({"ids[2]": first, "ids[3]": first})));
     for body in [
         json!({"ids": [], "input": {"title": "x"}}),
         json!({"ids": [uuid(1), uuid(2), uuid(3), uuid(4), uuid(5)], "input": {"title": "x"}}),
@@ -356,6 +371,31 @@ async fn batches_and_an_export() {
     }
     assert_eq!(app.field("title", &[a]).await, json!(["a"]));
     case("a batch refuses an id twice, none, and more than its limit");
+
+    // Text that would be one number in base62 is as many keys.
+    let slugs = ["a1", "0a1", "07", "007"];
+    for code in slugs {
+        app.ok(Method::POST, "labels", owner, Some(json!({"code": code, "title": code}))).await;
+    }
+    let named = |data: &Value| -> Vec<Value> { data["results"].as_array().unwrap().iter().map(|row| json!([row["id"], row["ok"]])).collect() };
+    let labels = "labels/batch-update-label";
+    let data = app.ok(Method::POST, labels, owner, Some(json!({"ids": slugs, "input": {"title": "x"}, "onError": "continue"}))).await;
+    assert_eq!(json!(named(&data)), json!([["a1", true], ["0a1", true], ["07", true], ["007", true]]));
+    let twice = app.post(labels, owner, json!({"ids": ["a1", "0a1", "a1"], "input": {"title": "x"}})).await;
+    assert_eq!((twice.status, &twice.body["errors"]), (400, &json!({"ids[2]": first})));
+    let hyphenated = hyphenated(a);
+    let spelled = [a.clone(), hyphenated.clone(), hyphenated.to_uppercase()];
+    let twice = app.post(BATCH_UPDATE, owner, json!({"ids": spelled, "input": {"note": "x"}})).await;
+    assert_eq!((twice.status, &twice.body["errors"]), (400, &json!({"ids[1]": first, "ids[2]": first})));
+    // The answer names each row as every answer does, in base62.
+    for spelling in &spelled {
+        let body = json!({"ids": [spelling, nowhere], "input": {"note": spelling}, "onError": "continue"});
+        let data = app.ok(Method::POST, BATCH_UPDATE, owner, Some(body)).await;
+        assert_eq!(json!(named(&data)), json!([[a, true], [nowhere, false]]), "{spelling}");
+    }
+    let refused = app.post(BATCH_UPDATE, guest, json!({"ids": [spelled[2]], "input": {"note": "x"}})).await;
+    assert_eq!(refused.body["details"]["batch"], json!({"id": a, "index": 0}));
+    case("two ids are one row's as the key's type compares them");
 
     let [a, b] = &app.tasks(&board, &["a", "b"]).await[..] else { unreachable!() };
     let body = json!({"ids": [a, b], "input": {"title": "once"}});
@@ -461,6 +501,24 @@ async fn batches_and_an_export() {
     assert_eq!(last["$error"]["status"], 500, "{last}");
     assert!(!text.contains("$end") && !text.contains("relation") && !text.contains("no such"), "{text}");
     case("an export that fails under way ends with its problem, and never looks whole");
+
+    let owner_id = owner.split_once(':').unwrap().0;
+    for (now, status) in [(Some("tasks.write"), 403), (None, 401)] {
+        let mut body = app.export(&board, "?sort=title", owner).await.into_body();
+        let first = chunk(&mut body).await.unwrap();
+        callers.changed.lock().unwrap().insert(owner_id.to_owned(), now);
+        let mut rest = String::new();
+        while let Some(more) = chunk(&mut body).await {
+            rest.push_str(&more);
+        }
+        let refused = app.call(Method::GET, &format!("boards/{board}/tasks"), owner, None).await;
+        callers.changed.lock().unwrap().clear();
+        assert!(!first.contains('$'), "{first}");
+        // One line, which is what the list answers the caller now.
+        let last: Value = serde_json::from_str(rest.trim_end()).unwrap_or_else(|_| panic!("{rest}"));
+        assert_eq!((refused.status, said(&last["$error"])), (status, said(&refused.body)));
+    }
+    case("an export whose caller may no longer read ends with the refusal");
 
     store::cases(&app, &board).await;
     app.store.close().await;

@@ -526,7 +526,7 @@ func (o *APIOutput) BehaviorUses() []string {
 		)
 	}
 	if o.HasBehaviorBatches() {
-		uses = append(uses, rustutil.UseLine(o.RuntimeCrateIdent+"::batch", []string{"ended", "run_on_pool", "Batch", "BatchResult", "BatchRows"}))
+		uses = append(uses, rustutil.UseLine(o.RuntimeCrateIdent+"::batch", []string{"database_busy", "ended", "run_on_pool", "Batch", "BatchResult", "BatchRows"}))
 	}
 	if o.BehaviorSignals() {
 		// The signals a committed operation sent go to the API's hub
@@ -950,7 +950,7 @@ func (o *APIOutput) SQLiteBehaviorUses() []string {
 		uses = append(uses, "use "+o.RuntimeCrateIdent+"::orm::notify::Notifier;")
 	}
 	if o.HasBehaviorBatches() {
-		uses = append(uses, rustutil.UseLine(o.RuntimeCrateIdent+"::batch", []string{"run_on_sqlite", "Batch", "BatchResult"}))
+		uses = append(uses, rustutil.UseLine(o.RuntimeCrateIdent+"::batch", []string{"run_on_file", "Batch", "BatchResult"}))
 	}
 	if o.BehaviorSignals() {
 		// The signals a committed operation sent go to the API's hub

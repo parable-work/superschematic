@@ -1091,67 +1091,63 @@ where
         use_id.to_owned(),
         operation.to_owned(),
     );
-    let result = behaviors
-        .db
-        .write_async(move |connection| {
-            run_on_sqlite(connection, &batch, |connection, id| {
-                let key = match id {
-                    Value::String(key) => key.clone(),
-                    other => other.to_string(),
-                };
-                {{- if .BehaviorSignals }}
-                let held = taken.held();
+    let result = run_on_file(&behaviors.db, batch, move |connection, id| {
+        let key = match id {
+            Value::String(key) => key.clone(),
+            other => other.to_string(),
+        };
+        {{- if .BehaviorSignals }}
+        let held = taken.held();
+        {{- end }}
+        let run = || {
+            {{- if .BehaviorsHeld }}
+            reach(
+                connection,
+                access.clone(),
+                {{- if .HasTenancy }}
+                tenant.clone(),
                 {{- end }}
-                let run = || {
-                    {{- if .BehaviorsHeld }}
-                    reach(
-                        connection,
-                        access.clone(),
-                        {{- if .HasTenancy }}
-                        tenant.clone(),
-                        {{- end }}
-                        &type_name,
-                        &key,
-                        &use_id,
-                        &operation,
-                    )?;
+                &type_name,
+                &key,
+                &use_id,
+                &operation,
+            )?;
+            {{- end }}
+            {{- if .BehaviorLevels }}
+            if let Some(change) = proposed(&type_name, &use_id, &operation, &params) {
+                require_change(
+                    connection,
+                    access.clone(),
+                    {{- if .HasTenancy }}
+                    tenant.clone(),
                     {{- end }}
-                    {{- if .BehaviorLevels }}
-                    if let Some(change) = proposed(&type_name, &use_id, &operation, &params) {
-                        require_change(
-                            connection,
-                            access.clone(),
-                            {{- if .HasTenancy }}
-                            tenant.clone(),
-                            {{- end }}
-                            sharer.clone(),
-                            &type_name,
-                            &key,
-                            change,
-                        )?;
-                    }
-                    {{- end }}
-                    sqlite::run_operation_with(
-                        &host,
-                        connection,
-                        &type_name,
-                        &key,
-                        &use_id,
-                        &operation,
-                        params.clone(),
-                        caller.clone(),
-                        &options,
-                    )
-                    .map_err(Failure::Rules)
-                };
-                answer::<R>(run())
-                    .and_then(|result| serde_json::to_value(result).map_err(internal))
-                    {{- if .BehaviorSignals }}
-                    .inspect_err(|_| taken.back_to(held))
-                    {{- end }}
-            })
-        })
-        .await?;
+                    sharer.clone(),
+                    &type_name,
+                    &key,
+                    change,
+                )?;
+            }
+            {{- end }}
+            sqlite::run_operation_with(
+                &host,
+                connection,
+                &type_name,
+                &key,
+                &use_id,
+                &operation,
+                params.clone(),
+                caller.clone(),
+                &options,
+            )
+            .map_err(Failure::Rules)
+        };
+        answer::<R>(run())
+            .and_then(|result| serde_json::to_value(result).map_err(internal))
+            {{- if .BehaviorSignals }}
+            .inspect_err(|_| taken.back_to(held))
+            {{- end }}
+    })
+    .await?;
     {{- if .BehaviorSignals }}
     sent.publish(behaviors);
     {{- end }}

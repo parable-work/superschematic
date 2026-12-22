@@ -770,11 +770,10 @@ impl<R: Serialize + DeserializeOwned> BatchRows for OperationRows<'_, R> {
                 let result: R = serde_json::from_value(result).map_err(internal)?;
                 serde_json::to_value(result).map_err(internal)
             }
-            Err(Error::Refused(refusal)) if is_problem(refusal.status) => Err(problem(*refusal)),
             // The batch runs again.
-            Err(err) if ended(&err) => Err(ApiError::service_unavailable(
-                "The database is busy; try again",
-            )),
+            Err(Error::Refused(refusal)) if refusal.code.as_str() == "busy" => Err(database_busy()),
+            Err(err) if ended(&err) => Err(database_busy()),
+            Err(Error::Refused(refusal)) if is_problem(refusal.status) => Err(problem(*refusal)),
             Err(err) => Err(internal(err)),
         }
     }

@@ -149,20 +149,82 @@ fn at(err: ApiError, id: &Value, index: usize) -> ApiError {
     err.with_details(Value::Object(details))
 }
 
-/// Runs `row` for each id of `batch` on `connection`, a write's, which
-/// rolls back when this answers an error, each in a savepoint of its own.
+/// What a batch answers whose other writes held its rows each time it ran.
+/// The TypeScript and Go runtimes answer the same words.
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+fn busy(operation: &str) -> ApiError {
+    ApiError::new(
+        http::StatusCode::SERVICE_UNAVAILABLE,
+        "busy",
+        format!("{operation}: other writes held the batch's rows each of the {ATTEMPTS} times it ran, and nothing was written; it may be tried again"),
+    )
+}
+
+/// What a row answers when another transaction held what it needed: the
+/// repositories' `Error::Busy`, as their routes answer it. A batch runs again for this 503 and for no other, such as one
+/// of the operation's own.
+///
+/// It stands for a transaction Postgres ended, by a deadlock or a
+/// serialization failure. The behaviors' core refuses as busy, in one
+/// refusal that does not say which, those two, a lock or a statement that
+/// timed out in the database, and a row that kept moving; so a batch runs
+/// again for those too, where the TypeScript and Go runtimes, which see the
+/// database's own error, answer them.
+pub fn database_busy() -> ApiError {
+    ApiError::service_unavailable(DATABASE_BUSY)
+}
+
+const DATABASE_BUSY: &str = "The database is busy; try again";
+
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+fn is_database_busy(err: &ApiError) -> bool {
+    err.status == http::StatusCode::SERVICE_UNAVAILABLE && err.message == DATABASE_BUSY
+}
+
+/// How many times a batch runs that Postgres ends to break a deadlock, as
+/// many as the behaviors' core runs a command whose row keeps moving.
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+const ATTEMPTS: u32 = 5;
+
+/// Runs `row` for each id of `batch` in one write of `database`, each in a
+/// savepoint of its own.
+///
+/// The write runs on a thread of its own, which goes on when the request's
+/// future is dropped, by its `@timeout` or a client that left. So the write
+/// looks before each row, and once more before it commits, whether anyone
+/// still waits for it, and rolls back when no one does. What stays is a
+/// future dropped after that last look, while the commit runs: its rows are
+/// kept, though the caller was told 504.
 #[cfg(feature = "sqlite")]
-pub fn run_on_sqlite(
-    connection: &rusqlite::Connection,
-    batch: &Batch,
-    mut row: impl FnMut(&rusqlite::Connection, &Value) -> Result<Value, ApiError>,
+pub async fn run_on_file(
+    database: &std::sync::Arc<crate::orm::sqlite::Database>,
+    batch: Batch,
+    mut row: impl FnMut(&rusqlite::Connection, &Value) -> Result<Value, ApiError> + Send + 'static,
 ) -> Result<BatchResult, ApiError> {
-    let mut results = Vec::with_capacity(batch.ids.len());
-    for (index, id) in batch.ids.iter().enumerate() {
-        let ran = crate::orm::sqlite::in_savepoint(connection, "batch_row", |inner| row(inner, id));
-        batch.keep(&mut results, index, ran)?;
-    }
-    Ok(BatchResult { results })
+    // Held by this future alone, so the write knows it dropped by asking
+    // for it.
+    let waiting = std::sync::Arc::new(());
+    let waited = std::sync::Arc::downgrade(&waiting);
+    let out = database
+        .write_async(move |connection| {
+            let still = || match waited.strong_count() {
+                0 => Err(ApiError::gateway_timeout("Gateway Timeout")),
+                _ => Ok(()),
+            };
+            let mut results = Vec::with_capacity(batch.ids.len());
+            for (index, id) in batch.ids.iter().enumerate() {
+                still()?;
+                let ran = crate::orm::sqlite::in_savepoint(connection, "batch_row", |inner| {
+                    row(inner, id)
+                });
+                batch.keep(&mut results, index, ran)?;
+            }
+            still()?;
+            Ok(BatchResult { results })
+        })
+        .await;
+    drop(waiting);
+    out
 }
 
 #[cfg(feature = "postgres")]
@@ -174,17 +236,11 @@ mod on_postgres {
 
     use async_trait::async_trait;
     use deadpool_postgres::{Pool, Transaction};
-    use http::StatusCode;
     use serde_json::Value;
     use tokio_postgres::error::SqlState;
 
-    use super::{Batch, BatchResult};
+    use super::{busy, is_database_busy, Batch, BatchResult, ATTEMPTS};
     use crate::ApiError;
-
-    /// How many times a batch runs that Postgres ends to break a deadlock,
-    /// as many as the behaviors' core runs a command whose row keeps
-    /// moving.
-    const ATTEMPTS: u32 = 5;
 
     /// What runs a batch's rows on Postgres.
     #[async_trait]
@@ -232,19 +288,10 @@ mod on_postgres {
         loop {
             rows.begin();
             match run_once(&mut client, batch, rows).await {
-                // Busy: another write holds what the row needs, and this
-                // batch what that write does.
-                Err(err) if err.status == StatusCode::SERVICE_UNAVAILABLE => {
-                    if attempt == ATTEMPTS {
-                        let operation = &batch.operation;
-                        return Err(ApiError::new(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "busy",
-                            format!("{operation}: other writes held the batch's rows each of the {ATTEMPTS} times it ran, and nothing was written; it may be tried again"),
-                        ));
-                    }
-                }
-                ran => return ran,
+                Ok(result) => return Ok(result),
+                Err(Stopped::Failed(err)) => return Err(err),
+                Err(Stopped::Ended) if attempt == ATTEMPTS => return Err(busy(&batch.operation)),
+                Err(Stopped::Ended) => {}
             }
             // Longer after each attempt, so two batches that met do not
             // meet again.
@@ -255,33 +302,46 @@ mod on_postgres {
         }
     }
 
+    /// Why a run of a batch wrote nothing.
+    enum Stopped {
+        /// Postgres ended the transaction so another could go on: the batch
+        /// may run again.
+        Ended,
+        /// The batch's answer.
+        Failed(ApiError),
+    }
+
+    impl From<tokio_postgres::Error> for Stopped {
+        fn from(err: tokio_postgres::Error) -> Self {
+            if ended(&err) {
+                return Self::Ended;
+            }
+            tracing::error!(error = %err, "batch transaction failed");
+            Self::Failed(ApiError::internal("An unexpected error occurred"))
+        }
+    }
+
     async fn run_once(
         client: &mut deadpool_postgres::Client,
         batch: &Batch,
         rows: &impl BatchRows,
-    ) -> Result<BatchResult, ApiError> {
-        let mut transaction = client.transaction().await.map_err(failed)?;
+    ) -> Result<BatchResult, Stopped> {
+        let mut transaction = client.transaction().await?;
         let mut results = Vec::with_capacity(batch.ids.len());
         for (index, id) in batch.ids.iter().enumerate() {
-            let savepoint = transaction.transaction().await.map_err(failed)?;
+            let savepoint = transaction.transaction().await?;
             let ran = rows.run(&savepoint, id).await;
             match &ran {
-                Ok(_) => savepoint.commit().await.map_err(failed)?,
-                Err(_) => savepoint.rollback().await.map_err(failed)?,
+                Ok(_) => savepoint.commit().await?,
+                Err(err) if is_database_busy(err) => return Err(Stopped::Ended),
+                Err(_) => savepoint.rollback().await?,
             }
-            batch.keep(&mut results, index, ran)?;
+            batch
+                .keep(&mut results, index, ran)
+                .map_err(Stopped::Failed)?;
         }
-        transaction.commit().await.map_err(failed)?;
+        transaction.commit().await?;
         Ok(BatchResult { results })
-    }
-
-    /// The database's failure as the batch answers it.
-    fn failed(err: tokio_postgres::Error) -> ApiError {
-        if ended(&err) {
-            return ApiError::service_unavailable("The database is busy; try again");
-        }
-        tracing::error!(error = %err, "batch transaction failed");
-        ApiError::internal("An unexpected error occurred")
     }
 }
 
@@ -295,14 +355,85 @@ mod tests {
 
     #[test]
     fn an_id_that_names_a_row_twice_is_refused_at_its_place() {
-        let refused = Batch::new("updateTask", &["a", "b", "a"], &None::<String>).unwrap_err();
+        let refused = Batch::new("updateTask", &["a", "b", "a", "b"], &None::<String>).unwrap_err();
         assert_eq!(refused.status, 400);
         assert_eq!(
             refused.errors.as_deref(),
-            Some(
-                &json!({"ids[2]": [{"validator": "unique", "message": "names the row ids[0] names"}]})
-            )
+            Some(&json!({
+                "ids[2]": [{"validator": "unique", "message": "names the row ids[0] names"}],
+                "ids[3]": [{"validator": "unique", "message": "names the row ids[1] names"}],
+            }))
         );
+    }
+
+    #[test]
+    fn a_batch_that_ran_out_of_runs_says_what_the_other_runtimes_say() {
+        let err = busy("updateTask");
+        assert_eq!((err.status.as_u16(), err.code.as_str()), (503, "busy"));
+        assert_eq!(err.message, "updateTask: other writes held the batch's rows each of the 5 times it ran, and nothing was written; it may be tried again");
+    }
+
+    /// What `test_row` holds after a batch of a, b and c whose future is
+    /// dropped as it writes the row `at`.
+    #[cfg(feature = "sqlite")]
+    async fn left_by_a_batch_dropped_at(at: &'static str) -> i64 {
+        use std::sync::{mpsc, Arc, Mutex};
+        let dir = std::env::temp_dir().join(format!("batch-op-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The database opens a file that exists.
+        drop(rusqlite::Connection::open(dir.join("batch.sqlite")).unwrap());
+        let database =
+            Arc::new(crate::orm::sqlite::Database::open(dir.join("batch.sqlite")).unwrap());
+        database
+            .write(|connection| {
+                connection
+                    .execute_batch("CREATE TABLE test_row (id TEXT)")
+                    .unwrap();
+                Ok::<_, ApiError>(())
+            })
+            .unwrap();
+        let (reached, held) = tokio::sync::oneshot::channel();
+        let (release, go) = mpsc::channel::<()>();
+        let (reached, go) = (Mutex::new(Some(reached)), Mutex::new(go));
+        let batch = Batch::new("updateTask", &["a", "b", "c"], &Some("continue")).unwrap();
+        let running = run_on_file(&database, batch, move |connection, id| {
+            connection
+                .execute("INSERT INTO test_row VALUES (?1)", [id.to_string()])
+                .unwrap();
+            if id == at {
+                let _ = reached.lock().unwrap().take().unwrap().send(());
+                let _ = go.lock().unwrap().recv();
+            }
+            Ok(json!(1))
+        });
+        tokio::select! {
+            _ = running => panic!("the batch ended"),
+            _ = held => {}
+        }
+        // The future is dropped, and the write goes on where it stood.
+        drop(release);
+        // A read takes a connection of its own; the write that follows
+        // waits for the batch's.
+        let left = database
+            .write_async(|connection| {
+                Ok::<_, ApiError>(
+                    connection
+                        .query_row("SELECT count(*) FROM test_row", [], |row| row.get(0))
+                        .unwrap(),
+                )
+            })
+            .await
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        left
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_batch_no_one_waits_for_leaves_nothing() {
+        assert_eq!(left_by_a_batch_dropped_at("a").await, 0);
+        // After the last row, before the commit.
+        assert_eq!(left_by_a_batch_dropped_at("c").await, 0);
     }
 
     #[test]
