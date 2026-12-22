@@ -33,6 +33,14 @@ export type IdentityStoreErrorKind =
   | 'external_identity_taken'
   /** The descriptor names no external identity table (#1323). */
   | 'no_external_identities'
+  /** The schema has no @team table for the directory's groups (#1323). */
+  | 'no_directory_teams'
+  /** Another team has the name, or the external id, the directory sync would write (#1323). */
+  | 'team_taken'
+  /** A row the app keeps holds the team the directory sync would delete (#1323). */
+  | 'team_in_use'
+  /** A member the directory sync would write is neither a user nor a team of the directory's (#1323). */
+  | 'invalid_member'
   /** approveUser found the user not waiting for approval (D81), or a role proposal is already decided (#625). */
   | 'not_pending';
 
@@ -237,6 +245,7 @@ export interface NewApiKeyRow {
   readonly expiresAt: Date;
 }
 
+import type { DirectoryStore } from './directorystore.js';
 import type { OAuthStore } from './oauthstore.js';
 
 /**
@@ -298,7 +307,8 @@ export interface IdentityStore {
   hasExternalIdentities?(): boolean;
   /**
    * The user the issuer's subject signs in as, in one read by the table's
-   * unique index; not_found for a subject no user has. The roles are left
+   * unique index; not_found for a subject no user has. One who left the
+   * issuer's directory reads as disabled, whatever their credential says. The roles are left
    * empty: such a user's permissions are their token's.
    */
   findExternalUser?(external: ExternalSubject): Promise<ExternalUserRecord>;
@@ -390,6 +400,14 @@ export interface IdentityStore {
    * with their sessions and API keys.
    */
   oauth?(): OAuthStore | undefined;
+
+  /**
+   * The storage of the users and teams an issuer's directory keeps (#1323),
+   * over the same database; undefined when the descriptor's
+   * externalIdentity has no deactivatedAt and removedAt, or for a store
+   * that keeps none.
+   */
+  directory?(): DirectoryStore | undefined;
 
   /** Whether the schema has a UserRole table. Without one, userRoles answers none and the other role methods refuse no_roles. */
   hasRoles(): boolean;

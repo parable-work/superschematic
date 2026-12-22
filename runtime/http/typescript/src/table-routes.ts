@@ -325,6 +325,7 @@ const SQLITE_CONSTRAINTS: readonly { readonly words: string; readonly code: stri
 ];
 
 const SQLITE_STATE_GUARD_SUFFIX = ' cannot make this move: its state machine does not list it';
+const SQLITE_DIRECTORY_GUARD = /(\S+) is the directory's: only the directory sync writes the row/u;
 
 /** Parses a SQLite or D1 constraint message into a Postgres-shaped DatabaseError, or undefined for any other message. */
 function sqliteDatabaseError(message: string): DatabaseError | undefined {
@@ -361,6 +362,10 @@ function sqliteDatabaseError(message: string): DatabaseError | undefined {
       };
     }
   }
+  // The guard of a row the issuer's directory keeps aborts with "<table> is
+  // the directory's: ..." (#1323); map it to <table>_directory_guard.
+  const directory = SQLITE_DIRECTORY_GUARD.exec(message);
+  if (directory) return { code: CHECK_VIOLATION, constraint: `${directory[1]}_directory_guard` };
   for (const { words, code } of SQLITE_CONSTRAINTS) {
     const at = message.indexOf(words);
     if (at < 0) continue;
@@ -476,7 +481,9 @@ function listed(names: readonly string[]): string {
  * - on a delete, a foreign key that still holds the row (23503 too):
  *   409 conflict, the row is still referenced;
  * - a null a column does not take (23502): 400 at the body's member,
- *   validator required, as updateOne's own check answers it.
+ *   validator required, as updateOne's own check answers it;
+ * - a team or a membership the issuer's directory keeps (23514 under its
+ *   guard's name): 409 conflict.
  */
 function refusalOf(
   operation: TableOperation,
@@ -552,6 +559,11 @@ function refusalOf(
               ? failed.message
               : `${operation.type} cannot make that state transition`;
           return conflict(message, { cause: error });
+        }
+        // The guard of a team or a membership the issuer's directory keeps
+        // (#1323), which its sync alone writes.
+        if (failed.constraint.endsWith('_directory_guard')) {
+          return conflict(`the issuer's directory keeps the ${operation.type}: only the directory sync writes it`, { cause: error });
         }
         // A @fenced trigger refuses a write that did not advance its counter by
         // one (D119), naming <table>_<column>_fence.

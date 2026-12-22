@@ -37,6 +37,12 @@ the core owns.
   (oauthChallenge), the guarded fetch of a Client ID Metadata Document
   (clientMetadataFetcher), and the protocol's pure parts the OAuth vectors
   pin (runtime/http/testdata/oauth_parity.json).
+- The issuer's directory as the one that creates the users (#1323), which
+  ExternalSignIn.directory turns on: UserDirectory
+  (IdentityService.directory), its store (SqlDirectoryStore,
+  IdentityStore.directory), the SCIM 2.0 routes (mountScimRoutes, over
+  ScimServer), and syncDirectory, which reads the directory through a
+  function of the project's.
 
 It needs node:crypto's argon2 (Node.js 24.7 or later, or Bun) and
 superscalar. It imports no database driver: pg and the SQLite modules are
@@ -227,6 +233,36 @@ export type {
   OAuthOptions,
   OAuthRequestView,
 } from './oauth.js';
+export { DIRECTORY_SECRET_MIN_LENGTH, UserDirectory, syncDirectory, userDirectory } from './directory.js';
+export type {
+  DirectoryGroupEntry,
+  DirectoryListing,
+  DirectoryRefusal,
+  DirectorySettings,
+  DirectorySyncResult,
+  DirectoryUserEntry,
+  UserDirectoryDeps,
+  UserDirectoryOptions,
+} from './directory.js';
+export { SqlDirectoryStore } from './directorystore.js';
+export type {
+  DirectoryList,
+  DirectoryMember,
+  DirectoryMembersChange,
+  DirectoryPage,
+  DirectoryStore,
+  DirectoryTeam,
+  DirectoryTeamChange,
+  DirectoryTeamFilter,
+  DirectoryUser,
+  DirectoryUserChange,
+  DirectoryUserFilter,
+  DirectoryWrite,
+  NewDirectoryUser,
+} from './directorystore.js';
+export { SCIM_DEFAULT_COUNT, SCIM_GROUP_SCHEMA, SCIM_MAX_COUNT, SCIM_PATH, SCIM_USER_SCHEMA, ScimServer, scimError } from './scim.js';
+export type { ScimAnswer, ScimMethod, ScimRequest } from './scim.js';
+export { mountScimRoutes } from './scim-hono.js';
 export { SqlOAuthStore } from './oauthstore.js';
 export type {
   NewOAuthRequest,

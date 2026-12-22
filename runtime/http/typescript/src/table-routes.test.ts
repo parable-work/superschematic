@@ -1113,6 +1113,16 @@ describe('an error of the transaction', () => {
       });
     }
 
+    // The guard of a row the issuer's directory keeps (#1323) is 409 on each dialect.
+    for (const error of [
+      Object.assign(new Error("team is the directory's: only the directory sync writes the row"), { code: '23514', constraint: 'team_directory_guard' }),
+      new Error("team is the directory's: only the directory sync writes the row"),
+      new Error("D1_ERROR: team is the directory's: only the directory sync writes the row: SQLITE_CONSTRAINT"),
+    ]) {
+      const kept = await problemOf(tableUpdate(ormFor(error), updateTicket, ctx, request({ id: 't1' }, { state: 'open' })));
+      expect(kept).toMatchObject({ status: 409, code: 'conflict', detail: "the issuer's directory keeps the Ticket: only the directory sync writes it" });
+    }
+
     // Column CHECK constraints stay unmapped.
     const ck = Object.assign(new Error('new row violates check constraint "ck_ticket_state_values"'), {
       code: '23514',

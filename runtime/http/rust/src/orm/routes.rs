@@ -472,6 +472,14 @@ fn check_constraint_refusal(
             };
             return ApiError::conflict(detail);
         }
+        // The guard of a team or a membership the issuer's directory keeps
+        // (#1323), which its sync alone writes.
+        if name.ends_with("_directory_guard") {
+            return ApiError::conflict(format!(
+                "the issuer's directory keeps the {}: only the directory sync writes it",
+                operation.table
+            ));
+        }
         // A @fenced trigger refuses a write that did not advance its
         // counter by one (D119), naming <table>_<column>_fence.
         let table_name = table.table.trim_matches('"');

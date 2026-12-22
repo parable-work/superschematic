@@ -229,6 +229,9 @@ import {
   oauthChallenge,
 {{- end }}
 {{- end }}
+{{- if .Identity.Directory }}
+  mountScimRoutes,
+{{- end }}
   routesOf,
   type IdentityServiceOptions,
 {{- if .Identity.OAuth }}
@@ -972,6 +975,11 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   // The OAuth authorization server's discovery documents and protocol
   // endpoints (#695), when the service has one.
   if (runtime.identity.oauth) mountOAuthRoutes(router, runtime.identity, runtime);
+{{- end }}
+{{- if .Identity.Directory }}
+  // The SCIM 2.0 routes the issuer's directory writes the users{{ if .Identity.DirectoryTeams }} and teams{{ end }}
+  // by (#1323), when options.signIn has their secret.
+  mountScimRoutes(router, runtime.identity, runtime);
 {{- end }}
 {{- end }}
 {{- range .Endpoints }}
