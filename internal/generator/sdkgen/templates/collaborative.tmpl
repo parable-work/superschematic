@@ -227,6 +227,7 @@ function extractRefusalReason(error: unknown): CollaborativeResetReason | null {
   if (!error || typeof error !== 'object') return null;
   const err = error as {
     status?: number;
+    statusCode?: number;
     code?: string;
     response?: { code?: string; vetoCode?: string; details?: { vetoCode?: string } };
   };
@@ -244,9 +245,25 @@ function extractRefusalReason(error: unknown): CollaborativeResetReason | null {
   ) {
     return vetoCode;
   }
-  if (err.status === 403) return 'forbidden';
-  if (err.status === 404) return 'not_found';
+  // An ApiError of this SDK says statusCode.
+  const status = err.statusCode ?? err.status;
+  if (status === 403) return 'forbidden';
+  if (status === 404) return 'not_found';
   return null;
+}
+
+/**
+ * How long a gap in the draft's sequence may last before the session reads
+ * what it missed. A signal is often behind the acknowledgement of an edit
+ * made after it, so a gap is usually an update still on its way.
+ */
+const GAP_WAIT_MS = 400;
+
+/** Whether a Loro import holds edits back because it lacks ones they build on. */
+function lacksEdits(imported: unknown): boolean {
+  const pending = (imported as { pending?: unknown } | null | undefined)?.pending;
+  if (pending === undefined || pending === null) return false;
+  return pending instanceof Map ? pending.size > 0 : Object.keys(pending).length > 0;
 }
 
 /**
@@ -255,6 +272,9 @@ function extractRefusalReason(error: unknown): CollaborativeResetReason | null {
  * - Subscribes to the row's draft stream (receiving draftUpdate, draftCommitted,
  *   draftDiscarded, and ephemeral presence signals).
  * - Deduplicates local echoes by clientId.
+ * - Reads from the server what it missed when a signal is lost: the stream
+ *   does not repeat one, and Loro holds back an edit whose base is missing
+ *   without an error (#1348).
  * - Queues local binary Loro updates while offline and flushes them in order on
  *   reconnect with exponential backoff.
  * - Resets the local LoroDoc from the server snapshot whenever the server
@@ -278,7 +298,16 @@ export class CollaborativeSession<
   private flushTimer: ReturnType<typeof setTimeout> | undefined;
   private flushing = false;
   private flushAttempt = 0;
-  private lastAckedSeq = 0;
+  /** The highest sequence number up to which the local document has every update. */
+  private heldSeq = 0;
+  /** The highest one heard of. Above heldSeq, something is missing or on its way. */
+  private heardSeq = 0;
+  /** Updates the local document has above heldSeq. */
+  private readonly ahead = new Set<number>();
+  private catchUpTimer: ReturnType<typeof setTimeout> | undefined;
+  private catchingUp = false;
+  private catchUpAgain = false;
+  private catchUpAttempt = 0;
   private lastPresenceSentAt = 0;
   private readonly queue: Uint8Array[] = [];
   private readonly listeners = new Set<(state: CollaborativeSessionState<TValues>) => void>();
@@ -340,6 +369,8 @@ export class CollaborativeSession<
     this.setState({ status: 'connecting', lastError: undefined });
     const draft = await this.transport.readDraft({ includeSnapshot: true });
     this.hydrateFromDraft(draft, true);
+    // The new document has no edit the server has not acknowledged yet.
+    for (const bytes of this.queue) this.importRemoteBytes(bytes);
     this.setState({ status: 'synced' });
     this.startStream();
     if (this.queue.length > 0) {
@@ -355,6 +386,8 @@ export class CollaborativeSession<
       clearTimeout(this.flushTimer);
       this.flushTimer = undefined;
     }
+    clearTimeout(this.catchUpTimer);
+    this.catchUpTimer = undefined;
     this.unsubscribeLocal?.();
     this.unsubscribeLocal = undefined;
     this.setState({ status: 'closed' });
@@ -395,9 +428,7 @@ export class CollaborativeSession<
           const res = await this.transport.applyUpdate(payload);
           this.queue.shift();
           this.flushAttempt = 0;
-          if (res.seq > this.lastAckedSeq) {
-            this.lastAckedSeq = res.seq;
-          }
+          this.hear(res.seq, true);
           this.setState({
             status: 'synced',
             draftSeq: Math.max(this.state.draftSeq, res.seq),
@@ -449,7 +480,7 @@ export class CollaborativeSession<
   public async discard(): Promise<CollaborativeDiscardResult<TValues>> {
     this.queue.length = 0;
     const res = await this.transport.discardDraft();
-    this.recreateDocWithSnapshot(res.snapshot);
+    this.recreateDocWithSnapshot(res.snapshot, res.seq);
     this.setState({
       draftSeq: res.seq,
       committedSeq: res.seq,
@@ -565,6 +596,7 @@ export class CollaborativeSession<
       }
       case 'draftCommitted': {
         const seq = typeof data.seq === 'number' ? data.seq : this.state.draftSeq;
+        this.hear(seq, false);
         this.setState({
           draftSeq: Math.max(this.state.draftSeq, seq),
           committedSeq: Math.max(this.state.committedSeq, seq),
@@ -585,16 +617,20 @@ export class CollaborativeSession<
           : this.state.pendingReasons;
         const author = typeof data.author === 'string' ? data.author : undefined;
 
-        if (!fromSelf) {
+        if (fromSelf) {
+          // The acknowledgement says that the document has it.
+          this.hear(seq, false);
+        } else if (seq > this.heldSeq) {
+          let imported = false;
           if (typeof data.update === 'string' && data.update.length > 0) {
             try {
-              this.importRemoteBytes(decodeBase64(data.update));
+              imported = this.importRemoteBytes(decodeBase64(data.update));
             } catch {
-              await this.catchUpFromServer();
+              // Read from the server below, as an update too large for a signal is.
             }
-          } else if (seq > this.state.draftSeq) {
-            await this.catchUpFromServer();
           }
+          this.hear(seq, imported);
+          if (!imported) await this.catchUpFromServer();
         }
         this.setState({
           draftSeq: Math.max(this.state.draftSeq, seq),
@@ -610,18 +646,70 @@ export class CollaborativeSession<
     }
   }
 
+  /**
+   * Notes that the draft reached seq, and whether the local document has the
+   * update that took it there. A gap that lasts is read from the server.
+   */
+  private hear(seq: number, has: boolean): void {
+    this.heardSeq = Math.max(this.heardSeq, seq);
+    if (has && seq > this.heldSeq) this.ahead.add(seq);
+    while (this.ahead.delete(this.heldSeq + 1)) this.heldSeq += 1;
+    if (this.heardSeq > this.heldSeq) this.scheduleCatchUp(GAP_WAIT_MS);
+  }
+
+  /** Notes that the local document has everything up to seq. */
+  private hold(seq: number): void {
+    this.heldSeq = Math.max(this.heldSeq, seq);
+    for (const one of this.ahead) {
+      if (one <= this.heldSeq) this.ahead.delete(one);
+    }
+    this.hear(this.heldSeq, true);
+  }
+
+  private scheduleCatchUp(delay: number): void {
+    if (this.catchUpTimer !== undefined || this.state.status === 'closed') return;
+    this.catchUpTimer = setTimeout(() => {
+      this.catchUpTimer = undefined;
+      if (this.heardSeq > this.heldSeq) void this.catchUpFromServer();
+    }, delay);
+  }
+
+  /** Reads the updates the local document lacks, one read at a time. */
   private async catchUpFromServer(): Promise<void> {
+    this.catchUpAgain = true;
+    if (this.catchingUp) return;
+    this.catchingUp = true;
     try {
-      const draft = await this.transport.readDraft({ sinceSeq: this.state.draftSeq });
-      this.hydrateFromDraft(draft, false);
+      while (this.catchUpAgain && this.state.status !== 'closed') {
+        this.catchUpAgain = false;
+        const doc = this.currentDoc;
+        const draft = await this.transport.readDraft({ sinceSeq: this.heldSeq });
+        // A reset meanwhile has read the draft anew.
+        if (this.currentDoc !== doc) continue;
+        if (!this.hydrateFromDraft(draft, false)) {
+          // The updates build on one from before heldSeq, which only the
+          // whole draft has.
+          const whole = await this.transport.readDraft({ includeSnapshot: true });
+          if (this.currentDoc === doc) this.hydrateFromDraft(whole, false);
+        }
+      }
+      this.catchUpAttempt = 0;
     } catch (error) {
       this.options.onError?.(error);
+      this.scheduleCatchUp(Math.min(this.maxRetryDelayMs, this.retryDelayMs * Math.pow(2, this.catchUpAttempt++)));
+    } finally {
+      this.catchingUp = false;
     }
   }
 
   private reconcileDraftFrame(draft: CollaborativeDraftPayload<TValues>): void {
-    if (draft.draftSeq > this.state.draftSeq && draft.snapshot) {
-      this.importRemoteBytes(decodeBase64(draft.snapshot));
+    if (draft.draftSeq > this.heldSeq) {
+      if (draft.snapshot) {
+        this.importRemoteBytes(decodeBase64(draft.snapshot));
+        this.hold(draft.draftSeq);
+      } else {
+        this.hear(draft.draftSeq, false);
+      }
     }
     this.setState({
       draftSeq: Math.max(this.state.draftSeq, draft.draftSeq),
@@ -634,34 +722,40 @@ export class CollaborativeSession<
     });
   }
 
-  private hydrateFromDraft(draft: CollaborativeDraftPayload<TValues>, replaceDoc: boolean): void {
+  /** Takes a draft read from the server, and answers whether nothing in it was held back. */
+  private hydrateFromDraft(draft: CollaborativeDraftPayload<TValues>, replaceDoc: boolean): boolean {
+    let whole = true;
     if (replaceDoc && draft.snapshot) {
-      this.recreateDocWithSnapshot(draft.snapshot);
+      this.recreateDocWithSnapshot(draft.snapshot, draft.draftSeq);
     } else {
       if (draft.snapshot) {
-        this.importRemoteBytes(decodeBase64(draft.snapshot));
+        whole = this.importRemoteBytes(decodeBase64(draft.snapshot));
       }
-      if (draft.updates) {
-        for (const entry of draft.updates) {
-          if (entry.clientId === this.clientId && entry.seq <= this.lastAckedSeq) continue;
-          if (entry.data) {
-            this.importRemoteBytes(decodeBase64(entry.data));
-          }
+      for (const entry of draft.updates ?? []) {
+        if (entry.data) {
+          whole = this.importRemoteBytes(decodeBase64(entry.data)) && whole;
         }
       }
+      this.hold(draft.draftSeq);
     }
-    this.setState({
-      draftSeq: draft.draftSeq,
-      committedSeq: draft.committedSeq,
-      pending: draft.pending,
-      pendingReasons: draft.pendingReasons,
-      contributors: draft.contributors,
-      lastEditor: draft.lastEditor,
-      values: draft.values,
-    });
+    // A read may answer after signals of later updates.
+    const stale = !replaceDoc && draft.draftSeq < this.state.draftSeq;
+    if (!stale) {
+      this.setState({
+        draftSeq: draft.draftSeq,
+        committedSeq: draft.committedSeq,
+        pending: draft.pending,
+        pendingReasons: draft.pendingReasons,
+        contributors: draft.contributors,
+        lastEditor: draft.lastEditor,
+        values: draft.values,
+      });
+    }
+    return whole;
   }
 
-  private recreateDocWithSnapshot(snapshotB64: string): void {
+  /** Starts a local document over from the draft's snapshot at seq. */
+  private recreateDocWithSnapshot(snapshotB64: string, seq: number): void {
     this.unsubscribeLocal?.();
     const fresh = this.options.createDoc();
     this.applyingRemote = true;
@@ -674,13 +768,18 @@ export class CollaborativeSession<
     }
     this.currentDoc = fresh;
     this.attachLocalListener(fresh);
+    this.ahead.clear();
+    this.heldSeq = seq;
+    // An edit acknowledged while the snapshot was on its way is not in it.
+    this.hear(seq, true);
   }
 
-  private importRemoteBytes(bytes: Uint8Array): void {
-    if (bytes.byteLength === 0) return;
+  /** Imports bytes, and answers whether the document now shows all they hold. */
+  private importRemoteBytes(bytes: Uint8Array): boolean {
+    if (bytes.byteLength === 0) return true;
     this.applyingRemote = true;
     try {
-      this.currentDoc.import(bytes);
+      return !lacksEdits(this.currentDoc.import(bytes));
     } finally {
       this.applyingRemote = false;
     }
