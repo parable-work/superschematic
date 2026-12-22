@@ -139,7 +139,7 @@ func checkRichTextField(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, base
 	if fd.Default != nil || fd.PlatformDefault != "" {
 		refuse("takes no Default<T, V>", "a row with no document holds null, so make the field optional; a page that starts from a template is written by the code that creates the row")
 	}
-	if fd.ValueRules.Any() {
+	if fd.Any() {
 		refuse("takes no Validate<T, C>", "a document has rules of its own, and its limits are 32 blocks deep and 20000 nodes; drop Validate")
 	}
 	for _, idx := range td.Indexes {
