@@ -18,7 +18,7 @@ export interface IdentityTableNaming {
  * column names of the added `Session`, `UserCredential`, `UserApiKey`,
  * `OAuthClient`, `OAuthGrant`, `OAuthCode` and `OAuthToken` tables (#661).
  * `externalIdentity` does for `UserExternalIdentity`, which the schema has
- * when the oidc auth provider's `users` is `"login"` (#1323).
+ * when the oidc auth provider's `users` is `"login"` or `"directory"` (#1323).
  */
 export interface UserConfig {
   readonly login: string;
