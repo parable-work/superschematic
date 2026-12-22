@@ -258,6 +258,9 @@ function serializeField(field: FieldDef, scalarNames: Set<string>): JsonObject {
   if (field.validateDimensions !== null && field.validateDimensions !== undefined) {
     output['x-validateDimensions'] = field.validateDimensions;
   }
+  if (field.richText) {
+    output['x-rich-text'] = field.richText as unknown as JsonObject;
+  }
   withMiddleware(output, field.middleware, field.encrypted);
 
   if (field.arguments.length > 0) {

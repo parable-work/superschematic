@@ -82,7 +82,7 @@ Lookarounds, backreferences, word boundaries (`\b`), Unicode properties (`\p{L}`
 
 ## Documents
 
-A `RichText` field holds a document: headings, lists, callouts, images and your own blocks (#1348). List it in `fields` like any other, and its draft is a tree with one node per block. Two people who change different blocks, or different words of one block, both keep their changes. A person can type in a block while another moves it, wraps it or turns it into a heading.
+A [`RichText`](/superschematic/guides/rich-text/) field holds a document: headings, lists, callouts, images and your own blocks (#1348). List it in `fields` like any other, and its draft is a tree with one node per block. Two people who change different blocks, or different words of one block, both keep their changes. A person can type in a block while another moves it, wraps it or turns it into a heading.
 
 Each block has an id, `attrs.id` in the document's JSON. The id stays when the block moves, changes type, or is written again by an API call. Comments and agents name blocks by it.
 

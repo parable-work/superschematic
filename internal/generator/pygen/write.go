@@ -66,6 +66,9 @@ func WriteTypes(output *ModuleOutput, outputDir string) error {
 	}); err != nil {
 		return err
 	}
+	if err := writeRichText(output, moduleDir); err != nil {
+		return err
+	}
 	for _, graph := range output.VersionGraphs {
 		graphData := versionGraphFile{Graph: graph, Naming: output.Naming}
 		if err := generateFile("versiongraph.tmpl", filepath.Join(moduleDir, versionGraphFileName(graph)), graphData, output); err != nil {

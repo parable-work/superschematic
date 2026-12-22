@@ -10,7 +10,7 @@ import json
 import re
 from typing import Any
 
-from ..validation.pattern import compile_pattern
+from ..validation.pattern import compile_pattern, translate_pattern
 from ..validation.types import (
     ArgumentDef,
     EnumDef,
@@ -334,7 +334,27 @@ def _parse_field_def(
         param_type=_as_string(field_obj.get("x-paramType")),
         middleware=middleware,
         type_ref=_parse_type_ref(field_obj, path),
+        rich_text=_parse_rich_text(field_obj.get("x-rich-text")),
     )
+
+
+def _parse_rich_text(raw: Any) -> dict[str, Any] | None:
+    if not _is_object(raw):
+        return None
+
+    def in_python(value: Any) -> Any:
+        if isinstance(value, list):
+            return [in_python(item) for item in value]
+        if not _is_object(value):
+            return value
+        return {
+            name: translate_pattern(member)
+            if name == "pattern" and isinstance(member, str)
+            else in_python(member)
+            for name, member in value.items()
+        }
+
+    return {"type": "object", "x-rich-text": in_python(raw)}
 
 
 def _parse_type_definition(

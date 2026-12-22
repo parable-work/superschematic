@@ -422,6 +422,10 @@ type ORMMany struct {
 
 // ORMColumn is a column of a table as orm.ts writes it.
 type ORMColumn struct {
+	// RichText is the spec, of validators/richtext.ts, a write of a
+	// RichText field's document is held to (#1348), or "".
+	RichText string
+
 	// Member is the row's member: the field, or <field>Id for a to-one
 	// relation's foreign key. Field is the schema field, Column the column
 	// quoted where it must be, and Qualified with its table.
@@ -1159,6 +1163,12 @@ func ormColumn(c sqlutil.ColumnModel, info *TypeInfo, known map[string]bool, uui
 		column.Type = uuidType
 	case c.Def == nil:
 		column.Type = "number"
+	case c.Def.IsRichText():
+		column.Type = "T." + info.Name + "[" + jsonQuote(c.Field) + "]"
+		if !c.Required {
+			column.Type = "NonNullable<" + column.Type + ">"
+		}
+		column.RichText = richTextConst(info.Name, c.Field)
 	default:
 		column.Type = qualifyTypes(fieldType(info, c.Field), known)
 		if f := fieldInfo(info, c.Field); f != nil && f.HasDefault && f.DefaultLiteral != "" {
@@ -1674,6 +1684,9 @@ func (c ORMColumn) Flags() string {
 		b.WriteString(", filter: [" + strings.Join(quoted, ", ") + "]")
 	}
 	flag(c.Sortable, "sortable")
+	if c.RichText != "" {
+		b.WriteString(", refuse: value => richTextProblems(value, " + c.RichText + ")")
+	}
 	if c.Dimensions > 0 {
 		fmt.Fprintf(&b, ", dimensions: %d", c.Dimensions)
 	}

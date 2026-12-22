@@ -194,6 +194,7 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	// The fields of a table the database's search index holds, and the queue
 	// a write that changes them enqueues on (core_search.go, D155).
 	specs = append(specs, searchDecorator())
+	specs = append(specs, blockDecorator())
 
 	// The events a table's rows raise, the notifier's tables and the table
 	// of channel identities (core_notifications.go, D153).

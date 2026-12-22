@@ -65,7 +65,7 @@ export type {
   VersionKey,
   VersionedRepository,
 } from './orm.js';
-export { AccessRefusedError, ImportForbiddenError, ListLimitError, MergeError, NoUserError, NotFoundError, PageKeyError, TooManyRowsError, VersionConflictError, audienceConditions, isIdListUpdate, ormDialect, ormOfRuntime, ormTenantScope } from './orm.js';
+export { AccessRefusedError, ImportForbiddenError, InvalidValueError, ListLimitError, MergeError, NoUserError, NotFoundError, PageKeyError, TooManyRowsError, VersionConflictError, audienceConditions, isIdListUpdate, ormDialect, ormOfRuntime, ormTenantScope } from './orm.js';
 // SQLite has no schemas: createOrm throws it for OrmOptions.schema (#1094).
 export { SchemaBindingError, type SchemaBindingReason } from './schema-binding.js';
 // What a committed transaction left a behavior worker (#1095):

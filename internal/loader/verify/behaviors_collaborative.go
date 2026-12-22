@@ -15,7 +15,7 @@ const collaborativeBehavior = "Collaborative"
 
 // checkCollaborativeConfig holds a table's Collaborative config to the rules
 // of #697: every named field must be an eligible collaborative own field
-// (text, a @jsonField object, a map, Generic.JSON, or a list), and never a
+// (text, RichText, a @jsonField object, a map, Generic.JSON, or a list), and never a
 // field governed by rules about moves or identity (@stateMachine, @fenced
 // counter, behavior-owned field, key, relation, Constants field, or
 // secret/encrypted field).
@@ -73,7 +73,7 @@ func collaborativeProblem(schema *ir.Schema, td *ir.TypeDef, fields []string) st
 			return fmt.Sprintf("fields: %s is encrypted, which cannot be collaborative", name)
 		}
 		if behaviorlayout.CollaborativeFieldKind(schema, fd) == "" {
-			return fmt.Sprintf("fields: %s (type %s) is not an eligible collaborative field; collaborative fields must be text, a @jsonField object, a map, Generic.JSON, or a list", name, fd.TypeRef.Name)
+			return fmt.Sprintf("fields: %s (type %s) is not an eligible collaborative field; collaborative fields must be text, RichText, a @jsonField object, a map, Generic.JSON, or a list", name, fd.TypeRef.Name)
 		}
 		if pattern := unrunPattern(behaviorlayout.CollaborativeOutput(schema, td, name)); pattern != "" {
 			return fmt.Sprintf("fields: %s (type %s) has the pattern %q, which the behaviors' core cannot run, so a merged draft of it would never commit; the core runs %s", name, fd.TypeRef.Name, pattern, corePatternSubset)

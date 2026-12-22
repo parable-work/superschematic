@@ -148,7 +148,7 @@ func jsonObjectFieldLiteral(field FieldInfo) string {
 // absent value and the JSON null token are "required", every other JSON
 // value passes. A list of it is checked by its decoder, a map not at all.
 func requiredAnyJSONField(field FieldInfo) bool {
-	if !field.IsScalar || field.ScalarInfo == nil || !field.ScalarInfo.Traits.IsAnyJSON {
+	if field.RichText != nil || !field.IsScalar || field.ScalarInfo == nil || !field.ScalarInfo.Traits.IsAnyJSON {
 		return false
 	}
 	return requiredSingleValue(field)
@@ -445,6 +445,9 @@ func digitRulesCheck(field FieldInfo) string {
 // templateFuncs returns the typegen-specific template functions.
 func templateFuncs() template.FuncMap {
 	return template.FuncMap{
+		"richTextVar": func(typeName string, field FieldInfo) string {
+			return codegen.GoRichTextVar(typeName, field.Name)
+		},
 		"hasEmittableValidations":     hasEmittableValidations,
 		"isZeroListMinimum":           isZeroListMinimum,
 		"validationStringExpr":        validationStringExpr,

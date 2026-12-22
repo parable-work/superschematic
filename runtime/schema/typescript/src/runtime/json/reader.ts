@@ -16,6 +16,7 @@ import type {
   TypeRef,
   UnionDef,
 } from "../validation/types";
+import { readRichText } from "../richtext/field";
 import { BUILTIN_SCALARS } from "../builtin-scalars.generated";
 import { compilePattern } from "../validation/pattern";
 
@@ -367,6 +368,9 @@ function parseFieldDef(
   // Set only when non-empty so round-trip output stays free of noise keys.
   if (title) {
     fieldDef.title = title;
+  }
+  if (isObject(field["x-rich-text"])) {
+    fieldDef.richText = readRichText(field["x-rich-text"].blocks);
   }
   if (purpose) {
     fieldDef.purpose = purpose;

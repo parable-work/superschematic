@@ -121,6 +121,10 @@ var corpus = []roundtripFixture{
 	// A relation's key on an @source type, with no @virtual, whose
 	// reference the loader derives and no form writes (D61, amended).
 	{name: "fixture-refs-keys-api", dir: tsFixtures + "/fixture-refs-keys-api", native: FormatTS},
+	// RichText fields and @block classes, and an API's views of them
+	// (#1348): no form writes the blocks' descriptions the loader fills in.
+	{name: "fixture-rich-type-db", dir: tsFixtures + "/fixture-rich-type-db", native: FormatTS},
+	{name: "fixture-rich-type-api", dir: tsFixtures + "/fixture-rich-type-api", native: FormatTS},
 	{name: "fixture-db-json", dir: dataFixtures + "/fixture-db-json", native: FormatJSON},
 	{name: "fixture-db-yaml", dir: dataFixtures + "/fixture-db-yaml", native: FormatYAML},
 	{name: "fixture-general-json", dir: dataFixtures + "/fixture-general-json", native: FormatJSON},
@@ -629,6 +633,7 @@ func writeAndReloadWith(t *testing.T, schema *ir.Schema, target Format, opts ...
 var fixtureDependencyKinds = map[string]ir.SchemaKind{
 	"fixture-db":           ir.SchemaKindDB,
 	"fixture-queue-db":     ir.SchemaKindDB,
+	"fixture-rich-type-db": ir.SchemaKindDB,
 	"fixture-derived-db":   ir.SchemaKindDB,
 	"fixture-tracker-db":   ir.SchemaKindDB,
 	"web-db":               ir.SchemaKindDB,

@@ -127,6 +127,10 @@ type SQLiteColumn struct {
 	JSONNull  bool
 	List      bool
 
+	// Document is the types package's variable that checks what a RichText
+	// column is written (#1348), "" for any other.
+	Document string
+
 	// Key is the primary key, which a create writes only when set; Auto a
 	// column the database fills on a create, which a create never writes;
 	// ZeroUnset one a create leaves to its default when it holds its zero
@@ -344,6 +348,9 @@ func sqliteTableOf(schema *ir.Schema, tables []sqlutil.TableModel, repo *Reposit
 			column.Auto = f.IsAuditTimestamp || f.IsInternalMetadata
 			column.ZeroUnset = f.DefaultsToNow
 			column.JSONNull = f.PreservesExplicitJSONNull && f.IsRequired
+			if f.IsRichText {
+				column.Document = repo.RichTextVar(*f)
+			}
 			if c.Encrypted {
 				// The column holds the envelope's text, whatever T is.
 				column.Encrypted, column.TypeTag, column.BlindIndex = true, c.EncryptedTypeTag, c.BlindIndexQuoted

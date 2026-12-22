@@ -508,6 +508,10 @@ type sqliteColumn struct {
 {{- if .HasTenancy }}
 	refTenantScoped bool
 {{- end }}
+{{- if .HasRichText }}
+	// document checks what a RichText column is written (#1348).
+	document interface{ Refuse(document types.RichText) error }
+{{- end }}
 {{- if .HasEncryptedFields }}
 	// encrypted is an Encrypted<T> field's column, which holds its
 	// envelope's text (D85): typeTag is its v2 type tag, "" for a
@@ -766,6 +770,13 @@ func sqliteCellOf(raw json.RawMessage, c *sqliteColumn) (any, error) {
 		if err := json.Compact(&compact, raw); err != nil {
 			return nil, err
 		}
+{{- if .HasRichText }}
+		if c.document != nil {
+			if err := c.document.Refuse(compact.Bytes()); err != nil {
+				return nil, err
+			}
+		}
+{{- end }}
 		return compact.String(), nil
 	case c.list:
 		var elements []json.RawMessage

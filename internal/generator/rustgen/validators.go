@@ -21,6 +21,9 @@ import (
 const (
 	// fieldScalar is a semantic scalar, checked by its scalar validator.
 	fieldScalar = "scalar"
+	// fieldRichText is a RichText field's document (#1348), checked by the
+	// schema runtime against the field's spec.
+	fieldRichText = "richText"
 	// fieldEnum is a local or imported enum, checked by its enum validator.
 	fieldEnum = "enum"
 	// fieldObject is another type this crate generates, validated nested.
@@ -279,6 +282,11 @@ type FieldValidator struct {
 	// compute recursive normalization closure in buildValidators.
 	FieldType string
 
+	// RichTextID names the static that checks a RichText field's document,
+	// and RichTextSpec is the field's JSON Schema (#1348).
+	RichTextID   string
+	RichTextSpec string
+
 	// RulesID names the field's own rules (fieldRules); empty for none.
 	RulesID string
 	Rules   []string
@@ -289,7 +297,7 @@ func (f FieldValidator) HasChecks(strict bool) bool {
 	switch {
 	case f.IsArray && !f.IsMap:
 		return true
-	case f.Kind == fieldScalar || f.Kind == fieldEnum || f.Kind == fieldPrimitive:
+	case f.Kind == fieldScalar || f.Kind == fieldEnum || f.Kind == fieldPrimitive || f.Kind == fieldRichText:
 		return true
 	case f.Kind == fieldObject || f.Kind == fieldUnion || f.Kind == fieldVariant || (f.Kind == fieldSelf && !strict):
 		return true
@@ -462,6 +470,10 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 				OmitEmpty:        f.OmitEmpty && f.Required && (f.IsArray || f.IsMap),
 			}
 			switch {
+			case f.RichText != nil:
+				fv.Kind = fieldRichText
+				fv.RichTextID = RichTextStatic(t.Name, f.Name)
+				fv.RichTextSpec = f.RichText.Spec
 			case f.IsScalar && scalarFns[f.Type] != "":
 				fv.Kind = fieldScalar
 				fv.Check = scalarFns[f.Type]
@@ -954,6 +966,12 @@ func constName(name string) string {
 		out = "F_" + out
 	}
 	return out
+}
+
+// RichTextStatic is the static of validators.rs that checks the documents
+// of a type's RichText field.
+func RichTextStatic(typeName, field string) string {
+	return constName(typeName) + "_" + constName(field) + "_RICH_TEXT"
 }
 
 // uniqueID returns id, or id with a numeric suffix when taken.

@@ -653,7 +653,7 @@ export abstract class Page {
 | Option | What it sets |
 | --- | --- |
 | `title` | the text field that titles each row: a match in it ranks highest, and a hit shows it |
-| `body` | a text field, or a list of them, that holds the row's body |
+| `body` | a text field, or a list of them, that holds the row's body; a `RichText` field may be named, and its text [is not indexed yet](/superschematic/guides/rich-text/#search) |
 | `scope` | a field holding one value, a text or a key (a relation's among them), that a search may keep to: a workspace, a project |
 | `queue` | the `@queue` class a write that changes the indexed text enqueues on: `sourceTable` and `sourceKey`; required |
 | `comments` | `false` leaves the row's conversation out; indexed when the table implements `Comments` |
@@ -1153,6 +1153,10 @@ its member's shape, are refused whatever writes them. A migration plan
 adds the check in `contract` over a
 column the previous version has, `data-dependent`, and replaces it when
 an arm changes; SQLite rebuilds the table to change it.
+
+A `RichText` field, a document of headings, lists and blocks of your own,
+is a JSON column too, which the repositories check before they write it; see
+[Rich text](/superschematic/guides/rich-text/).
 
 ## Encrypted fields
 

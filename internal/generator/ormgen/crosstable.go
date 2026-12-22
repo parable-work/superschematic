@@ -350,7 +350,7 @@ func searchableOf(schema *ir.Schema, td *ir.TypeDef, byType map[string]*sqlutil.
 	if out.Title, err = quoted(td.Name, s.Title); err != nil {
 		return out, err
 	}
-	for _, field := range s.Body {
+	for _, field := range td.SearchBody() {
 		c, err := quoted(td.Name, field)
 		if err != nil {
 			return out, err

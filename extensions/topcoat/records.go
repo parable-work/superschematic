@@ -62,6 +62,9 @@ var (
 	// jsonLeaf holds a value a record has no type for (a union, any JSON
 	// value, a JSON object or array scalar) as its JSON text.
 	jsonLeaf = leaf{"String", "wire::json_text", "wire::put_json_text"}
+	// richTextLeaf holds a RichText field's document (#1348) as its plain
+	// text, which is all a page shows of it.
+	richTextLeaf = leaf{"String", "wire::document_text", "wire::put_string"}
 )
 
 // schemaSet is the service's schema and its dependencies', where a type
@@ -198,6 +201,9 @@ func (b *recordBuilder) add(name string) error {
 		if err != nil {
 			return fmt.Errorf("type %s field %s: %w", name, field.Name, err)
 		}
+		if field.IsRichText() {
+			shape = optionalShape(richTextLeaf, !field.Required)
+		}
 		rec.Fields = append(rec.Fields, recordField{
 			Name:     rustName,
 			JSONName: field.Name,
@@ -234,10 +240,15 @@ func (b *recordBuilder) fieldShape(ref ir.TypeRef, optional bool) (shape, error)
 	if ref.IsMap {
 		s = shape{"Vec<(String, " + s.rustType + ")>", closure("wire::entries", s.read), closure("wire::put_entries", s.put)}
 	}
+	return optionalShape(leaf(s), optional), nil
+}
+
+// optionalShape is the shape of a value held as l, in Option when optional.
+func optionalShape(l leaf, optional bool) shape {
 	if optional {
-		s.rustType, s.read = "Option<"+s.rustType+">", closure("wire::optional", s.read)
+		l.rustType, l.read = "Option<"+l.rustType+">", closure("wire::optional", l.read)
 	}
-	return s, nil
+	return shape(l)
 }
 
 // element is the shape of a single value of the named type.

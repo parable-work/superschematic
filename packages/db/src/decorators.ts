@@ -744,6 +744,29 @@ export const blindIndex: PropertyDecorator = noopPropertyDecorator;
  */
 export const jsonField: ClassDecorator & PropertyDecorator = (() => {}) as ClassDecorator & PropertyDecorator;
 
+/** The options of {@link block}. */
+export interface BlockOptions {
+  /**
+   * What the block holds: `"none"`, a block that is whole in itself, or
+   * `"blocks"`, any number of blocks, none included. A block has no parts
+   * it must have or that come in an order, since two people's edits,
+   * merged, could leave it without one.
+   */
+  readonly content: "none" | "blocks";
+}
+
+/**
+ * Declares a block a `RichText` field may hold (#1348): `RichText<{ blocks:
+ * [InvoiceCard] }>`. The class is the block's type in a document and its
+ * fields are the block's attributes, each a string, a number, a boolean, an
+ * enum or a list of those. A `Relation<T>` field holds T's key and counts
+ * as a reference to the row; it makes no column. The class is no table, and
+ * no other field may have it as its type.
+ */
+export function block(_options: BlockOptions): ClassDecorator {
+  return noopClassDecorator;
+}
+
 /**
  * Marks a field that @source projections are expected to carry. A projection
  * omitting the field draws a verification warning instead of the usual

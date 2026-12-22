@@ -38,6 +38,7 @@ Reserve `Generic.JSON` for genuinely open or third-party payloads whose keys are
 
 - Use a **`@jsonField` class** for structured objects (nested inside DB tables or API DTOs).
 - Use **`Variant<By, Arms>`** for discriminated unions keyed by a sibling enum/string field.
+- Use **`RichText<{ blocks?: [InvoiceCard] }>`** (`guides/rich-text/`, #1348) for a formatted document on a DB table: ProseMirror JSON, checked in every language. Declare a block of your own as a `@block({ content: "none" | "blocks" })` class. A view declares the field as bare `RichText` and takes its column's blocks. Not a key, list, map, `Encrypted` field or argument.
 - Use typed **`T[]`** lists or **`Record<string, T>`** maps with `Validate` bounds.
 
 Structured fields get generated types, decoders, OpenAPI schemas, and SDK validation in every target language instead of opaque `any`/`Value`.

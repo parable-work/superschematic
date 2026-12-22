@@ -1566,6 +1566,7 @@ func (w *walker) fieldFromProperty(member *astNode) (*ir.FieldDef, *SchemaError)
 		return nil, errorAtNode(prop.Type, "FileDownload marks an operation's result; a field that is a file is FileUpload")
 	}
 	fd.FileUpload = info.fileUpload
+	fd.RichText = info.richText
 	fd.References = info.references
 	applyValidateConfig(info.validate, fd)
 
@@ -2145,6 +2146,9 @@ func (w *walker) operationFromMethod(setName string, m *astNode) (*ir.FieldDef, 
 	if info.filterBy != nil {
 		return nil, nil, errorAtNode(method.Type, "FilterBy marks an operation's argument, not its result")
 	}
+	if info.richText != nil {
+		return nil, nil, errorAtNode(method.Type, "RichText marks a field that holds a document; answer an object type with the field")
+	}
 	if info.fileUpload != nil {
 		return nil, nil, errorAtNode(method.Type, "FileUpload marks a field of an input type; a result that is a file is FileDownload")
 	}
@@ -2279,6 +2283,9 @@ func (w *walker) argumentFromParameter(p *astNode) (*ir.ArgumentDef, string, *Sc
 	}
 	if info.encryptedAtRest {
 		return nil, "", errorAtNode(p, "Encrypted<T> marks a stored field of a DB table; an argument carries the value itself, and EncryptedField<T> encrypts a request body")
+	}
+	if info.richText != nil {
+		return nil, "", errorAtNode(p, "RichText marks a field that holds a document; take it as a field of the operation's input type")
 	}
 	if info.fileUpload != nil {
 		return nil, "", errorAtNode(p, "FileUpload is a field of the operation's input type, which travels as multipart/form-data; an argument is no file")

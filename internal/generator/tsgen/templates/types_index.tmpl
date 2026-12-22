@@ -17,6 +17,13 @@ export * from './unions';
 {{if or .Types .ImportedTypes .ArgumentLimits}}
 export * from './types';
 {{end}}
+{{if .RichTextFields}}
+export type {
+{{- range .RichTextTypes}}
+  {{.}},
+{{- end}}
+} from './richtext';
+{{end}}
 {{if .Behaviors}}
 export * from './behaviors';
 {{end}}

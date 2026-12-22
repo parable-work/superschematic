@@ -10,6 +10,9 @@ use std::collections::HashMap;
 {{end -}}
 {{end -}}
 {{if gt (len .Scalars) 0 -}}
+{{if .HasRichText -}}
+#[allow(unused_imports)]
+{{end -}}
 use crate::scalars::*;
 {{end -}}
 {{if gt (len .Enums) 0 -}}
@@ -17,6 +20,9 @@ use crate::enums::*;
 {{end -}}
 {{if .UsesUnions -}}
 use crate::unions::*;
+{{end -}}
+{{if .HasRichText -}}
+pub use {{.Naming.SchemaRuntimeRustCrateIdent}}::{RichText, RichTextMark, RichTextNode, RichTextRef};
 {{end -}}
 {{range .TypeImports -}}
 use {{.CrateModule}} as {{.Alias}};

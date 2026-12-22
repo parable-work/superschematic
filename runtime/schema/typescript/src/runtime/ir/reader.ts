@@ -14,6 +14,7 @@ import type {
   TypeRef,
   UnionDef,
 } from '../validation/types';
+import { readRichText } from '../richtext/field';
 import { BUILTIN_SCALARS } from '../builtin-scalars.generated';
 
 /**
@@ -199,6 +200,9 @@ function parseIRField(raw: unknown, path: string): FieldDef {
   }
   if (uiControl) {
     fieldDef.uiControl = uiControl;
+  }
+  if (isObject(field.richText)) {
+    fieldDef.richText = readRichText(field.richText.specs);
   }
   return fieldDef;
 }

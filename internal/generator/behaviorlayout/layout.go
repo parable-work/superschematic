@@ -1607,12 +1607,16 @@ func DerivedOutput(schema *ir.Schema, td *ir.TypeDef, name string) json.RawMessa
 }
 
 // CollaborativeFieldKind classifies an own field into the Loro CRDT container
-// kind Collaborative serves (#697): "text" (LoroText), "map" (LoroMap), or
-// "list" (LoroMovableList). Returns "" when the field is not an eligible
+// kind Collaborative serves (#697): "text" (LoroText), "map" (LoroMap),
+// "list" (LoroMovableList), or, for a RichText field, "document", a movable
+// tree of its blocks (#1348). Returns "" when the field is not an eligible
 // collaborative type.
 func CollaborativeFieldKind(schema *ir.Schema, fd *ir.FieldDef) string {
 	if fd == nil {
 		return ""
+	}
+	if fd.IsRichText() {
+		return "document"
 	}
 	if fd.TypeRef.IsMap {
 		return "map"
@@ -1683,13 +1687,23 @@ func CollaborativeOutput(schema *ir.Schema, td *ir.TypeDef, name string) json.Ra
 	if kind == "" {
 		return nil
 	}
-	out := collaborativeFieldSchema(schema, field, map[string]bool{})
+	out := field.RichTextSchema()
+	if out == nil {
+		out = collaborativeFieldSchema(schema, field, map[string]bool{})
+	}
 	out["x-collaborative-kind"] = kind
 	text, err := json.Marshal(out)
 	if err != nil {
 		return nil
 	}
 	return text
+}
+
+// FieldSchema returns the JSON Schema of field, an own field of a type of
+// schema: its type, its scalar's rules and its Validate ones, and null when
+// it is optional. A @block class's attributes are held to it (#1348).
+func FieldSchema(schema *ir.Schema, field *ir.FieldDef) map[string]any {
+	return collaborativeFieldSchema(schema, field, map[string]bool{})
 }
 
 func collaborativeFieldSchema(schema *ir.Schema, field *ir.FieldDef, seen map[string]bool) map[string]any {

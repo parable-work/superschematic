@@ -15,7 +15,7 @@ import "sort"
 // to the names the frontend reads.
 var coreTypeWrappers = []string{
 	// @superschematic/schema
-	"Default", "PlatformDefault", "Nullable", "Validate", "Secret", "Runtime", "RequiredNull", "Variant",
+	"Default", "PlatformDefault", "Nullable", "Validate", "Secret", "Runtime", "RequiredNull", "Variant", "RichText",
 	// @superschematic/db
 	"Relation", "HasMany", "ManyToMany", "AutoGenerate", "JsonField", "Encrypted",
 	// @superschematic/api

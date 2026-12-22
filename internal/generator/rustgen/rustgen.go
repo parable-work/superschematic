@@ -71,6 +71,10 @@ type FieldInfo struct {
 	// every number exactly as written.
 	PreserveJSON bool
 
+	// RichText is what a RichText field's document may hold (#1348), nil
+	// for any other field.
+	RichText *codegen.RichTextInfo
+
 	// KeepsJSONNull is true for an optional single Generic.JSON field, whose
 	// null is a value apart from absent: it decodes through
 	// OptionalJSONFieldAdapter, so a present null is Some(Value::Null) and
@@ -417,11 +421,23 @@ type ModuleOutput struct {
 	HasTenancy bool
 }
 
+// HasRichText reports whether a type holds a document (#1348).
+func (o *ModuleOutput) HasRichText() bool {
+	for i := range o.Types {
+		for _, f := range o.Types[i].Fields {
+			if f.RichText != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // NeedsSchemaRuntime reports whether the crate depends on the schema
 // runtime crate: the validators call it, and src/validation.rs takes its
 // error and its pattern from it.
 func (o *ModuleOutput) NeedsSchemaRuntime() bool {
-	return o.Validators != nil || o.HasValidation
+	return o.Validators != nil || o.HasValidation || o.HasRichText()
 }
 
 // CompositeDefaultInfo is one generated fresh-value accessor.
@@ -498,6 +514,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		PrimitiveMapper:     rustTypes.InferType,
 		FieldTypeMapper:     rustTypes.FieldType,
 		FieldNameMapper:     toRustFieldName,
+		RichTextType:        func(*codegen.RichTextInfo) string { return "RichText" },
 		ScalarPostProcessor: rustTypes.RefineScalarType,
 	}
 
@@ -1058,7 +1075,10 @@ func convertTypes(codegenTypes []codegen.TypeInfo, enums []codegen.EnumInfo, enu
 				IsUnion:     f.IsUnion,
 				Doc:         f.Doc(),
 				// The core's any-JSON scalar, as pygen's genericJSONScalar.
-				PreserveJSON: f.IsScalar && f.Type == "Generic.JSON",
+				// A document's null is no document, and none of its
+				// numbers needs the lossless adapter (#1348).
+				PreserveJSON: f.IsScalar && f.Type == "Generic.JSON" && f.RichText == nil,
+				RichText:     f.RichText,
 				IsVersion:    f.Name == "_version" && f.InternalMetadata,
 				Rules:        validateRules(f),
 				Limits:       f.DeclaredLimits(),

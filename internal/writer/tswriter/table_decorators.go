@@ -55,6 +55,9 @@ func (e *emitter) emitTableFeatureDecorators(def *ir.TypeDef) {
 	if files := def.Attachments; files != nil {
 		e.decorator("attachments", def.Name, e.attachmentsArgs(files))
 	}
+	if block := def.Block; block != nil {
+		e.decorator("block", "", "{ content: "+quote(block.Content)+" }")
+	}
 	if search := def.Searchable; search != nil {
 		e.decorator("searchable", def.Name, e.searchableArgs(search))
 	}

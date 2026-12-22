@@ -66,6 +66,10 @@ func checkSearchables(schema *ir.Schema, in Input, r *Result) {
 				fail("%s names %s, which is no field of %s", role, name, td.Name)
 			case fd.EncryptedAtRest:
 				fail("%s names %s, which is Encrypted<T>: an index row holds its text in the clear, so an encrypted field is never indexed; leave it out", role, name)
+			case fd.IsRichText() && role == "body":
+				// The document's plain text (#1348).
+			case fd.IsRichText():
+				fail("title names %s, a RichText field: a title is one line, and a document has no first one; name a text field, and the document in body", name)
 			case fd.Relation != nil || !ir.TextValue(schema, fd.TypeRef):
 				fail("%s names %s, which holds %s; a title or a body is a text field", role, name, typeLabel(fd.TypeRef))
 			}
@@ -77,7 +81,7 @@ func checkSearchables(schema *ir.Schema, in Input, r *Result) {
 				fail("scope names %s, which is no field of %s", s.Scope, td.Name)
 			case fd.EncryptedAtRest:
 				fail("scope names %s, which is Encrypted<T>, and an index row copies its scope in the clear", s.Scope)
-			case fd.TypeRef.IsArray || fd.TypeRef.IsMap || fd.JsonField:
+			case fd.TypeRef.IsArray || fd.TypeRef.IsMap || fd.JsonField || fd.IsRichText():
 				fail("scope names %s, which holds %s; a scope is one value, a text or a key", s.Scope, typeLabel(fd.TypeRef))
 			}
 		}

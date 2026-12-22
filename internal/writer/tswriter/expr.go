@@ -156,13 +156,30 @@ func (e *emitter) fieldTypeExpr(fd *ir.FieldDef, owner string, kind fieldKind) s
 		return e.use("RequiredNull")
 	}
 
-	expr := e.refersTo(e.renderTypeName(fd.TypeRef.Name, owner), fd.References, owner)
+	var expr string
+	if fd.RichText == nil {
+		expr = e.refersTo(e.renderTypeName(fd.TypeRef.Name, owner), fd.References, owner)
+	}
 	if fd.FileUpload != nil {
 		// FileUpload<C> (D81) is the string field it marks.
 		if fd.TypeRef != (ir.TypeRef{Name: "string"}) {
 			e.failf("%s: a FileUpload on a field that is not a single string has no TypeScript authoring form", owner)
 		}
 		expr = e.fileUploadExpr(fd.FileUpload)
+	}
+	if fd.RichText != nil {
+		// RichText<{ blocks }> (#1348) is the JSON field it marks.
+		if fd.TypeRef != (ir.TypeRef{Name: ir.RichTextScalarName}) {
+			e.failf("%s: a richText field whose type is not a single %s has no TypeScript authoring form", owner, ir.RichTextScalarName)
+		}
+		expr = e.use("RichText")
+		if len(fd.RichText.Blocks) > 0 {
+			blocks := make([]string, len(fd.RichText.Blocks))
+			for i, name := range fd.RichText.Blocks {
+				blocks[i] = e.renderTypeName(name, owner)
+			}
+			expr += "<{ blocks: [" + strings.Join(blocks, ", ") + "] }>"
+		}
 	}
 
 	// A list's one default is the empty list, which wraps the list, not its

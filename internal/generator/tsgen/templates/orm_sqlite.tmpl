@@ -61,6 +61,9 @@ import { sqliteOrm } from '{{$.Naming.HTTPRuntimeNpmPackage}}/d1';
 {{- end}}
 import type { {{join .SQLiteRuntimeTypes ", "}} } from '{{$.Naming.HTTPRuntimeNpmPackage}}/d1';
 import type { {{.Name}}Orm, {{.Name}}Repositories } from './orm';
+{{- with .RichTextConsts}}
+import { richTextProblems, {{join . ", "}} } from './validators/richtext';
+{{- end}}
 {{- if .HasTenancy}}
 export { NoTenantError, TenantContext, currentTenant, withTenant } from '{{$.Naming.HTTPRuntimeNpmPackage}}/d1';
 {{- end}}
