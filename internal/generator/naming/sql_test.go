@@ -37,6 +37,7 @@ column_defaults = "off"
 now_defaults = "required"
 state_guard_refused = "{column} cannot change from % to %"
 projection_timestamptz = "naive"
+default_row_rule_permission = "app.data.read"
 `), "test")
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +49,8 @@ projection_timestamptz = "naive"
 		StateGuardTerminal: DefaultGuardTerminal,
 		StateGuardRefused:  "{column} cannot change from % to %",
 
-		ProjectionTimestamptz: SQLTimestamptzNaive,
+		ProjectionTimestamptz:    SQLTimestamptzNaive,
+		DefaultRowRulePermission: "app.data.read",
 	}
 	if n.SQL != want {
 		t.Errorf("[sql] = %+v, want %+v", n.SQL, want)
@@ -66,6 +68,8 @@ func TestParseRefusesAValueTheSQLTableDoesNotTake(t *testing.T) {
 		{"[sql]\nprojection_timestamptz = \"off\"\n", `sql.projection_timestamptz is "off": use "utc" or "naive"`},
 		{"[sql]\nstate_guard_terminal = \"{column} is done at %\"\n", "has 1 % signs: write two"},
 		{"[sql]\nstate_guard_refused = \"{column}\\nmoves from % to %\"\n", "holds a line break or a NUL"},
+		{"[sql]\ndefault_row_rule_permission = \" app.read\"\n", "must not contain whitespace or control characters"},
+		{"[sql]\ndefault_row_rule_permission = \"app read\"\n", "must not contain whitespace or control characters"},
 	} {
 		_, err := Parse([]byte(tc.file), "superschematic.toml")
 		if err == nil || !strings.Contains(err.Error(), tc.want) {

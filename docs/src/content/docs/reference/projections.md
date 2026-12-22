@@ -368,7 +368,8 @@ export default defineConfig({
 | `viewOwners` | Per-pool Postgres view owner overrides, keyed by pool schema name (for example `{ admin: "admin_view_owner" }`). When a projection's `pool` appears here, its migration switches to that role instead of `viewOwner`. Pools absent from the map fall back to `viewOwner`. Both pool keys and role values must be lowercase identifiers. |
 | `sourceSchema` | The Postgres schema that holds the tables the view reads. The view selects `<sourceSchema>.<table>` for its source table and every joined table, in `create.sql`, the migration pair and a migration plan, so it does not depend on the migration runner's `search_path`. A lowercase identifier. Unset leaves the tables unqualified. |
 | `dialects` | The databases the service is built for: `postgres`, and `sqlite` to also write `<out>/sql/<service>/sqlite/create.sql` and plan SQLite migrations ([Schema migrations](/superschematic/reference/migrations/#sqlite)). The list must hold `postgres`, since the Go ORM the kind always generates runs on Postgres. Unset is `["postgres"]`. A service that lists `sqlite` cannot have projections: SQLite refuses them. |
-| `rowRuleViews` | A `security_barrier` view of a table that holds a reader of the database's SQL to a row rule, by the table's type: `{ Note: { by: ["owner"], overridePermission: "notes.admin" } }` ([Row-rule views](#row-rule-views), #1097). Unset writes none. |
+| `rowRuleViews` | A `security_barrier` view of a table that holds a reader of the database's SQL to a row rule, by the table's type: `{ Note: { by: ["owner"], overridePermission: "notes.admin" } }` or permission-only `{ Ticket: { overridePermission: "tickets.read" } }` ([Row-rule views](#row-rule-views), #1097). Unset writes none unless `defaultRowRulePermission` is set. |
+| `defaultRowRulePermission` | When set, generates a permission-only `security_barrier` row-rule view (`<table>_row_rule`) for every eligible DB table not listed in `rowRuleViews`, requiring `app.subject` and this permission in `app.permissions`. Overrides `[sql].default_row_rule_permission` in `superschematic.toml`. Unset writes only explicit `rowRuleViews`. |
 | `behaviorWake` | `{ schema }`: the coordination schema that holds the database's behavior wake table, which a worker of many schemas reads to learn which queue is due ([The wake table](/superschematic/guides/api-routes/#one-worker-for-many-schemas-the-wake-table), #1095). Unset writes none. |
 
 An unknown key in the block fails the build, as does a `dialects` list
@@ -391,9 +392,16 @@ the tables and their rules:
 
 ```ts
 outputs: {
-  sql: { rowRuleViews: { Note: { by: ["owner", "sharedWith"], overridePermission: "notes.admin" } } }
+  sql: {
+    defaultRowRulePermission: "app.data.read",
+    rowRuleViews: {
+      Note: { by: ["owner", "sharedWith"], overridePermission: "notes.admin" }
+    }
+  }
 }
 ```
+
+An entry in `rowRuleViews` may also omit `by` and set only `overridePermission` to create a permission-only view for a shared table. Setting `defaultRowRulePermission` (or `[sql].default_row_rule_permission` in `superschematic.toml`) emits a permission-only view automatically for every eligible table not listed in `rowRuleViews`, skipping internal tables (`IdempotencyKeys`, queues, version-graph bookkeeping tables), `@audience` tables, materialized views, and all-secret tables.
 
 | | A projection | A row-rule view |
 | --- | --- | --- |

@@ -184,12 +184,17 @@ type rowRuleBuilder struct {
 	seatSubject bool
 }
 
-// buildRowRuleViews builds the view of each table rules names, by table,
-// and the functions they call. It refuses a rule it cannot hold a reader
-// to as the API's handler does.
-func buildRowRuleViews(rules map[string]RowRule, schema *ir.Schema, deps map[string]*ir.Schema, tables []Table, joinTables []JoinTable, historyTables []HistoryTable, projections []ProjectionView) ([]RowRuleView, []RowRuleFunction, error) {
-	if len(rules) == 0 {
+// buildRowRuleViews builds the view of each table rules names (plus a
+// permission-only view for every remaining eligible table when
+// defaultPermission is non-empty), sorted by table type, and the functions
+// they call. It refuses an explicit rule it cannot hold a reader to as the
+// API's handler does.
+func buildRowRuleViews(rules map[string]RowRule, defaultPermission string, schema *ir.Schema, deps map[string]*ir.Schema, tables []Table, joinTables []JoinTable, historyTables []HistoryTable, projections []ProjectionView) ([]RowRuleView, []RowRuleFunction, error) {
+	if len(rules) == 0 && defaultPermission == "" {
 		return nil, nil, nil
+	}
+	if defaultPermission != "" && (defaultPermission != strings.TrimSpace(defaultPermission) || strings.ContainsAny(defaultPermission, " \t\n\r\x00")) {
+		return nil, nil, fmt.Errorf("outputs.sql.defaultRowRulePermission %q must not contain whitespace or control characters", defaultPermission)
 	}
 	modelled, err := sqlutil.TablesOf(schema, deps)
 	if err != nil {
@@ -242,6 +247,44 @@ func buildRowRuleViews(rules map[string]RowRule, schema *ir.Schema, deps map[str
 		views = append(views, view)
 	}
 
+	if defaultPermission != "" {
+		defaultRule := RowRule{OverridePermission: defaultPermission}
+		for i := range modelled {
+			model := &modelled[i]
+			if _, explicit := rules[model.Type]; explicit {
+				continue
+			}
+			td := schema.Types[model.Type]
+			if td == nil || td.IdempotencyKeys != nil || td.Queue != nil || td.BehaviorQueue != nil || td.Origin == ir.OriginVersionGraph {
+				continue
+			}
+			if b.refuse(model) != "" {
+				continue
+			}
+			table := ddl[model.Type+"/"+model.Name]
+			if table == nil || !hasVisibleRowRuleColumns(model, table) {
+				continue
+			}
+			owner := "outputs.sql.defaultRowRulePermission (" + model.Type + ")"
+			view, err := b.view(owner, defaultRule, model, table)
+			if err != nil {
+				return nil, nil, err
+			}
+			if len(view.Name) > sqlutil.PostgresIdentifierLimit {
+				return nil, nil, fmt.Errorf("%s: its view %s is %d bytes, over PostgreSQL's %d-byte limit; give the table a shorter name", owner, view.Name, len(view.Name), sqlutil.PostgresIdentifierLimit)
+			}
+			if what, ok := taken[view.Name]; ok {
+				return nil, nil, fmt.Errorf("%s: its view is %s, the name of %s; rename one of them", owner, view.Name, what)
+			}
+			taken[view.Name] = "the row-rule view of " + model.Type
+			views = append(views, view)
+		}
+	}
+
+	slices.SortFunc(views, func(x, y RowRuleView) int {
+		return strings.Compare(x.TypeName, y.TypeName)
+	})
+
 	var functions []RowRuleFunction
 	if b.subjectUUID {
 		functions = append(functions, RowRuleFunction{Name: RowRuleSubjectUUIDFunction, sql: rowRuleSubjectUUIDSQL})
@@ -250,6 +293,24 @@ func buildRowRuleViews(rules map[string]RowRule, schema *ir.Schema, deps map[str
 		functions = append(functions, RowRuleFunction{Name: RowRuleSeatSubjectFunction, sql: rowRuleSeatSubjectSQL})
 	}
 	return views, functions, nil
+}
+
+func hasVisibleRowRuleColumns(model *sqlutil.TableModel, table *Table) bool {
+	hidden := map[string]bool{}
+	for i := range model.Columns {
+		if c := &model.Columns[i]; c.Secret || c.Encrypted {
+			hidden[c.Name] = true
+			if c.BlindIndex != "" {
+				hidden[c.BlindIndex] = true
+			}
+		}
+	}
+	for _, col := range table.Columns {
+		if !hidden[col.Name] {
+			return true
+		}
+	}
+	return false
 }
 
 // refuse says why table cannot be read as the API's repositories read it,
@@ -499,8 +560,8 @@ func (b *rowRuleBuilder) view(owner string, rule RowRule, model *sqlutil.TableMo
 	if why := b.refuse(model); why != "" {
 		return view, fmt.Errorf("%s: %s", owner, why)
 	}
-	if len(rule.By) == 0 {
-		return view, fmt.Errorf("%s: by must list the row's members that name who may reach it", owner)
+	if len(rule.By) == 0 && rule.OverridePermission == "" {
+		return view, fmt.Errorf("%s: by or overridePermission must be set", owner)
 	}
 
 	// The members, ORed, each as the handler's filter writes it.
@@ -624,10 +685,14 @@ func RowRuleViewSelectSQL(view RowRuleView) string {
 // the rule excludes. The view names its table by its name alone, so it is
 // created over the tables of the schema the DDL is applied in.
 func RowRuleViewStatements(view RowRuleView) []string {
-	rule := "by " + strings.Join(view.Rule.By, ", ")
-	if view.Rule.OverridePermission != "" {
-		rule += ", overridePermission " + view.Rule.OverridePermission
+	var ruleParts []string
+	if len(view.Rule.By) > 0 {
+		ruleParts = append(ruleParts, "by "+strings.Join(view.Rule.By, ", "))
 	}
+	if view.Rule.OverridePermission != "" {
+		ruleParts = append(ruleParts, "overridePermission "+view.Rule.OverridePermission)
+	}
+	rule := strings.Join(ruleParts, ", ")
 	return []string{
 		fmt.Sprintf("CREATE VIEW %s WITH (security_barrier = true) AS\n-- The rows of %s its row rule reaches for the caller the settings name\n-- (%s): none while a setting is unset or empty.\n%s",
 			view.QuotedName, view.Table, strings.Join(view.Settings, ", "), RowRuleViewSelectSQL(view)),

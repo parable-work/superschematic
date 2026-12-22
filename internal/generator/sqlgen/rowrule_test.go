@@ -210,7 +210,7 @@ func TestRowRuleViewRefusals(t *testing.T) {
 		want   string
 	}{
 		{name: "a type that is no table", rules: map[string]RowRule{"Nope": {By: []string{"owner"}}}, want: "Nope is no table of docs-db"},
-		{name: "no member", rules: map[string]RowRule{"Doc": {}}, want: "by must list the row's members"},
+		{name: "no member or permission", rules: map[string]RowRule{"Doc": {}}, want: "by or overridePermission must be set"},
 		{name: "a member the table lacks", rules: map[string]RowRule{"Doc": {By: []string{"nobody"}}}, want: "by names nobody, which ends at nobody, no member of Doc"},
 		{name: "a member that holds no subject", rules: map[string]RowRule{"Doc": {By: []string{"deletedAt"}}}, want: "by names deletedAt, which holds no subject"},
 		{name: "a secret member", rules: map[string]RowRule{"Doc": {By: []string{"apiKey"}}}, want: "by names apiKey, which holds no subject"},
@@ -309,4 +309,121 @@ func TestRowRuleViewsCreateSQLOnPostgres(t *testing.T) {
 		"PGCHECK_DATABASE_URL="+dsn,
 		"PGCHECK_SQL_DIR="+sqlDir,
 	)
+}
+
+// TestPermissionOnlyAndDefaultRowRuleViews verifies permission-only row-rule
+// views (no by members) and DefaultRowRulePermission auto-emission across
+// eligible tables while preserving explicit rules and skipping ineligible or
+// internal tables.
+func TestPermissionOnlyAndDefaultRowRuleViews(t *testing.T) {
+	schema := rowRuleSchema()
+	schema.Types["IdempotencyRecord"] = &ir.TypeDef{
+		Name:            "IdempotencyRecord",
+		Role:            ir.RoleDBTable,
+		TenantGlobal:    true,
+		IdempotencyKeys: &ir.IdempotencyKeysTrait{},
+		Fields: []*ir.FieldDef{
+			{Name: "key", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Key: true},
+		},
+	}
+	schema.Types["SecretsOnly"] = &ir.TypeDef{
+		Name:         "SecretsOnly",
+		Role:         ir.RoleDBTable,
+		TenantGlobal: true,
+		Fields: []*ir.FieldDef{
+			{Name: "token", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Key: true, Secret: true},
+		},
+	}
+	out, err := Generate(schema, Options{
+		SchemaName:               "docs-db",
+		DefaultRowRulePermission: "app.data.read",
+		RowRuleViews: map[string]RowRule{
+			"Doc": {By: []string{"owner"}, OverridePermission: "docs.admin"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byType := map[string]RowRuleView{}
+	for _, v := range out.RowRuleViews {
+		byType[v.TypeName] = v
+	}
+	for _, want := range []string{"Comment", "Doc", "Folder", "Label", "Tag", "Workspace"} {
+		if _, ok := byType[want]; !ok {
+			t.Errorf("missing auto-emitted row-rule view for %s (got %v)", want, byType)
+		}
+	}
+	for _, skipped := range []string{"IdempotencyRecord", "SecretsOnly"} {
+		if _, ok := byType[skipped]; ok {
+			t.Errorf("unexpected row-rule view for skipped table %s", skipped)
+		}
+	}
+
+	// Explicit rule on Doc wins over DefaultRowRulePermission.
+	docSQL := RowRuleViewStatements(byType["Doc"])[0]
+	if !strings.Contains(docSQL, "docs.admin") || !strings.Contains(docSQL, `doc."owner"`) {
+		t.Errorf("Doc view did not preserve explicit rule:\n%s", docSQL)
+	}
+
+	// Auto-emitted permission-only view on Label requires app.subject and app.permissions,
+	// covers app / app.data / app.data.read, and needs no helper functions when no by rule uses one.
+	labelView := byType["Label"]
+	if got, want := strings.Join(labelView.Settings, " "), "app.subject app.permissions"; got != want {
+		t.Errorf("Label settings = %q, want %q", got, want)
+	}
+	labelStmts := RowRuleViewStatements(labelView)
+	for _, want := range []string{
+		"CREATE VIEW label_row_rule WITH (security_barrier = true) AS",
+		"WHERE NULLIF(current_setting('app.subject', true), '') IS NOT NULL\n  AND NULLIF(current_setting('app.permissions', true), '') IS NOT NULL",
+		"permission.name IN ('app', 'app.data', 'app.data.read')",
+	} {
+		if !strings.Contains(labelStmts[0], want) {
+			t.Errorf("Label view lacks %q:\n%s", want, labelStmts[0])
+		}
+	}
+	if !strings.Contains(labelStmts[1], "(overridePermission app.data.read)") {
+		t.Errorf("Label view comment = %q, want permission-only description", labelStmts[1])
+	}
+
+	// Pure default permission with no by rules emits zero helper functions.
+	pureOut, err := Generate(schema, Options{
+		SchemaName:               "docs-db",
+		DefaultRowRulePermission: "app.data.read",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pureOut.RowRuleFunctions) != 0 {
+		t.Errorf("pure permission-only views emitted functions %+v, want none", pureOut.RowRuleFunctions)
+	}
+	// Secret column apiKey is still excluded on Doc's default permission-only view.
+	for _, v := range pureOut.RowRuleViews {
+		if v.TypeName == "Doc" {
+			for _, col := range v.Columns {
+				if col.Name == "api_key" {
+					t.Error("default row-rule view exposed secret column api_key")
+				}
+			}
+		}
+	}
+
+	// Auto-emission skips @audience tables without failing the build while
+	// still generating views for the schema's non-audience tables.
+	accessOut, err := Generate(loadWakeFixture(t, "fixture-access-db"), Options{
+		SchemaName:               "fixture-access-db",
+		DefaultRowRulePermission: "app.data.read",
+	})
+	if err != nil {
+		t.Fatalf("DefaultRowRulePermission over fixture-access-db failed: %v", err)
+	}
+	accessTypes := map[string]bool{}
+	for _, v := range accessOut.RowRuleViews {
+		accessTypes[v.TypeName] = true
+	}
+	if accessTypes["Folder"] || accessTypes["Document"] {
+		t.Errorf("@audience tables should be skipped by DefaultRowRulePermission, got %v", accessTypes)
+	}
+	if !accessTypes["Request"] || !accessTypes["Contract"] {
+		t.Errorf("non-audience tables should receive default row-rule views, got %v", accessTypes)
+	}
 }

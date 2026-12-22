@@ -65,13 +65,17 @@ var sqlOutputSchema = json.RawMessage(`{
 			"additionalProperties": {
 				"type": "object",
 				"additionalProperties": false,
-				"required": ["by"],
+				"anyOf": [
+					{"required": ["by"]},
+					{"required": ["overridePermission"]}
+				],
 				"properties": {
 					"by": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
 					"overridePermission": {"type": "string", "minLength": 1}
 				}
 			}
-		}
+		},
+		"defaultRowRulePermission": {"type": "string", "minLength": 1}
 	}
 }`)
 

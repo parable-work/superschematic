@@ -251,9 +251,14 @@ export type SqlOutputConfig = {
    */
   readonly behaviorWake?: SqlBehaviorWakeConfig;
   /**
-   * A security_barrier view of a table that holds a reader of the database's SQL to a row rule (#1097), by the table's type: <table>_row_rule publishes the table's columns, but a secret's, and serves the rows the rule reaches for the caller the session's settings name (app.subject, app.permissions as a JSON array, app.tenant_id on a tenant-scoped table), and none while one of them is unset or empty. Postgres alone. Unset writes none.
+   * A security_barrier view of a table that holds a reader of the database's SQL to a row rule (#1097), by the table's type: <table>_row_rule publishes the table's columns, but a secret's, and serves the rows the rule reaches for the caller the session's settings name (app.subject, app.permissions as a JSON array, app.tenant_id on a tenant-scoped table), and none while one of them is unset or empty. Postgres alone. Unset writes none unless defaultRowRulePermission is set.
    */
   readonly rowRuleViews?: Readonly<Record<string, SqlRowRuleViewConfig>>;
+  /**
+   * When set, generates a permission-only security_barrier row-rule view (<table>_row_rule) for every eligible DB table not listed in rowRuleViews: callers must provide app.subject and hold this permission in app.permissions. Overrides [sql].default_row_rule_permission in superschematic.toml. Postgres alone. Unset writes only explicit rowRuleViews.
+   * @minLength 1
+   */
+  readonly defaultRowRulePermission?: string;
 };
 
 /**
@@ -269,16 +274,16 @@ export type SqlBehaviorWakeConfig = {
 };
 
 /**
- * The row rule a table's row-rule view holds its rows to (#1097), in the words of an operation's row rule (D108).
+ * The row rule a table's row-rule view holds its rows to (#1097), in the words of an operation's row rule (D108). At least one of by or overridePermission must be set.
  */
 export type SqlRowRuleViewConfig = {
   /**
-   * The members of the row that name who may reach it: a member that holds a subject (a UUID, text, a to-one relation's key, createdBy), a list of ids, a path through the table's relations ("unit.contract.parties.party"), or a seat of its Seats behavior ("seat:accountable"). A row is reached when any one names the caller.
+   * The members of the row that name who may reach it: a member that holds a subject (a UUID, text, a to-one relation's key, createdBy), a list of ids, a path through the table's relations ("unit.contract.parties.party"), or a seat of its Seats behavior ("seat:accountable"). A row is reached when any one names the caller. May be omitted when overridePermission is set to create a permission-only view.
    * @minItems 1
    */
-  readonly by: readonly string[];
+  readonly by?: readonly string[];
   /**
-   * The permission whose holder by does not hold back: they read every row. A held permission covers it when they are equal or it is nested under the held one with a dot. Unset holds every caller to by.
+   * The permission whose holder by does not hold back: they read every row. A held permission covers it when they are equal or it is nested under the held one with a dot. When by is omitted, every caller must hold this permission.
    * @minLength 1
    */
   readonly overridePermission?: string;
