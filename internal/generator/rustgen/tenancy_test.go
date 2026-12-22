@@ -722,6 +722,9 @@ async fn tenant_isolation_unique_slugs_queries_and_queues() {
     alpha_repos
         .enqueue(&queue_def, &msg_alpha)
         .expect("enqueue alpha job");
+    // A claim orders by due_at, in milliseconds, and then by a random id: the
+    // beta job is due in a later one.
+    std::thread::sleep(Duration::from_millis(5));
     enqueue_task_job_sqlite_in_tenant(&conn, &msg_beta, &beta_tc)
         .expect("enqueue beta job");
     drop(conn);
