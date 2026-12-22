@@ -1,5 +1,6 @@
 export {
   blindIndex,
+  block,
   column,
   conflictUnit,
   enqueueOnChange,
@@ -23,6 +24,7 @@ export {
   versionGraph,
 } from "./decorators";
 export type {
+  BlockOptions,
   ConflictUnitStrategy,
   EnqueueCondition,
   EnqueueOnChangeOptions,
@@ -249,3 +251,4 @@ export type {
   SubTableOptions,
   Supply,
 } from "./behaviorclass";
+export type { RichText, RichTextOptions } from "@superschematic/schema";

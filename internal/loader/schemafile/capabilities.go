@@ -169,6 +169,7 @@ var typeWrapperProperties = map[string][]propertyKey{
 	"SortBy":          argumentProps("sort", "isQuery"),
 	"FilterBy":        fieldProps("filter"),
 	"FileUpload":      fieldProps("fileUpload"),
+	"RichText":        fieldProps("richText"),
 	"FileDownload":    fieldProps("fileDownload"),
 }
 

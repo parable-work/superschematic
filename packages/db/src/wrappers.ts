@@ -1593,7 +1593,7 @@ export interface CollaborativeHistoryOn {
 
 /** Collaborative's config on a table (#697): named collaborative fields, auto-commit behavior, size/rate limits, compaction, and optional truncated history. */
 export interface CollaborativeOn<T> {
-  /** Own fields of the table edited collaboratively as one Loro CRDT document (text, @jsonField objects, maps, or lists). */
+  /** Own fields of the table edited collaboratively as one Loro CRDT document (text, RichText documents, @jsonField objects, maps, or lists). */
   readonly fields: readonly [FieldOf<T>, ...FieldOf<T>[]];
   /** Automatically commit the merged draft to the row in one transaction whenever it validates; true when absent. */
   readonly autoCommit?: boolean;

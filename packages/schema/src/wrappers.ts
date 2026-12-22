@@ -75,3 +75,17 @@ export type RequiredNull = null;
  */
 export type Variant<By extends string, Arms extends { readonly [value: string]: object }> = Arms[keyof Arms] &
   Wrapped<Arms[keyof Arms]> & { readonly __variantBy: By };
+
+// The options of RichText: blocks are the project's own @block classes a
+// document may hold, beside the standard blocks every document may.
+export type RichTextOptions = { readonly blocks?: readonly unknown[] };
+// The field holds a document (#1348): headings, lists, toggles, images and
+// the rest, with marks on their text, as ProseMirror writes it in JSON. A
+// table's field takes it from @superschematic/db, which exports it too. An
+// API's view of the field and its input types take it from here, and written
+// alone it has its column's blocks. The column is JSONB on Postgres and TEXT
+// on SQLite, and every write is held to the document's rules. Under
+// Collaborative its edits merge; without it a write replaces the document
+// whole. Opts is a constrained phantom, which the loader reads from the
+// written type, as Relation's is.
+export type RichText<Opts extends RichTextOptions = {}> = { readonly __richText: true };
