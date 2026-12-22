@@ -19,6 +19,7 @@ import {
 } from './index';
 import { checkRoute, currentAccess, currentCaller, errorHandler, honoPath, mountManualOperation, mountOperation, notFoundHandler, parseJsonBody, type WebhookVerifier } from './hono';
 import { createLogger } from './logger';
+import { InvalidValueError } from './orm';
 
 const getOrder: OperationSpec = {
   name: 'getOrder',
@@ -259,6 +260,36 @@ describe('mountOperation', () => {
     // A Bearer header is still parsed, case-insensitively, and a malformed one refused.
     expect((await app.request(`/api/orders/${id}`, { headers: { authorization: 'bearer not a token' } })).status).toBe(400);
     expect(seen).toHaveLength(2);
+  });
+
+  test('answers a value a column refuses in a hand-written operation as a 400 at the field (#1348)', async () => {
+    const refused = new InvalidValueError('Page', 'body', ['/content/0: unknown_type', '/content/1/attrs/level: bad_attr']);
+    const errors = {
+      body: [
+        { validator: 'richText', message: '/content/0: unknown_type' },
+        { validator: 'richText', message: '/content/1/attrs/level: bad_attr' },
+      ],
+    };
+    const app = build(a => {
+      const write: OperationSpec = { ...health, name: 'write', path: '/api/write' };
+      mountOperation(a, write, async () => {
+        throw refused;
+      });
+      // The project's own mapping comes first, as for any other error.
+      mountOperation(a, { ...write, name: 'mapped', path: '/api/mapped' }, async () => {
+        throw refused;
+      }, { onError: () => new HttpProblem(422, 'ours') });
+      a.get('/raw', () => {
+        throw refused;
+      });
+    });
+    app.onError(errorHandler());
+    for (const path of ['/api/write', '/raw']) {
+      const res = await app.request(path);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: 'bad_request', errors });
+    }
+    expect((await app.request('/api/mapped')).status).toBe(422);
   });
 
   test('maps thrown problems, mapped failures and unknown failures', async () => {
