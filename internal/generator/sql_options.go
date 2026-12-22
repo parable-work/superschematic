@@ -20,6 +20,10 @@ import (
 // create.sql agree.
 func SQLOptions(cfg *schemaconfig.SchemaConfig, outputs *registry.Outputs, deps map[string]*ir.Schema, n naming.Naming) sqlgen.Options {
 	n = n.OrDefault()
+	defaultRowRulePerm := outputs.SQLDefaultRowRulePermission()
+	if defaultRowRulePerm == "" {
+		defaultRowRulePerm = n.SQL.DefaultRowRulePermission
+	}
 	return sqlgen.Options{
 		SchemaName:          cfg.Name,
 		Dependencies:        deps,
@@ -34,8 +38,9 @@ func SQLOptions(cfg *schemaconfig.SchemaConfig, outputs *registry.Outputs, deps 
 
 		NaiveProjectionTimestamps: n.SQL.ProjectionTimestamptz == naming.SQLTimestamptzNaive,
 
-		BehaviorWakeSchema: outputs.SQLBehaviorWakeSchema(),
-		RowRuleViews:       rowRuleViews(outputs),
+		BehaviorWakeSchema:       outputs.SQLBehaviorWakeSchema(),
+		RowRuleViews:             rowRuleViews(outputs),
+		DefaultRowRulePermission: defaultRowRulePerm,
 	}
 }
 

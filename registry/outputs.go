@@ -224,6 +224,12 @@ type SQLOutputConfig struct {
 	// table's rows to a row rule for a reader of the database's SQL
 	// (#1097), by the table's type. Nil writes none.
 	RowRuleViews map[string]SQLRowRuleViewConfig `json:"rowRuleViews,omitempty"`
+
+	// DefaultRowRulePermission, when non-empty, generates a permission-only
+	// security_barrier row-rule view (<table>_row_rule) for every eligible
+	// DB table not already listed in RowRuleViews. Overrides
+	// [sql].default_row_rule_permission in superschematic.toml when set.
+	DefaultRowRulePermission string `json:"defaultRowRulePermission,omitempty"`
 }
 
 // SQLBehaviorWakeConfig is outputs.sql.behaviorWake (#1095): where the
@@ -238,14 +244,16 @@ type SQLBehaviorWakeConfig struct {
 
 // SQLRowRuleViewConfig is one entry of outputs.sql.rowRuleViews (#1097):
 // the row rule a table's view holds its rows to, written as an operation's
-// @tableOperation writes one (D108).
+// @tableOperation writes one (D108). At least one of By or OverridePermission
+// must be set: omitting By yields a permission-only view gated on
+// app.subject and OverridePermission.
 type SQLRowRuleViewConfig struct {
 	// By are the members of the row that name who may reach it: a member
 	// that holds a subject, a list of ids, a path through the table's
 	// relations, or seat:<name>, a seat of its Seats behavior.
-	By []string `json:"by"`
+	By []string `json:"by,omitempty"`
 	// OverridePermission is the permission whose holder By does not hold
-	// back; empty holds every caller to By.
+	// back; when By is empty, every caller must hold this permission.
 	OverridePermission string `json:"overridePermission,omitempty"`
 }
 
@@ -399,6 +407,15 @@ func (o *Outputs) SQLRowRuleViews() map[string]SQLRowRuleViewConfig {
 		out[name] = SQLRowRuleViewConfig{By: slices.Clone(view.By), OverridePermission: view.OverridePermission}
 	}
 	return out
+}
+
+// SQLDefaultRowRulePermission returns outputs.sql.defaultRowRulePermission,
+// or "" when unset.
+func (o *Outputs) SQLDefaultRowRulePermission() string {
+	if o == nil || o.SQL == nil {
+		return ""
+	}
+	return o.SQL.DefaultRowRulePermission
 }
 
 // MCPInstructions is outputs.api.mcpInstructions, or "".
@@ -743,11 +760,21 @@ func ParseOutputs(raw map[string]any, reg *Registry) (*Outputs, error) {
 		}
 		for _, name := range slices.Sorted(maps.Keys(sql.RowRuleViews)) {
 			view := sql.RowRuleViews[name]
-			if len(view.By) == 0 {
-				return nil, fmt.Errorf("outputs.sql.rowRuleViews.%s.by must list the row's members that name who may reach it", name)
+			if len(view.By) == 0 && view.OverridePermission == "" {
+				return nil, fmt.Errorf("outputs.sql.rowRuleViews.%s must set by, overridePermission, or both", name)
+			}
+			for _, member := range view.By {
+				if member == "" {
+					return nil, fmt.Errorf("outputs.sql.rowRuleViews.%s.by must not contain an empty member", name)
+				}
 			}
 			if p := view.OverridePermission; p != strings.TrimSpace(p) {
 				return nil, fmt.Errorf("outputs.sql.rowRuleViews.%s.overridePermission %q must not have surrounding whitespace", name, p)
+			}
+		}
+		if p := sql.DefaultRowRulePermission; p != "" {
+			if p != strings.TrimSpace(p) || strings.ContainsAny(p, " \t\n\r\x00") {
+				return nil, fmt.Errorf("outputs.sql.defaultRowRulePermission %q must not contain whitespace or control characters", p)
 			}
 		}
 	}

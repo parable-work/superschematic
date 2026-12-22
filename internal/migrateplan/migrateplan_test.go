@@ -743,3 +743,42 @@ func TestReaderSchemasEmitAPIBreakingHazards(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "reader shop-db is of kind DB; a reader is an API or General service")
 }
+
+// TestDefaultRowRulePermissionInPlan verifies that default_row_rule_permission
+// in Naming.SQL and outputs.sql.defaultRowRulePermission in Env.SQL both emit
+// security_barrier <table>_row_rule views in Postgres migration plans, with
+// Env.SQL taking precedence over Naming.SQL.
+func TestDefaultRowRulePermissionInPlan(t *testing.T) {
+	names := naming.Default()
+	names.SQL.DefaultRowRulePermission = "app.data.read"
+	plan, err := Plan(sources(orderDocument), nil, sqlmigrate.Postgres, nil, Env{Naming: names})
+	require.NoError(t, err)
+
+	var foundView bool
+	for _, step := range plan.Steps {
+		if step.Subject == "view/order_row_rule" && step.Phase == sqlmigrate.Expand {
+			foundView = true
+			sqlText := strings.Join(step.Statements, "\n")
+			assert.Contains(t, sqlText, "WITH (security_barrier = true)")
+			assert.Contains(t, sqlText, "'app.data.read'")
+		}
+	}
+	assert.True(t, foundView, "expected expand step creating view/order_row_rule")
+
+	// Per-service Env.SQL.DefaultRowRulePermission overrides Naming.SQL.
+	overridePlan, err := Plan(sources(orderDocument), nil, sqlmigrate.Postgres, nil, Env{
+		Naming: names,
+		SQL:    &SQLConfig{DefaultRowRulePermission: "orders.read"},
+	})
+	require.NoError(t, err)
+	var foundOverride bool
+	for _, step := range overridePlan.Steps {
+		if step.Subject == "view/order_row_rule" {
+			foundOverride = true
+			sqlText := strings.Join(step.Statements, "\n")
+			assert.Contains(t, sqlText, "'orders.read'")
+			assert.NotContains(t, sqlText, "'app.data.read'")
+		}
+	}
+	assert.True(t, foundOverride, "expected view/order_row_rule with overridden permission")
+}

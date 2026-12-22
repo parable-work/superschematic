@@ -60,6 +60,14 @@ func TestSQLOptions(t *testing.T) {
 	names.SQL.ProjectionTimestamptz = naming.SQLTimestamptzUTC
 	assert.False(t, SQLOptions(cfg, outputs, deps, names).NaiveProjectionTimestamps)
 
+	// default_row_rule_permission in [sql] flows through unless overridden
+	// by outputs.sql.defaultRowRulePermission on the service.
+	names.SQL.DefaultRowRulePermission = "app.data.read"
+	assert.Equal(t, "app.data.read", SQLOptions(cfg, outputs, deps, names).DefaultRowRulePermission)
+	overrideOutputs, err := registry.ParseOutputs(map[string]any{"sql": map[string]any{"defaultRowRulePermission": "service.data.read"}}, CoreRegistry(names))
+	require.NoError(t, err)
+	assert.Equal(t, "service.data.read", SQLOptions(cfg, overrideOutputs, deps, names).DefaultRowRulePermission)
+
 	// A zero naming is the defaults, as a build's is.
 	opts = SQLOptions(&schemaconfig.SchemaConfig{Name: "shop-db"}, nil, nil, naming.Naming{})
 	assert.Equal(t, sqlgen.DefaultMetadataKeyPrefix, opts.MetadataKeyPrefix)

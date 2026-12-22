@@ -55,10 +55,12 @@ type SQLConfig struct {
 	ViewOwners   map[string]string         `json:"viewOwners,omitempty"`
 	SourceSchema string                    `json:"sourceSchema,omitempty"`
 	Search       *registry.SQLSearchConfig `json:"search,omitempty"`
-	// BehaviorWake and RowRuleViews are outputs.sql.behaviorWake (#1095)
-	// and rowRuleViews (#1097), whose objects a plan creates and drops.
-	BehaviorWake *registry.SQLBehaviorWakeConfig          `json:"behaviorWake,omitempty"`
-	RowRuleViews map[string]registry.SQLRowRuleViewConfig `json:"rowRuleViews,omitempty"`
+	// BehaviorWake, RowRuleViews, and DefaultRowRulePermission are
+	// outputs.sql.behaviorWake (#1095), rowRuleViews (#1097), and
+	// defaultRowRulePermission, whose objects a plan creates and drops.
+	BehaviorWake             *registry.SQLBehaviorWakeConfig          `json:"behaviorWake,omitempty"`
+	RowRuleViews             map[string]registry.SQLRowRuleViewConfig `json:"rowRuleViews,omitempty"`
+	DefaultRowRulePermission string                                   `json:"defaultRowRulePermission,omitempty"`
 }
 
 // QueryCheck configures Postgres @query preparation against the new model's
@@ -465,12 +467,13 @@ func (env Env) sqlOutputs() *registry.Outputs {
 	}
 	return &registry.Outputs{
 		SQL: &registry.SQLOutputConfig{
-			ViewOwner:    env.SQL.ViewOwner,
-			ViewOwners:   env.SQL.ViewOwners,
-			SourceSchema: env.SQL.SourceSchema,
-			Search:       env.SQL.Search,
-			BehaviorWake: env.SQL.BehaviorWake,
-			RowRuleViews: env.SQL.RowRuleViews,
+			ViewOwner:                env.SQL.ViewOwner,
+			ViewOwners:               env.SQL.ViewOwners,
+			SourceSchema:             env.SQL.SourceSchema,
+			Search:                   env.SQL.Search,
+			BehaviorWake:             env.SQL.BehaviorWake,
+			RowRuleViews:             env.SQL.RowRuleViews,
+			DefaultRowRulePermission: env.SQL.DefaultRowRulePermission,
 		},
 	}
 }

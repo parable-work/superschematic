@@ -500,6 +500,11 @@ type SQLConfig struct {
 	// read a zoned timestamp. The view and its column are the same under
 	// either value.
 	ProjectionTimestamptz string `toml:"projection_timestamptz"`
+	// DefaultRowRulePermission, when non-empty, generates a permission-only
+	// security_barrier row-rule view (<table>_row_rule) for every eligible
+	// DB table not already listed in outputs.sql.rowRuleViews. Empty writes
+	// only the views outputs.sql.rowRuleViews explicitly lists.
+	DefaultRowRulePermission string `toml:"default_row_rule_permission"`
 }
 
 // The values the [sql] keys take, and the placeholder of the guard
@@ -538,6 +543,11 @@ func (c SQLConfig) check() error {
 		}
 		if strings.ContainsAny(kv[1], "\x00\n\r") {
 			return fmt.Errorf("sql.%s %q holds a line break or a NUL: write one line", kv[0], kv[1])
+		}
+	}
+	if p := c.DefaultRowRulePermission; p != "" {
+		if p != strings.TrimSpace(p) || strings.ContainsAny(p, " \t\n\r\x00") {
+			return fmt.Errorf("sql.default_row_rule_permission %q must not contain whitespace or control characters", p)
 		}
 	}
 	return nil

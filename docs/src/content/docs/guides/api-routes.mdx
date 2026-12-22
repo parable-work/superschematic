@@ -2209,7 +2209,11 @@ subject, a list of ids, a to-one relation's key, `createdBy`, a path
 through the table's relations, or `seat:<name>`. A rule lives on an
 operation, and a table's read may reach other rows than its update, so
 the view takes the rule you give it: give it the rule of the table's
-read.
+read. For a shared table with no per-row ownership column, omit `by`
+and set `overridePermission` alone, or set `outputs.sql.defaultRowRulePermission`
+(or `[sql].default_row_rule_permission` in `superschematic.toml`) to emit
+a permission-only `security_barrier` view automatically for every eligible
+table not listed in `rowRuleViews`.
 
 The view is `<table>_row_rule` (`note_row_rule`), created beside the
 tables `WITH (security_barrier = true)`, so a function in a reader's

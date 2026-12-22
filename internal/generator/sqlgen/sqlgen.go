@@ -551,8 +551,13 @@ type Options struct {
 
 	// RowRuleViews are the row rules of the tables that take a row-rule
 	// view, by table type (outputs.sql.rowRuleViews, #1097). Empty writes
-	// none.
+	// none unless DefaultRowRulePermission is set.
 	RowRuleViews map[string]RowRule
+
+	// DefaultRowRulePermission, when non-empty, generates a permission-only
+	// security_barrier row-rule view (<table>_row_rule) for every eligible
+	// DB table not already listed in RowRuleViews.
+	DefaultRowRulePermission string
 }
 
 // plainIdentifierPattern constrains Options.ViewOwner to a plain role name
@@ -946,7 +951,7 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 	}
 	output.TargetChangeTriggers = targetChangeTriggers
 	output.BehaviorWake = behaviorWake
-	output.RowRuleViews, output.RowRuleFunctions, err = buildRowRuleViews(opts.RowRuleViews, schema, opts.Dependencies, tables, joinTables, historyTables, projections)
+	output.RowRuleViews, output.RowRuleFunctions, err = buildRowRuleViews(opts.RowRuleViews, opts.DefaultRowRulePermission, schema, opts.Dependencies, tables, joinTables, historyTables, projections)
 	if err != nil {
 		return nil, err
 	}
