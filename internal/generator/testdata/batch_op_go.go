@@ -19,10 +19,12 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	googleuuid "github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/parable-work/superschematic/runtime/http/go/idempotency"
@@ -118,6 +120,10 @@ func openDatabase(t *testing.T) (orm.DatabaseInterface, *sql.DB, idempotency.Dia
 	return db, raw, idempotency.Postgres
 }
 
+// changed are the permissions a subject holds now, whatever its token names,
+// and nil once the subject is signed out.
+var changed sync.Map
+
 // callers reads a request's caller from its Authorization header, a user as
 // <subject>:<permissions>.
 func callers(next http.Handler) http.Handler {
@@ -131,6 +137,12 @@ func callers(next http.Handler) http.Handler {
 		var permissions []string
 		if held != "" {
 			permissions = strings.Split(held, ",")
+		}
+		if now, ok := changed.Load(who); ok {
+			if permissions = now.([]string); permissions == nil {
+				next.ServeHTTP(w, r)
+				return
+			}
 		}
 		ctx := session.ContextWithCaller(r.Context(), session.Caller{Subject: who, Kind: access.KindUser})
 		ctx = session.ContextWithRoles(ctx, []session.Role{{Name: "test", Permissions: permissions}})
@@ -277,6 +289,7 @@ func lines(t *testing.T, body io.Reader) []object {
 	t.Helper()
 	var out []object
 	scanner := bufio.NewScanner(body)
+	scanner.Buffer(nil, 1<<22)
 	for scanner.Scan() {
 		var line object
 		if err := json.Unmarshal(scanner.Bytes(), &line); err != nil {
@@ -302,14 +315,21 @@ const batchUpdate = "tasks/batch-update-task"
 
 func TestBatchOp(t *testing.T) {
 	db, raw, dialect := openDatabase(t)
-	router := chi.NewRouter()
-	router.Use(callers)
-	if err := api.RegisterRoutes(router, api.Config{DB: db, Logger: zap.NewNop(), IdempotencyStore: idempotency.NewSQLStore(raw, dialect, api.IdempotencyTable)}); err != nil {
-		t.Fatal(err)
+	// serve is a server whose callers the API's own AuthMiddleware reads, or,
+	// with none, a middleware in front of its routes.
+	serve := func(auth func(http.Handler) http.Handler) server {
+		router := chi.NewRouter()
+		if auth == nil {
+			router.Use(callers)
+		}
+		if err := api.RegisterRoutes(router, api.Config{DB: db, Logger: zap.NewNop(), AuthMiddleware: auth, IdempotencyStore: idempotency.NewSQLStore(raw, dialect, api.IdempotencyTable)}); err != nil {
+			t.Fatal(err)
+		}
+		listening := httptest.NewServer(router)
+		t.Cleanup(listening.Close)
+		return server{base: listening.URL}
 	}
-	listening := httptest.NewServer(router)
-	t.Cleanup(listening.Close)
-	s := server{base: listening.URL}
+	s := serve(callers)
 
 	t.Run("a batch writes each row, and answers each in the order asked", func(t *testing.T) {
 		board := s.board(t)
@@ -435,8 +455,9 @@ func TestBatchOp(t *testing.T) {
 		batch := func(ids ...string) answer {
 			return s.call(t, "POST", batchUpdate, owner, object{"ids": ids, "input": object{"title": "x"}})
 		}
-		twice := batch(a, nowhere, a)
-		equal(t, "twice", []any{twice.status, twice.body["errors"]}, []any{400, object{"ids[2]": []any{object{"validator": "unique", "message": "names the row ids[0] names"}}}})
+		twice := batch(a, nowhere, a, a)
+		again := []any{object{"validator": "unique", "message": "names the row ids[0] names"}}
+		equal(t, "twice", []any{twice.status, twice.body["errors"]}, []any{400, object{"ids[2]": again, "ids[3]": again}})
 		for name, got := range map[string]answer{
 			"none":         s.call(t, "POST", batchUpdate, owner, object{"ids": []string{}, "input": object{"title": "x"}}),
 			"too many":     batch(uuid(1), uuid(2), uuid(3), uuid(4), uuid(5)),
@@ -448,6 +469,48 @@ func TestBatchOp(t *testing.T) {
 			equal(t, name, got.status, 400)
 		}
 		equal(t, "title", s.field(t, "title", a), []any{"a"})
+	})
+
+	t.Run("two ids are one row's as the key's type compares them", func(t *testing.T) {
+		update := func(path string, input object, ids ...string) answer {
+			return s.call(t, "POST", path, owner, object{"ids": ids, "input": input, "onError": "continue"})
+		}
+		named := func(got answer) []any {
+			var out []any
+			data, _ := got.body["data"].(object)
+			for _, row := range resultsOf(data) {
+				out = append(out, []any{row["id"], row["ok"]})
+			}
+			return out
+		}
+		// Text that would be one number in base62 is as many keys.
+		slugs := []string{"a1", "0a1", "07", "007"}
+		// By SQL: the Go ORM's insert on Postgres leaves out a key it takes
+		// for one the database makes.
+		if _, err := raw.Exec("INSERT INTO label (code, title) VALUES ('a1', 'a'), ('0a1', 'b'), ('07', 'c'), ('007', 'd')"); err != nil {
+			t.Fatal(err)
+		}
+		equal(t, "slugs", named(update("labels/batch-update-label", object{"title": "x"}, slugs...)),
+			[]any{[]any{"a1", true}, []any{"0a1", true}, []any{"07", true}, []any{"007", true}})
+		again := update("labels/batch-update-label", object{"title": "x"}, "a1", "0a1", "a1")
+		equal(t, "a slug again", []any{again.status, again.body["errors"]}, []any{400, object{"ids[2]": []any{object{"validator": "unique", "message": "names the row ids[0] names"}}}})
+
+		task := s.task(t, s.board(t), "a", nil)
+		parsed, err := orm.ParseUserID(task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hyphenated := googleuuid.UUID(parsed).String()
+		spelled := []string{task, hyphenated, strings.ToUpper(hyphenated)}
+		twice := update(batchUpdate, object{"note": "x"}, spelled...)
+		first := []any{object{"validator": "unique", "message": "names the row ids[0] names"}}
+		equal(t, "a UUID again", []any{twice.status, twice.body["errors"]}, []any{400, object{"ids[1]": first, "ids[2]": first}})
+		// The answer names each row as every answer does, in base62.
+		for _, spelling := range spelled {
+			equal(t, spelling, named(update(batchUpdate, object{"note": spelling}, spelling, nowhere)), []any{[]any{task, true}, []any{nowhere, false}})
+		}
+		refused := s.call(t, "POST", batchUpdate, guest, object{"ids": []string{spelled[2]}, "input": object{"note": "x"}})
+		equal(t, "the row refused", batchOf(refused), object{"id": task, "index": 0})
 	})
 
 	t.Run("one Idempotency-Key covers a batch", func(t *testing.T) {
@@ -683,6 +746,30 @@ func TestBatchOp(t *testing.T) {
 			if strings.Contains(string(rest), "$end") {
 				t.Error("an export that failed says it is whole")
 			}
+		})
+
+		t.Run("an export whose caller may no longer read ends with the refusal", func(t *testing.T) {
+			for name, permissions := range map[string][]string{"no permission": {"tasks.write"}, "signed out": nil} {
+				response := export(t, context.Background(), board, "?sort=title", owner)
+				body := bufio.NewReaderSize(response.Body, 1<<16)
+				if _, err := body.ReadBytes('\n'); err != nil {
+					t.Fatal(err)
+				}
+				changed.Store(ownerID, permissions)
+				rest := lines(t, body)
+				refused := s.call(t, "GET", "boards/"+board+"/tasks", owner, nil)
+				changed.Delete(ownerID)
+				last, _ := rest[len(rest)-1]["$error"].(object)
+				if refused.status != 401 && refused.status != 403 || len(rest) > 20 {
+					t.Errorf("%s: the list answers %d, and the export sent %d lines", name, refused.status, len(rest))
+				}
+				equal(t, name, said(last), said(refused.body))
+			}
+			// The API cannot run a middleware in front of its routes again.
+			front := serve(nil).send(t, context.Background(), "GET", "boards/"+board+"/tasks/export-tasks?sort=title", owner, nil, "")
+			defer front.Body.Close()
+			whole := lines(t, front.Body)
+			equal(t, "a caller of a middleware in front", whole[len(whole)-1], object{"$end": object{"rows": 26}})
 		})
 
 		if pool, ok := db.(interface{ Stats() *pgxpool.Stat }); ok {

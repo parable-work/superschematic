@@ -69,6 +69,32 @@ func TestExport(t *testing.T) {
 	}
 }
 
+type batchOpCaller struct{}
+
+func TestExportChecksItsCallerBeforeEachPageAfterTheFirst(t *testing.T) {
+	checks, read := 0, batchOpPages(6, 0, nil)
+	var callers []any
+	options := ExportOptions{Spec: Spec{DefaultLimit: 1, MaxLimit: 2}, Recheck: func(r *http.Request) (*http.Request, []byte) {
+		if checks++; r.Context().Value(batchOpCaller{}) != nil {
+			t.Error("a check is of the request the check before it made")
+		}
+		if checks == 2 {
+			return nil, []byte(`{"status":403}` + "\n")
+		}
+		return r.WithContext(context.WithValue(r.Context(), batchOpCaller{}, checks)), nil
+	}}
+	w := batchOpExport(options, func(ctx context.Context, page Request) (Page[int], error) {
+		callers = append(callers, ctx.Value(batchOpCaller{}))
+		return read(ctx, page)
+	})
+	if want := "0\n1\n2\n3\n" + `{"$error":{"status":403}}` + "\n"; w.Body.String() != want {
+		t.Errorf("%s\nwant %s", w.Body.String(), want)
+	}
+	if len(callers) != 2 || callers[0] != nil || callers[1] != 1 {
+		t.Errorf("the pages' callers are %v", callers)
+	}
+}
+
 func TestExportHoldsTheFirstPageToItsTimeout(t *testing.T) {
 	first := true
 	options := ExportOptions{Spec: Spec{DefaultLimit: 1, MaxLimit: 1}, Timeout: 20 * time.Millisecond}

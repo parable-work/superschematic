@@ -118,6 +118,18 @@ func (o *APIOutput) TablesRequireCaller() bool {
 	return slices.ContainsFunc(o.TableEndpoints, requires) || slices.ContainsFunc(o.RepeatedEndpoints, requires)
 }
 
+// ExportRechecks reports whether the route is an export (#820) that lets
+// some callers in and not others, whom it checks again before each page.
+func (r routeData) ExportRechecks() bool {
+	return r.ExportOf != nil && (r.RequiresAuth || r.ServiceCallers != nil)
+}
+
+// HasExportRechecks reports whether an export of the API checks its caller
+// before each page.
+func (o *APIOutput) HasExportRechecks() bool {
+	return slices.ContainsFunc(o.RepeatedEndpoints, func(ep EndpointInfo) bool { return newRouteData(o, ep).ExportRechecks() })
+}
+
 // tableDatabase is the database the endpoints' table operations read and
 // write, the API's database, or "" when none is one.
 func tableDatabase(endpoints []EndpointInfo) string {

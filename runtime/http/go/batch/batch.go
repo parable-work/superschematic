@@ -184,10 +184,15 @@ func Run[K comparable, V, T any](w http.ResponseWriter, r *http.Request, b Batch
 		}
 		var stop *stopped
 		switch {
-		case ended(err) && attempt < attempts && pause(r.Context(), attempt):
-			continue
+		case ended(err) && attempt < attempts:
+			if pause(r.Context(), attempt) {
+				continue
+			}
+			// The caller is gone or the operation's time is up.
+			b.Respond(w, r, r.Context().Err())
 		case ended(err):
-			response.LoggedError(w, r, http.StatusServiceUnavailable, fmt.Sprintf("%s: other writes held the batch's rows each of the %d times it ran, and nothing was written; it may be tried again", b.Operation, attempt), "busy")
+			// The TypeScript and Rust runtimes answer the same words.
+			response.LoggedError(w, r, http.StatusServiceUnavailable, fmt.Sprintf("%s: other writes held the batch's rows each of the %d times it ran, and nothing was written; it may be tried again", b.Operation, attempts), "busy")
 		case errors.As(err, &stop):
 			stop.send(w)
 		default:

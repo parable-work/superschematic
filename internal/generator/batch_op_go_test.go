@@ -43,6 +43,7 @@ var (
 		"a batch of a behavior's operation runs the behaviors' core for each row",
 		"each row written leaves its own event, and a row rolled back leaves none",
 		"a batch refuses an id twice, none, and more than its limit",
+		"two ids are one row's as the key's type compares them",
 		"one Idempotency-Key covers a batch",
 		"a batch is a tool where its operation is one, and an export is none",
 		"batches over the same rows in opposite orders end, and none is half done",
@@ -50,6 +51,7 @@ var (
 		"an export refused before its first row answers the list's problem",
 		"a row written behind the cursor is not sent, one written before it is, and none is sent twice",
 		"an export that fails under way ends with its problem, and never looks whole",
+		"an export whose caller may no longer read ends with the refusal",
 	}
 	batchOpPostgresCases = []string{
 		"a batch the database ends to break a deadlock runs again, and is written",

@@ -24,6 +24,11 @@ rows nor a transaction. Each page is a transaction of its own, after the
 last row of the one before: an export is no snapshot, and a row written
 behind the cursor while it runs is not in it.
 
+An export may outlast what let its caller begin it, so the caller is
+established anew before each page after the first, as a subscription's is
+before each run. One who may no longer read gets no more rows, and the
+refusal as the last line.
+
 A page that fails before the first byte is answered as the list answers it.
 After it the status is sent, so the stream says how it ended in its last
 line, which no row can be, since no view has a member whose name begins
@@ -41,10 +46,13 @@ const ExportContentType = "application/x-ndjson"
 // ExportOptions is an export's list: its @paginated limits, whose MaxLimit
 // is how many rows a page of the export reads, and Timeout, its @timeout,
 // which bounds the read of the first page; zero is none. The rest of the
-// stream lasts as long as its client reads.
+// stream lasts as long as its client reads. Recheck establishes the caller
+// of r anew and returns the request that carries it, or the problem it is
+// refused with; nil when the route checks no caller.
 type ExportOptions struct {
 	Spec    Spec
 	Timeout time.Duration
+	Recheck func(r *http.Request) (fresh *http.Request, refusal []byte)
 }
 
 // Export streams every row of a list as lines: read answers the page it is
@@ -76,6 +84,7 @@ func Export[T any](w http.ResponseWriter, r *http.Request, options ExportOptions
 	w.WriteHeader(http.StatusOK)
 	stream := http.NewResponseController(w)
 	rows := 0
+	var refusal []byte
 	for {
 		var lines bytes.Buffer
 		out := json.NewEncoder(&lines)
@@ -85,8 +94,10 @@ func Export[T any](w http.ResponseWriter, r *http.Request, options ExportOptions
 			}
 			rows++
 		}
-		last := err != nil || page.Next == nil
-		if err != nil {
+		last := err != nil || refusal != nil || page.Next == nil
+		if refusal != nil {
+			_ = out.Encode(map[string]json.RawMessage{"$error": problemIn(refusal)})
+		} else if err != nil {
 			_ = out.Encode(map[string]json.RawMessage{"$error": problemOf(r, err, respond)})
 		} else if last {
 			_ = out.Encode(map[string]any{"$end": map[string]int{"rows": rows}})
@@ -100,12 +111,19 @@ func Export[T any](w http.ResponseWriter, r *http.Request, options ExportOptions
 			return
 		}
 		asked.Cursor = *page.Next
-		if page, err = read(r.Context(), asked); err != nil {
-			page = Page[T]{}
-			if r.Context().Err() != nil {
-				// The client is gone: there is no one to tell.
-				return
+		page = Page[T]{}
+		current := r
+		if options.Recheck != nil {
+			current, refusal = options.Recheck(r)
+		}
+		if refusal == nil {
+			if page, err = read(current.Context(), asked); err != nil {
+				page = Page[T]{}
 			}
+		}
+		if (refusal != nil || err != nil) && r.Context().Err() != nil {
+			// The client is gone: there is no one to tell.
+			return
 		}
 	}
 }
@@ -128,10 +146,16 @@ func firstPage[T any](ctx context.Context, timeout time.Duration, asked Request,
 func problemOf(r *http.Request, err error, respond func(w http.ResponseWriter, r *http.Request, err error)) json.RawMessage {
 	held := &heldProblem{header: http.Header{}}
 	respond(held, r, err)
-	if !json.Valid(held.body.Bytes()) {
+	return problemIn(held.body.Bytes())
+}
+
+// problemIn is the problem of an answer's body, and a server's own when the
+// body is none.
+func problemIn(body []byte) json.RawMessage {
+	if !json.Valid(body) {
 		return json.RawMessage(`{"type":"about:blank","title":"Internal Server Error","status":500,"detail":"` + response.InternalErrorDetail + `"}`)
 	}
-	return bytes.TrimSpace(held.body.Bytes())
+	return bytes.TrimSpace(body)
 }
 
 // heldProblem holds a problem rather than sending it.

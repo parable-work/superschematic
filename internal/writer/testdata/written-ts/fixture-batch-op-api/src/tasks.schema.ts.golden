@@ -1,4 +1,4 @@
-import { Board, Remark, Task } from "@schemas/fixture-batch-op-db";
+import { Board, Label, Remark, Task } from "@schemas/fixture-batch-op-db";
 import { Authenticated, FilterBy, HttpMethod, SortBy, auth, behaviorOperations, docs as apiDocs, idempotent, mcp, paginated, requirePermission, rest, tableOperation } from "@superschematic/api";
 import { Nullable, Validate, source } from "@superschematic/schema";
 import { Identity, Temporal } from "superscalar";
@@ -15,6 +15,14 @@ export abstract class BoardView {
 @source(Board)
 export abstract class CreateBoardInput {
   name: string;
+}
+
+// What a caller sets to make a label.
+@source(Label)
+export abstract class CreateLabelInput {
+  code: Identity.Slug;
+
+  title: string;
 }
 
 // What a caller sets to make a remark.
@@ -38,6 +46,14 @@ export abstract class CreateTaskInput {
   audienceNamed: Nullable<Identity.UUID[]>;
 
   audienceEdit: Nullable<Identity.UUID[]>;
+}
+
+// A label as its readers see it.
+@source(Label)
+export abstract class LabelView {
+  code: Identity.Slug;
+
+  title: string;
 }
 
 // A remark as its readers see it.
@@ -66,6 +82,12 @@ export abstract class TaskView {
   createdAt: Temporal.DateTime;
 }
 
+// What a caller may change of a label.
+@source(Label)
+export abstract class UpdateLabelInput {
+  title: Nullable<string>;
+}
+
 // What a caller may change of a task.
 @source(Task)
 export abstract class UpdateTaskInput {
@@ -83,6 +105,35 @@ export class Boards extends Authenticated {
   @rest(HttpMethod.POST, "boards")
   @tableOperation()
   createBoard(input: CreateBoardInput): BoardView {
+    throw new Error("schema declaration only");
+  }
+}
+
+export class Labels extends Authenticated {
+  // A new label.
+  @apiDocs({ title: "Create label", description: "A new label.", capability: "labels.create-label", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "create_label", invocationPolicy: "auto" })
+  @rest(HttpMethod.POST, "labels")
+  @tableOperation()
+  createLabel(input: CreateLabelInput): LabelView {
+    throw new Error("schema declaration only");
+  }
+
+  // One label.
+  @apiDocs({ title: "Get label", description: "One label.", capability: "labels.get-label", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "get_label", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "labels/{code}")
+  @tableOperation()
+  getLabel(code: Identity.Slug): LabelView {
+    throw new Error("schema declaration only");
+  }
+
+  // Changes a label, or up to a hundred of them.
+  @apiDocs({ title: "Update label", description: "Changes a label, or up to a hundred of them.", capability: "labels.update-label", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "update_label", invocationPolicy: "auto" })
+  @rest(HttpMethod.PATCH, "labels/{code}")
+  @tableOperation({ batch: true })
+  updateLabel(code: Identity.Slug, input: UpdateLabelInput): LabelView {
     throw new Error("schema declaration only");
   }
 }

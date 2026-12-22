@@ -106,7 +106,7 @@ import (
 {{- if .HasServiceCallers }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/serviceauth"
 {{- end }}
-{{- if .HasSubscribableEndpoints }}
+{{- if or .HasSubscribableEndpoints .HasExportRechecks }}
 	runtimesubscribe "{{ $.Naming.HTTPRuntimeGoModule }}/subscribe"
 {{- end }}
 {{- if .DefaultTenantLookupFromDB }}
@@ -919,6 +919,48 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 				{{- end }}
 {{- end }}
 
+{{- /* exportRecheck is how an export (#820) establishes its caller again: the service and end-user steps of its route, without what comes before and after them. Its data is route $ <endpoint>. */ -}}
+{{- define "exportRecheck" }}
+
+// recheck{{ .HandlerName }} establishes the caller of an export's request anew,
+// as its route did, and answers the request that carries it or the problem
+// it is refused with. The export runs it before each page after the first.
+func recheck{{ .HandlerName }}(cfg Config) func(*gohttp.Request) (*gohttp.Request, []byte) {
+	{{- if and .Output.HasOptionalAuthMiddleware .RequiresAuth }}
+	if cfg.AuthMiddleware == nil {
+		// The caller is one a middleware in front of this API's routes put
+		// on the request, which it cannot run again.
+		return nil
+	}
+	{{- end }}
+	return func(r *gohttp.Request) (*gohttp.Request, []byte) {
+		fresh, refusal := runtimesubscribe.Recheck(r,
+			{{- if .Output.HasServiceCallers }}
+				serviceauth.Authenticate(cfg.ServiceAuthenticator),
+			{{- end }}
+			{{- if not .ServiceCallers }}
+				{{- template "routeUserStep" . }}
+			{{- else if eq .ServiceCallers.Mode "require" }}
+				serviceauth.Require({{ range $i, $api := .ServiceCallers.From }}{{ if $i }}, {{ end }}{{ printf "%q" $api }}{{ end }}),
+				{{- template "routeUserStep" . }}
+			{{- else }}
+				serviceauth.AllowOr(
+					{{- if .ServiceCallers.From }}[]string{ {{- range $i, $api := .ServiceCallers.From }}{{ if $i }}, {{ end }}{{ printf "%q" $api }}{{ end }}}{{ else }}nil{{ end }},
+					{{- template "routeUserStep" . }}
+				),
+			{{- end }}
+			{{- if .TableRequiresCaller }}
+				func(next gohttp.Handler) gohttp.Handler { return requireTableCaller(next.ServeHTTP) },
+			{{- end }}
+		)
+		if refusal != nil {
+			return nil, refusal.Body.Bytes()
+		}
+		return fresh, nil
+	}
+}
+{{- end }}
+
 {{- /* manualRoute is the route of a @manualRouteRegistration operation, with the handler Config.ManualRoutes holds for it and the middlewares it would have as a mounted route. Its data is route $ <endpoint>. */ -}}
 {{- define "manualRoute" }}
 		{
@@ -933,7 +975,7 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 {{- define "routeHandler" }}
 {{- if .IdentityOperation }}identityHandler(cfg.Identity, {{ printf "%q" .IdentityOperation }})
 {{- else if .BehaviorOperation }}create{{ .HandlerName }}(cfg.DB{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
-{{- else if or .BatchOf .ExportOf }}{{ if .TableRequiresCaller }}requireTableCaller({{ end }}create{{ .HandlerName }}(cfg.DB){{ if .TableRequiresCaller }}){{ end }}
+{{- else if or .BatchOf .ExportOf }}{{ if .TableRequiresCaller }}requireTableCaller({{ end }}create{{ .HandlerName }}(cfg.DB{{ if .ExportRechecks }}, recheck{{ .HandlerName }}(cfg){{ end }}){{ if .TableRequiresCaller }}){{ end }}
 {{- else if .TableRequiresCaller }}requireTableCaller(create{{ .HandlerName }}(cfg.DB{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }}))
 {{- else if .ServedTable }}create{{ .HandlerName }}(cfg.DB{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .GraphRoutes }}create{{ .HandlerName }}(&{{ .GraphRoutes }}{db: cfg.Graphs.DB, graph: cfg.Graphs.{{ .GraphMember }}}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
@@ -1126,6 +1168,7 @@ var {{ .VarName }} = {{ .Literal }}
 {{- range .HandlerEndpoints }}
 {{- $endpoint := . }}
 {{- $endpointMethod := .Method }}{{/* Used in scalar-arg impl call site below to choose local var vs requestBody.Field */}}
+{{- if (route $ .).ExportRechecks }}{{ template "exportRecheck" (route $ .) }}{{ end }}
 
 // create{{ .HandlerName }} creates a handler for {{ .Method }} {{ commentText .Path }}
 {{- if .ManualRouteRegistration }}
@@ -1212,7 +1255,7 @@ var {{ .VarName }} = {{ .Literal }}
 // moderation.go that serves it: no implementation method serves it.
 {{- end }}
 {{- if or .BehaviorOperation .ServedTable .BatchOf .ExportOf }}
-func create{{ .HandlerName }}(db orm.DatabaseInterface{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
+func create{{ .HandlerName }}(db orm.DatabaseInterface{{ if .Subscribable }}, sub *subscribableRoute{{ end }}{{ if (route $ $endpoint).ExportRechecks }}, recheck func(*gohttp.Request) (*gohttp.Request, []byte){{ end }}) gohttp.HandlerFunc {
 {{- else if .GraphRoutes }}
 func create{{ .HandlerName }}(impl *{{ .GraphRoutes }}{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else if .RowFeatureOperation }}
@@ -2400,7 +2443,7 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 		{{- $of := .ExportOf }}
 
 		// Stream every row of the list, a page at a time (#820)
-		paging.Export(w, r, paging.ExportOptions{Spec: {{ $of.Page.GoSpec }}{{ if .ExportTimeout }}, Timeout: {{ .ExportTimeout }} * time.Second{{ end }}}, func(ctx context.Context, page paging.Request) ({{ $of.GoResultType }}, error) {
+		paging.Export(w, r, paging.ExportOptions{Spec: {{ $of.Page.GoSpec }}{{ if .ExportTimeout }}, Timeout: {{ .ExportTimeout }} * time.Second{{ end }}{{ if (route $ $endpoint).ExportRechecks }}, Recheck: recheck{{ end }}}, func(ctx context.Context, page paging.Request) ({{ $of.GoResultType }}, error) {
 			return {{ $of.TableFunc }}(ctx, db{{- range $of.PathParams }}, {{ .GoName }}{{- end }}{{- range $of.ArgQueryParams }}, {{ .GoName }}{{- end }}{{- if $of.Filter }}, filters{{- end }}, page)
 		}, respondTableError)
 		{{- else if .BehaviorOperation }}

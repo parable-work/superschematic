@@ -970,6 +970,16 @@ func CallerFromRequest(r *http.Request) Caller {
 // returns the refreshed request (carrying the fresh caller context) and nil;
 // on refusal (e.g. 401/403) it returns nil and an ErrorEvent.
 func RecheckMiddlewares(r *http.Request, middlewares ...func(http.Handler) http.Handler) (*http.Request, *ErrorEvent) {
+	refreshed, refusal := Recheck(r, middlewares...)
+	if refusal != nil {
+		return nil, errorEventFromRecorder(refusal)
+	}
+	return refreshed, nil
+}
+
+// Recheck is RecheckMiddlewares with a refusal as the middleware wrote it,
+// which an export (#820) ends with.
+func Recheck(r *http.Request, middlewares ...func(http.Handler) http.Handler) (*http.Request, *httptest.ResponseRecorder) {
 	if len(middlewares) == 0 {
 		return r, nil
 	}
@@ -995,7 +1005,7 @@ func RecheckMiddlewares(r *http.Request, middlewares ...func(http.Handler) http.
 	if refreshed != nil {
 		return refreshed, nil
 	}
-	return nil, errorEventFromRecorder(rec)
+	return nil, rec
 }
 
 func errorEventFromRecorder(rec *httptest.ResponseRecorder) *ErrorEvent {

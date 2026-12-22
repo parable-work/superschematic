@@ -13,6 +13,14 @@ export abstract class Board {
 // The keys of the API's @idempotent operations.
 export abstract class IdempotencyKey implements IdempotencyKeys {}
 
+// A label, whose key is the code that names it, and no UUID.
+export abstract class Label {
+  @key
+  code: Identity.Slug;
+
+  title: string;
+}
+
 // A remark, which a caller may report. Each report leaves an event in the
 // table's queue, for a worker to take.
 export abstract class Remark implements Moderation<Remark, { authorField: "createdBy"; moderatorPermission: "remarks.moderate"; reasons: ["spam"]; tombstoneField: "body" }> {

@@ -127,6 +127,27 @@ func TestBatchOpRunsAgainAfterADeadlock(t *testing.T) {
 	if status != 503 || answer["code"] != "busy" || opened != attempts || kept != 0 {
 		t.Errorf("%d %v, %d opened, %d kept", status, answer, opened, kept)
 	}
+	// The TypeScript and Rust runtimes' tests hold the same words.
+	if want := "updateTask: other writes held the batch's rows each of the 5 times it ran, and nothing was written; it may be tried again"; answer["detail"] != want {
+		t.Errorf("%v, want %s", answer["detail"], want)
+	}
+	// Out of time while it waits to run again, it has not run five times.
+	ctx, end := context.WithCancel(context.Background())
+	answer, status, opened, _ = serve(t, ctx, []int{1}, true, func(int) (string, error) {
+		end()
+		return "", deadlock{}
+	})
+	if status != 500 || opened != 1 || answer["code"] == "busy" {
+		t.Errorf("%d %v, %d opened", status, answer, opened)
+	}
+}
+
+// Only the database's end of the transaction runs a batch again.
+func TestBatchOpAnswersAHandlersOwn503(t *testing.T) {
+	answer, status, opened, _ := serve(t, context.Background(), []int{1}, true, func(int) (string, error) { return "", refused{503, nil} })
+	if status != 503 || opened != 1 || answer["code"] != "no" {
+		t.Errorf("%d %v, %d opened", status, answer, opened)
+	}
 }
 
 func TestBatchOpStopsWhenTheCallerIsGone(t *testing.T) {
