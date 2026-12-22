@@ -180,7 +180,7 @@ func multiTenantPostgresDBSchema() *ir.Schema {
 	if _, err := idempotency.Expand(s); err != nil {
 		panic(err)
 	}
-	identity.Expand(s)
+	identity.Expand(s, identity.Options{})
 	tenancy.Expand(s)
 	tenancy.ExpandPostVerify(s)
 	return s

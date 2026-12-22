@@ -83,6 +83,14 @@ var identityNamedTables = map[string]identityNamedTable{
 		},
 		relations: []string{ir.IdentityOAuthTokenGrantField},
 	},
+	ir.IdentityExternalIdentityTable: {
+		fields: []string{
+			"id", ir.IdentityExternalIdentityUserField, ir.IdentityExternalIdentityIssuerField,
+			ir.IdentityExternalIdentitySubjectField, ir.IdentityExternalIdentityCreatedAtField,
+			ir.IdentityExternalIdentityLastSeenAtField,
+		},
+		relations: []string{ir.IdentityExternalIdentityUserField},
+	},
 	ir.IdentityRoleGrantTable: {
 		fields: []string{
 			"id", ir.IdentityRoleGrantUserField, ir.IdentityRoleGrantRoleField,
@@ -115,6 +123,7 @@ var (
 		{"oauthGrant", ir.IdentityOAuthGrantTable},
 		{"oauthCode", ir.IdentityOAuthCodeTable},
 		{"oauthToken", ir.IdentityOAuthTokenTable},
+		{"externalIdentity", ir.IdentityExternalIdentityTable},
 	}
 	userRoleTableNamingOptions = []struct{ option, table string }{
 		{"grant", ir.IdentityRoleGrantTable},
@@ -160,7 +169,7 @@ func checkIdentityTableNaming(td *ir.TypeDef, trait, option, targetTable string,
 // model (D50) before the loader adds the tables they own
 // (identity.Expand). Everything the expansion and the identity runtimes
 // rely on is checked here, so the expansion itself cannot fail.
-func checkIdentity(schema *ir.Schema, r *Result) {
+func checkIdentity(schema *ir.Schema, in Input, r *Result) {
 	bases := codegen.BaseTypeNames(schema)
 	var users, roles []*ir.TypeDef
 	for _, name := range sortedTypeNames(schema.Types) {
@@ -201,8 +210,33 @@ func checkIdentity(schema *ir.Schema, r *Result) {
 		checkUserRoleTable(schema, td, r)
 	}
 	if len(users) > 0 {
-		checkIdentityNames(schema, users[0], r)
+		opts := identity.Options{ExternalUsers: in.Registry.ExternalUsers()}
+		checkIdentityNames(schema, users[0], opts, r)
+		checkExternalUsers(schema, users[0], in, opts, r)
 	}
+}
+
+// checkExternalUsers checks the User table user against the project's auth
+// provider (#1323). One that signs users in creates a user's row at their
+// first sign-in from the token's claims alone, so the login must hold an
+// email address and every other required field must have a value of its
+// own, as register needs; one that does not adds no UserExternalIdentity
+// for the trait's externalIdentity to name.
+func checkExternalUsers(schema *ir.Schema, user *ir.TypeDef, in Input, opts identity.Options, r *Result) {
+	if !opts.ExternalUsers {
+		if user.User.ExternalIdentity != nil {
+			r.errorf(user.Owner, "%s: the User trait's externalIdentity names the table of %s, which only an auth provider that signs users in adds, such as oidc with users = \"login\" in [extension.oidc]; set it, or drop externalIdentity", user.Name, ir.IdentityExternalIdentityTable)
+		}
+		return
+	}
+	if schema.Kind != ir.SchemaKindDB || user.User.Login == "" {
+		return
+	}
+	names := in.Naming.OrDefault()
+	if login := fieldNamed(user, user.User.Login); login != nil && !ir.IsEmailScalar(login.TypeRef.Name) {
+		r.errorf(user.Owner, "%s.%s: the auth provider %s signs users in with their token's email claim as their login, so the User trait's login must be a %s, and it is %s", user.Name, login.Name, names.AuthProvider, ir.EmailScalar, login.TypeRef.Name)
+	}
+	checkUserCreatable(schema, user, "First sign-ins through the auth provider "+names.AuthProvider, schema.Name, sqlutil.DDLPolicyOf(names), r)
 }
 
 // checkIdentityPlacement reports whether td, which carries trait, is a
@@ -350,8 +384,8 @@ func identitySQLTableName(schema *ir.Schema, user *ir.TypeDef, table string) str
 // checkIdentityNames refuses a definition or a table that takes a name of a
 // table the expansion adds beside user, the schema's User table, and an
 // authored index whose identifier equals one it adds.
-func checkIdentityNames(schema *ir.Schema, user *ir.TypeDef, r *Result) {
-	for _, table := range identity.Tables {
+func checkIdentityNames(schema *ir.Schema, user *ir.TypeDef, opts identity.Options, r *Result) {
+	for _, table := range identity.TablesFor(opts) {
 		if definedName(schema, table) {
 			owner := user.Owner
 			if td := schema.Types[table]; td != nil {
@@ -365,7 +399,7 @@ func checkIdentityNames(schema *ir.Schema, user *ir.TypeDef, r *Result) {
 			r.errorf(td.Owner, "%s: its table %s is the table of %s, which the User trait of %s adds; rename it, or give it another with @table", td.Name, sqlTable, table, user.Name)
 		}
 	}
-	generated := identity.Indexes(schema)
+	generated := identity.Indexes(schema, opts)
 	if len(generated) == 0 {
 		return
 	}

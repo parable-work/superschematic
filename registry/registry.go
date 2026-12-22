@@ -516,6 +516,19 @@ func (r *Registry) SelectedAuthProvider() (AuthProvider, error) {
 	return p, nil
 }
 
+// ExternalUsers reports whether the selected auth provider signs the
+// project's users in as rows of the core User table (#1323,
+// ExternalUserProvider), which the loader reads: a DB schema with a User
+// table then has UserExternalIdentity beside it. False for a nil registry
+// and for a provider the registry does not hold, which Finalize refuses.
+func (r *Registry) ExternalUsers() bool {
+	if r == nil {
+		return false
+	}
+	p, err := r.SelectedAuthProvider()
+	return err == nil && apigen.ExternalUsers(p)
+}
+
 // RegisterBuildAllHook adds a hook `superschematic build-all` runs once every
 // service's output is in place, whether built, restored from the cache or
 // up to date. Hooks run in registration order. Like every other

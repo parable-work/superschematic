@@ -10,7 +10,8 @@ import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { Authenticator, Principal } from './auth.js';
 import type { RequestContext } from './operation.js';
-import { forbidden, serviceUnavailable, unauthorized } from './problem.js';
+import type { ExternalCaller, ExternalSignIn, ExternalUser } from './identity/external.js';
+import { forbidden, HttpProblem, serviceUnavailable, unauthorized } from './problem.js';
 import { fetchKeySet, type PublicJwk } from './serviceauth.js';
 
 const TEXT_ENCODER = new TextEncoder();
@@ -518,6 +519,109 @@ export function createOidcAuthenticator(options: OidcVerifierOptions): Authentic
   };
 }
 
+/** What a token calls the person: its name, or the given and family names it has. */
+function personName(claims: OidcTokenClaims): string | undefined {
+  const name = claims.name ?? [stringClaim(claims.raw, 'given_name'), stringClaim(claims.raw, 'family_name')].filter(Boolean).join(' ');
+  return name.trim() === '' ? undefined : name;
+}
+
+/**
+ * The caller verified access token claims are about, as the identity
+ * service takes one. An access token without an email claim takes the
+ * address, and whether it is verified, from the ID token of the same
+ * sign-in; only one about the same subject counts. A token whose subject
+ * is the client it was issued to is the client's own (RFC 9068, section
+ * 2.2), not a person's.
+ */
+function externalCallerOf(
+  verifier: OidcTokenVerifier,
+  claims: OidcTokenClaims,
+  transport: ExternalCaller['transport'],
+  idClaims?: OidcTokenClaims | null
+): ExternalCaller {
+  const profile = idClaims && idClaims.sub === claims.sub ? idClaims : undefined;
+  const addressed = claims.email !== undefined ? claims : profile;
+  const principal = verifier.toPrincipal(claims);
+  return {
+    issuer: claims.iss,
+    subject: claims.sub,
+    email: addressed?.email,
+    // The boolean alone: some issuers write the string "true" for an
+    // address they were only told.
+    emailVerified: addressed?.raw.email_verified === true,
+    name: personName(claims) ?? (profile && personName(profile)),
+    issuedAt: claims.iat,
+    permissions: principal.permissions,
+    claims: claims.raw,
+    ...(claims.grant ? { credential: { kind: 'oauth' as const, id: claims.grant } } : {}),
+    client: claims.sub === claims.clientId || claims.sub === stringClaim(claims.raw, 'azp'),
+    transport,
+  };
+}
+
+/** The ID token's claims, or null for one that does not verify now: past its expiry it says nothing about the caller. */
+async function idTokenClaims(verifier: OidcTokenVerifier, idToken: string | undefined): Promise<OidcTokenClaims | null> {
+  if (!idToken) return null;
+  try {
+    return await verifier.verifyIdToken(idToken);
+  } catch {
+    return null;
+  }
+}
+
+export interface OidcSignInOptions extends OidcVerifierOptions {
+  /**
+   * Whether a first sign-in whose email address is the login of a user of
+   * the project's already signs in as that user, when the token's
+   * email_verified is true. Without it, such a sign-in is refused.
+   */
+  readonly linkByEmail?: boolean;
+}
+
+/** createOidcSignIn's result: what an identity service takes as signIn. */
+export type OidcSignIn = ExternalSignIn;
+
+/**
+ * What an identity service signs its users in with when they are the
+ * issuer's (#1323): IdentityServiceOptions.signIn. It reads what
+ * createOidcAuthenticator reads, `Authorization: Bearer <token>` and, when
+ * sessionSecret is set, the encrypted HTTP-only BFF session cookie, and
+ * the service finds or creates the user the token is about.
+ */
+export function createOidcSignIn(options: OidcSignInOptions): OidcSignIn {
+  const verifier = new OidcTokenVerifier(options);
+  const cookieName = options.sessionCookieName ?? DEFAULT_SESSION_COOKIE_NAME;
+  const cipher = options.sessionSecret ? new OidcSessionCipher(options.sessionSecret) : null;
+
+  return {
+    linkByEmail: options.linkByEmail === true,
+    async authenticate({ authorization, cookie }) {
+      if (authorization !== null) {
+        const token = /^bearer +(\S+)$/iu.exec(authorization.trim())?.[1];
+        if (!token) throw unauthorized('Malformed Authorization header');
+        return externalCallerOf(verifier, await verifier.verifyAccessToken(token), 'bearer');
+      }
+      const sealed = cipher && parseCookieHeader(cookie, cookieName);
+      const session = sealed ? await cipher.open<OidcSession>(sealed) : null;
+      if (!session?.accessToken) return null;
+      const claims = await verifier.verifyAccessToken(session.accessToken);
+      const idClaims = claims.email === undefined ? await idTokenClaims(verifier, session.idToken) : null;
+      return externalCallerOf(verifier, claims, 'cookie', idClaims);
+    },
+  };
+}
+
+export interface OidcAuthRoutesOptions extends OidcVerifierOptions {
+  /**
+   * The identity service's externalUsers (#1323), for a project whose
+   * users sign in as rows of its User table. The callback then finds or
+   * creates the user before it sets the cookie, /me and /refresh answer
+   * their id, and each answers 403 for one the service refuses. Without
+   * it, the user's first request to the API does what the callback would.
+   */
+  readonly users?: { resolve(caller: ExternalCaller): Promise<ExternalUser> };
+}
+
 function isLocalhostHttp(uri: string | undefined): boolean {
   if (!uri) return false;
   return uri.startsWith('http://localhost') || uri.startsWith('http://127.0.0.1');
@@ -593,8 +697,10 @@ function userProfileFromClaims(claims: OidcTokenClaims) {
  * - `POST /refresh` (rotates refresh_token and updates encrypted session cookie)
  * - `POST /logout` (revokes refresh_token best-effort and clears session cookie)
  * - `GET /me` (returns current user profile from verified session or Bearer token; auto-refreshes expired cookie)
+ *
+ * With `users`, the routes also sign the user in as a row of the project's User table.
  */
-export function createOidcAuthRoutes(options: OidcVerifierOptions): Hono {
+export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
   if (!options.sessionSecret) {
     throw new Error('oidc: sessionSecret is required for BFF auth routes');
   }
@@ -626,6 +732,31 @@ export function createOidcAuthRoutes(options: OidcVerifierOptions): Hono {
 
   function clearSessionCookie(c: Context) {
     deleteCookie(c, sessionCookieName, { path: '/' });
+  }
+
+  /** The project's user the claims are about, null without users, or why the service refuses them (its 403's detail). */
+  async function localUser(
+    claims: OidcTokenClaims,
+    transport: ExternalCaller['transport'],
+    idClaims?: OidcTokenClaims | null
+  ): Promise<ExternalUser | null | { readonly refused: string }> {
+    if (!options.users) return null;
+    try {
+      return await options.users.resolve(externalCallerOf(verifier, claims, transport, idClaims));
+    } catch (err) {
+      if (err instanceof HttpProblem && err.status === 403) return { refused: err.message };
+      throw err;
+    }
+  }
+
+  /** The answer of /me and /refresh for verified claims. */
+  async function profile(c: Context, claims: OidcTokenClaims, transport: ExternalCaller['transport'], idToken?: string) {
+    const idClaims = options.users && claims.email === undefined ? await idTokenClaims(verifier, idToken) : null;
+    const user = await localUser(claims, transport, idClaims);
+    if (user && 'refused' in user) {
+      return c.json({ authenticated: false, error: 'access_denied', error_description: user.refused }, 403);
+    }
+    return c.json({ authenticated: true, user: { ...(user ? { id: user.id } : {}), ...userProfileFromClaims(claims) } });
   }
 
   app.get('/login', async c => {
@@ -684,6 +815,9 @@ export function createOidcAuthRoutes(options: OidcVerifierOptions): Hono {
       return c.json({ error: 'invalid_state', error_description: 'Invalid or expired authorization state' }, 400);
     }
 
+    let session: OidcSession;
+    let accessClaims: OidcTokenClaims;
+    let idClaims: OidcTokenClaims | null = null;
     try {
       const form = new URLSearchParams({
         grant_type: 'authorization_code',
@@ -692,23 +826,27 @@ export function createOidcAuthRoutes(options: OidcVerifierOptions): Hono {
         code_verifier: tx.verifier,
       });
       const tok = await exchangeToken(fetchImpl, verifier.issuerUrl, verifier.clientId, options.clientSecret, form);
-      const accessClaims = await verifier.verifyAccessToken(tok.access_token!);
+      accessClaims = await verifier.verifyAccessToken(tok.access_token!);
       if (tok.id_token) {
-        await verifier.verifyIdToken(tok.id_token, tx.nonce);
+        idClaims = await verifier.verifyIdToken(tok.id_token, tx.nonce);
       }
 
-      const session: OidcSession = {
+      session = {
         accessToken: tok.access_token!,
         refreshToken: tok.refresh_token,
         idToken: tok.id_token,
         expiresAt: accessClaims.exp,
       };
-      writeSessionCookie(c, await cipher.seal(session));
-      return c.redirect(sanitizeReturnTo(tx.returnTo, defaultReturnTo), 302);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Token exchange failed';
       return c.json({ error: 'authentication_failed', error_description: message }, 401);
     }
+    const user = await localUser(accessClaims, 'cookie', idClaims);
+    if (user && 'refused' in user) {
+      return c.json({ error: 'access_denied', error_description: user.refused }, 403);
+    }
+    writeSessionCookie(c, await cipher.seal(session));
+    return c.redirect(sanitizeReturnTo(tx.returnTo, defaultReturnTo), 302);
   });
 
   app.post('/refresh', async c => {
@@ -719,25 +857,27 @@ export function createOidcAuthRoutes(options: OidcVerifierOptions): Hono {
       clearSessionCookie(c);
       return c.json({ error: 'unauthenticated' }, 401);
     }
+    let claims: OidcTokenClaims;
+    let next: OidcSession;
     try {
       const form = new URLSearchParams({
         grant_type: 'refresh_token',
         refresh_token: session.refreshToken,
       });
       const tok = await exchangeToken(fetchImpl, verifier.issuerUrl, verifier.clientId, options.clientSecret, form);
-      const claims = await verifier.verifyAccessToken(tok.access_token!);
-      const next: OidcSession = {
+      claims = await verifier.verifyAccessToken(tok.access_token!);
+      next = {
         accessToken: tok.access_token!,
         refreshToken: tok.refresh_token ?? session.refreshToken,
         idToken: tok.id_token ?? session.idToken,
         expiresAt: claims.exp,
       };
       writeSessionCookie(c, await cipher.seal(next));
-      return c.json({ authenticated: true, user: userProfileFromClaims(claims) });
     } catch {
       clearSessionCookie(c);
       return c.json({ error: 'refresh_failed' }, 401);
     }
+    return profile(c, claims, 'cookie', next.idToken);
   });
 
   app.post('/logout', async c => {
@@ -769,12 +909,13 @@ export function createOidcAuthRoutes(options: OidcVerifierOptions): Hono {
   app.get('/me', async c => {
     const authHeader = c.req.header('authorization');
     if (authHeader?.toLowerCase().startsWith('bearer ')) {
+      let claims: OidcTokenClaims;
       try {
-        const claims = await verifier.verifyAccessToken(authHeader.slice(7).trim());
-        return c.json({ authenticated: true, user: userProfileFromClaims(claims) });
+        claims = await verifier.verifyAccessToken(authHeader.slice(7).trim());
       } catch {
         return c.json({ authenticated: false }, 401);
       }
+      return profile(c, claims, 'bearer');
     }
 
     const rawCookie = getCookie(c, sessionCookieName);
@@ -784,9 +925,10 @@ export function createOidcAuthRoutes(options: OidcVerifierOptions): Hono {
       clearSessionCookie(c);
       return c.json({ authenticated: false }, 401);
     }
+    let claims: OidcTokenClaims;
+    let idToken = session.idToken;
     try {
-      const claims = await verifier.verifyAccessToken(session.accessToken);
-      return c.json({ authenticated: true, user: userProfileFromClaims(claims) });
+      claims = await verifier.verifyAccessToken(session.accessToken);
     } catch {
       if (!session.refreshToken) {
         clearSessionCookie(c);
@@ -798,20 +940,21 @@ export function createOidcAuthRoutes(options: OidcVerifierOptions): Hono {
           refresh_token: session.refreshToken,
         });
         const tok = await exchangeToken(fetchImpl, verifier.issuerUrl, verifier.clientId, options.clientSecret, form);
-        const claims = await verifier.verifyAccessToken(tok.access_token!);
+        claims = await verifier.verifyAccessToken(tok.access_token!);
         const next: OidcSession = {
           accessToken: tok.access_token!,
           refreshToken: tok.refresh_token ?? session.refreshToken,
           idToken: tok.id_token ?? session.idToken,
           expiresAt: claims.exp,
         };
+        idToken = next.idToken;
         writeSessionCookie(c, await cipher.seal(next));
-        return c.json({ authenticated: true, user: userProfileFromClaims(claims) });
       } catch {
         clearSessionCookie(c);
         return c.json({ authenticated: false }, 401);
       }
     }
+    return profile(c, claims, 'cookie', idToken);
   });
 
   return app;

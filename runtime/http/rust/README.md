@@ -140,6 +140,8 @@ This crate provides:
   `OidcBff` and, with `server`, `oidc_router` serve `/login`,
   `/callback`, `/refresh`, `/logout` and `/me`, calling the issuer through
   an `OidcTokenClient`, `ReqwestOidcTokenClient` with `http-client`.
+  With `identity`, `OidcSignIn` is what `Service::with_external_sign_in`
+  takes to keep the issuer's users in the project's `User` table (#1323).
   `OidcConfig::with_env_overrides` reads the `OIDC_*` variables
   ([OpenID Connect sign-in](https://parable-work.github.io/superschematic/guides/oidc/))
 - `perceptions`: `PerceptionsClient`, a read-only client of a Perceptions

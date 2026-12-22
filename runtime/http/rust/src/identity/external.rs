@@ -1,0 +1,365 @@
+//! Users an OIDC issuer signs in (#1323). The project's auth provider
+//! verifies the request's credential and says who the token is about
+//! ([`ExternalSignIn`], [`ExternalCaller`]); [`ExternalUsers`] finds their
+//! row in the `User` table by the issuer and the subject, creates it at
+//! their first sign-in, and keeps its login and name as the token has them.
+//! The caller's permissions are the token's. The row decides who they are,
+//! and whether they may call at all: it is read on every request, so a user
+//! an administrator disables is refused at the next one, whatever their
+//! token or cookie says.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use http::HeaderMap;
+use serde_json::{Map, Value};
+
+use crate::ApiError;
+
+use super::errors::{forbidden, pending_approval, store_failure};
+use super::service::Clock;
+use super::store::{
+    ExternalSubject, ExternalUserRecord, LoginIdentityTrust, NewUser, NewUserGrants, Store,
+    StoreError, User,
+};
+use super::token::Transport;
+
+/// The caller a verified external token is about.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExternalCaller {
+    /// Who the issuer says the caller is.
+    pub external: ExternalSubject,
+    /// The token's `email` claim.
+    pub email: Option<String>,
+    /// Whether the token says the issuer verified that address: its
+    /// `email_verified` claim is the boolean `true`.
+    pub email_verified: bool,
+    /// What the token calls the person.
+    pub name: Option<String>,
+    /// When the token was issued, in seconds after the Unix epoch.
+    pub issued_at: Option<i64>,
+    /// The permissions the token carries, which are the principal's.
+    pub permissions: Vec<String>,
+    /// The token's claims, as the principal's claims have them.
+    pub claims: Map<String, Value>,
+    /// The issuer's grant the token is of, which the access log records.
+    pub grant: Option<String>,
+    /// The token is a client's own, not a person's: no user stands for it.
+    pub client: bool,
+    /// [`Transport::Bearer`] for a token in the `Authorization` header,
+    /// [`Transport::Cookie`] for one in a session cookie.
+    pub transport: Transport,
+}
+
+/// What an identity service whose users sign in with an external issuer
+/// authenticates with ([`super::Service::with_external_sign_in`]).
+/// `oidc::OidcSignIn` is one.
+#[async_trait]
+pub trait ExternalSignIn: Send + Sync + 'static {
+    /// Whether a first sign-in whose email address is a user's login
+    /// already signs in as that user, when the issuer verified the address.
+    fn link_by_email(&self) -> bool;
+    /// The caller a request's headers carry a credential of, `None` for a
+    /// request with none. A credential that does not verify is 401.
+    async fn authenticate(&self, headers: &HeaderMap) -> Result<Option<ExternalCaller>, ApiError>;
+}
+
+/// The user an [`ExternalCaller`] is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalUser {
+    pub id: String,
+    pub login: String,
+    pub name: String,
+}
+
+/// How often a subject's `lastSeenAt` is written, and how often claims the
+/// store refused (an address that is another user's login, a name out of
+/// bounds) are tried again.
+pub const EXTERNAL_TOUCH_INTERVAL_SECONDS: u64 = 300;
+
+const TOUCH_INTERVAL: Duration = Duration::from_secs(EXTERNAL_TOUCH_INTERVAL_SECONDS);
+
+const FIRST_SIGN_IN_WITHOUT_EMAIL: &str =
+    "A first sign-in needs an email address, and the token has no email claim";
+const FIRST_SIGN_IN_BAD_EMAIL: &str =
+    "A first sign-in needs an email address, and this project does not accept the token's email claim as a login";
+const EMAIL_TAKEN: &str =
+    "A user has the token's email address as their login already, and this sign-in is not linked to them";
+const CLIENT_TOKEN: &str = "The token is a client's own, and only a person signs in as a user";
+const DISABLED: &str = "The user is disabled";
+
+/// The address and the name a token would change its user's to.
+type Changes = (Option<String>, Option<String>);
+
+/// What a subject's newest token said, and when the store refused it.
+#[derive(Clone)]
+struct SeenClaims {
+    issued_at: i64,
+    refused: Option<Changes>,
+    at: SystemTime,
+}
+
+/// The subjects whose newest claims are kept in memory: the newest, and the
+/// ones before them, so that memory is bounded and no subject falls out
+/// before as many others came. One that does costs a write that was already
+/// refused, at most.
+#[derive(Default)]
+struct Seen {
+    newest: HashMap<ExternalSubject, SeenClaims>,
+    before: HashMap<ExternalSubject, SeenClaims>,
+}
+
+const SEEN_LIMIT: usize = 5_000;
+
+impl Seen {
+    fn get(&self, external: &ExternalSubject) -> Option<&SeenClaims> {
+        self.newest
+            .get(external)
+            .or_else(|| self.before.get(external))
+    }
+
+    fn insert(&mut self, external: ExternalSubject, claims: SeenClaims) {
+        if self.newest.len() >= SEEN_LIMIT && !self.newest.contains_key(&external) {
+            self.before = std::mem::take(&mut self.newest);
+        }
+        self.newest.insert(external, claims);
+    }
+}
+
+/// Finds, creates and updates the users an external issuer signs in.
+pub struct ExternalUsers {
+    store: Arc<dyn Store>,
+    link_by_email: bool,
+    identity_trust: LoginIdentityTrust,
+    clock: Clock,
+    seen: Mutex<Seen>,
+}
+
+impl fmt::Debug for ExternalUsers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExternalUsers")
+            .field("link_by_email", &self.link_by_email)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ExternalUsers {
+    pub(crate) fn new(
+        store: Arc<dyn Store>,
+        link_by_email: bool,
+        identity_trust: LoginIdentityTrust,
+        clock: Clock,
+    ) -> ExternalUsers {
+        ExternalUsers {
+            store,
+            link_by_email,
+            identity_trust,
+            clock,
+            seen: Mutex::new(Seen::default()),
+        }
+    }
+
+    /// The user `caller` is. Their first sign-in creates the row, with the
+    /// token's email address as the login; a later one writes a changed
+    /// address or name, and keeps the old address when the new one is
+    /// another user's login. A first sign-in without an address, one whose
+    /// address is the login of a user it may not be linked to, a client's
+    /// own token, and a user who is disabled or waits for approval are 403.
+    pub async fn resolve(&self, caller: &ExternalCaller) -> Result<ExternalUser, ApiError> {
+        if caller.client {
+            return Err(forbidden(CLIENT_TOKEN));
+        }
+        let now = (self.clock)();
+        let record = match self.find(&caller.external).await? {
+            Some(record) => record,
+            None => self.sign_up(caller, now).await?,
+        };
+        let user = record.user;
+        if user.disabled {
+            return Err(forbidden(DISABLED));
+        }
+        if user.pending {
+            return Err(pending_approval());
+        }
+        if record.last_seen_at.is_none_or(|seen| {
+            now.duration_since(seen)
+                .is_ok_and(|since| since >= TOUCH_INTERVAL)
+        }) {
+            let stale_before = now.checked_sub(TOUCH_INTERVAL).unwrap_or(UNIX_EPOCH);
+            self.store
+                .touch_external_identity(&caller.external, now, stale_before)
+                .await
+                .map_err(store_failure)?;
+        }
+        self.update(user, caller, now).await
+    }
+
+    async fn find(
+        &self,
+        external: &ExternalSubject,
+    ) -> Result<Option<ExternalUserRecord>, ApiError> {
+        match self.store.find_external_user(external).await {
+            Ok(record) => Ok(Some(record)),
+            Err(StoreError::NotFound) => Ok(None),
+            Err(err) => Err(store_failure(err)),
+        }
+    }
+
+    /// The user of a subject no user has yet: a new one, or the one whose
+    /// verified address it is.
+    async fn sign_up(
+        &self,
+        caller: &ExternalCaller,
+        now: SystemTime,
+    ) -> Result<ExternalUserRecord, ApiError> {
+        let Some(email) = &caller.email else {
+            return Err(forbidden(FIRST_SIGN_IN_WITHOUT_EMAIL));
+        };
+        let refusal = match self.create(email, caller, now).await {
+            Ok(user) => {
+                return Ok(ExternalUserRecord {
+                    user,
+                    last_seen_at: Some(now),
+                })
+            }
+            Err(StoreError::InvalidLogin { .. }) => {
+                return Err(forbidden(FIRST_SIGN_IN_BAD_EMAIL));
+            }
+            Err(err @ (StoreError::LoginTaken | StoreError::ExternalIdentityTaken)) => err,
+            Err(err) => return Err(store_failure(err)),
+        };
+        // Another request of the same person's first sign-in may have
+        // created them since the read: theirs is the one user.
+        if let Some(created) = self.find(&caller.external).await? {
+            return Ok(created);
+        }
+        if !matches!(refusal, StoreError::LoginTaken) {
+            return Err(store_failure(refusal));
+        }
+        if !self.link_by_email || !caller.email_verified {
+            return Err(forbidden(EMAIL_TAKEN));
+        }
+        match self
+            .store
+            .link_external_identity(email, &caller.external, now)
+            .await
+        {
+            Ok(()) | Err(StoreError::ExternalIdentityTaken | StoreError::NotFound) => {}
+            Err(err) => return Err(store_failure(err)),
+        }
+        self.find(&caller.external)
+            .await?
+            .ok_or_else(|| forbidden(EMAIL_TAKEN))
+    }
+
+    async fn create(
+        &self,
+        login: &str,
+        caller: &ExternalCaller,
+        now: SystemTime,
+    ) -> Result<User, StoreError> {
+        let name = caller.name.as_deref().unwrap_or_default();
+        let user = |name: &str| NewUser {
+            login: login.to_owned(),
+            name: name.to_owned(),
+            password_hash: String::new(),
+            at: now,
+        };
+        let grants = NewUserGrants {
+            identity_trust: self.identity_trust,
+            external: Some(caller.external.clone()),
+            ..NewUserGrants::default()
+        };
+        match self
+            .store
+            .create_user_with(user(name), grants.clone())
+            .await
+        {
+            // A name the schema refuses keeps no one out: they are called
+            // by their login, as a user who registers without a name is.
+            Err(StoreError::InvalidName { .. }) if !name.is_empty() => {
+                self.store.create_user_with(user(""), grants).await
+            }
+            answer => answer,
+        }
+    }
+
+    /// Writes the token's address and name when they differ from the
+    /// user's, and answers what the user has now.
+    async fn update(
+        &self,
+        user: User,
+        caller: &ExternalCaller,
+        now: SystemTime,
+    ) -> Result<ExternalUser, ApiError> {
+        let mut held = ExternalUser {
+            id: user.id,
+            login: user.login,
+            name: user.name,
+        };
+        let issued_at = caller.issued_at.unwrap_or_default();
+        let login = caller
+            .email
+            .as_ref()
+            .filter(|email| normalize(email) != normalize(&held.login));
+        let name = caller.name.as_ref().filter(|name| name.trim() != held.name);
+        let changes = (login.cloned(), name.cloned());
+        let seen = {
+            let seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+            seen.get(&caller.external).cloned()
+        };
+        if let Some(seen) = seen {
+            // A person holds more than one live token at once, and the
+            // older of two must not put an old address back.
+            if issued_at < seen.issued_at {
+                return Ok(held);
+            }
+            let recent = now
+                .duration_since(seen.at)
+                .map_or(true, |since| since < TOUCH_INTERVAL);
+            if recent && seen.refused.as_ref() == Some(&changes) {
+                return Ok(held);
+            }
+        }
+        let mut refused = false;
+        if let Some(login) = login {
+            match self
+                .store
+                .change_login(&held.id, login, self.identity_trust, now)
+                .await
+            {
+                Ok(changed) => held.login = changed.login,
+                Err(StoreError::LoginTaken | StoreError::InvalidLogin { .. }) => refused = true,
+                Err(err) => return Err(store_failure(err)),
+            }
+        }
+        if let Some(name) = name {
+            match self.store.rename_user(&held.id, name).await {
+                // A user type whose name is its login keeps it.
+                Ok(written) if written == held.name => refused = true,
+                Ok(written) => held.name = written,
+                Err(StoreError::InvalidName { .. }) => refused = true,
+                Err(err) => return Err(store_failure(err)),
+            }
+        }
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                caller.external.clone(),
+                SeenClaims {
+                    issued_at,
+                    refused: refused.then_some(changes),
+                    at: now,
+                },
+            );
+        Ok(held)
+    }
+}
+
+fn normalize(login: &str) -> String {
+    login.trim().to_lowercase()
+}

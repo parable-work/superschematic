@@ -839,8 +839,9 @@ func rustSignature(indent, name string, params []string, result, end string) str
 // identity for the user model (D50); postgres, Deps.db's pool, for an API
 // with a database, and identity-postgres beside both, so the identity store
 // runs over the same pool; and http-client for an API that calls another,
-// whose credential may be a Google ID token (D57), or whose OAuth server
-// fetches Client ID Metadata Documents (#695).
+// whose credential may be a Google ID token (D57), whose OAuth server
+// fetches Client ID Metadata Documents (#695), or whose auth provider signs
+// its users in, with keys the issuer serves (#1323).
 func (o *APIOutput) RuntimeFeatures() []string {
 	var features []string
 	if o.Identity != nil {
@@ -869,7 +870,8 @@ func (o *APIOutput) RuntimeFeatures() []string {
 			features = append(features, "http-client")
 		}
 	}
-	if o.Identity != nil && o.Identity.OAuth != nil && o.Identity.OAuth.MetadataDocuments && !slices.Contains(features, "http-client") {
+	fetches := o.Identity != nil && (o.Identity.ExternalSignIn || (o.Identity.OAuth != nil && o.Identity.OAuth.MetadataDocuments))
+	if fetches && !slices.Contains(features, "http-client") {
 		features = append(features, "http-client")
 	}
 	return features

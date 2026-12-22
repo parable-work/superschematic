@@ -1,0 +1,12 @@
+# The database of the users = "login" fixture: its User table is the one a
+# first sign-in adds a row to, and the loader adds UserExternalIdentity
+# beside Session and UserCredential (#1323). It lists sqlite first, so the
+# servers run on a file.
+name: people-db
+kind: DB
+outputs:
+  types:
+    go: { enabled: true }
+    typescript: { enabled: true }
+    rust: { enabled: true }
+  sql: { dialects: [sqlite, postgres] }

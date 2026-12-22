@@ -741,6 +741,7 @@ func (e *emitter) identityTraits(def *ir.TypeDef) []string {
 			{"session", user.Session}, {"credential", user.Credential}, {"apiKey", user.APIKey},
 			{"oauthClient", user.OAuthClient}, {"oauthGrant", user.OAuthGrant},
 			{"oauthCode", user.OAuthCode}, {"oauthToken", user.OAuthToken},
+			{"externalIdentity", user.ExternalIdentity},
 		} {
 			if lit := identityTableNamingLiteral(o.naming); lit != "" {
 				members = append(members, o.key+": "+lit)

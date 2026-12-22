@@ -841,6 +841,11 @@ type IdentityInfo struct {
 	// EmailConfirmation is the API's @userSessions({ emailConfirmation })
 	// (#815): "code" or "trusted", empty for none.
 	EmailConfirmation string
+	// ExternalSignIn is true when the project's auth provider signs its
+	// users in (#1323, apigen.ExternalUserProvider): identityService then
+	// needs the provider's sign-in, which its module exports as
+	// externalSignIn(env).
+	ExternalSignIn bool
 }
 
 // oauthLiteral renders cfg's oauth as the identity runtime's
@@ -1567,6 +1572,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			HasRoles:         opts.AuthDB.UserRoleTable() != nil,
 			Registration:     registrationLiteral(apiOutput.Registration),
 			RoleReview:       roleReviewLiteral(apiOutput.RoleReview),
+			ExternalSignIn:   apigen.ExternalUsers(apiOutput.Provider),
 		}
 		output.Identity.EmailConfirmation = apigen.IdentityEmailConfirmation(schema)
 		if cfg := apigen.IdentityOAuth(schema); cfg != nil {

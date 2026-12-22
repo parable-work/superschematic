@@ -7,8 +7,11 @@ sidebar:
 
 The official `oidc` extension (`extensions/oidc`, linked in the installed
 `superschematic` binary) is an `AuthProvider` that lets a TypeScript or Rust
-API accept users an external OpenID Connect / OAuth 2.1 issuer signs in, in
-place of the core's own user model (#1195). It has three parts:
+API accept users an external OpenID Connect / OAuth 2.1 issuer signs in
+(#1195). By default a caller is their token and the project keeps no row
+for them; with `users = "login"` each one is a row of the project's `User`
+table, created at their first sign-in ([below](#keep-the-users-in-your-database),
+#1323). It has three parts:
 
 - a token verifier that checks an ES256 JWT against the issuer's JWKS,
   locally, and turns its claims into the request's `Principal`;
@@ -30,6 +33,7 @@ Cloudflare Workers and workerd (`scripts/workers-check.mjs` checks both).
 | `[extension.oidc]` in `superschematic.toml`, decoded strictly | discovery of the issuer's endpoints from `/.well-known/openid-configuration`: the runtimes call fixed paths under the issuer (below) |
 | ES256 access-token and ID-token verification against the issuer's JWKS, in TypeScript and Rust | an algorithm other than ES256 |
 | the BFF routes and the encrypted session cookie, in TypeScript (Hono) and Rust (Axum) | a Go OIDC verifier: a Go server renders through the provider but checks no token (below) |
+| `users = "login"`: a local user for each person the issuer signs in, on Postgres, SQLite and D1, in TypeScript and Rust | users, groups and teams copied from the issuer's directory before anyone signs in (`users = "directory"`) |
 | a generated `auth-provider.ts` and `src/auth_provider.rs` per API package, and the OpenAPI document's security schemes | mounting: your entrypoint wires the authenticator and mounts the routes |
 
 ## 1. Enable oidc in `superschematic.toml`
@@ -63,6 +67,8 @@ role_permission_prefix = "role:"
 | `role_permission_prefix` | `""` | Prefixes each role added that way, so `role:admin` for `admin`. |
 | `session_cookie_name` | `oidc_session` | The encrypted session cookie. The login transaction's cookie is `<name>_tx`. |
 | `auth_route_prefix` | `/auth` | Where the generated code says the BFF routes belong (`OIDC_CONFIG.authRoutePrefix`); you mount them there. |
+| `users` | `"none"` | `"login"` makes each caller a row of the `User` table of the API's `authDb` ([below](#keep-the-users-in-your-database)). `"directory"` is refused: it needs the directory sync, which is not built yet. |
+| `link_by_email` | `false` | With `users = "login"`, a first sign-in takes over the user who already has the token's verified email address as their login. Refused without `users = "login"`. |
 
 The values are compiled into the generated files. Each runtime reads
 overrides from the environment at start (below), so a deployment can set
@@ -93,7 +99,8 @@ is `sub`, whose permissions are the `permissions` claim plus the `roles`
 claim when `include_roles_in_permissions` is on, and whose `claims` are the
 token's payload. A `grant` claim becomes the principal's credential, of
 kind `oauth`. `@requirePermission` and the API's other permission checks
-read those permissions as they read any authenticator's.
+read those permissions as they read any authenticator's. With
+`users = "login"` the subject is the local user's id instead.
 
 ## 2. What the build generates
 
@@ -101,7 +108,9 @@ With `auth_provider = "oidc"`, each TypeScript API package gains
 `auth-provider.ts`, exported from its index, and each Rust API crate gains
 `src/auth_provider.rs`, declared in its `lib.rs`. The provider sets the
 API's identity runtime off: the user model's session and administration
-routes are not served, since the issuer owns sign-in.
+routes are not served, since the issuer owns sign-in. With
+`users = "login"` the identity runtime stays on, and authenticates with the
+issuer's tokens alone.
 
 The OpenAPI document gains two security schemes and a top-level
 requirement of the first:
@@ -113,7 +122,9 @@ requirement of the first:
 A Go API package still builds: the provider's Go templates delegate the
 principal and permission checks to the HTTP runtime's `session` package,
 but nothing in the Go runtime verifies an OIDC token, so a Go server needs
-a middleware of its own that puts the caller on the request context.
+a middleware of its own that puts the caller on the request context. With
+`users = "login"` the build refuses a Go server for a public API, or for one
+that serves the user model's routes.
 
 ## 3. Wire a TypeScript server
 
@@ -179,6 +190,99 @@ let app = app.nest(auth_provider::OIDC_AUTH_ROUTE_PREFIX, auth_provider::configu
 
 Without the `http-client` feature, the verifier has no key fetcher and
 every token fails until you pass one with `with_key_fetcher`.
+
+## Keep the users in your database
+
+A caller whose subject is the issuer's `sub` matches no row of yours, so
+a relation to a user, `createdBy`, [`@audience`](/superschematic/guides/api-routes/#a-tables-audience)
+and teams have nothing to point at. `users = "login"` gives each person a
+row (#1323):
+
+```toml
+[extension.oidc]
+issuer_url = "https://auth.example.com/oauth"
+client_id = "orders-app"
+users = "login"
+link_by_email = false
+```
+
+The API's `authDb` needs a table that
+[implements `User`](/superschematic/guides/users-and-sessions/#turn-it-on),
+whose login is a `Contact.Email`. The build adds one table beside it, in
+no other project:
+
+| Table | Columns |
+| --- | --- |
+| `UserExternalIdentity` | `id`, `user`, `issuer`, `subject`, `createdAt`, `lastSeenAt`; unique on `issuer` and `subject`, indexed on `user` |
+
+`externalIdentity` on the `User` trait gives it
+[names of your own](/superschematic/guides/database-tables/#table-and-column-names).
+Turning the setting on changes the schema, so it needs a migration. A
+sign-in fills the login, the name and the key, so a required field of the
+`User` table that has no default and is none of those fails the build.
+
+Each request reads the user by the token's `iss` and `sub`, whether the
+token came as a Bearer token or in the session cookie:
+
+| The token | What happens |
+| --- | --- |
+| has no user yet | the user and their external identity are written in one transaction: the login is the `email` claim, the name the `name` claim, else `given_name` and `family_name`, else the address |
+| has a user | the request runs as them; a changed `email` or `name` is written to the row, unless another user has the address, which leaves the login as it was |
+| has no user, and no `email` that is an address | 403, and no user is created |
+| has no user, and its `email` is another user's login | 403, unless `link_by_email` is on and `email_verified` is the boolean `true`; a user who already has an identity of this issuer is never linked |
+| is a client's own, its `sub` being its `client_id` or `azp` | 403, and no user is created |
+| is of a user who is disabled, or waits for approval | 403, from the next request on |
+
+The issuer must put `email` in the access token, since a Bearer token is
+all the request carries. For a session cookie whose access token has none,
+the ID token beside it is read.
+
+A first sign-in takes the address whether or not the issuer verified it, so
+an issuer that lets a person enter any address should verify it before it
+issues a token. A client's token whose `sub` is neither its `client_id` nor
+its `azp` is taken for a person's.
+
+The principal's subject is the user's id, as a password session's is. Its
+permissions are the token's, as under `none`: roles granted in your
+database add none. The token's `sub` stays in the principal's `claims`.
+`lastSeenAt` is written at most every five minutes.
+
+Set `link_by_email` only when your issuer alone decides who holds a
+verified address. You need it for users created before they first sign in,
+by an administrator or a script.
+
+An API may then declare `@userAdministration`, whose routes list, disable
+and enable the users, and `@userSessions({ login: false })`, whose `me`
+answers the local user. A set with a password login or with `apiKeys` fails
+the build: the service accepts no session and no key of its own. The
+default path of `@userSessions` is `auth`, as `auth_route_prefix` is, so
+give one of them another path when the BFF routes are mounted under the
+API's prefix. With [tenants](/superschematic/guides/multi-tenancy/), users
+and their external identities are global: a first sign-in at a tenant's
+host creates the user, and the request still needs a membership.
+
+The provider's module exports the sign-in, and no authenticator. A
+[stack](/superschematic/guides/stacks/)'s server passes it to the
+identity service, from the `OIDC_*` variables. In a server of your own:
+
+```ts
+const service = identityService({ store, config, signIn: externalSignIn(process.env) });
+app.route(
+  OIDC_CONFIG.authRoutePrefix,
+  createOidcAuthRoutes({ ...oidcConfigFromEnv(process.env), users: service.externalUsers }),
+);
+```
+
+```rust
+let service = Arc::new(identity::service(store, identity_config)?); // runs with external_sign_in()
+let bff = OidcBff::new(config, verifier, token_client)?
+    .with_users(Arc::clone(service.external_users().unwrap()));
+```
+
+With `users`, `/callback` signs the user in before it sets the cookie, and
+`/me` adds the local id as `user.id`; each route answers 403 for a user the
+service refuses. Without it, the user's first request to the API creates
+them.
 
 ## 5. The BFF routes
 

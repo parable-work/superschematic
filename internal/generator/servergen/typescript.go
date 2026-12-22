@@ -621,6 +621,10 @@ type TypeScriptAPI struct {
 	// emailConfirmation }) (#815) sends its code through the notifier Deps
 	// holds, which the identity service takes as its verifier.
 	IdentityVerifier bool
+	// IdentitySignIn is true when the project's auth provider signs its
+	// users in (#1323): the identity service takes the API module's
+	// externalSignIn over the environment as its signIn.
+	IdentitySignIn bool
 	// IdentityPushDevices is true when the API's database declares
 	// @notifier("pushDevices") (#932), so session revocation revokes bound devices.
 	IdentityPushDevices bool
@@ -1364,6 +1368,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			api.Identity = taken.Take(stem + "Identity")
 			api.IdentityField = ir.IdentityConfigField(o.SchemaName)
 			api.IdentityVerifier = o.Identity.EmailConfirmation != "" && o.HasNotifier()
+			api.IdentitySignIn = o.Identity.ExternalSignIn
 			api.IdentityPushDevices = o.HasNotifier() && o.Deps.Notifier != nil && o.Deps.Notifier.PushDevices
 		}
 		if a.Config != nil && a.Config.ClientVersions && api.Config != "" && mountRoutes {

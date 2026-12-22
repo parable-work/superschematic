@@ -44,6 +44,24 @@ type Descriptor struct {
 	// Tenancy describes the schema's @tenant table and optional @tenantMembers
 	// membership table (#923). Nil when the schema declares no @tenant table.
 	Tenancy *TenancyDescriptor `json:"tenancy,omitempty"`
+	// ExternalIdentity is the UserExternalIdentity table (#1323), which a
+	// schema has when the project's auth provider signs its users in. This
+	// runtime reads no external token, so its store holds the table's names
+	// to the descriptor's rules and writes no row of it.
+	ExternalIdentity *ExternalIdentityDescriptor `json:"externalIdentity,omitempty"`
+}
+
+// ExternalIdentityDescriptor is the UserExternalIdentity table (#1323).
+type ExternalIdentityDescriptor struct {
+	Table   string `json:"table"`
+	Columns struct {
+		ID         string `json:"id"`
+		User       string `json:"user"`
+		Issuer     string `json:"issuer"`
+		Subject    string `json:"subject"`
+		CreatedAt  string `json:"createdAt"`
+		LastSeenAt string `json:"lastSeenAt"`
+	} `json:"columns"`
 }
 
 // TenancyDescriptor describes a DB schema's @tenant table and optional
@@ -370,6 +388,11 @@ func ParseDescriptor(data []byte) (Descriptor, error) {
 		if present["loginOwned"] || c.Columns.LoginOwned != "" {
 			names["channelIdentity.columns.loginOwned"] = c.Columns.LoginOwned
 		}
+	}
+	if x := d.ExternalIdentity; x != nil {
+		names["externalIdentity.table"], names["externalIdentity.columns.id"], names["externalIdentity.columns.user"] = x.Table, x.Columns.ID, x.Columns.User
+		names["externalIdentity.columns.issuer"], names["externalIdentity.columns.subject"] = x.Columns.Issuer, x.Columns.Subject
+		names["externalIdentity.columns.createdAt"], names["externalIdentity.columns.lastSeenAt"] = x.Columns.CreatedAt, x.Columns.LastSeenAt
 	}
 	if td := d.Tenancy; td != nil {
 		names["tenancy.tenantTable"], names["tenancy.tenantKey"] = td.TenantTable, td.TenantKey

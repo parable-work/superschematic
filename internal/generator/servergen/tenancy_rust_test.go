@@ -132,7 +132,7 @@ func tenancyRustDBSchema(withIdentity bool, pathSlugKey bool) *ir.Schema {
 	}
 
 	if withIdentity {
-		identity.Expand(s)
+		identity.Expand(s, identity.Options{})
 	}
 	tenancy.Expand(s)
 	tenancy.ExpandPostVerify(s)

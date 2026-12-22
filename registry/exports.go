@@ -51,6 +51,7 @@ type (
 	RenderedFile           = apigen.RenderedFile
 	TypeScriptAuthProvider = apigen.TypeScriptAuthProvider
 	RustAuthProvider       = apigen.RustAuthProvider
+	ExternalUserProvider   = apigen.ExternalUserProvider
 )
 
 const (

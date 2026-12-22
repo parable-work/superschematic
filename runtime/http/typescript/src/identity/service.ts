@@ -54,6 +54,7 @@ import {
 } from './store.js';
 import { apiKeyHint, extractCredential, hashToken, isApiKey, isOAuthAccessToken, newApiKey, newToken, type Transport } from './token.js';
 import { OAuthServer, type OAuthOptions } from './oauth.js';
+import { ExternalUsers, type ExternalCaller, type ExternalSignIn } from './external.js';
 import type { AccessLog } from '../access.js';
 
 /*
@@ -97,6 +98,13 @@ export interface IdentityPrincipal {
   readonly transport: Transport;
   /** When the session signed in, its createdAt in epoch milliseconds (D200); absent for an API key's principal, which signs no one in. */
   readonly signedInAt?: number;
+  /**
+   * What the external token that authenticated the request says (#1323),
+   * when the project's auth provider signs its users in: its claims, which
+   * are the principal's, and the issuer's grant it is of. Its permissions
+   * are the token's, and roles and the ids are empty.
+   */
+  readonly external?: Pick<ExternalCaller, 'claims' | 'credential'>;
 }
 
 // The operations' inputs and results, by the contract's field names
@@ -394,6 +402,13 @@ export interface IdentityServiceOptions {
   readonly verifier?: EmailVerifier;
   /** Revokes push devices bound to a revoked session or disabled user (#932). */
   readonly pushDevices?: PushDeviceRevoker;
+  /**
+   * What the project's auth provider signs the API's users in with
+   * (#1323). The service then authenticates with it alone: it refuses a
+   * session, an API key and an OAuth token of its own. The store needs the
+   * UserExternalIdentity table.
+   */
+  readonly signIn?: ExternalSignIn;
 }
 
 /** Go's RFC 3339 with the fraction's trailing zeros dropped, in UTC: how the Go runtime writes a time. */
@@ -556,8 +571,20 @@ function headerOf(headers: IdentityRequest['headers'], name: string): string | n
   return null;
 }
 
+/** Every value of a header of a request's headers as one, or null for none. */
+function joinedHeader(headers: IdentityRequest['headers'], name: string, separator: string): string | null {
+  const values: string[] = [];
+  for (const [key, value] of headers as Iterable<readonly [string, string]>) {
+    if (key.toLowerCase() === name) values.push(value);
+  }
+  return values.length > 0 ? values.join(separator) : null;
+}
+
 /** The identity service. */
 export class IdentityService {
+  /** What an external issuer's users sign in with, and the users it signs in (#1323); undefined when the service's own sessions and keys do. */
+  readonly signIn: ExternalSignIn | undefined;
+  readonly externalUsers: ExternalUsers | undefined;
   readonly config: IdentityConfig;
   readonly store: IdentityStore;
   readonly permissionPrefix: string;
@@ -639,6 +666,10 @@ export class IdentityService {
     this.identityTrust = confirmation === 'trusted' ? 'entered' : 'unverified';
     this.verifier = options.verifier;
     this.pushDevices = options.pushDevices;
+    this.signIn = options.signIn;
+    this.externalUsers = options.signIn
+      ? new ExternalUsers({ store: this.store, linkByEmail: options.signIn.linkByEmail, identityTrust: this.identityTrust, now: () => this.now() })
+      : undefined;
     this.params = this.config.password.argon2;
     this.dummy = dummyHash(this.params);
     // A failure surfaces on the first login that needs the hash.
@@ -799,6 +830,11 @@ export class IdentityService {
    * lastSeenAt is (D114).
    */
   async authenticate(request: IdentityRequest): Promise<IdentityPrincipal> {
+    if (this.signIn) {
+      const external = await this.authenticateExternal(request);
+      if (!external) throw unauthenticated(new Error('the request carries no external credential'));
+      return external;
+    }
     const credential = extractCredential(request.headers, this.cookieName);
     const clear = credential.transport === 'cookie' ? { 'set-cookie': this.clearCookie() } : undefined;
     if (credential.outcome === 'none') throw unauthenticated(new Error('the request carries no session'));
@@ -824,6 +860,7 @@ export class IdentityService {
    * resource when request says which host it reached.
    */
   async authenticateToken(token: string, transport: Transport, request?: IdentityRequest): Promise<IdentityPrincipal> {
+    if (this.signIn) throw unauthenticated(new Error("the API's users sign in with an external issuer"));
     if (transport === 'bearer' && isApiKey(token)) return this.authenticateApiKey(token, request);
     if (transport === 'bearer' && isOAuthAccessToken(token)) {
       if (!this.oauth) throw unauthenticated(new Error('the API serves no OAuth'));
@@ -922,6 +959,37 @@ export class IdentityService {
       sessionId: '',
       apiKeyId: key.id,
       transport: 'bearer',
+    };
+  }
+
+  /**
+   * The caller of a request whose users an external issuer signs in
+   * (#1323), null for a request with no credential: the user the token is
+   * about, with the token's permissions. The user's row is read on every
+   * request, so a disabled user is 403 at their next one, by a bearer
+   * token and by a session cookie alike. A refused cookie is not cleared:
+   * it also holds what a new token is asked for with.
+   */
+  async authenticateExternal(request: IdentityRequest): Promise<IdentityPrincipal | null> {
+    if (!this.signIn || !this.externalUsers) throw new Error('identity: the service signs no users in with an external issuer');
+    const caller = await this.signIn.authenticate({
+      authorization: joinedHeader(request.headers, 'authorization', ', '),
+      cookie: joinedHeader(request.headers, 'cookie', '; '),
+    });
+    if (!caller) return null;
+    if (caller.transport === 'cookie' && !this.crossOriginAllowed(request)) throw crossOrigin();
+    const user = await this.externalUsers.resolve(caller);
+    await this.requireTenantMembership(user.id);
+    return {
+      id: user.id,
+      login: user.login,
+      name: user.name,
+      roles: [],
+      permissions: [...caller.permissions],
+      sessionId: '',
+      apiKeyId: '',
+      transport: caller.transport,
+      external: { claims: caller.claims, ...(caller.credential ? { credential: caller.credential } : {}) },
     };
   }
 

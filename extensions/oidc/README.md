@@ -8,7 +8,8 @@ The official OpenID Connect / OAuth 2.1 `AuthProvider` (#1195, #1199).
 It registers:
 
 - the `oidc` auth provider, whose `Analyze` turns the identity runtime
-  off, and which writes `auth-provider.ts` into each generated TypeScript
+  off unless `users = "login"` (#1323), which keeps each person the issuer
+  signs in as a row of the `User` table, and which writes `auth-provider.ts` into each generated TypeScript
   API package and `src/auth_provider.rs` into each Rust crate, over the
   HTTP runtimes' `oidc` and `perceptions` modules
   (`@superschematic/http-runtime/oidc`,
@@ -25,6 +26,7 @@ It registers:
 | `extension.go` | registration |
 | `provider.go` | the provider, the TypeScript and Rust files, and the OpenAPI hook |
 | `templates/auth_snippets.tmpl` | the Go snippets |
+| `testdata/people-*` | the services whose TypeScript and Rust servers the tests run with `users = "login"` |
 
 ```sh
 go -C extensions/oidc test ./...

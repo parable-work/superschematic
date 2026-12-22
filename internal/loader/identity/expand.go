@@ -3,8 +3,9 @@
 // for a version graph. A schema whose User table holds the project's users
 // gets the Session, UserCredential and UserApiKey (D114) tables beside it,
 // the four tables of an OAuth authorization server (#695), and, when it
-// also has a UserRole table, UserRoleGrant. ir/identity.go names every
-// table and field.
+// also has a UserRole table, UserRoleGrant. A project whose auth provider
+// signs its users in gets UserExternalIdentity too (#1323, Options).
+// ir/identity.go names every table and field.
 //
 // The OAuth tables are added beside every User table, as UserApiKey is,
 // whether or not an API turns @userSessions({ oauth }) on: a database
@@ -21,13 +22,31 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 )
 
-// Tables are the tables the expansion can add, in the order it adds them.
+// Options are what the expansion reads beside the schema.
+type Options struct {
+	// ExternalUsers adds UserExternalIdentity (#1323): the project's auth
+	// provider signs its users in with another issuer's tokens
+	// (registry.Registry.ExternalUsers). Without it the table is not added
+	// and its name is not reserved, so no other project's schema changes.
+	ExternalUsers bool
+}
+
+// Tables are the tables the expansion can add to every schema with a User
+// table, in the order it adds them. TablesFor adds the one an option does.
 // A schema with a User table reserves every name, UserRoleGrant and
 // UserRoleProposal included.
 var Tables = []string{
 	ir.IdentitySessionTable, ir.IdentityCredentialTable, ir.IdentityAPIKeyTable,
 	ir.IdentityOAuthClientTable, ir.IdentityOAuthGrantTable, ir.IdentityOAuthCodeTable, ir.IdentityOAuthTokenTable,
 	ir.IdentityRoleGrantTable, ir.IdentityRoleProposalTable,
+}
+
+// TablesFor are the tables the expansion can add under opts.
+func TablesFor(opts Options) []string {
+	if !opts.ExternalUsers {
+		return Tables
+	}
+	return append(append([]string{}, Tables...), ir.IdentityExternalIdentityTable)
 }
 
 // Scalars the added fields use.
@@ -108,6 +127,28 @@ func oauthTokenGrantIndex() ir.IndexDef {
 	}
 }
 
+// externalIdentitySubjectIndex is UserExternalIdentity's unique (issuer,
+// subject) index (#1323): a request's token finds its user by it, and two
+// first sign-ins at once make one user.
+func externalIdentitySubjectIndex() ir.IndexDef {
+	return ir.IndexDef{
+		Keys:   []string{ir.IdentityExternalIdentityIssuerField, ir.IdentityExternalIdentitySubjectField},
+		Unique: true,
+		Name:   "issuer_subject",
+		Origin: ir.OriginIdentity,
+	}
+}
+
+// externalIdentityUserIndex indexes UserExternalIdentity by its user, whose
+// identities a link reads and a deleted user's cascade removes (#1323).
+func externalIdentityUserIndex() ir.IndexDef {
+	return ir.IndexDef{
+		Keys:   []string{ir.IdentityExternalIdentityUserField},
+		Name:   "user",
+		Origin: ir.OriginIdentity,
+	}
+}
+
 // GeneratedIndex is an index the expansion adds: the type whose table
 // holds it, and the index.
 type GeneratedIndex struct {
@@ -115,9 +156,9 @@ type GeneratedIndex struct {
 	Index ir.IndexDef
 }
 
-// Indexes returns the indexes the expansion of schema adds, so
+// Indexes returns the indexes the expansion of schema under opts adds, so
 // verification can refuse an authored index of the same name.
-func Indexes(schema *ir.Schema) []GeneratedIndex {
+func Indexes(schema *ir.Schema, opts Options) []GeneratedIndex {
 	if schema.UserTable() == nil {
 		return nil
 	}
@@ -126,6 +167,12 @@ func Indexes(schema *ir.Schema) []GeneratedIndex {
 		{ir.IdentityAPIKeyTable, apiKeyUserIndex()},
 		{ir.IdentityOAuthGrantTable, oauthGrantUserIndex()},
 		{ir.IdentityOAuthTokenTable, oauthTokenGrantIndex()},
+	}
+	if opts.ExternalUsers {
+		indexes = append(indexes,
+			GeneratedIndex{ir.IdentityExternalIdentityTable, externalIdentitySubjectIndex()},
+			GeneratedIndex{ir.IdentityExternalIdentityTable, externalIdentityUserIndex()},
+		)
 	}
 	if role := schema.UserRoleTable(); role != nil {
 		indexes = append(indexes, GeneratedIndex{ir.IdentityRoleGrantTable, grantIndex()})
@@ -137,10 +184,10 @@ func Indexes(schema *ir.Schema) []GeneratedIndex {
 }
 
 // Expand adds the tables of the user model of schema, when it has a User
-// table. It assumes the traits passed verification. It returns the scalar
+// table, as opts says. It assumes the traits passed verification. It returns the scalar
 // names the added fields use, so the caller can hydrate any the schema did
 // not already reference.
-func Expand(schema *ir.Schema) []string {
+func Expand(schema *ir.Schema, opts Options) []string {
 	user := schema.UserTable()
 	if user == nil {
 		return nil
@@ -153,6 +200,9 @@ func Expand(schema *ir.Schema) []string {
 	m.addCredential()
 	m.addAPIKey()
 	m.addOAuth()
+	if opts.ExternalUsers {
+		m.addExternalIdentity()
+	}
 	if role := schema.UserRoleTable(); role != nil {
 		m.addRoleGrant(role)
 		if role.UserRole != nil && role.UserRole.Review != nil {
@@ -385,6 +435,26 @@ func (m *model) addOAuth() {
 			dateTime(ir.IdentityOAuthTokenRevokedAtField, false, "When the token was revoked."),
 		},
 		Indexes: []ir.IndexDef{oauthTokenGrantIndex()},
+	})
+}
+
+// addExternalIdentity adds UserExternalIdentity (#1323): one row per
+// identity a user has at an issuer whose tokens sign them in. The pair of
+// issuer and subject names one user; the user's login and name are kept as
+// the tokens' claims say, on the user's own row.
+func (m *model) addExternalIdentity() {
+	m.addType(&ir.TypeDef{
+		Name:    ir.IdentityExternalIdentityTable,
+		Comment: "A user's identity at an external issuer: the issuer and the subject its tokens name the user by.",
+		Fields: []*ir.FieldDef{
+			keyFieldDef(),
+			relation(ir.IdentityExternalIdentityUserField, m.user.Name, "The user the identity signs in."),
+			text(ir.IdentityExternalIdentityIssuerField, true, "The issuer of the tokens the user signs in with, their verified iss."),
+			text(ir.IdentityExternalIdentitySubjectField, true, "The user's id at the issuer, the tokens' verified sub."),
+			dateTime(ir.IdentityExternalIdentityCreatedAtField, true, "When the user first signed in with the identity."),
+			dateTime(ir.IdentityExternalIdentityLastSeenAtField, false, "When the identity last authenticated a request, written at most every few minutes."),
+		},
+		Indexes: []ir.IndexDef{externalIdentitySubjectIndex(), externalIdentityUserIndex()},
 	})
 }
 

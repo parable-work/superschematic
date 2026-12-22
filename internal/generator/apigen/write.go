@@ -63,6 +63,15 @@ func WriteAPIWithProfile(output *APIOutput, outputDir string, prof *profile.Prof
 	if err != nil {
 		return err
 	}
+	// A provider that signs users in over the user model (#1323) has no
+	// sign-in in the Go runtime. An internal API takes no end user, so it is
+	// served as it is without the user model.
+	if ExternalUsers(output.Provider) {
+		if output.IsPublic || len(output.IdentityEndpoints) > 0 {
+			return fmt.Errorf("apigen: %s: the auth provider %s signs users in, and the Go server verifies none of its tokens; serve the API in TypeScript or Rust (outputs.api.language), or have the provider sign no users in", output.SchemaName, output.Provider.Name())
+		}
+		output.Auth.Identity = false
+	}
 	if len(output.IdentityEndpoints) > 0 && !output.Auth.Identity {
 		return fmt.Errorf("apigen: %s declares the user model's routes (@userSessions or @userAdministration), which the identity runtime serves, and the auth provider %s does not authenticate with it", output.SchemaName, output.Provider.Name())
 	}

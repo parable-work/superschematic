@@ -29,6 +29,10 @@ export type IdentityStoreErrorKind =
   | 'invalid_login'
   /** The name scalar does not parse a display name the store would write. */
   | 'invalid_name'
+  /** The issuer's subject is another user's already, or the user already signs in as another subject of the issuer (#1323). */
+  | 'external_identity_taken'
+  /** The descriptor names no external identity table (#1323). */
+  | 'no_external_identities'
   /** approveUser found the user not waiting for approval (D81), or a role proposal is already decided (#625). */
   | 'not_pending';
 
@@ -174,6 +178,25 @@ export interface NewUser {
    * @userSessions({ emailConfirmation: "trusted" }).
    */
   readonly identityTrust?: LoginIdentityTrust;
+  /**
+   * The issuer's subject the user signs in as (#1323), written in the
+   * same transaction with lastSeenAt set to at. A subject that is another
+   * user's refuses external_identity_taken, and no user is created.
+   */
+  readonly external?: ExternalSubject;
+}
+
+/** Who a person is to the OIDC issuer they sign in with (#1323): its iss and their sub there. */
+export interface ExternalSubject {
+  readonly issuer: string;
+  readonly subject: string;
+}
+
+/** The user an issuer's subject signs in as (#1323), as findExternalUser answers it. */
+export interface ExternalUserRecord {
+  readonly user: StoredUser;
+  /** When the subject last called, to touchExternalIdentity's interval; null before the first write. */
+  readonly lastSeenAt: Date | null;
 }
 
 /** The trust a login's email identity is written with (#815). */
@@ -265,6 +288,36 @@ export interface IdentityStore {
    * is not_found.
    */
   changeLogin?(userId: string, newLogin: string, trust: LoginIdentityTrust, at: Date): Promise<StoredUser>;
+
+  /**
+   * Whether the descriptor names the UserExternalIdentity table (#1323),
+   * which holds who a user is to the issuer they sign in with. Without
+   * one, the four methods below, and createUser with external, refuse
+   * no_external_identities.
+   */
+  hasExternalIdentities?(): boolean;
+  /**
+   * The user the issuer's subject signs in as, in one read by the table's
+   * unique index; not_found for a subject no user has. The roles are left
+   * empty: such a user's permissions are their token's.
+   */
+  findExternalUser?(external: ExternalSubject): Promise<ExternalUserRecord>;
+  /**
+   * Makes the subject the user's whose login equals login once the login
+   * scalar parses it. A login no user has is not_found. A subject that is
+   * a user's already, or a user who signs in as another subject of the
+   * same issuer, is external_identity_taken; two links of one user at once
+   * make one.
+   */
+  linkExternalIdentity?(login: string, external: ExternalSubject, at: Date): Promise<void>;
+  /** Sets the subject's lastSeenAt to at when it is null or before staleBefore, so concurrent requests write it once. */
+  touchExternalIdentity?(external: ExternalSubject, at: Date, staleBefore: Date): Promise<void>;
+  /**
+   * Writes the user's display name, once the name scalar parses it, and
+   * answers what the user is now called. A name the scalar refuses is
+   * invalid_name. A schema whose name is the login keeps the login.
+   */
+  renameUser?(userId: string, name: string): Promise<string>;
   /** Clears the credential's pendingAt (D81); a user who is not pending refuses not_pending. */
   approveUser(userId: string): Promise<void>;
 

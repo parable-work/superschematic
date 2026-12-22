@@ -200,6 +200,12 @@ pub(crate) fn store_error(err: StoreError, what: &str) -> ApiError {
         StoreError::NoApiKeyBindings => no_api_key_bindings(),
         StoreError::NoRoleProposals => no_role_proposals(),
         StoreError::NoOAuth => no_oauth(),
+        StoreError::NoExternalIdentities => {
+            ApiError::not_found("The schema has no external identities")
+        }
+        StoreError::ExternalIdentityTaken => {
+            ApiError::conflict("The external identity is another user's")
+        }
         StoreError::RoleNameTaken => ApiError::conflict("The role name is taken"),
         StoreError::LoginTaken => ApiError::conflict("The login is taken"),
         StoreError::NotPending => not_pending(),

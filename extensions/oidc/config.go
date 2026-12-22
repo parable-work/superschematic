@@ -15,6 +15,21 @@ const (
 
 	// DefaultAuthRoutePrefix is the default BFF mount prefix (/auth/login, etc.).
 	DefaultAuthRoutePrefix = "/auth"
+
+	// UsersNone is the default of users: a caller is the token's own
+	// subject, and no row of the project's stands for them.
+	UsersNone = "none"
+
+	// UsersLogin signs a caller in as a row of the User table of the API's
+	// authDb (#1323): their first sign-in creates it and later ones keep
+	// its login and name as the token has them, and the caller's subject is
+	// the row's id.
+	UsersLogin = "login"
+
+	// usersDirectory is the value users will take when the issuer's
+	// directory creates the users. Nothing reads a directory yet, so it is
+	// refused by name.
+	usersDirectory = "directory"
 )
 
 // DefaultScopes are the default OIDC scopes requested during login.
@@ -33,6 +48,12 @@ type Config struct {
 	RolePermissionPrefix      string
 	SessionCookieName         string
 	AuthRoutePrefix           string
+	// Users is UsersNone or UsersLogin; empty is UsersNone.
+	Users string
+	// LinkByEmail lets a first sign-in take over the user who already has
+	// the token's email address as their login, when the token says the
+	// issuer verified it. Only with UsersLogin.
+	LinkByEmail bool
 }
 
 // DefaultConfig returns the default oidc configuration.
@@ -43,6 +64,7 @@ func DefaultConfig() Config {
 		IncludeRolesInPermissions: true,
 		SessionCookieName:         DefaultSessionCookieName,
 		AuthRoutePrefix:           DefaultAuthRoutePrefix,
+		Users:                     UsersNone,
 	}
 }
 
@@ -139,13 +161,35 @@ func DecodeConfig(table map[string]any) (Config, error) {
 			if cfg.AuthRoutePrefix == "" {
 				cfg.AuthRoutePrefix = "/"
 			}
+		case "users":
+			s, ok := val.(string)
+			if !ok {
+				return Config{}, fmt.Errorf("[extension.%s] users must be a string, got %T", Name, val)
+			}
+			switch s {
+			case UsersNone, UsersLogin:
+				cfg.Users = s
+			case usersDirectory:
+				return Config{}, fmt.Errorf("[extension.%s] users = %q needs the directory sync, which is not built yet; use %q, which creates a user at their first sign-in, or %q", Name, usersDirectory, UsersLogin, UsersNone)
+			default:
+				return Config{}, fmt.Errorf("[extension.%s] users must be %q or %q, got %q", Name, UsersNone, UsersLogin, s)
+			}
+		case "link_by_email":
+			b, ok := val.(bool)
+			if !ok {
+				return Config{}, fmt.Errorf("[extension.%s] link_by_email must be a boolean, got %T", Name, val)
+			}
+			cfg.LinkByEmail = b
 		default:
 			return Config{}, fmt.Errorf(
-				"[extension.%s] unknown key %q (known: issuer_url, jwks_url, client_id, scopes, leeway_seconds, allowed_workspaces, include_roles_in_permissions, role_permission_prefix, session_cookie_name, auth_route_prefix)",
+				"[extension.%s] unknown key %q (known: issuer_url, jwks_url, client_id, scopes, leeway_seconds, allowed_workspaces, include_roles_in_permissions, role_permission_prefix, session_cookie_name, auth_route_prefix, users, link_by_email)",
 				Name,
 				key,
 			)
 		}
+	}
+	if cfg.LinkByEmail && cfg.Users != UsersLogin {
+		return Config{}, fmt.Errorf("[extension.%s] link_by_email links a first sign-in to a user of the project's User table, which needs users = %q", Name, UsersLogin)
 	}
 	return cfg, nil
 }
