@@ -48,7 +48,7 @@ describe.skipIf(!available)("a document's links and words", () => {
   const found = async (q: string, as: string = alice) => (await searchTables(orm as never, user(as), { q, limit: 100 })).items.map(hit => hit.key).sort();
 
   test('a page that links to another is in its backlinks until the link goes', async () => {
-    // docs: links-and-backlinks
+    // The rich text guide's snippet, under Links and backlinks.
     const plan = await orm.page.createOne({ title: 'Plan', owner: alice } as never);
     const notes = await orm.page.createOne({
       title: 'Notes',
@@ -58,7 +58,6 @@ describe.skipIf(!available)("a document's links and words", () => {
 
     const { items } = await orm.references.referencedBy({ table: 'Page', key: plan.id });
     // [{ table: 'Page', key: notes.id, via: 'reference', role: '@document' }]
-    // docs: end
     expect(items).toEqual([documentLink('Page', notes.id)]);
 
     // Another text with the link in it changes no reference: the row is the
