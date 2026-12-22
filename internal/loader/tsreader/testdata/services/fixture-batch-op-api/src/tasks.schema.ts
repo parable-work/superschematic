@@ -14,7 +14,7 @@ import {
   source,
   tableOperation
 } from "@superschematic/api";
-import { Board, Remark, Task } from "@schemas/fixture-batch-op-db";
+import { Board, Label, Remark, Task } from "@schemas/fixture-batch-op-db";
 
 // A board.
 @source(Board)
@@ -74,11 +74,54 @@ export abstract class CreateRemarkInput {
   body: string;
 }
 
+// A label as its readers see it.
+@source(Label)
+export abstract class LabelView {
+  code: Identity.Slug;
+  title: string;
+}
+
+// What a caller sets to make a label.
+@source(Label)
+export abstract class CreateLabelInput {
+  code: Identity.Slug;
+  title: string;
+}
+
+// What a caller may change of a label.
+@source(Label)
+export abstract class UpdateLabelInput {
+  title: Nullable<string>;
+}
+
 export class Boards extends Authenticated {
   // A new board.
   @rest(HttpMethod.POST, "boards")
   @tableOperation()
   createBoard(input: CreateBoardInput): BoardView {
+    throw new Error("schema declaration only");
+  }
+}
+
+export class Labels extends Authenticated {
+  // A new label.
+  @rest(HttpMethod.POST, "labels")
+  @tableOperation()
+  createLabel(input: CreateLabelInput): LabelView {
+    throw new Error("schema declaration only");
+  }
+
+  // One label.
+  @rest(HttpMethod.GET, "labels/{code}")
+  @tableOperation()
+  getLabel(code: Identity.Slug): LabelView {
+    throw new Error("schema declaration only");
+  }
+
+  // Changes a label, or up to a hundred of them.
+  @rest(HttpMethod.PATCH, "labels/{code}")
+  @tableOperation({ batch: true })
+  updateLabel(code: Identity.Slug, input: UpdateLabelInput): LabelView {
     throw new Error("schema declaration only");
   }
 }

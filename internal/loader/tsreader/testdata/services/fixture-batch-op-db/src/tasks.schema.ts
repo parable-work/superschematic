@@ -40,5 +40,12 @@ export abstract class Remark
   createdBy: Identity.UUID;
 }
 
+// A label, whose key is the code that names it, and no UUID.
+export abstract class Label {
+  @key
+  code: Identity.Slug;
+  title: string;
+}
+
 // The keys of the API's @idempotent operations.
 export abstract class IdempotencyKey implements IdempotencyKeys {}

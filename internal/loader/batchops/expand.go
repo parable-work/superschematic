@@ -412,7 +412,29 @@ func (p *plan) batch(set *ir.OperationSet, op *ir.FieldDef, config *ir.BatchConf
 	out.Arguments = append(out.Arguments, &ir.ArgumentDef{Name: ir.BatchInputArgument, TypeRef: ir.TypeRef{Name: inputType}, Required: true})
 	out.Origin = ir.OriginBatch
 	out.BatchOperation = &ir.BatchOperation{Operation: op.Name, Key: key, Max: limit, Input: input != nil}
+	out.Middleware = bounded(set, op)
 	p.ops = append(p.ops, added{set: set, beside: op, op: out})
+}
+
+// bounded is op's middleware for its batch: with a @timeout, when op takes
+// an Idempotency-Key and has none (#819). A route without one runs as long
+// as it takes, and a key is held for DefaultIdempotencyInFlightSeconds: a
+// repeat after that runs again beside the first. One row's request is over
+// long before. A batch is as long as its rows, and with onError continue the
+// repeat would write the rows the first had not reached twice. So its time
+// is what the key is held for: past it the batch is rolled back, and a
+// repeat runs it once. An op with a @timeout holds its key as long.
+func bounded(set *ir.OperationSet, op *ir.FieldDef) *ir.MiddlewareConfig {
+	if op.Idempotent == nil || set.Middleware != nil && set.Middleware.Timeout != nil || op.Middleware != nil && op.Middleware.Timeout != nil {
+		return op.Middleware
+	}
+	var out ir.MiddlewareConfig
+	if op.Middleware != nil {
+		out = *op.Middleware
+	}
+	seconds := ir.DefaultIdempotencyInFlightSeconds
+	out.Timeout = &seconds
+	return &out
 }
 
 // shared plans the types every batch of the API shares.

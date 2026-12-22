@@ -104,6 +104,15 @@ func TestBatchOpOperationsAreAdded(t *testing.T) {
 	if op("batchUpdateTask").Idempotent == nil || op("batchDeleteTask").Idempotent != nil {
 		t.Error("a batch takes an Idempotency-Key as the operation it repeats does")
 	}
+	// A batch that takes a key ends when the key is no longer held (#819).
+	if mw := op("batchUpdateTask").Middleware; mw == nil || mw.Timeout == nil || *mw.Timeout != ir.DefaultIdempotencyInFlightSeconds {
+		t.Errorf("batchUpdateTask's middleware = %+v, want a timeout of %d seconds", mw, ir.DefaultIdempotencyInFlightSeconds)
+	}
+	for _, name := range []string{"updateTask", "batchDeleteTask"} {
+		if mw := op(name).Middleware; mw != nil {
+			t.Errorf("%s's middleware = %+v, want none", name, mw)
+		}
+	}
 	export := op("exportTasks")
 	if export.Filter == nil || export.Page != nil || export.HTTPBinaryStream == nil || export.HTTPBinaryStream.ContentType != batchops.ExportContentType || export.ExportOperation.Operation != "listTasks" {
 		t.Errorf("exportTasks: filter %v, page %v, stream %+v, export %+v", export.Filter, export.Page, export.HTTPBinaryStream, export.ExportOperation)
@@ -122,6 +131,25 @@ func TestBatchOpOperationsAreAdded(t *testing.T) {
 	} {
 		if got := batchOpFields(t, api, name); !slices.Equal(got, want) {
 			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+
+	// The operation's own @timeout, and its set's, is its batch's.
+	for _, own := range []bool{true, false} {
+		api, db := batchOpLoad(t)
+		ten, seconds := 10, 30
+		row := trackerOperation(t, api, "updateTask")
+		row.Middleware = &ir.MiddlewareConfig{RateLimit: &ten}
+		if own {
+			row.Middleware.Timeout = &seconds
+		} else {
+			for _, set := range api.OperationSets {
+				set.Middleware = &ir.MiddlewareConfig{Timeout: &seconds}
+			}
+		}
+		batchops.Expand(api, db)
+		if got := trackerOperation(t, api, "batchUpdateTask").Middleware; got != row.Middleware {
+			t.Errorf("batchUpdateTask's middleware = %+v, want its operation's", got)
 		}
 	}
 
