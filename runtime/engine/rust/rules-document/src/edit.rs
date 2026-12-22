@@ -579,7 +579,7 @@ fn places(text: &[Option<char>], wanted: &[char]) -> Vec<usize> {
         while held > 0 && (held == wanted.len() || *c != Some(wanted[held])) {
             held = back[held - 1];
         }
-        held += usize::from(wanted.first().is_some() && *c == Some(wanted[held]));
+        held += usize::from(!wanted.is_empty() && *c == Some(wanted[held]));
         if held > 0 && held == wanted.len() {
             out.push(at + 1 - held);
         }
