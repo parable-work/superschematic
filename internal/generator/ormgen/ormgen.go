@@ -207,7 +207,7 @@ type ORMOutput struct {
 	// replace target, relative to the output directory; empty omits it.
 	HasEncryptedFields      bool
 	HasTypedEncryptedFields bool
-	// QueryPackage is go.orm_query_package = "on" (PARABLE-14140): query.go
+	// QueryPackage is go.orm_query_package = "on": query.go
 	// and search.go go to the package query/, with exports.go, and the
 	// ORM's package gets query_aliases.go.
 	QueryPackage        bool
@@ -2046,7 +2046,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 }
 
 // queryPackageRefusals are the reasons a database keeps its filters in the
-// ORM's package under go.orm_query_package = "on" (PARABLE-14140): the ORM's
+// ORM's package under go.orm_query_package = "on": the ORM's
 // package must reach inside them. A filter of a
 // database held by access carries the caller's access scope, and one with
 // encrypted fields carries the keys: in the package query/ the ORM could set

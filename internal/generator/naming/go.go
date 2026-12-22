@@ -150,7 +150,7 @@ type GoConfig struct {
 	// Limit and Offset, is the same under either value.
 	ORMFindPage string `toml:"orm_find_page"`
 
-	// ORMQueryPackage is "off" (default) or "on" (PARABLE-14140). "on"
+	// ORMQueryPackage is "off" (default) or "on". "on"
 	// writes the Go ORM's filters, sorts, pages and search helpers
 	// (query.go and search.go) to a package of their own, query/, and
 	// gives the ORM's package an alias of each exported name, so callers

@@ -17,7 +17,7 @@ import (
 )
 
 // queryPackageOn is go.orm_query_package = "on" with FindPage off, as a
-// database that splits its filters out sets them (PARABLE-14140).
+// database that splits its filters out sets them.
 var queryPackageOn = naming.Naming{Go: naming.GoConfig{ORMQueryPackage: naming.GoOn, ORMFindPage: naming.GoORMFindPageOff}}
 
 // TestQueryPackageCompiles writes fixture-db's ORM with its filters in the

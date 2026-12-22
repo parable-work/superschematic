@@ -32,7 +32,7 @@ type RepositoryOutput struct {
 	// through (D103).
 	RulesGoModule string
 
-	// QueryPackage is ORMOutput.QueryPackage (PARABLE-14140): the filters
+	// QueryPackage is ORMOutput.QueryPackage: the filters
 	// are in the package query/, so the repository calls their clause
 	// builders by their exported names.
 	QueryPackage bool
@@ -110,7 +110,7 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 	)
 
 	// query.go and search.go go to the package query/ under
-	// go.orm_query_package = "on" (PARABLE-14140), and the files the other
+	// go.orm_query_package = "on", and the files the other
 	// value wrote go.
 	queryDir := outputDir
 	if output.QueryPackage {

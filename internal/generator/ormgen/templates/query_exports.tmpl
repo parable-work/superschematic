@@ -7,7 +7,7 @@ import types "{{ .TypesModule }}"
 {{- end }}
 
 // exports.go gives the ORM's package the filter code it calls
-// (go.orm_query_package = "on", PARABLE-14140). query_aliases.go in the
+// (go.orm_query_package = "on"). query_aliases.go in the
 // ORM's package forwards each function below to the unexported name that
 // its code calls, and the repositories call each filter's BuildWhereClause
 // and Conditions. These names are for the ORM: other code reads rows
