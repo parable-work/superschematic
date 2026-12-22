@@ -202,12 +202,20 @@ fn a_purge_takes_the_empty_blocks_that_left_and_nothing_else() {
     };
     text.insert(0, "kept").expect("typed");
     doc.commit();
+    let gone = tree::gone(&body);
+    assert_eq!(gone.len(), 4);
+    let none = std::collections::HashSet::new();
     assert_eq!(
-        tree::purge(&body, 2).expect("the purge runs"),
+        tree::purge(&body, &none, 100).expect("the purge runs"),
+        0,
+        "a block that has only just left stays"
+    );
+    assert_eq!(
+        tree::purge(&body, &gone, 2).expect("the purge runs"),
         2,
         "at most what it is told"
     );
-    assert_eq!(tree::purge(&body, 100).expect("the purge runs"), 1);
+    assert_eq!(tree::purge(&body, &gone, 100).expect("the purge runs"), 1);
     doc.commit();
     let shown = read(&doc, &spec);
     assert_eq!(shown["content"][0], kept["content"][0]);

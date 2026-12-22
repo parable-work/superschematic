@@ -216,24 +216,43 @@ fn a_comment_marks_the_words_it_quotes() {
     assert!(doc.remove_annotation("t1") && doc.remove_annotation("t2"));
     assert!(!doc.remove_annotation("t2"));
     assert_eq!(doc, before);
-    // Emoji and line breaks count one each, a mention none.
-    let mut doc = Doc::of_json(
-        &json!({ "type": "doc", "content": [{ "type": "paragraph", "attrs": { "id": "p" }, "content": [
-            { "type": "text", "text": "🚀" },
-            { "type": "mention", "attrs": { "table": "Page", "key": "k" } },
-            { "type": "hardBreak" },
+    // An emoji, a line break and a mention count one each, and the quote has
+    // the break as a new line and nothing for the mention.
+    let mention = json!({ "type": "mention", "attrs": { "table": "Page", "key": "k" } });
+    let inline = json!({ "type": "doc", "content": [
+        { "type": "paragraph", "attrs": { "id": "p" }, "content": [
+            { "type": "text", "text": "🚀" }, mention, { "type": "hardBreak" },
             { "type": "text", "text": "éa" }
-        ] }] }),
-        &spec,
-    );
-    doc.annotate("t", &point("p", 1), &point("p", 3), "\né")
+        ] },
+        { "type": "paragraph", "attrs": { "id": "none" } },
+        { "type": "horizontalRule", "attrs": { "id": "r" } },
+        { "type": "callout", "attrs": { "id": "c" }, "content": [
+            { "type": "paragraph", "content": [{ "type": "text", "text": "stray" }] },
+            { "type": "paragraph", "attrs": { "id": "q" }, "content": [{ "type": "text", "text": "end" }] }
+        ] }
+    ] });
+    let whole = Doc::of_json(&inline, &spec);
+    let mut doc = whole.clone();
+    doc.annotate("t", &point("p", 1), &point("p", 4), "\né")
         .expect("marked");
-    assert_eq!(
-        text(&doc),
+    assert!(text(&doc).starts_with(
         "🚀<comment thread=\"t\"><mention table=\"Page\" key=\"k\" />\\\né</comment>a\n"
-    );
-    for (from, to) in [(3, 1), (4, 9), (2, 2)] {
+    ));
+    for (from, to) in [(4, 1), (5, 9), (2, 2)] {
         let found = doc.annotate("t", &point("p", from), &point("p", to), "");
         assert_eq!(found, Err(Refusal::QuoteChanged));
     }
+    // A mention alone has no words to quote.
+    let mut doc = whole.clone();
+    doc.annotate("t", &point("p", 1), &point("p", 2), "")
+        .expect("marked");
+    // Every text block between the ends has its line, an empty one too; a
+    // rule has none. The text a callout holds itself goes by its id.
+    let mut doc = whole.clone();
+    doc.annotate("t", &point("p", 4), &point("q", 2), "a\n\nstray\nen")
+        .expect("marked");
+    let mut doc = whole;
+    doc.annotate("t", &point("c", 2), &point("c", 5), "ray")
+        .expect("marked");
+    assert!(text(&doc).contains("st<comment thread=\"t\">ray</comment>"));
 }

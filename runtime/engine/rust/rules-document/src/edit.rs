@@ -75,8 +75,9 @@ pub enum Refusal {
     QuoteChanged,
 }
 
-/// A place in a block's text, in Unicode code points of the text it derives
-/// to: a line break is one, a mention none.
+/// A place in a block's text, in Unicode code points of the text its draft
+/// holds: an atom, a line break or a mention, is one. The browser package
+/// makes them (`comments.ts`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Point {
     pub block: String,
@@ -359,9 +360,26 @@ impl Doc {
         Ok(())
     }
 
+    // text_path is the path of a block's text: the block, or, for one that
+    // holds blocks, the paragraph its own text is shown as, which has no id.
+    fn text_path(&self, id: &str) -> Result<Path, Refusal> {
+        let mut path = self.path(id)?;
+        let stray = self
+            .at(&path)
+            .and_then(|block| block.children().first())
+            .is_some_and(|first| first.id.is_none() && matches!(first.body, Body::Text(_)));
+        if stray {
+            path.push(0);
+        }
+        Ok(path)
+    }
+
     /// Marks the words between two places as what a comment's thread is
-    /// about, when they are still the words quoted. The words of several
-    /// blocks are quoted a line each.
+    /// about, when they are still the words quoted. The quote is the text
+    /// the range derives to: a line break is a new line, a mention nothing,
+    /// and each text block from the one end to the other has a line, one
+    /// with no text an empty line. A range over a mention alone has an
+    /// empty quote.
     pub fn annotate(
         &mut self,
         thread: &str,
@@ -369,23 +387,24 @@ impl Doc {
         to: &Point,
         quote: &str,
     ) -> Result<(), Refusal> {
-        let (first, last) = (self.path(&from.block)?, self.path(&to.block)?);
+        let (first, last) = (self.text_path(&from.block)?, self.text_path(&to.block)?);
         let mut said: Vec<String> = Vec::new();
         let mut paths: Vec<(Path, usize, usize)> = Vec::new();
         texts(&self.blocks, &mut Vec::new(), &mut |path, block| {
             if path < first.as_slice() || path > last.as_slice() {
                 return;
             }
-            let start = if path == first { from.offset } else { 0 };
+            let units = units(block.runs());
             let end = if path == last { to.offset } else { usize::MAX };
-            let text = derive::text_of_runs(block.runs());
-            let words: String = text.chars().take(end).skip(start).collect();
-            if !words.is_empty() {
-                said.push(words);
+            let end = end.min(units.len());
+            let start = if path == first { from.offset } else { 0 };
+            let within = units.get(start..end).unwrap_or(&[]);
+            said.push(within.iter().filter_map(|(unit, _)| unit.shows()).collect());
+            if !within.is_empty() {
                 paths.push((path.to_vec(), start, end));
             }
         });
-        if quote.is_empty() || said.join("\n") != quote {
+        if paths.is_empty() || said.join("\n") != quote {
             return Err(Refusal::QuoteChanged);
         }
         for (path, start, end) in paths {
@@ -396,14 +415,12 @@ impl Doc {
             let Some(block) = block else {
                 continue;
             };
-            let mut place = 0;
             let mut runs = Vec::new();
-            for (unit, marks) in units(block.runs()) {
+            for (place, (unit, marks)) in units(block.runs()).into_iter().enumerate() {
                 let mut marks = marks.clone();
                 if (start..end).contains(&place) {
                     marks.insert(MarkKey::Comment(thread.to_owned()), Map::new());
                 }
-                place += usize::from(unit.shows().is_some());
                 push_unit(&mut runs, unit, &marks);
             }
             block.body = Body::Text(runs);

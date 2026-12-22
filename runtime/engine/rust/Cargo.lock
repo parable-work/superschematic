@@ -2719,6 +2719,7 @@ dependencies = [
  "superschematic-audit",
  "superschematic-dataplane-jit",
  "superschematic-rules",
+ "superschematic-rules-document",
 ]
 
 [[package]]

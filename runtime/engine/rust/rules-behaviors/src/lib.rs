@@ -178,6 +178,7 @@ pub mod reconcile;
 pub mod recurrence;
 pub mod retries;
 pub mod revisions;
+mod richtext;
 pub mod rollups;
 pub mod schedules;
 mod schema;

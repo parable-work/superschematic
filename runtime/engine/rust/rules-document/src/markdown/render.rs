@@ -269,7 +269,7 @@ fn image(block: &Block) -> String {
     match src {
         Some(src) if alt != Some("") => {
             let mut out = "![".to_owned();
-            escape(&mut out, alt.unwrap_or_default(), true, true);
+            escape(&mut out, alt.unwrap_or_default(), true, true, false);
             out.push_str("](");
             push_target(&mut out, src, title);
             out.push(')');
@@ -535,7 +535,8 @@ fn text_with(runs: &[Inline], heading: bool, signs: &Signs) -> String {
             }
             Piece::Text(text) => {
                 let starts = out.is_empty() || out.ends_with('\n');
-                escape(out, text, starts, is_break(runs.get(at + 1)));
+                let last = at + 1 == runs.len();
+                escape(out, text, starts, is_break(runs.get(at + 1)), last);
                 // A heading's closing signs are no part of it.
                 if heading && at + 1 == runs.len() && text.ends_with('#') && out.ends_with('#') {
                     out.pop();
@@ -556,8 +557,9 @@ fn text_with(runs: &[Inline], heading: bool, signs: &Signs) -> String {
 }
 
 // escape writes a text so that nothing in it stands for more than itself.
-// `starts` says it starts a line, and `ends` that it ends one.
-fn escape(out: &mut String, text: &str, starts: bool, ends: bool) {
+// `starts` says it starts a line, `ends` that it ends one, and `last_run` that
+// nothing at all follows, such as a link, which makes a `!` before it an image.
+fn escape(out: &mut String, text: &str, starts: bool, ends: bool, last_run: bool) {
     let mut rest = text;
     if starts {
         rest = escape_start(out, text);
@@ -581,7 +583,7 @@ fn escape(out: &mut String, text: &str, starts: bool, ends: bool) {
                 out.push(c);
             }
             '_' => out.push_str("\\_"),
-            '!' if next.is_none() => out.push_str("\\!"),
+            '!' if next.is_none() && !last_run => out.push_str("\\!"),
             '<' if next.is_none_or(|c| c.is_alphabetic() || matches!(c, '/' | '!' | '?')) => {
                 out.push_str("\\<");
             }

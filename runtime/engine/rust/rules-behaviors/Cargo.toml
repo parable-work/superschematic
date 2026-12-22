@@ -41,6 +41,9 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve_order"] }
 sha2 = "0.11.1"
 superschematic-rules = { path = "../rules" }
+# A RichText field's document (#1348), which Collaborative checks, reads from
+# its draft and writes into it. It is as pure as the rest.
+superschematic-rules-document = { path = "../rules-document" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 superschematic-dataplane-jit = { path = "../../../dataplane/rust", default-features = false, optional = true }

@@ -231,11 +231,117 @@ interface SendPresenceResult {
   sent: boolean;
 }
 
+interface ReadDocumentParams {
+  /** The RichText field to read. */
+  field: JsonSchema<string, { minLength: 1 }>;
+  /** How to write the document: json (when absent) is ProseMirror JSON, markdown is CommonMark with tags for what it has no words for. */
+  format?: "json" | "markdown";
+  /** Whether each block carries its id, which editDocument and annotate name it by: attrs.id in JSON, true when absent; a comment line before the block in Markdown, false when absent. */
+  ids?: boolean;
+}
+
+interface ReadDocumentResult {
+  /** The field read. */
+  field: string;
+  /** Sequence number of the draft read, which editDocument takes as expectedSeq. */
+  draftSeq: Integer;
+  /** True when the draft holds edits the row does not have yet. */
+  pending: boolean;
+  /** The document in JSON, null when the field has none; absent when format is markdown. */
+  document?: object | null;
+  /** The document in Markdown, empty when the field has none; absent when format is json. */
+  markdown?: string;
+}
+
+interface DocumentEdit {
+  /** Adds this content at the place that before, after, into or at names. */
+  insert?: unknown;
+  /** Puts the content of with in the place of the block of this id. */
+  replace?: JsonSchema<string, { minLength: 1 }>;
+  /** Puts the content of with under the heading of these words or this id, up to the next heading of its level or above. Content that starts with a heading of that level replaces the heading too. */
+  replaceSection?: JsonSchema<string, { minLength: 1 }>;
+  /** Puts the text of with in the place of this text, which must stand in one place alone, within one block. The words around it keep their marks. */
+  replaceText?: JsonSchema<string, { minLength: 1 }>;
+  /** Deletes the block of this id. */
+  delete?: JsonSchema<string, { minLength: 1 }>;
+  /** Moves the block of this id to the place that before, after, into or at names. */
+  move?: JsonSchema<string, { minLength: 1 }>;
+  /** Makes the document this content. Blocks it leaves as they were keep their ids. */
+  setDocument?: unknown;
+  /** What replace and replaceSection put in: content. What replaceText puts in: plain text. */
+  with?: unknown;
+  /** Id of the block that insert or move puts its blocks before. */
+  before?: JsonSchema<string, { minLength: 1 }>;
+  /** Id of the block that insert or move puts its blocks after. */
+  after?: JsonSchema<string, { minLength: 1 }>;
+  /** Id of the block that insert or move puts its blocks into, after what it holds: a list, a quote, a callout, a toggle or an item of a list. */
+  into?: JsonSchema<string, { minLength: 1 }>;
+  /** Puts what insert or move brings at the start or the end of the document. */
+  at?: "start" | "end";
+  /** Id of the only block replaceText looks in, with the blocks inside it. */
+  in?: JsonSchema<string, { minLength: 1 }>;
+}
+
+interface EditDocumentParams {
+  /** The RichText field to edit. */
+  field: JsonSchema<string, { minLength: 1 }>;
+  /** The edits, made in order, all or none. Each names one of insert, replace, replaceSection, replaceText, delete, move or setDocument. */
+  edits: JsonSchema<DocumentEdit[], { minItems: 1; maxItems: 1000 }>;
+  /** How the edits write their content: json (when absent) is a block, a list of blocks or a document of ProseMirror JSON; markdown is text. */
+  format?: "json" | "markdown";
+  /** Refuses with seq_mismatch when the draft moved past the draftSeq the caller read. Edits by block id seldom need it. */
+  expectedSeq?: JsonSchema<Integer, { minimum: 0 }>;
+}
+
+interface EditDocumentResult {
+  /** Sequence number of the draft with the edit. */
+  seq: Integer;
+  /** Draft sequence number at the most recent commit. */
+  committedSeq: Integer;
+  /** True when the row holds the edit. */
+  committed: boolean;
+  /** True when the draft holds edits the row does not have yet. */
+  pending: boolean;
+  /** Validation or commit-refusal reasons holding the draft back; empty when clean. */
+  pendingReasons: PendingReason[];
+  /** False when the document was that way already, and nothing was written. */
+  changed: boolean;
+  /** Ids of the blocks the edit made, in document order; a block inside one of them is left out. */
+  blocks: string[];
+}
+
+interface DocumentPoint {
+  /** Id of the block. */
+  block: JsonSchema<string, { minLength: 1 }>;
+  /** Unicode code points of the block's text before the place; a line break and a mention count as one each. */
+  offset: JsonSchema<Integer, { minimum: 0 }>;
+}
+
+interface AnnotateParams {
+  /** The RichText field the words are in. */
+  field: JsonSchema<string, { minLength: 1 }>;
+  /** Key of the comment thread the words are for. */
+  thread: JsonSchema<string, { minLength: 1; maxLength: 64 }>;
+  /** Where the words start. */
+  from: DocumentPoint;
+  /** Where they end. */
+  to: DocumentPoint;
+  /** The words from the one place to the other, as the caller read them: a line break is a new line, a mention nothing, and each text block between has a line, an empty one an empty line. */
+  quote: string;
+}
+
+interface RemoveAnnotationParams {
+  /** The RichText field the thread's words are in. */
+  field: JsonSchema<string, { minLength: 1 }>;
+  /** Key of the comment thread. */
+  thread: JsonSchema<string, { minLength: 1; maxLength: 64 }>;
+}
+
 /** The codes Collaborative's refusals carry. */
 enum CollaborativeVeto {
   /** applyUpdate received a payload that is not valid base64 or not a valid Loro binary update. */
   invalid_update,
-  /** The update predates the row's compacted shallow snapshot root; the client must reset to the server snapshot. */
+  /** The update predates the row's compacted shallow snapshot root, or builds on edits the draft does not have; the client must reset to the server snapshot. */
   stale_base,
   /** The update payload exceeds the configured maxUpdateBytes limit. */
   update_too_large,
@@ -245,14 +351,29 @@ enum CollaborativeVeto {
   rate_limited,
   /** commit refused because the merged draft fails schema or behavior validation; pendingReasons explains why. */
   invalid_draft,
-  /** commit expected a different draftSeq than the row currently holds. */
+  /** commit or editDocument expected a different draftSeq than the row currently holds. */
   seq_mismatch,
   /** listHistory was called on a table whose Collaborative config does not enable history. */
   no_history,
+  /** The operation names a field that is not a RichText field Collaborative edits. */
+  not_a_document_field,
+  /** An edit names no verb, several, or not what its verb takes, or puts a block where none goes. */
+  invalid_edit,
+  /** An edit's content breaks the document's rules; the message says where. */
+  invalid_content,
+  /** The document has no block of the id named; read it again. */
+  block_not_found,
+  /** No heading, or no text, says what the edit names. */
+  text_not_found,
+  /** Several headings, or several places in the text, say what the edit names. */
+  text_not_unique,
+  /** The words an annotation quotes are not the ones at its place any more; read the document again. */
+  quote_changed,
 }
 
 /**
- * Collaborative CRDT editing over named fields of a table (#697): stores a
+ * Collaborative CRDT editing over named fields of a table (#697), the
+ * documents of RichText fields among them (#1348): stores a
  * Loro CRDT draft document (snapshot + update log) in sub-tables of each row,
  * merges concurrent edits through the server, validates the merged draft
  * against the table's scalars and constraints before writing it to the row in
@@ -327,9 +448,45 @@ export abstract class Collaborative<C extends CollaborativeConfig> {
   abstract sendPresence(params: PresenceSignal): SendPresenceResult;
 
   /**
-   * Delivered to open streams on the row after applyUpdate commits, carrying
-   * the sequence number, author, inline update (when small), and pending
-   * validation state.
+   * Reads a RichText field's document as the row's draft has it, uncommitted
+   * edits included: in JSON with the ids of its blocks, or in Markdown.
+   */
+  abstract readDocument(params: ReadDocumentParams): ReadDocumentResult;
+
+  /**
+   * Edits a RichText field's document while others have it open: adds,
+   * replaces, moves or deletes blocks by id, replaces the section under a
+   * heading or a piece of text, or sets the whole document. All the edits are
+   * made or none. They merge into the row's draft as another person's edit
+   * does, so nobody's typing is lost, and commit to the row as applyUpdate's
+   * do. Read the document with readDocument first, for the ids.
+   * @writes
+   * @level edit
+   */
+  abstract editDocument(params: EditDocumentParams): EditDocumentResult;
+
+  /**
+   * Marks words of a RichText field's document as what a comment thread is
+   * about. The mark moves with the words as others edit. Refuses with
+   * quote_changed when the words there are not the ones quoted any more.
+   * @writes
+   * @level comment
+   */
+  abstract annotate(params: AnnotateParams): EditDocumentResult;
+
+  /**
+   * Takes a comment thread's marks off a RichText field's document. A thread
+   * with none changes nothing.
+   * @writes
+   * @level comment
+   */
+  abstract removeAnnotation(params: RemoveAnnotationParams): EditDocumentResult;
+
+  /**
+   * Delivered to open streams on the row after an update of its draft
+   * commits, whoever made it (applyUpdate, editDocument, annotate, a write of
+   * the row's own RichText field), carrying the sequence number, author,
+   * inline update (when small), and pending validation state.
    * @signal operation
    */
   abstract draftUpdate(data: DraftUpdateSignal): void;

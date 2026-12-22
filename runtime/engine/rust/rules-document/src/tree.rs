@@ -789,11 +789,20 @@ fn letters(text: &LoroText, now: &[Shown], want: &[Unit]) -> LoroResult<()> {
     Ok(())
 }
 
+/// The blocks that left the document.
+pub fn gone(tree: &LoroTree) -> HashSet<TreeID> {
+    let nodes = Tree::load(tree).nodes;
+    let left = nodes.into_iter().filter(|(_, node)| node.gone);
+    left.map(|(id, _)| id).collect()
+}
+
 /// Deletes blocks that left the document for good: gone, empty, and with no
-/// block inside that stays. It answers how many. Only the server does this,
-/// when it cuts a draft's history, for no edit based on a time before the cut
-/// is taken after it (#1348).
-pub fn purge(tree: &LoroTree, most: usize) -> LoroResult<usize> {
+/// block inside that stays. It takes those `long` names alone, which had left
+/// by the time a draft's history starts at, so a block somebody just deleted
+/// is still there for their undo. It answers how many, at most `most`. Only
+/// the server does this, when it cuts a draft's history: no edit based on a
+/// time before the cut is taken after it (#1348).
+pub fn purge(tree: &LoroTree, long: &HashSet<TreeID>, most: usize) -> LoroResult<usize> {
     let held = Tree::load(tree);
     // A parent is listed before what it holds, so the last come first.
     let mut deleted: HashSet<TreeID> = HashSet::new();
@@ -812,7 +821,7 @@ pub fn purge(tree: &LoroTree, most: usize) -> LoroResult<usize> {
         };
         let bare = node.text.iter().all(|run| run.text.is_empty())
             && node.children.iter().all(|child| deleted.contains(child));
-        if node.gone && bare {
+        if node.gone && bare && long.contains(&id) {
             tree.delete(id)?;
             deleted.insert(id);
         }
