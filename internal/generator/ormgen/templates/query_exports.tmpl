@@ -9,9 +9,27 @@ import types "{{ .TypesModule }}"
 // exports.go gives the ORM's package the filter code it calls
 // (go.orm_query_package = "on"). query_aliases.go in the
 // ORM's package forwards each function below to the unexported name that
-// its code calls, and the repositories call each filter's BuildWhereClause
-// and Conditions. These names are for the ORM: other code reads rows
+// its code calls. These names are for the ORM: other code reads rows
 // through the repositories.
+
+// FilterClauses is a filter whose SQL the ORM's package builds, with
+// FilterWhereClause and FilterConditions. Its methods stay unexported: a
+// filter has an exported field for each field of its table, which an
+// exported method of the same name would clash with.
+type FilterClauses interface {
+	buildWhereClause(args *[]interface{}, paramOffset int) string
+	conditions(args *[]interface{}, paramOffset int) []string
+}
+
+// FilterWhereClause is filter's buildWhereClause for the ORM's package.
+func FilterWhereClause(filter FilterClauses, args *[]interface{}, paramOffset int) string {
+	return filter.buildWhereClause(args, paramOffset)
+}
+
+// FilterConditions is filter's conditions for the ORM's package.
+func FilterConditions(filter FilterClauses, args *[]interface{}, paramOffset int) []string {
+	return filter.conditions(args, paramOffset)
+}
 
 // AppendFilterValue is appendFilterValue for the ORM's package.
 func AppendFilterValue[T any](conditions []string, args *[]interface{}, paramNum *int, sql string, value *T) []string {
@@ -66,17 +84,5 @@ func SearchTerms(text string) []string {
 // SearchLikePattern is searchLikePattern for the ORM's package.
 func SearchLikePattern(term string) string {
 	return searchLikePattern(term)
-}
-{{- end }}
-{{- range .Repositories }}
-
-// BuildWhereClause is buildWhereClause for the ORM's package.
-func (f *{{ .TypeName }}Filter) BuildWhereClause(args *[]interface{}, paramOffset int) string {
-	return f.buildWhereClause(args, paramOffset)
-}
-
-// Conditions is conditions for the ORM's package.
-func (f *{{ .TypeName }}Filter) Conditions(args *[]interface{}, paramOffset int) []string {
-	return f.conditions(args, paramOffset)
 }
 {{- end }}

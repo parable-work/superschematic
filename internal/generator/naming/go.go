@@ -156,12 +156,13 @@ type GoConfig struct {
 	// gives the ORM's package an alias of each exported name, so callers
 	// do not change. The Go compiler holds a whole package in memory, so
 	// the ORM's package then compiles with less memory. The ORM calls the
-	// filters' clause builders by exported names. A database keeps one
+	// filters' clause builders by exported functions. A database keeps one
 	// package under "on" when the ORM's package must reach inside its
 	// filters: its reads keep to an access scope, it has encrypted fields
 	// (the filters carry the scope and the keys, which only the ORM's
-	// package may set), it lists the sqlite dialect, or its orm_find_page
-	// is "on". So one project-wide value fits databases that differ.
+	// package may set), it lists the sqlite dialect, its orm_find_page is
+	// "on", or a table implements Seats. So one project-wide value fits
+	// databases that differ.
 	ORMQueryPackage string `toml:"orm_query_package"`
 
 	// EnumTextMethods is "off" (default) or "on" (D165). "on" gives a Go

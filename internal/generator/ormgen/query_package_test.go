@@ -14,6 +14,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/typegen"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	"github.com/parable-work/superschematic/loader"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // queryPackageOn is go.orm_query_package = "on" with FindPage off, as a
@@ -22,7 +23,8 @@ var queryPackageOn = naming.Naming{Go: naming.GoConfig{ORMQueryPackage: naming.G
 
 // TestQueryPackageCompiles writes fixture-db's ORM with its filters in the
 // package query/ and builds and vets it, with a caller outside the ORM that
-// uses the filters by the names it always had. A second write with the
+// uses the filters by the names it always had. Its Tenant has a field named
+// conditions, as the filters' clause builder is. A second write with the
 // option off puts query.go back in the ORM's package and removes query/.
 func TestQueryPackageCompiles(t *testing.T) {
 	if testing.Short() {
@@ -32,6 +34,17 @@ func TestQueryPackageCompiles(t *testing.T) {
 	schema, err := loader.LoadService(filepath.Join(fixturesDir, name))
 	if err != nil {
 		t.Fatalf("load %s: %v", name, err)
+	}
+	renamed := false
+	for _, typ := range schema.Types {
+		for _, field := range typ.Fields {
+			if typ.Name == "Tenant" && field.Name == "name" {
+				field.Name, renamed = "conditions", true
+			}
+		}
+	}
+	if !renamed {
+		t.Fatalf("%s has no Tenant.name", name)
 	}
 	paths := testpaths.Local(t)
 	clock := codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
@@ -91,7 +104,7 @@ func TestQueryPackageCompiles(t *testing.T) {
 	if err := os.MkdirAll(caller, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	src := "package caller\n\nimport orm \"" + ormModule + "\"\n\nvar Filter = &orm." + repo + "Filter{}\n\nfunc Where() string {\n\tvar args []interface{}\n\treturn Filter.BuildWhereClause(&args, 0)\n}\n"
+	src := "package caller\n\nimport orm \"" + ormModule + "\"\n\nvar Filter = &orm." + repo + "Filter{}\n"
 	if err := os.WriteFile(filepath.Join(caller, "caller.go"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -146,5 +159,57 @@ func TestQueryPackageRefusals(t *testing.T) {
 	output.Access = &AccessModel{Held: true}
 	if got := queryPackageRefusals(output); !slices.Contains(got, "its reads keep to an access scope") {
 		t.Fatalf("refusals of a held database: %q", got)
+	}
+}
+
+// TestQueryPackageRefusesSeats keeps one package for a database with a Seats
+// table, whose filters call the ORM's package's ParseUserID.
+func TestQueryPackageRefusesSeats(t *testing.T) {
+	reg := registry.New(naming.Default())
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-seats-db"), loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := Generate(schema, Options{SchemaName: "fixture-seats-db", ModulePath: "example.com/orm", TypesModule: "example.com/types", Naming: queryPackageOn, Registry: reg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := queryPackageRefusals(output); output.QueryPackage || !slices.Equal(got, []string{"a table implements Seats"}) {
+		t.Fatalf("QueryPackage = %v, refusals %q", output.QueryPackage, got)
+	}
+}
+
+// TestWriteORMRelativeDir writes the ORM to a relative directory: query.go
+// goes where the option puts it, under that directory once.
+func TestWriteORMRelativeDir(t *testing.T) {
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		naming naming.Naming
+		want   string
+	}{
+		{"off", naming.Naming{}, "query.go"},
+		{"on", queryPackageOn, filepath.Join("query", "query.go")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output, err := Generate(schema, Options{SchemaName: "fixture-db", ModulePath: "example.com/orm", TypesModule: "example.com/types", Naming: tc.naming})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(t.TempDir())
+			dir := filepath.Join("out", "orm")
+			if err := WriteORM(output, dir); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, tc.want)); err != nil {
+				t.Error(err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "out")); !os.IsNotExist(err) {
+				t.Errorf("the output directory is joined twice (%v)", err)
+			}
+		})
 	}
 }

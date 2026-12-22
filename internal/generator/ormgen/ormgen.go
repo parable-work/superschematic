@@ -2051,8 +2051,9 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 // database held by access carries the caller's access scope, and one with
 // encrypted fields carries the keys: in the package query/ the ORM could set
 // them only through exported fields that every caller could also set. The
-// SQLite repositories declare a method on each filter, and FindPage builds
-// its terms from query.go's unexported page types; neither is split yet.
+// SQLite repositories declare a method on each filter, FindPage builds its
+// terms from query.go's unexported page types, and the seat filters of a
+// Seats table call the ORM's package's ParseUserID; none is split yet.
 func queryPackageRefusals(output *ORMOutput) []string {
 	var refused []string
 	if output.HeldByAccess() {
@@ -2066,6 +2067,9 @@ func queryPackageRefusals(output *ORMOutput) []string {
 	}
 	if !output.OmitFindPage {
 		refused = append(refused, `its go.orm_find_page is "on"`)
+	}
+	if output.HasSeats {
+		refused = append(refused, "a table implements Seats")
 	}
 	return refused
 }

@@ -1552,8 +1552,8 @@ own, `query/` in the ORM's module, with `exports.go`. The ORM's package
 gets `query_aliases.go`: an alias of each exported type, constant and
 variable of `query/`, and a function that calls each exported function.
 Code that uses `<Type>Filter` and the other names of the ORM's package
-compiles as it did. The repositories call each filter's
-`BuildWhereClause` and `Conditions`, which `exports.go` adds.
+compiles as it did. The repositories build each filter's SQL with
+`FilterWhereClause` and `FilterConditions`, which `exports.go` adds.
 
 A database keeps one package under `on` when the ORM's package must reach
 inside its filters:
@@ -1564,7 +1564,9 @@ inside its filters:
 - it lists the `sqlite` dialect: the SQLite repositories add a method to
   each filter;
 - its [`go.orm_find_page`](#goorm_find_page) is `on`: `FindPage` builds
-  its terms from the page types of `query.go`.
+  its terms from the page types of `query.go`;
+- a table implements `Seats`: its seat filters read a user ID with the
+  ORM's package's `ParseUserID`.
 
 So one project-wide value fits databases that differ. Any other value
 fails the load.

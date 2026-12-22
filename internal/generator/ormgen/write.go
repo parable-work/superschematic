@@ -34,7 +34,7 @@ type RepositoryOutput struct {
 
 	// QueryPackage is ORMOutput.QueryPackage: the filters
 	// are in the package query/, so the repository calls their clause
-	// builders by their exported names.
+	// builders through filterWhereClause and filterConditions.
 	QueryPackage bool
 
 	// HeldByAccess is a repository of a database whose reads keep to the
@@ -112,9 +112,9 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 	// query.go and search.go go to the package query/ under
 	// go.orm_query_package = "on", and the files the other
 	// value wrote go.
-	queryDir := outputDir
+	queryDir, queryFile := outputDir, "query.go"
 	if output.QueryPackage {
-		queryDir = filepath.Join(outputDir, "query")
+		queryDir, queryFile = filepath.Join(outputDir, "query"), filepath.Join("query", "query.go")
 		if err := os.MkdirAll(queryDir, 0o755); err != nil {
 			return fmt.Errorf("failed to create query directory: %w", err)
 		}
@@ -129,7 +129,7 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 	}{
 		{"database.tmpl", "database.go"},
 		{"interfaces.tmpl", "interfaces.go"},
-		{"query.tmpl", filepath.Join(queryDir, "query.go")},
+		{"query.tmpl", queryFile},
 		{"utils.tmpl", "utils.go"},
 		{"upsert.tmpl", "upsert.go"},
 		{"transaction.tmpl", "transaction.go"},
@@ -141,11 +141,7 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 	for _, file := range staticFiles {
 		file := file
 		staticTasks = append(staticTasks, func() error {
-			path := file.filename
-			if !filepath.IsAbs(path) {
-				path = filepath.Join(outputDir, path)
-			}
-			if err := generateFile(generator, file.template, path, output); err != nil {
+			if err := generateFile(generator, file.template, filepath.Join(outputDir, file.filename), output); err != nil {
 				return fmt.Errorf("failed to write %s: %w", file.filename, err)
 			}
 			return nil

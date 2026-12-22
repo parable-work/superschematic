@@ -250,7 +250,7 @@ projection_timestamptz = "utc"
 # orm_query_package = "on" writes the Go ORM's filters to a package of their
 # own, query/, with an alias of each name in the ORM's package, so the ORM's
 # package compiles in less memory. A database whose ORM must reach inside its
-# filters (access, encrypted fields, sqlite, FindPage) keeps one package.
+# filters (access, encrypted fields, sqlite, FindPage, Seats) keeps one package.
 # union_member_pick is how a union with no discriminator picks among the
 # members the payload's keys and tags allow: "read" takes the first the
 # payload reads under, its required fields present; "decode" takes the
