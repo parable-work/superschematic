@@ -118,7 +118,67 @@ A generated record or page shows a document as read-only plain text. A generated
 
 ## Search
 
-`@searchable` may name a `RichText` field in `body`, and not as its `title` or `scope`. The index leaves its text out for now: a match is by the row's other fields.
+`@searchable` may name a `RichText` field in `body`, and not as its `title` or `scope`. The index holds the document's plain text (#1348): the words of its paragraphs, headings and code, and an image's `alt` and a file's `name`. A search finds those words, and never the names of blocks, marks or attributes, a link's address or a mention's key.
+
+A write of the document enqueues its row, as a write of any indexed field does, and `reindexSearch` reads documents too. A Collaborative document is indexed when its draft commits. [Search across tables](/superschematic/guides/database-tables/#search-across-tables) says the rest.
+
+## Links and backlinks
+
+A document points at rows: with a `rowLink` mark, a `mention`, and each `Relation` attribute of a block of your own. When its table also declares [`@references`](/superschematic/guides/database-tables/#references-and-files-on-any-row), the database keeps those rows as references of the row that holds the document (#1348). A page then finds the pages that link to it. There is no option to set.
+
+```ts
+@audience<Page>({ owner: 'owner' })
+@references<Page>({ tables: [Page, Invoice], cleared: ReferenceCleared })
+export abstract class Page {
+  @key id: AutoGenerate<Identity.UUID>;
+  title: string;
+  body?: RichText<{ blocks: [InvoiceCard] }>;
+  owner: Identity.UUID;
+}
+```
+
+```ts
+const plan = await orm.page.createOne({ title: 'Plan', owner: alice });
+const notes = await orm.page.createOne({
+  title: 'Notes',
+  owner: alice,
+  body: {
+    type: 'doc',
+    content: [{
+      type: 'paragraph',
+      content: [
+        { type: 'text', text: 'See ' },
+        { type: 'text', text: 'the plan', marks: [{ type: 'rowLink', attrs: { table: 'Page', key: plan.id } }] },
+      ],
+    }],
+  },
+});
+
+const { items } = await orm.references.referencedBy({ table: 'Page', key: plan.id });
+// [{ table: 'Page', key: notes.id, via: 'reference', role: '@document' }]
+```
+
+A trigger keeps the references in the transaction of the write. It covers every way to write the row: each language's repositories, a bulk write, a Collaborative commit and plain SQL. A write that leaves the links as they were changes no reference.
+
+- **Roles.** A document's references have the role `@document`. It is `DOCUMENT_ROLE` in TypeScript, `rowrefs.DocumentRole` in Go and `rowfeatures::DOCUMENT_ROLE` in Rust. The ones your app adds have any other role. `add`, `remove` and `file` refuse `@document`, and a `remove` with no role leaves a document's references in place. `maxPerRow` counts your app's alone.
+- **Several documents.** The references of a row are those of all its `RichText` fields together, each target once.
+- **Which rows.** Only a row of a table that `tables` lists, and one that is there. Of a `@tenantScoped` table, only a row of the same tenant. The document keeps every other link, and no error is raised.
+- **A row that comes later.** A link to a row that does not exist yet becomes a reference at the next write of the document. On SQLite and D1 this includes a link to a row that the same statement inserts later.
+- **Deletes.** A target's delete clears the reference and sends a `cleared` message with the role `@document`. The document still names the row. A soft-deleted target or page is left out of every read, and its references come back with it.
+- **Merges.** `mergeInto` moves the reference to the row that stays. The document still names the row that is gone, so the next write of the document drops the reference. Change the link when you merge.
+- **Who sees them.** Reads keep to what the caller may read, as for any reference. A backlink from a page the reader may not see is left out.
+
+A migration that adds `@references` or a `RichText` field to a table with rows reads the documents there are, and one that takes either away deletes the `@document` references ([Migrations](/superschematic/reference/migrations/)).
+
+To build the references of every document again, set the field to itself:
+
+```sql
+UPDATE page SET body = body;
+```
+
+On a `@versioned` table this adds a version of each row.
+
+The trigger reads the whole document. For one of 200, 1000 and 3000 blocks a write takes about 1, 4 and 14 ms longer on Postgres, and about 1.5, 6 and 19 ms on SQLite.
 
 ## Edit together
 
