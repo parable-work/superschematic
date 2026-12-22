@@ -1173,6 +1173,16 @@ jobs:
           bun run typecheck
           bun run test
 
+      - name: runtime/richtext/typescript typecheck + build + test (Bun and Node.js)
+        # The browser half of a RichText field (#1348). Its test in a real
+        # browser, `bun run test:browser`, is not run here: the job installs
+        # no browser.
+        working-directory: runtime/richtext/typescript
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun run test
+
       - name: runtime/rules-handler/typescript typecheck + build + test (wasm32 build, Bun and Node.js)
         # Development mode's handler built for wasm32 (D117): every rules
         # transcript and rules-dev's store session replayed over bun:sqlite,

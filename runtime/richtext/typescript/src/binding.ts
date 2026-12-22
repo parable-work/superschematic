@@ -102,7 +102,7 @@ export class RichTextBinding {
     return this.editorSchema.topNodeType.create(null, this.editorSchema.nodes['paragraph']!.create());
   }
 
-  /** The document the draft holds, as the row will. */
+  /** The document the draft holds, as ProseMirror's JSON: each block has its id, and a null stands for an attribute it has not. */
   toJSON(): RichTextDocument {
     return this.tree.read().toJSON() as RichTextDocument;
   }
