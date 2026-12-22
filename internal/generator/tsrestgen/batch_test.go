@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
@@ -13,6 +14,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/pgtest"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
+	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
@@ -26,27 +28,44 @@ const (
 	batchOpDB  = "fixture-batch-op-db"
 )
 
-// batchOpFixture is batchOpAPI with its database and apigen's endpoints for
-// it, over the table its database declares for its idempotency keys.
+// batchOpImportAPI is the API over batchOpImportDB of the import the API
+// routes guide writes out (#820).
+const (
+	batchOpImportAPI = "fixture-batch-op-import-api"
+	batchOpImportDB  = "fixture-batch-op-import-db"
+)
+
+// batchOpFixture is batchOpAPI over batchOpDB, whose repositories are of
+// the type FixtureBatchOpDbOrm.
 func batchOpFixture(t *testing.T) apiFixture {
 	t.Helper()
+	return batchOpFixtureOf(t, batchOpAPI, batchOpDB, "FixtureBatchOpDbOrm")
+}
+
+// batchOpFixtureOf is api with its database, whose repositories are of the
+// type orm, and apigen's endpoints for it, over the table its database
+// declares for its idempotency keys, if it declares one.
+func batchOpFixtureOf(t *testing.T, api, database, orm string) apiFixture {
+	t.Helper()
 	reg := registry.New(naming.Default())
-	db, err := loader.LoadService(filepath.Join(fixturesDir, batchOpDB), loader.WithRegistry(reg))
+	db, err := loader.LoadService(filepath.Join(fixturesDir, database), loader.WithRegistry(reg))
 	if err != nil {
-		t.Fatalf("load %s: %v", batchOpDB, err)
+		t.Fatalf("load %s: %v", database, err)
 	}
-	schema, err := loader.LoadService(filepath.Join(fixturesDir, batchOpAPI), loader.WithRegistry(reg))
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, api), loader.WithRegistry(reg))
 	if err != nil {
-		t.Fatalf("load %s: %v", batchOpAPI, err)
+		t.Fatalf("load %s: %v", api, err)
 	}
-	table, err := sqlutil.IdempotencyTableOf(db)
-	if err != nil {
-		t.Fatal(err)
+	var table *ir.IdempotencyTable
+	if db.IdempotencyKeysTable() != nil {
+		if table, err = sqlutil.IdempotencyTableOf(db); err != nil {
+			t.Fatal(err)
+		}
 	}
-	deps := map[string]*ir.Schema{batchOpDB: db}
+	deps := map[string]*ir.Schema{database: db}
 	endpoints, err := apigen.Generate(schema, apigen.Options{
 		Provider:         sessionauth.Provider{},
-		SchemaName:       batchOpAPI,
+		SchemaName:       api,
 		Dependencies:     deps,
 		Clock:            fixedClock,
 		ToolInvocation:   reg.ToolInvocationPolicy(),
@@ -55,11 +74,11 @@ func batchOpFixture(t *testing.T) apiFixture {
 	if err != nil {
 		t.Fatalf("apigen.Generate: %v", err)
 	}
-	return apiFixture{name: batchOpAPI, schema: schema, deps: deps, endpoints: endpoints, registry: reg, depsInfo: DepsInfo{
-		Database:             batchOpDB,
+	return apiFixture{name: api, schema: schema, deps: deps, endpoints: endpoints, registry: reg, depsInfo: DepsInfo{
+		Database:             database,
 		Dialect:              "postgres",
-		ORM:                  "FixtureBatchOpDbOrm",
-		DatabaseTypesPackage: "@schemas/fixture-batch-op-db-types",
+		ORM:                  orm,
+		DatabaseTypesPackage: naming.Default().NpmTypesPackage(database),
 	}}
 }
 
@@ -74,16 +93,7 @@ func TestGeneratedBatchOpEndToEnd(t *testing.T) {
 	fixture := batchOpFixture(t)
 	tree := materializeAPI(t, fixture)
 	tree.typeCheck(t)
-	ddl, err := sqlgen.Generate(fixture.deps[batchOpDB], sqlgen.Options{SchemaName: batchOpDB})
-	if err != nil {
-		t.Fatalf("generate %s's DDL: %v", batchOpDB, err)
-	}
-	dir := filepath.Join(tree.root, "sql", batchOpDB)
-	if err := sqlgen.WriteDDL(ddl, dir); err != nil {
-		t.Fatalf("write %s's DDL: %v", batchOpDB, err)
-	}
-	createSQL := filepath.Join(dir, "test-create.sql")
-	pgtest.WriteCreateSQL(t, filepath.Join(dir, "create.sql"), createSQL)
+	createSQL := batchOpPostgresSQL(t, tree, fixture.deps[batchOpDB])
 	runBatchOp(t, tree, "CREATE_SQL="+createSQL, "SUPERSCHEMATIC_RULES_TEST_DATABASE_URL="+dsn)
 }
 
@@ -125,4 +135,86 @@ func runBatchOp(t *testing.T, tree *generatedTree, env ...string) {
 		t.Fatalf("batch_op_runtime.test.ts failed: %v\n%s", err, out)
 	}
 	t.Logf("%s", out)
+}
+
+// batchOpPostgresSQL writes the Postgres create.sql of db into tree, as a
+// test's own schema takes it, and returns its path.
+func batchOpPostgresSQL(t *testing.T, tree *generatedTree, db *ir.Schema) string {
+	t.Helper()
+	ddl, err := sqlgen.Generate(db, sqlgen.Options{SchemaName: db.Name})
+	if err != nil {
+		t.Fatalf("generate %s's DDL: %v", db.Name, err)
+	}
+	dir := filepath.Join(tree.root, "sql", db.Name)
+	if err := sqlgen.WriteDDL(ddl, dir); err != nil {
+		t.Fatalf("write %s's DDL: %v", db.Name, err)
+	}
+	createSQL := filepath.Join(dir, "test-create.sql")
+	pgtest.WriteCreateSQL(t, filepath.Join(dir, "create.sql"), createSQL)
+	return createSQL
+}
+
+// TestGeneratedBatchOpImport type-checks the import the API routes guide
+// writes out (#820), testdata/batch_op_import.ts, against the API and the
+// database it is written for, and runs it on Postgres when the database is
+// there: an upload's lines become contacts, as whoever uploaded them, once
+// each, and a line the database refuses says why.
+func TestGeneratedBatchOpImport(t *testing.T) {
+	fixture := batchOpFixtureOf(t, batchOpImportAPI, batchOpImportDB, "FixtureBatchOpImportDbOrm")
+	tree := materializeAPI(t, fixture)
+	tree.stage(t, "batch_op_import.ts")
+	tree.typeCheck(t)
+	dsn := os.Getenv("SUPERSCHEMATIC_RULES_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set SUPERSCHEMATIC_RULES_TEST_DATABASE_URL to run the guide's import against Postgres")
+	}
+	testFile := tree.stage(t, "batch_op_import.test.ts")
+	run := exec.Command(tree.bun, "test", testFile, "--timeout=120000")
+	run.Dir = tree.apiDir
+	run.Env = append(os.Environ(),
+		"CREATE_SQL="+batchOpPostgresSQL(t, tree, fixture.deps[batchOpImportDB]),
+		"SUPERSCHEMATIC_RULES_TEST_DATABASE_URL="+dsn,
+	)
+	if out, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("batch_op_import.test.ts failed: %v\n%s", err, out)
+	}
+}
+
+// TestBatchOpImportRecipeIsTheGuides holds each TypeScript snippet of the
+// guide's import to the files TestGeneratedBatchOpImport checks and runs,
+// but for the names of the reader's own packages.
+func TestBatchOpImportRecipeIsTheGuides(t *testing.T) {
+	root := testpaths.RepoRoot(t)
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	services := "internal/loader/tsreader/testdata/services/"
+	tested := strings.NewReplacer(
+		"@schemas/fixture-batch-op-import-db", "@acme/contacts-db",
+		"'./index'", "'@acme/contacts-api'",
+	).Replace(strings.Join([]string{
+		read(services + batchOpImportDB + "/src/contacts.schema.ts"),
+		read(services + batchOpImportAPI + "/src/contacts.schema.ts"),
+		read("internal/generator/tsrestgen/testdata/batch_op_import.ts"),
+	}, "\n"))
+	_, section, found := strings.Cut(read("docs/src/content/docs/guides/api-routes.mdx"), "\n### Import rows from a file\n")
+	if !found {
+		t.Fatal("the API routes guide has no section on an import")
+	}
+	section, _, _ = strings.Cut(section, "\n### ")
+	blocks := strings.Split(section, "```ts\n")[1:]
+	if len(blocks) == 0 {
+		t.Fatal("the guide's import has no snippet")
+	}
+	for _, block := range blocks {
+		snippet, _, _ := strings.Cut(block, "```")
+		if !strings.Contains(tested, snippet) {
+			t.Errorf("the guide's import quotes code no test runs:\n%s", snippet)
+		}
+	}
 }
