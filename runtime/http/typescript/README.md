@@ -99,6 +99,13 @@ Its entry points:
   refusal of the behaviors' core what `behaviorOperation` answers. They
   read a table's columns from the definition its repository holds and
   know an error by its shape, importing neither `pg` nor the repositories.
+  `batchOperation` (`src/batch-routes.ts`) runs one of them, or a behavior
+  operation, once for each id of a batch in one transaction (#819): all or
+  nothing, or each row in a savepoint, and again from its start when the
+  database ends it to break a deadlock. `exportStream`
+  (`src/export-routes.ts`) streams a list's pages as NDJSON, a page each
+  time its client has taken the one before, and ends with an `$end` or an
+  `$error` line (#820).
   `behaviorCaller` and `behaviorOperation` (`src/behavior-routes.ts`) are
   the handlers of a generated router's behavior operations (D103), the
   routes an API's `@behaviorOperations` sets add, which run each operation

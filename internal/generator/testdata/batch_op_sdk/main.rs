@@ -10,7 +10,10 @@ fn query(title: &str) -> ExportTasksQueryParams {
     ExportTasksQueryParams {
         sort: Some(vec![ExportTasksSortTerm::PriorityDesc].into()),
         filter: Some(ExportTasksFilter {
-            title: Some(Text::eq(title.to_string())),
+            title: Some(Text {
+                eq: Some(title.to_string()),
+                ..Default::default()
+            }),
             ..Default::default()
         }),
     }

@@ -47,6 +47,12 @@ This crate provides:
   router's decode and an in-process call each unbind once and bind once,
   and a cursor sent with another sort is the 400 `SORTED_CURSOR_DETAIL`.
   `tests/page_parity.rs` runs `runtime/http/testdata/page_parity.json`
+- `batch` and `export`: a batch of a table or behavior operation, each id
+  in one transaction, all or nothing or each row in a savepoint, run again
+  from its start when the database ends it to break a deadlock (#819); and
+  `export_response`, a list's pages as NDJSON, a page each time its client
+  has taken the one before, ending with an `$end` or an `$error` line
+  (#820). The twins of Go's `batch` and `paging.Export`.
 - `filter`: the filters of a list operation (`FilterBy`, D106), the twin
   of Go's `filterparse` and TypeScript's `filter.ts`. An operation's spec
   is `FilterSpec::new(&[FieldSpec::new("stateId", &[Operator::Eq,

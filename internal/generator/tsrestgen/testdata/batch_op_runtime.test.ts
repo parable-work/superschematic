@@ -369,3 +369,26 @@ describe('exports', () => {
     expect(pool!.idleCount).toBe(pool!.totalCount);
   });
 });
+
+describe('the MCP endpoint', () => {
+  const mcp = async (method: string, params: object = {}): Promise<any> => {
+    const response = await send('POST', 'mcp', owner, { jsonrpc: '2.0', id: 1, method, params }, { accept: 'application/json, text/event-stream' });
+    const text = await response.text();
+    return JSON.parse(text.slice(text.indexOf('{')));
+  };
+
+  test('a batch is a tool where its operation is one, and an export is none', async () => {
+    const names = (await mcp('tools/list')).result.tools.map((tool: { name: string }) => tool.name);
+    expect(names).toEqual(expect.arrayContaining(['update_task', 'batch_update_task', 'batch_delete_task', 'batch_task_status_transition', 'list_tasks']));
+    expect(names.filter((name: string) => name.includes('export'))).toEqual([]);
+  });
+
+  test('calling a batch writes its rows', async () => {
+    const board = await newBoard();
+    const [a, b] = [await newTask(board, 'a'), await newTask(board, 'b')];
+    const called = (await mcp('tools/call', { name: 'batch_update_task', arguments: { ids: [a.id, NOWHERE, b.id], input: { title: 'by tool' }, onError: 'continue' } })).result;
+    expect(called.isError).toBeFalsy();
+    expect(called.structuredContent.results.map((row: any) => row.ok)).toEqual([true, false, true]);
+    expect([await titleOf(a), await titleOf(b)]).toEqual(['by tool', 'by tool']);
+  });
+});

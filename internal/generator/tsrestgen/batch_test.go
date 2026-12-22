@@ -74,7 +74,7 @@ func batchOpFixtureOf(t *testing.T, api, database, orm string) apiFixture {
 	if err != nil {
 		t.Fatalf("apigen.Generate: %v", err)
 	}
-	return apiFixture{name: api, schema: schema, deps: deps, endpoints: endpoints, registry: reg, depsInfo: DepsInfo{
+	return apiFixture{name: api, schema: schema, deps: deps, endpoints: endpoints, registry: reg, mcp: true, depsInfo: DepsInfo{
 		Database:             database,
 		Dialect:              "postgres",
 		ORM:                  orm,

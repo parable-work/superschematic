@@ -286,7 +286,7 @@ for await (const task of sdk.tasks.exportTasks(boardId, { filter: { status: 'ope
 | Language | The method returns | A loop |
 | --- | --- | --- |
 | TypeScript | `AsyncIterable<TaskView>` | `for await (const task of sdk.tasks.exportTasks(boardId))` |
-| Go | `iter.Seq2[*types.TaskView, error]` | `for task, err := range client.TasksNamespace.ExportTasks(ctx, boardID, nil)` |
+| Go | `iter.Seq2[types.TaskView, error]` | `for task, err := range client.TasksNamespace.ExportTasks(ctx, boardID, nil)` |
 | Python | `Iterator[TaskView]` | `for task in sdk.tasks.export_tasks(board_id):` |
 | Rust | `Result<runtime::ExportRows<TaskView>, SDKError>` | `while let Some(task) = rows.next().await { let task = task?; }` |
 

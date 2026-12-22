@@ -464,6 +464,58 @@ func TestBatchOp(t *testing.T) {
 		equal(t, "another batch", s.keyed(t, "POST", batchUpdate, owner, body, "batch-1").status, 422)
 	})
 
+	t.Run("a batch is a tool where its operation is one, and an export is none", func(t *testing.T) {
+		mcp := func(method string, params object) object {
+			t.Helper()
+			encoded, err := json.Marshal(object{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request, err := http.NewRequest("POST", s.base+"/api/mcp", bytes.NewReader(encoded))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Accept", "application/json, text/event-stream")
+			request.Header.Set("Authorization", "Bearer "+owner)
+			response, err := http.DefaultClient.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			raw, _ := io.ReadAll(response.Body)
+			var message struct{ Result object }
+			if err := json.Unmarshal(raw[max(bytes.IndexByte(raw, '{'), 0):], &message); err != nil || message.Result == nil {
+				t.Fatalf("%s: %d %s", method, response.StatusCode, raw)
+			}
+			return message.Result
+		}
+		listed := map[string]bool{}
+		for _, tool := range mcp("tools/list", object{})["tools"].([]any) {
+			name := tool.(object)["name"].(string)
+			listed[name] = true
+			if strings.Contains(name, "export") {
+				t.Errorf("the tool %s is an export's", name)
+			}
+		}
+		for _, name := range []string{"update_task", "batch_update_task", "batch_delete_task", "batch_task_status_transition"} {
+			if !listed[name] {
+				t.Errorf("%s is no tool: %v", name, listed)
+			}
+		}
+		board := s.board(t)
+		a, b := s.task(t, board, "a", nil), s.task(t, board, "b", nil)
+		called := mcp("tools/call", object{"name": "batch_update_task", "arguments": object{
+			"ids": []string{a, nowhere, b}, "input": object{"title": "by tool"}, "onError": "continue",
+		}})
+		content, ok := called["structuredContent"].(object)
+		if !ok {
+			t.Fatalf("batch_update_task answered %v", called)
+		}
+		equal(t, "ok", oks(content), []bool{true, false, true})
+		equal(t, "titles", s.field(t, "title", a, b), []any{"by tool", "by tool"})
+	})
+
 	t.Run("batches over the same rows in opposite orders end, and none is half done", func(t *testing.T) {
 		board := s.board(t)
 		var ids []string

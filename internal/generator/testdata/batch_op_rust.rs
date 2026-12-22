@@ -125,6 +125,24 @@ impl App {
         answer.body["data"].clone()
     }
 
+    /// The result of an MCP request its owner makes.
+    async fn mcp(&self, method: &str, params: Value) -> Value {
+        let message = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let request = Request::post("/api/mcp")
+            .header(http::header::AUTHORIZATION, format!("Bearer {}", self.owner))
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .header(http::header::ACCEPT, "application/json, text/event-stream")
+            .body(Body::from(message.to_string()))
+            .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        let answer = text.find('{').and_then(|start| text[start..].lines().next()).unwrap_or(&text);
+        let answer: Value = serde_json::from_str(answer).unwrap_or_else(|_| panic!("{method}: {text}"));
+        assert!(answer["result"].is_object(), "{method}: {answer}");
+        answer["result"].clone()
+    }
+
     async fn board(&self) -> String {
         key(&self.ok(Method::POST, "boards", &self.owner, Some(json!({"name": "Board"}))).await)
     }
@@ -351,6 +369,19 @@ async fn batches_and_an_export() {
     let body = json!({"ids": [a], "input": {"title": "once"}});
     assert_eq!(app.keyed(Method::POST, BATCH_UPDATE, owner, Some(&body), Some("batch-1")).await.status, 422);
     case("one Idempotency-Key covers a batch");
+
+    let tools = app.mcp("tools/list", json!({})).await;
+    let tools: Vec<&str> = tools["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
+    for tool in ["update_task", "batch_update_task", "batch_delete_task", "batch_task_status_transition"] {
+        assert!(tools.contains(&tool), "{tool} is no tool: {tools:?}");
+    }
+    assert!(!tools.iter().any(|tool| tool.contains("export")), "{tools:?}");
+    let ids = app.tasks(&board, &["a", "b"]).await;
+    let arguments = json!({"ids": [ids[0], nowhere, ids[1]], "input": {"title": "by tool"}, "onError": "continue"});
+    let called = app.mcp("tools/call", json!({"name": "batch_update_task", "arguments": arguments})).await;
+    assert_eq!(oks(&called["structuredContent"]), [true, false, true], "{called}");
+    assert_eq!(app.field("title", &[&ids[0], &ids[1]]).await, json!(["by tool", "by tool"]));
+    case("a batch is a tool where its operation is one, and an export is none");
 
     let ids = app.tasks(&board, &["a", "b", "c", "d"]).await;
     let back: Vec<&String> = ids.iter().rev().collect();

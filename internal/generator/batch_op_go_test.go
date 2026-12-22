@@ -44,6 +44,7 @@ var (
 		"each row written leaves its own event, and a row rolled back leaves none",
 		"a batch refuses an id twice, none, and more than its limit",
 		"one Idempotency-Key covers a batch",
+		"a batch is a tool where its operation is one, and an export is none",
 		"batches over the same rows in opposite orders end, and none is half done",
 		"an export streams the rows its caller reads, filtered and in order, and says it is whole",
 		"an export refused before its first row answers the list's problem",
@@ -64,7 +65,7 @@ func batchOpBuild(t *testing.T, dialect, language, createSQL string) string {
 	outputRoot := testpaths.TempDir(t)
 	batchOpRun(t, outputRoot, func(db, api *schemaconfig.SchemaConfig) {
 		db.Outputs["sql"] = map[string]any{"dialects": []any{dialect, map[string]string{"postgres": "sqlite", "sqlite": "postgres"}[dialect]}}
-		api.Outputs["api"] = map[string]any{"enabled": true, "language": language}
+		api.Outputs["api"] = map[string]any{"enabled": true, "language": language, "mcp": true}
 		api.Outputs["types"] = map[string]any{strings.ToLower(language): map[string]any{"enabled": true}}
 		delete(api.Outputs, "sdk")
 	})
