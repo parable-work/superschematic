@@ -98,8 +98,8 @@ pub struct SearchFiles {
 /// type, and whether its wire form is base62; the columns an index row's
 /// title, body and scope are of, a RichText field's in the body being the
 /// expression of its document's plain text (#1348); a soft-deleting
-/// table's `deleted_at`; an `@audience` table's resolved columns; and the sub-tables whose text it
-/// holds.
+/// table's `deleted_at`; an `@audience` table's resolved columns; and the
+/// sub-tables whose text it holds.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(missing_docs)]
