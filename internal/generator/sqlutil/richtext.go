@@ -193,36 +193,41 @@ func (r DocumentRefs) PostgresSQL(table, row, holder, tenant string) string {
 }
 
 // SQLiteSQL is [DocumentRefs.PostgresSQL] on SQLite and D1. A document's
-// node is found by the row json_tree has for its type, and its key by that
-// row's path, so the text of the nodes between is never written out.
+// node is the row json_tree has for its type beside the one it has for its
+// attributes, one parent's, so each document is read once however many
+// references it holds, and no text of the nodes between is written out.
 func (r DocumentRefs) SQLiteSQL(table, row, holder, tenant string) string {
-	docs := make([]string, len(r.Columns))
-	for i, column := range r.Columns {
-		docs[i] = "(" + sqliteJSON(row+"."+column) + ")"
-	}
-	doc, from := "doc.column1", "(VALUES "+strings.Join(docs, ", ")+") AS doc"
-	if table != "" {
+	// Each document of a row has a number, since json_tree counts each
+	// one's nodes for itself.
+	var doc, from, group string
+	if table == "" {
+		docs := make([]string, len(r.Columns))
+		for i, column := range r.Columns {
+			docs[i] = fmt.Sprintf("(%d, %s)", i, sqliteJSON(row+"."+column))
+		}
+		doc, from, group = "doc.column2", "(VALUES "+strings.Join(docs, ", ")+") AS doc", "doc.column1"
+	} else {
 		// A subquery in FROM reads no other table of it, so the documents
 		// of a row are counted out beside it.
-		doc, from = sqliteJSON(row+"."+r.Columns[0]), table+" AS "+row
-		if len(r.Columns) > 1 {
-			parts, cases := make([]string, len(r.Columns)), ""
-			for i, column := range r.Columns {
-				parts[i] = fmt.Sprintf("(%d)", i)
-				cases += fmt.Sprintf(" WHEN %d THEN %s", i, sqliteJSON(row+"."+column))
-			}
-			doc, from = "CASE part.column1"+cases+" END", from+" CROSS JOIN (VALUES "+strings.Join(parts, ", ")+") AS part"
+		parts, cases := make([]string, len(r.Columns)), ""
+		for i, column := range r.Columns {
+			parts[i] = fmt.Sprintf("(%d)", i)
+			cases += fmt.Sprintf(" WHEN %d THEN %s", i, sqliteJSON(row+"."+column))
 		}
+		doc, from, group = "CASE part.column1"+cases+" END", table+" AS "+row+" CROSS JOIN (VALUES "+strings.Join(parts, ", ")+") AS part", row+"."+holder+", part.column1"
 	}
-	at := func(name string) string { return QuoteLiteral(`.attrs."` + name + `"`) }
-	named := "SELECT DISTINCT " + row + "." + holder + " AS holder" + tenantAs(row, tenant) +
-		", coalesce(kind.column3, json_extract(" + doc + ", node.path || '.attrs.table')) AS target, CAST(json_extract(" + doc + ", node.path || kind.column2) AS TEXT) AS key\n" +
+	at := func(name string) string { return QuoteLiteral(`$."` + name + `"`) }
+	columns := "holder"
+	if tenant != "" {
+		columns += ", tenant"
+	}
+	named := "SELECT DISTINCT " + columns + ", coalesce(kind.column3, json_extract(node.attrs, '$.table')) AS target, CAST(json_extract(node.attrs, kind.column2) AS TEXT) AS key FROM (\n" +
+		"      SELECT " + row + "." + holder + " AS holder" + tenantAs(row, tenant) + ", max(CASE node.key WHEN 'type' THEN node.atom END) AS type, max(CASE node.key WHEN 'attrs' THEN node.value END) AS attrs\n" +
 		"      FROM " + from + "\n" +
 		"      CROSS JOIN json_tree(" + doc + ") AS node\n" +
-		"      CROSS JOIN (VALUES " + r.kinds(at) + ") AS kind\n" +
-		// A quote is in the path of a name no document has, and may not be
-		// in one json_extract takes.
-		"      WHERE node.key = 'type' AND node.type = 'text' AND node.atom IN (" + quoteAll(r.types()) + ") AND kind.column1 = node.atom AND instr(node.path, '\"') = 0"
+		"      WHERE (node.key = 'type' AND node.atom IN (" + quoteAll(r.types()) + ")) OR (node.key = 'attrs' AND node.type = 'object')\n" +
+		"      GROUP BY " + group + ", node.parent\n" +
+		"      ) AS node JOIN (VALUES " + r.kinds(at) + ") AS kind ON kind.column1 = node.type"
 	if r.hasUUIDTarget() {
 		named = "SELECT named.*, " + SQLiteUUIDFromText("named.key") + " AS uuid FROM (\n      " + named + "\n    ) AS named"
 	}
