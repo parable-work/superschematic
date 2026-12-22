@@ -3610,16 +3610,72 @@ mod restore_script_tests {
 
     #[test]
     fn spot_eligibility_routes_only_stateless_first_attempt_leaves() {
-        assert!(!spot_eligible_for_claim("off", "page-shard-1-of-12", false, false, false));
-        assert!(!spot_eligible_for_claim("", "page-shard-1-of-12", false, false, false));
-        assert!(spot_eligible_for_claim("shards", "page-shard-1-of-12", false, false, false));
-        assert!(!spot_eligible_for_claim("shards", "rust-deps", false, false, false));
-        assert!(!spot_eligible_for_claim("shards", "plan", true, false, false));
-        assert!(!spot_eligible_for_claim("shards", "e2e-shard-1-of-4", false, true, false));
+        assert!(!spot_eligible_for_claim(
+            "off",
+            "page-shard-1-of-12",
+            false,
+            false,
+            false
+        ));
+        assert!(!spot_eligible_for_claim(
+            "",
+            "page-shard-1-of-12",
+            false,
+            false,
+            false
+        ));
+        assert!(spot_eligible_for_claim(
+            "shards",
+            "page-shard-1-of-12",
+            false,
+            false,
+            false
+        ));
+        assert!(!spot_eligible_for_claim(
+            "shards",
+            "rust-deps",
+            false,
+            false,
+            false
+        ));
+        assert!(!spot_eligible_for_claim(
+            "shards", "plan", true, false, false
+        ));
+        assert!(!spot_eligible_for_claim(
+            "shards",
+            "e2e-shard-1-of-4",
+            false,
+            true,
+            false
+        ));
         // Preemption replay ALWAYS forces On-Demand placement.
-        assert!(!spot_eligible_for_claim("shards", "page-shard-1-of-12", false, false, true));
-        assert!(spot_eligible_for_claim("all_non_plan", "rust-deps", false, false, false));
-        assert!(!spot_eligible_for_claim("all_non_plan", "plan", true, false, false));
-        assert!(!spot_eligible_for_claim("all_non_plan", "rust-deps", false, false, true));
+        assert!(!spot_eligible_for_claim(
+            "shards",
+            "page-shard-1-of-12",
+            false,
+            false,
+            true
+        ));
+        assert!(spot_eligible_for_claim(
+            "all_non_plan",
+            "rust-deps",
+            false,
+            false,
+            false
+        ));
+        assert!(!spot_eligible_for_claim(
+            "all_non_plan",
+            "plan",
+            true,
+            false,
+            false
+        ));
+        assert!(!spot_eligible_for_claim(
+            "all_non_plan",
+            "rust-deps",
+            false,
+            false,
+            true
+        ));
     }
 }

@@ -223,6 +223,17 @@ func londonDay(days int) string {
 	return at.Format("2006-01-02") + "T09:00"
 }
 
+// everyMonthDay is londonDay on a day every month has: a monthly rule from
+// the 29th, 30th or 31st has no occurrence in a shorter month.
+func everyMonthDay(days int) string {
+	for {
+		if start := londonDay(days); start[8:10] <= "28" {
+			return start
+		}
+		days++
+	}
+}
+
 func ptr[T any](v T) *T { return &v }
 
 // keyOf is the n-th key of a kind, the same on both databases.
@@ -410,7 +421,7 @@ func recurrenceCases(t *testing.T, db recurrenceDB, query queryFunc) map[string]
 	}
 
 	t.Run("a calendar rule plans the core's dates up to the horizon across a change of the clocks, moved after weekends and off the row calendar holidays", func(t *testing.T) {
-		start := londonDay(40)
+		start := everyMonthDay(40)
 		// The first due day is a holiday of the east calendar, and so is a
 		// day two months on: each moves to the next business day.
 		later := today.Add(40 * day)

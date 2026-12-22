@@ -132,6 +132,13 @@ function londonDay(daysFromNow: number): string {
   return `${at.toISOString().slice(0, 10)}T09:00`;
 }
 
+/** londonDay on a day every month has: a monthly rule from the 29th, 30th or 31st has no occurrence in a shorter month. */
+function everyMonthDay(daysFromNow: number): string {
+  let start = londonDay(daysFromNow);
+  while (start.slice(8, 10) > '28') start = londonDay(++daysFromNow);
+  return start;
+}
+
 let filings = 0;
 async function newFiling(own: Record<string, unknown> = {}): Promise<string> {
   const row = (await orm.filing.createOne({ title: `Filing ${++filings}`, ...own } as never)) as unknown as Record<string, any>;
@@ -248,7 +255,7 @@ async function workUntil(done: () => Promise<boolean>): Promise<void> {
 }
 
 test('setRecurrence plans the occurrences up to the horizon, moved off the row calendar holidays, and arms the open, remind and overdue deadlines', async () => {
-  const start = londonDay(40);
+  const start = everyMonthDay(40);
   // The first due day is a holiday of the east calendar: it moves to the
   // next business day.
   await orm.holiday.createOne({ calendar: 'east', date: start.slice(0, 10), name: 'Closed' } as never);
