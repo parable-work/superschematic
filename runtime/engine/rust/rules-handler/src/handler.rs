@@ -1688,6 +1688,7 @@ impl<'a> Handler<'a> {
         };
         let model = live.model(type_name)?;
         let conds = filter::compile(model, &live.models, filter_given)?;
+        self.ask_reached(&conds, context)?;
         // A list with no sort of a type whose rows a person orders reads
         // them in that order (#1316).
         let ordered = if sort.is_empty() {
@@ -1754,6 +1755,22 @@ impl<'a> Handler<'a> {
         ))
     }
 
+    /// Asks the policy whether the caller may read each type a filter
+    /// reaches through its relations, as it is asked of the type itself.
+    fn ask_reached(&self, conds: &[filter::Cond], context: &Context) -> Result<(), Refusal> {
+        let mut targets = Vec::new();
+        filter::targets(conds, &mut targets);
+        targets.iter().try_for_each(|target| {
+            self.ask(
+                context.namespace(),
+                &context.caller,
+                AccessAction::Read,
+                target,
+                None,
+            )
+        })
+    }
+
     /// The rows of a type a compiled filter keeps, read as every row of the
     /// type and of each type a relation of the filter reaches; `None`
     /// while a read of them is still to be answered.
@@ -1799,6 +1816,7 @@ impl<'a> Handler<'a> {
         };
         let model = live.model(type_name)?;
         let conds = filter::compile(model, &live.models, filter_given)?;
+        self.ask_reached(&conds, context)?;
         let plan = aggregate::compile(model, group_by, measures, time_zone)?;
         let limit = limit.unwrap_or(DEFAULT_LIMIT);
         if limit == 0 || limit > MAX_LIMIT {

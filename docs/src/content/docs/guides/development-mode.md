@@ -655,6 +655,8 @@ question's.
 - `define` and `publish` ask about the type they name. A define asks once
   its document reads.
 - `describe`, a get, a list and a read of the event queue ask `read`.
+  A filter through a relation asks it of the type the relation reaches
+  too.
 - A create, an update and a delete ask `write`.
 - A behavior's operation asks `write` or `read`, as its declaration says,
   and names itself as `operation`.
