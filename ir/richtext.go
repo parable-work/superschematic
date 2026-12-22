@@ -201,19 +201,3 @@ func (s *Schema) RichTextColumns() []RichTextColumn {
 func IsRichTextNodeType(name string) bool {
 	return slices.ContainsFunc(RichTextNodeTypes, func(t string) bool { return strings.EqualFold(t, name) })
 }
-
-// SearchBody lists the body fields of the table's @searchable whose column
-// holds text. A RichText field's holds JSON, and until the database keeps
-// the document's text in a column of its own, the index leaves it out.
-func (t *TypeDef) SearchBody() []string {
-	if t == nil || t.Searchable == nil {
-		return nil
-	}
-	var out []string
-	for _, name := range t.Searchable.Body {
-		if !slices.ContainsFunc(t.Fields, func(f *FieldDef) bool { return f != nil && f.Name == name && f.IsRichText() }) {
-			out = append(out, name)
-		}
-	}
-	return out
-}

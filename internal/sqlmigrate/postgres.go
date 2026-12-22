@@ -176,7 +176,7 @@ func (p postgresDialect) render(c *change) (rendered, error) {
 	case opDropView, opDropMaterializedView:
 		return one(stepFor(c, dropViewSQL(c.oldView))), nil
 	case opDropTrigger:
-		return one(stepFor(c, "DROP TRIGGER "+q(c.oldTrigger.Name)+" ON "+q(c.table))), nil
+		return one(stepFor(c, append([]string{"DROP TRIGGER " + q(c.oldTrigger.Name) + " ON " + q(c.table)}, c.cleanupStatements()...)...)), nil
 	case opDropFunction:
 		return one(stepFor(c, "DROP FUNCTION "+q(c.oldFunc.Name)+"("+c.oldFunc.Arguments+")")), nil
 	case opDropForeignKey:

@@ -1,0 +1,111 @@
+{
+  "dialect": "sqlite",
+  "from": "753bbc7b1e307a7d842767328faeb8b4fc657e7328f652d413d5a6e2542f79d7",
+  "hash": "41f701ab17416823e741a035cef027d170a6661b780d40e123f592c8b9332de3",
+  "service": "fixture-rich-derive-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "createTable",
+      "phase": "expand",
+      "statements": [
+        "CREATE TABLE \"page_references\" (\n  \"id\" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,\n  \"page_id\" TEXT NOT NULL,\n  \"target_table\" TEXT NOT NULL,\n  \"target_key\" TEXT NOT NULL,\n  \"role\" TEXT DEFAULT '' NOT NULL,\n  \"added_by\" TEXT,\n  \"added_at\" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,\n  PRIMARY KEY (\"id\"),\n  FOREIGN KEY (\"page_id\") REFERENCES \"page\" (\"id\") ON DELETE CASCADE\n)"
+      ],
+      "subject": "table/page_references",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE INDEX \"idx_page_references_target\" ON \"page_references\" (\"target_table\", \"target_key\")"
+      ],
+      "subject": "table/page_references/index/idx_page_references_target",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE UNIQUE INDEX \"uq_page_references_target_role\" ON \"page_references\" (\"page_id\", \"target_table\", \"target_key\", \"role\")"
+      ],
+      "subject": "table/page_references/index/uq_page_references_target_role",
+      "transactional": true
+    },
+    {
+      "index": 4,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER \"trg_invoice_references_clear\" AFTER DELETE ON \"invoice\" FOR EACH ROW\nBEGIN\n  -- The references to the row of Invoice deleted (D154, D182), cleared,\n  -- and the row that held each told on its cleared queue.\n  INSERT INTO \"reference_cleared_queue\" (\"holder_table\", \"holder_key\", \"target_table\", \"target_key\", \"role\")\n    SELECT 'Page', CAST(\"page_id\" AS TEXT), \"target_table\", \"target_key\", \"role\" FROM \"page_references\" WHERE \"target_table\" = 'Invoice' AND \"target_key\" = CAST(OLD.\"id\" AS TEXT);\n  DELETE FROM \"page_references\" WHERE \"target_table\" = 'Invoice' AND \"target_key\" = CAST(OLD.\"id\" AS TEXT);\nEND"
+      ],
+      "subject": "trigger/invoice/trg_invoice_references_clear",
+      "transactional": true
+    },
+    {
+      "index": 5,
+      "op": "replaceTrigger",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_page_references_clear\"",
+        "CREATE TRIGGER \"trg_page_references_clear\" AFTER DELETE ON \"page\" FOR EACH ROW\nBEGIN\n  -- The references to the row of Page deleted (D154, D182), cleared,\n  -- and the row that held each told on its cleared queue.\n  DELETE FROM \"board_references\" WHERE \"target_table\" = 'Page' AND \"target_key\" = CAST(OLD.\"id\" AS TEXT);\n  INSERT INTO \"reference_cleared_queue\" (\"holder_table\", \"holder_key\", \"target_table\", \"target_key\", \"role\")\n    SELECT 'Page', CAST(\"page_id\" AS TEXT), \"target_table\", \"target_key\", \"role\" FROM \"page_references\" WHERE \"target_table\" = 'Page' AND \"target_key\" = CAST(OLD.\"id\" AS TEXT);\n  DELETE FROM \"page_references\" WHERE \"target_table\" = 'Page' AND \"target_key\" = CAST(OLD.\"id\" AS TEXT);\nEND"
+      ],
+      "subject": "trigger/page/trg_page_references_clear",
+      "transactional": true
+    },
+    {
+      "index": 6,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER \"trg_page_references_document_insert\" AFTER INSERT ON \"page\" FOR EACH ROW\nBEGIN\n  -- The rows the documents of a row of Page point at (#1348), kept beside\n  -- the references an app adds, under a role of their own.\n  INSERT INTO \"page_references\" (\"page_id\", \"target_table\", \"target_key\", \"role\")\n  SELECT holder, target, key, '@document' FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"page\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Invoice' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"invoice\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Topic' THEN (SELECT CAST(t.\"slug\" AS TEXT) FROM \"topic\" AS t WHERE t.\"slug\" = named.key)\n      WHEN 'Release' THEN (SELECT CAST(t.\"number\" AS TEXT) FROM \"release\" AS t WHERE t.\"number\" = named.key)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN length(named.key) = 36 AND named.key NOT GLOB '*[^0-9A-Fa-f-]*' AND length(replace(named.key, '-', '')) = 32 AND substr(named.key, 9, 1) || substr(named.key, 14, 1) || substr(named.key, 19, 1) || substr(named.key, 24, 1) = '----' THEN lower(named.key) WHEN length(named.key) BETWEEN 1 AND 22 AND named.key NOT GLOB '*[^0-9A-Za-z]*' THEN (WITH RECURSIVE u(i, a, b, c, d) AS (SELECT 0, 0, 0, 0, 0 UNION ALL SELECT u.i + 1, (u.a * 62 + ((u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u003e\u003e 32)), (u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u0026 4294967295, (u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u0026 4294967295, (u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u0026 4294967295 FROM u WHERE u.i \u003c length(named.key)) SELECT printf('%08x-%04x-%04x-%04x-%04x%08x', u.a, u.b \u003e\u003e 16, u.b \u0026 65535, u.c \u003e\u003e 16, u.c \u0026 65535, u.d) FROM u WHERE u.i = length(named.key) AND u.a \u003c 4294967296) END AS uuid FROM (\n      SELECT DISTINCT NEW.\"id\" AS holder, coalesce(kind.column3, json_extract(doc.column1, node.path || '.attrs.table')) AS target, CAST(json_extract(doc.column1, node.path || kind.column2) AS TEXT) AS key\n      FROM (VALUES (CASE WHEN json_valid(NEW.\"body\") THEN NEW.\"body\" END), (CASE WHEN json_valid(NEW.\"aside\") THEN NEW.\"aside\" END)) AS doc\n      CROSS JOIN json_tree(doc.column1) AS node\n      CROSS JOIN (VALUES ('mention', '.attrs.\"key\"', NULL), ('rowLink', '.attrs.\"key\"', NULL), ('InvoiceCard', '.attrs.\"invoice\"', 'Invoice'), ('InvoiceCard', '.attrs.\"replaces\"', 'Invoice')) AS kind\n      WHERE node.key = 'type' AND node.type = 'text' AND node.atom IN ('mention', 'rowLink', 'InvoiceCard') AND kind.column1 = node.atom AND instr(node.path, '\"') = 0\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ) WHERE true\n  ON CONFLICT DO NOTHING;\nEND"
+      ],
+      "subject": "trigger/page/trg_page_references_document_insert",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:trigger/page/trg_page_references_document_update",
+          "reason": "Backfilling trg_page_references_document_update reads the documents of every row of page.",
+          "subject": "trigger/page/trg_page_references_document_update"
+        }
+      ],
+      "index": 7,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER \"trg_page_references_document_update\" AFTER UPDATE OF \"body\", \"aside\" ON \"page\" FOR EACH ROW\nBEGIN\n  -- The rows the documents of a row of Page point at (#1348), kept beside\n  -- the references an app adds, under a role of their own.\n  DELETE FROM \"page_references\" WHERE \"page_id\" = NEW.\"id\" AND \"role\" = '@document'\n    AND (\"target_table\", \"target_key\") NOT IN (SELECT target, key FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"page\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Invoice' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"invoice\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Topic' THEN (SELECT CAST(t.\"slug\" AS TEXT) FROM \"topic\" AS t WHERE t.\"slug\" = named.key)\n      WHEN 'Release' THEN (SELECT CAST(t.\"number\" AS TEXT) FROM \"release\" AS t WHERE t.\"number\" = named.key)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN length(named.key) = 36 AND named.key NOT GLOB '*[^0-9A-Fa-f-]*' AND length(replace(named.key, '-', '')) = 32 AND substr(named.key, 9, 1) || substr(named.key, 14, 1) || substr(named.key, 19, 1) || substr(named.key, 24, 1) = '----' THEN lower(named.key) WHEN length(named.key) BETWEEN 1 AND 22 AND named.key NOT GLOB '*[^0-9A-Za-z]*' THEN (WITH RECURSIVE u(i, a, b, c, d) AS (SELECT 0, 0, 0, 0, 0 UNION ALL SELECT u.i + 1, (u.a * 62 + ((u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u003e\u003e 32)), (u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u0026 4294967295, (u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u0026 4294967295, (u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u0026 4294967295 FROM u WHERE u.i \u003c length(named.key)) SELECT printf('%08x-%04x-%04x-%04x-%04x%08x', u.a, u.b \u003e\u003e 16, u.b \u0026 65535, u.c \u003e\u003e 16, u.c \u0026 65535, u.d) FROM u WHERE u.i = length(named.key) AND u.a \u003c 4294967296) END AS uuid FROM (\n      SELECT DISTINCT NEW.\"id\" AS holder, coalesce(kind.column3, json_extract(doc.column1, node.path || '.attrs.table')) AS target, CAST(json_extract(doc.column1, node.path || kind.column2) AS TEXT) AS key\n      FROM (VALUES (CASE WHEN json_valid(NEW.\"body\") THEN NEW.\"body\" END), (CASE WHEN json_valid(NEW.\"aside\") THEN NEW.\"aside\" END)) AS doc\n      CROSS JOIN json_tree(doc.column1) AS node\n      CROSS JOIN (VALUES ('mention', '.attrs.\"key\"', NULL), ('rowLink', '.attrs.\"key\"', NULL), ('InvoiceCard', '.attrs.\"invoice\"', 'Invoice'), ('InvoiceCard', '.attrs.\"replaces\"', 'Invoice')) AS kind\n      WHERE node.key = 'type' AND node.type = 'text' AND node.atom IN ('mention', 'rowLink', 'InvoiceCard') AND kind.column1 = node.atom AND instr(node.path, '\"') = 0\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ));\n  INSERT INTO \"page_references\" (\"page_id\", \"target_table\", \"target_key\", \"role\")\n  SELECT holder, target, key, '@document' FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"page\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Invoice' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"invoice\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Topic' THEN (SELECT CAST(t.\"slug\" AS TEXT) FROM \"topic\" AS t WHERE t.\"slug\" = named.key)\n      WHEN 'Release' THEN (SELECT CAST(t.\"number\" AS TEXT) FROM \"release\" AS t WHERE t.\"number\" = named.key)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN length(named.key) = 36 AND named.key NOT GLOB '*[^0-9A-Fa-f-]*' AND length(replace(named.key, '-', '')) = 32 AND substr(named.key, 9, 1) || substr(named.key, 14, 1) || substr(named.key, 19, 1) || substr(named.key, 24, 1) = '----' THEN lower(named.key) WHEN length(named.key) BETWEEN 1 AND 22 AND named.key NOT GLOB '*[^0-9A-Za-z]*' THEN (WITH RECURSIVE u(i, a, b, c, d) AS (SELECT 0, 0, 0, 0, 0 UNION ALL SELECT u.i + 1, (u.a * 62 + ((u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u003e\u003e 32)), (u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u0026 4294967295, (u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u0026 4294967295, (u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u0026 4294967295 FROM u WHERE u.i \u003c length(named.key)) SELECT printf('%08x-%04x-%04x-%04x-%04x%08x', u.a, u.b \u003e\u003e 16, u.b \u0026 65535, u.c \u003e\u003e 16, u.c \u0026 65535, u.d) FROM u WHERE u.i = length(named.key) AND u.a \u003c 4294967296) END AS uuid FROM (\n      SELECT DISTINCT NEW.\"id\" AS holder, coalesce(kind.column3, json_extract(doc.column1, node.path || '.attrs.table')) AS target, CAST(json_extract(doc.column1, node.path || kind.column2) AS TEXT) AS key\n      FROM (VALUES (CASE WHEN json_valid(NEW.\"body\") THEN NEW.\"body\" END), (CASE WHEN json_valid(NEW.\"aside\") THEN NEW.\"aside\" END)) AS doc\n      CROSS JOIN json_tree(doc.column1) AS node\n      CROSS JOIN (VALUES ('mention', '.attrs.\"key\"', NULL), ('rowLink', '.attrs.\"key\"', NULL), ('InvoiceCard', '.attrs.\"invoice\"', 'Invoice'), ('InvoiceCard', '.attrs.\"replaces\"', 'Invoice')) AS kind\n      WHERE node.key = 'type' AND node.type = 'text' AND node.atom IN ('mention', 'rowLink', 'InvoiceCard') AND kind.column1 = node.atom AND instr(node.path, '\"') = 0\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ) WHERE true\n  ON CONFLICT DO NOTHING;\nEND",
+        "INSERT INTO \"page_references\" (\"page_id\", \"target_table\", \"target_key\", \"role\")\n  SELECT holder, target, key, '@document' FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"page\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Invoice' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"invoice\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Topic' THEN (SELECT CAST(t.\"slug\" AS TEXT) FROM \"topic\" AS t WHERE t.\"slug\" = named.key)\n      WHEN 'Release' THEN (SELECT CAST(t.\"number\" AS TEXT) FROM \"release\" AS t WHERE t.\"number\" = named.key)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN length(named.key) = 36 AND named.key NOT GLOB '*[^0-9A-Fa-f-]*' AND length(replace(named.key, '-', '')) = 32 AND substr(named.key, 9, 1) || substr(named.key, 14, 1) || substr(named.key, 19, 1) || substr(named.key, 24, 1) = '----' THEN lower(named.key) WHEN length(named.key) BETWEEN 1 AND 22 AND named.key NOT GLOB '*[^0-9A-Za-z]*' THEN (WITH RECURSIVE u(i, a, b, c, d) AS (SELECT 0, 0, 0, 0, 0 UNION ALL SELECT u.i + 1, (u.a * 62 + ((u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u003e\u003e 32)), (u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u0026 4294967295, (u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u0026 4294967295, (u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u0026 4294967295 FROM u WHERE u.i \u003c length(named.key)) SELECT printf('%08x-%04x-%04x-%04x-%04x%08x', u.a, u.b \u003e\u003e 16, u.b \u0026 65535, u.c \u003e\u003e 16, u.c \u0026 65535, u.d) FROM u WHERE u.i = length(named.key) AND u.a \u003c 4294967296) END AS uuid FROM (\n      SELECT DISTINCT h.\"id\" AS holder, coalesce(kind.column3, json_extract(CASE part.column1 WHEN 0 THEN CASE WHEN json_valid(h.\"body\") THEN h.\"body\" END WHEN 1 THEN CASE WHEN json_valid(h.\"aside\") THEN h.\"aside\" END END, node.path || '.attrs.table')) AS target, CAST(json_extract(CASE part.column1 WHEN 0 THEN CASE WHEN json_valid(h.\"body\") THEN h.\"body\" END WHEN 1 THEN CASE WHEN json_valid(h.\"aside\") THEN h.\"aside\" END END, node.path || kind.column2) AS TEXT) AS key\n      FROM \"page\" AS h CROSS JOIN (VALUES (0), (1)) AS part\n      CROSS JOIN json_tree(CASE part.column1 WHEN 0 THEN CASE WHEN json_valid(h.\"body\") THEN h.\"body\" END WHEN 1 THEN CASE WHEN json_valid(h.\"aside\") THEN h.\"aside\" END END) AS node\n      CROSS JOIN (VALUES ('mention', '.attrs.\"key\"', NULL), ('rowLink', '.attrs.\"key\"', NULL), ('InvoiceCard', '.attrs.\"invoice\"', 'Invoice'), ('InvoiceCard', '.attrs.\"replaces\"', 'Invoice')) AS kind\n      WHERE node.key = 'type' AND node.type = 'text' AND node.atom IN ('mention', 'rowLink', 'InvoiceCard') AND kind.column1 = node.atom AND instr(node.path, '\"') = 0\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ) WHERE true\n  ON CONFLICT DO NOTHING"
+      ],
+      "subject": "trigger/page/trg_page_references_document_update",
+      "transactional": true
+    },
+    {
+      "index": 8,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER \"trg_release_references_clear\" AFTER DELETE ON \"release\" FOR EACH ROW\nBEGIN\n  -- The references to the row of Release deleted (D154, D182), cleared,\n  -- and the row that held each told on its cleared queue.\n  INSERT INTO \"reference_cleared_queue\" (\"holder_table\", \"holder_key\", \"target_table\", \"target_key\", \"role\")\n    SELECT 'Page', CAST(\"page_id\" AS TEXT), \"target_table\", \"target_key\", \"role\" FROM \"page_references\" WHERE \"target_table\" = 'Release' AND \"target_key\" = CAST(OLD.\"number\" AS TEXT);\n  DELETE FROM \"page_references\" WHERE \"target_table\" = 'Release' AND \"target_key\" = CAST(OLD.\"number\" AS TEXT);\nEND"
+      ],
+      "subject": "trigger/release/trg_release_references_clear",
+      "transactional": true
+    },
+    {
+      "index": 9,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER \"trg_topic_references_clear\" AFTER DELETE ON \"topic\" FOR EACH ROW\nBEGIN\n  -- The references to the row of Topic deleted (D154, D182), cleared,\n  -- and the row that held each told on its cleared queue.\n  INSERT INTO \"reference_cleared_queue\" (\"holder_table\", \"holder_key\", \"target_table\", \"target_key\", \"role\")\n    SELECT 'Page', CAST(\"page_id\" AS TEXT), \"target_table\", \"target_key\", \"role\" FROM \"page_references\" WHERE \"target_table\" = 'Topic' AND \"target_key\" = CAST(OLD.\"slug\" AS TEXT);\n  DELETE FROM \"page_references\" WHERE \"target_table\" = 'Topic' AND \"target_key\" = CAST(OLD.\"slug\" AS TEXT);\nEND"
+      ],
+      "subject": "trigger/topic/trg_topic_references_clear",
+      "transactional": true
+    }
+  ],
+  "to": "3c55d1b7cf259ac5218aab96248f1571c02fa0dd4a3789cec54f313b8adb9f9a",
+  "toModel": null,
+  "version": 1
+}

@@ -1199,7 +1199,11 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 				// (#615), the search's words in the FTS5 table beside the
 				// index (D186).
 				onSQLite.Calendar = onPostgres.Calendar
-				onSQLite.Searchable = sqliteSearchable(onPostgres.Searchable)
+				body, err := sqlutil.SearchBody(schema.Types[t.Type], t, true)
+				if err != nil {
+					return nil, err
+				}
+				onSQLite.Searchable = sqliteSearchable(onPostgres.Searchable, body)
 				// The notifier (D153), the parties, the inbound path and
 				// conversations (D157) and the agent orchestration (D158)
 				// read the same tables on SQLite (#618).

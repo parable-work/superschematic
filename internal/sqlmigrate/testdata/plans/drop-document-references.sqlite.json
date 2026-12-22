@@ -1,0 +1,92 @@
+{
+  "dialect": "sqlite",
+  "expanded": "fe6b566b193f7e98cf833edb4aae46455216c71ace79b7cd24e2143dfe32bcf8",
+  "from": "3c55d1b7cf259ac5218aab96248f1571c02fa0dd4a3789cec54f313b8adb9f9a",
+  "hash": "67ab157d59c0336fbfe013614a210a98172a17539f02f104df0ffc16ddab3f6a",
+  "service": "fixture-rich-derive-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "replaceTrigger",
+      "phase": "expand",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_page_search_update\"",
+        "CREATE TRIGGER \"trg_page_search_update\" AFTER UPDATE ON \"page\" FOR EACH ROW\nBEGIN\n  -- The search index row of a row of Page (D155, D186).\n  DELETE FROM \"search_index\" WHERE \"source_table\" = 'Page' AND \"source_key\" = CAST(OLD.\"id\" AS TEXT) AND OLD.\"id\" IS NOT NEW.\"id\";\n  DELETE FROM \"search_index\" WHERE \"source_table\" = 'Page' AND \"source_key\" = CAST(NEW.\"id\" AS TEXT) AND NEW.\"deleted_at\" IS NOT NULL;\n  UPDATE \"search_index\" SET \"audience\" = NEW.\"effective_audience\", \"agents\" = NEW.\"effective_agents\"\n    WHERE \"source_table\" = 'Page' AND \"source_key\" = CAST(NEW.\"id\" AS TEXT)\n      AND (\"audience\" IS NOT NEW.\"effective_audience\" OR \"agents\" IS NOT NEW.\"effective_agents\");\n  INSERT INTO \"search_indexing_queue\" (\"source_table\", \"source_key\")\n    SELECT 'Page', CAST(NEW.\"id\" AS TEXT) WHERE NEW.\"deleted_at\" IS NULL\n    AND (OLD.\"id\" IS NOT NEW.\"id\"\n      OR OLD.\"deleted_at\" IS NOT NULL\n      OR OLD.\"title\" IS NOT NEW.\"title\"\n      OR OLD.\"summary\" IS NOT NEW.\"summary\")\n    ON CONFLICT (source_table, source_key) WHERE state = 'ready' DO NOTHING;\nEND"
+      ],
+      "subject": "trigger/page/trg_page_search_update",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_page_references_document_insert\""
+      ],
+      "subject": "trigger/page/trg_page_references_document_insert",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "dropTrigger",
+      "phase": "contract",
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"trg_page_references_document_update\"",
+        "DELETE FROM \"page_references\" WHERE \"role\" = '@document'"
+      ],
+      "subject": "trigger/page/trg_page_references_document_update",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/page/column/aside",
+          "reason": "Dropping page.aside deletes the values of Page.aside.",
+          "subject": "table/page/column/aside"
+        },
+        {
+          "class": "blocking",
+          "id": "blocking:table/page/column/aside",
+          "reason": "SQLite rewrites page to drop the column, holding the database's write lock for time that grows with the table.",
+          "subject": "table/page/column/aside"
+        }
+      ],
+      "index": 4,
+      "op": "dropColumn",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE \"page\" DROP COLUMN \"aside\""
+      ],
+      "subject": "table/page/column/aside",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/page/column/body",
+          "reason": "Dropping page.body deletes the values of Page.body.",
+          "subject": "table/page/column/body"
+        },
+        {
+          "class": "blocking",
+          "id": "blocking:table/page/column/body",
+          "reason": "SQLite rewrites page to drop the column, holding the database's write lock for time that grows with the table.",
+          "subject": "table/page/column/body"
+        }
+      ],
+      "index": 5,
+      "op": "dropColumn",
+      "phase": "contract",
+      "statements": [
+        "ALTER TABLE \"page\" DROP COLUMN \"body\""
+      ],
+      "subject": "table/page/column/body",
+      "transactional": true
+    }
+  ],
+  "to": "50f4dccce4e4c0364e8eafb27734df2b7fcb40d2ce9e7ed902008da8e330430c",
+  "toModel": null,
+  "version": 1
+}

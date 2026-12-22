@@ -165,6 +165,9 @@ func crossTablesOf(schema *ir.Schema, tables []sqlutil.TableModel, sqlite bool) 
 				def.Document = ""
 				def.Config = ""
 				def.FTS = sqlutil.QuoteIdentifier(sqlutil.SearchFTSTable)
+				if def.Body, err = sqlutil.SearchBody(schema.Types[name], byType[name], true); err != nil {
+					return nil, err
+				}
 				def.KeyType = "text"
 				def.IndexAudience = &searchIndexAudienceDef{Contains: sqlutil.SQLiteAudienceContains, Placeholder: sqlutil.SQLiteAudiencePlaceholder}
 				onSQLite[name] = def
@@ -350,12 +353,8 @@ func searchableOf(schema *ir.Schema, td *ir.TypeDef, byType map[string]*sqlutil.
 	if out.Title, err = quoted(td.Name, s.Title); err != nil {
 		return out, err
 	}
-	for _, field := range td.SearchBody() {
-		c, err := quoted(td.Name, field)
-		if err != nil {
-			return out, err
-		}
-		out.Body = append(out.Body, c)
+	if out.Body, err = sqlutil.SearchBody(td, table, false); err != nil {
+		return out, err
 	}
 	if s.Scope != "" {
 		if out.Scope, err = quoted(td.Name, s.Scope); err != nil {

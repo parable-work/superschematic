@@ -128,7 +128,11 @@ func sqliteORMTable(schema *ir.Schema, models []sqlutil.TableModel, t *sqlutil.T
 		out.Teams = teams
 	}
 	if table.Searchable != "" {
-		searchable, err := sqliteSearchable(table.Searchable)
+		body, err := sqlutil.SearchBody(schema.Types[t.Type], t, true)
+		if err != nil {
+			return ORMTable{}, "", err
+		}
+		searchable, err := sqliteSearchable(table.Searchable, body)
 		if err != nil {
 			return ORMTable{}, err.Error(), nil
 		}
@@ -139,8 +143,8 @@ func sqliteORMTable(schema *ir.Schema, models []sqlutil.TableModel, t *sqlutil.T
 
 // sqliteSearchable is a @searchable table's definition on SQLite (D186):
 // Postgres's, its words the FTS5 table beside the index in place of the
-// weighed document, and its key's type SQLite's.
-func sqliteSearchable(postgres string) (string, error) {
+// weighed document, and its key's type SQLite's. body is its Body there.
+func sqliteSearchable(postgres string, body []string) (string, error) {
 	var s ormSearchable
 	if err := json.Unmarshal([]byte(postgres), &s); err != nil {
 		return "", fmt.Errorf("its search definition does not read: %v", err)
@@ -149,6 +153,7 @@ func sqliteSearchable(postgres string) (string, error) {
 	s.Config = ""
 	s.FTS = sqlutil.QuoteIdentifier(sqlutil.SearchFTSTable)
 	s.KeyType = "text"
+	s.Body = body
 	s.IndexAudience = &ormSearchIndexAudience{Contains: sqlutil.SQLiteAudienceContains, Placeholder: sqlutil.SQLiteAudiencePlaceholder}
 	data, err := json.Marshal(s)
 	if err != nil {

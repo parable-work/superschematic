@@ -34,7 +34,8 @@ import (
 // Both are statement triggers over the statement's deleted rows
 // (REFERENCING OLD TABLE), so a delete of many rows runs each delete and
 // insert once. SQLite's forms, row triggers (D182), are in
-// rowrefs_sqlite.go.
+// rowrefs_sqlite.go. A third, ReferencesDocument, keeps the references a
+// table's documents hold (#1348, rowrefs_document.go).
 
 // The suffixes of the functions, after the table; each trigger's name is
 // its function's after trg_.
@@ -112,7 +113,7 @@ type AttachmentsRelease struct {
 // buildRowFeatures builds the triggers of the schema's @references and
 // @attachments declarations from the tables as sqlgen built them, sorted
 // by table.
-func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Table) ([]ReferencesClear, []AttachmentsRelease, error) {
+func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Table) ([]ReferencesClear, []ReferencesDocument, []AttachmentsRelease, error) {
 	byType := map[string]*Table{}
 	for i := range tables {
 		if td := typeNamed(tableTypes, tables[i].OriginalName); td != nil && tables[i].Name == sqlutil.TableName(td) {
@@ -155,12 +156,13 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 	// The targets each holder may point at: the tables it lists, or every
 	// plain table of the schema with one key.
 	targets := map[string][]ReferencesHolder{}
+	var documents []ReferencesDocument
 	for _, holder := range schema.RowReferencesTables() {
 		sub := ir.RowReferencesTypeName(holder.Name)
 		h := ReferencesHolder{Type: holder.Name}
 		subTable := byType[sub]
 		if subTable == nil {
-			return nil, nil, fmt.Errorf("sqlgen: @references on %s: its sub-table %s has no table", holder.Name, sub)
+			return nil, nil, nil, fmt.Errorf("sqlgen: @references on %s: its sub-table %s has no table", holder.Name, sub)
 		}
 		h.QuotedTable = subTable.QuotedName
 		h.TenantScoped = subTable.TenantScoped
@@ -175,12 +177,12 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 			{ir.RefRoleField, &h.Role},
 		} {
 			if *c.into, err = column(sub, c.field); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 		}
 		if cleared := holder.RowReferences.Cleared; cleared != "" {
 			if h.Queue, h.Columns, h.QueueTenantScoped, err = queueOf(cleared, ir.RowReferencesClearedFields); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 		}
 		names := holder.RowReferences.Tables
@@ -194,14 +196,22 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 		for _, name := range names {
 			targets[name] = append(targets[name], h)
 		}
+		document, err := referencesDocumentOf(holder, h, subTable, names, byType)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if document != nil {
+			documents = append(documents, *document)
+		}
 	}
+	slices.SortStableFunc(documents, func(a, b ReferencesDocument) int { return strings.Compare(a.Table, b.Table) })
 	var clears []ReferencesClear
 	for _, name := range slices.Sorted(maps.Keys(targets)) {
 		holders := targets[name]
 		td := typeNamed(tableTypes, name)
 		table := byType[name]
 		if td == nil || table == nil || table.PrimaryKey == "" {
-			return nil, nil, fmt.Errorf("sqlgen: a reference may point at %s, which has no table with one key", name)
+			return nil, nil, nil, fmt.Errorf("sqlgen: a reference may point at %s, which has no table with one key", name)
 		}
 		slices.SortStableFunc(holders, func(a, b ReferencesHolder) int { return strings.Compare(a.QuotedTable, b.QuotedTable) })
 		c := ReferencesClear{
@@ -215,7 +225,7 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 			TenantScoped: table.TenantScoped,
 		}
 		if len(c.TriggerName) > sqlutil.PostgresIdentifierLimit {
-			return nil, nil, fmt.Errorf("sqlgen: a reference may point at %s, and the trigger that clears its references is %s, %d bytes, over PostgreSQL's %d-byte limit; give the table a shorter name (D154)",
+			return nil, nil, nil, fmt.Errorf("sqlgen: a reference may point at %s, and the trigger that clears its references is %s, %d bytes, over PostgreSQL's %d-byte limit; give the table a shorter name (D154)",
 				name, c.TriggerName, len(c.TriggerName), sqlutil.PostgresIdentifierLimit)
 		}
 		clears = append(clears, c)
@@ -227,7 +237,7 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 		sub := ir.AttachmentsTypeName(holder.Name)
 		table := byType[sub]
 		if table == nil {
-			return nil, nil, fmt.Errorf("sqlgen: @attachments on %s: its sub-table %s has no table", holder.Name, sub)
+			return nil, nil, nil, fmt.Errorf("sqlgen: @attachments on %s: its sub-table %s has no table", holder.Name, sub)
 		}
 		r := AttachmentsRelease{
 			Origin:       sub,
@@ -239,22 +249,22 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 		}
 		var err error
 		if r.ObjectKey, err = column(sub, ir.AttObjectKeyField); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if r.ContentHash, err = column(sub, ir.AttContentHashField); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if r.Queue, r.Columns, r.QueueTenantScoped, err = queueOf(holder.Attachments.Released, ir.AttachmentsReleasedFields); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if len(r.TriggerName) > sqlutil.PostgresIdentifierLimit {
-			return nil, nil, fmt.Errorf("sqlgen: @attachments on %s: its release trigger is %s, %d bytes, over PostgreSQL's %d-byte limit; give the table a shorter name (D154)",
+			return nil, nil, nil, fmt.Errorf("sqlgen: @attachments on %s: its release trigger is %s, %d bytes, over PostgreSQL's %d-byte limit; give the table a shorter name (D154)",
 				holder.Name, r.TriggerName, len(r.TriggerName), sqlutil.PostgresIdentifierLimit)
 		}
 		releases = append(releases, r)
 	}
 	slices.SortStableFunc(releases, func(a, b AttachmentsRelease) int { return strings.Compare(a.Table, b.Table) })
-	return clears, releases, nil
+	return clears, documents, releases, nil
 }
 
 // referenceTarget reports whether a reference that names no tables may

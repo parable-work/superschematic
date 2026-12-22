@@ -1,0 +1,1380 @@
+{
+  "dialect": "sqlite",
+  "rawSql": [
+    {
+      "checksum": "546402fe657ae715397d5eeff2f11d53231ab4825a8cd0a2f2ee5d7ce7d9e088",
+      "down": [
+        "DROP TRIGGER IF EXISTS \"search_index_fts_delete\"",
+        "DROP TRIGGER IF EXISTS \"search_index_fts_update\"",
+        "DROP TRIGGER IF EXISTS \"search_index_fts_insert\"",
+        "DROP TABLE IF EXISTS \"search_index_fts\""
+      ],
+      "id": "search_index_fts",
+      "origin": "SearchIndex",
+      "position": "indexes",
+      "reads": [
+        {
+          "column": "body",
+          "table": "search_index"
+        },
+        {
+          "column": "comments",
+          "table": "search_index"
+        },
+        {
+          "column": "files",
+          "table": "search_index"
+        },
+        {
+          "column": "source_key",
+          "table": "search_index"
+        },
+        {
+          "column": "source_table",
+          "table": "search_index"
+        },
+        {
+          "column": "title",
+          "table": "search_index"
+        }
+      ],
+      "statements": [
+        "DROP TRIGGER IF EXISTS \"search_index_fts_delete\"",
+        "DROP TRIGGER IF EXISTS \"search_index_fts_update\"",
+        "DROP TRIGGER IF EXISTS \"search_index_fts_insert\"",
+        "DROP TABLE IF EXISTS \"search_index_fts\"",
+        "CREATE VIRTUAL TABLE \"search_index_fts\" USING fts5(title, body, comments, files, ref, source_table UNINDEXED, source_key UNINDEXED, tokenize = 'unicode61 remove_diacritics 0')",
+        "CREATE TRIGGER \"search_index_fts_insert\" AFTER INSERT ON \"search_index\" FOR EACH ROW\nBEGIN\n  -- An index row's words (D186).\n  INSERT INTO \"search_index_fts\" (title, body, comments, files, ref, source_table, source_key)\n    VALUES (NEW.title, NEW.body, NEW.comments, NEW.files, 'r' || hex(NEW.source_table || char(31) || NEW.source_key), NEW.source_table, NEW.source_key);\nEND",
+        "CREATE TRIGGER \"search_index_fts_update\" AFTER UPDATE OF title, body, comments, files, source_table, source_key ON \"search_index\" FOR EACH ROW\nBEGIN\n  -- An index row's words, written again (D186).\n  DELETE FROM \"search_index_fts\" WHERE \"search_index_fts\" MATCH 'ref : \"' || 'r' || hex(OLD.source_table || char(31) || OLD.source_key) || '\"';\n  INSERT INTO \"search_index_fts\" (title, body, comments, files, ref, source_table, source_key)\n    VALUES (NEW.title, NEW.body, NEW.comments, NEW.files, 'r' || hex(NEW.source_table || char(31) || NEW.source_key), NEW.source_table, NEW.source_key);\nEND",
+        "CREATE TRIGGER \"search_index_fts_delete\" AFTER DELETE ON \"search_index\" FOR EACH ROW\nBEGIN\n  -- An index row's words, deleted with it (D186).\n  DELETE FROM \"search_index_fts\" WHERE \"search_index_fts\" MATCH 'ref : \"' || 'r' || hex(OLD.source_table || char(31) || OLD.source_key) || '\"';\nEND",
+        "INSERT INTO \"search_index_fts\" (title, body, comments, files, ref, source_table, source_key)\n  SELECT si.title, si.body, si.comments, si.files, 'r' || hex(si.source_table || char(31) || si.source_key), si.source_table, si.source_key FROM \"search_index\" AS si"
+      ]
+    }
+  ],
+  "service": "fixture-rich-derive-db",
+  "tables": [
+    {
+      "checks": [
+        {
+          "column": "collaborative_commits_count",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_board_collaborative_commits_count"
+        },
+        {
+          "column": "collaborative_committed_seq",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_board_collaborative_committed_seq"
+        },
+        {
+          "column": "collaborative_draft_seq",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_board_collaborative_draft_seq"
+        }
+      ],
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "Board.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "title",
+          "origin": "Board.title",
+          "type": "TEXT"
+        },
+        {
+          "holds": "json",
+          "name": "body",
+          "nullable": true,
+          "origin": "Board.body",
+          "type": "TEXT"
+        },
+        {
+          "name": "collaborative_draft_seq",
+          "nullable": true,
+          "origin": "Board.collaborativeDraftSeq",
+          "type": "INTEGER"
+        },
+        {
+          "name": "collaborative_committed_seq",
+          "nullable": true,
+          "origin": "Board.collaborativeCommittedSeq",
+          "type": "INTEGER"
+        },
+        {
+          "name": "collaborative_draft_pending",
+          "nullable": true,
+          "origin": "Board.collaborativeDraftPending",
+          "type": "INTEGER"
+        },
+        {
+          "name": "collaborative_last_editor",
+          "nullable": true,
+          "origin": "Board.collaborativeLastEditor",
+          "type": "TEXT"
+        },
+        {
+          "holds": "json",
+          "name": "collaborative_pending_reasons",
+          "nullable": true,
+          "origin": "Board.collaborativePendingReasons",
+          "type": "TEXT"
+        },
+        {
+          "name": "collaborative_commits_count",
+          "nullable": true,
+          "origin": "Board.collaborativeCommitsCount",
+          "type": "INTEGER"
+        },
+        {
+          "default": "1",
+          "name": "_version",
+          "type": "INTEGER"
+        }
+      ],
+      "kind": "entity",
+      "name": "board",
+      "origin": "Board",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "board_pkey"
+      }
+    },
+    {
+      "checks": [
+        {
+          "column": "last_update_seq",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_board_collaborative_contributors_last_update_seq"
+        },
+        {
+          "column": "updates_count",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_board_collaborative_contributors_updates_count"
+        },
+        {
+          "column": "window_count",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_board_collaborative_contributors_window_count"
+        }
+      ],
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "type": "TEXT"
+        },
+        {
+          "name": "board_id",
+          "origin": "BoardCollaborativeContributors.board",
+          "type": "TEXT"
+        },
+        {
+          "name": "subject",
+          "origin": "BoardCollaborativeContributors.subject",
+          "type": "TEXT"
+        },
+        {
+          "name": "updates_count",
+          "nullable": true,
+          "origin": "BoardCollaborativeContributors.updatesCount",
+          "type": "INTEGER"
+        },
+        {
+          "name": "last_update_seq",
+          "nullable": true,
+          "origin": "BoardCollaborativeContributors.lastUpdateSeq",
+          "type": "INTEGER"
+        },
+        {
+          "name": "last_update_at",
+          "nullable": true,
+          "origin": "BoardCollaborativeContributors.lastUpdateAt",
+          "type": "TEXT"
+        },
+        {
+          "name": "window_start_at",
+          "nullable": true,
+          "origin": "BoardCollaborativeContributors.windowStartAt",
+          "type": "TEXT"
+        },
+        {
+          "name": "window_count",
+          "nullable": true,
+          "origin": "BoardCollaborativeContributors.windowCount",
+          "type": "INTEGER"
+        }
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "board_id"
+          ],
+          "name": "fk_board_collaborative_contributors_board_id",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "board"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "board_id",
+            "subject"
+          ],
+          "method": "BTREE",
+          "name": "idx_board_collaborative_contributors_board_subject",
+          "unique": true
+        }
+      ],
+      "kind": "entity",
+      "name": "board_collaborative_contributors",
+      "origin": "BoardCollaborativeContributors",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "board_collaborative_contributors_pkey"
+      }
+    },
+    {
+      "checks": [
+        {
+          "column": "seq",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_board_collaborative_history_seq"
+        }
+      ],
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "type": "TEXT"
+        },
+        {
+          "name": "board_id",
+          "origin": "BoardCollaborativeHistory.board",
+          "type": "TEXT"
+        },
+        {
+          "name": "entry",
+          "origin": "BoardCollaborativeHistory.entry",
+          "type": "TEXT"
+        },
+        {
+          "name": "seq",
+          "nullable": true,
+          "origin": "BoardCollaborativeHistory.seq",
+          "type": "INTEGER"
+        },
+        {
+          "holds": "json",
+          "name": "values",
+          "nullable": true,
+          "origin": "BoardCollaborativeHistory.values",
+          "type": "TEXT"
+        },
+        {
+          "holds": "json",
+          "name": "contributors",
+          "nullable": true,
+          "origin": "BoardCollaborativeHistory.contributors",
+          "type": "TEXT"
+        },
+        {
+          "name": "last_editor",
+          "nullable": true,
+          "origin": "BoardCollaborativeHistory.lastEditor",
+          "type": "TEXT"
+        },
+        {
+          "name": "committed_by",
+          "nullable": true,
+          "origin": "BoardCollaborativeHistory.committedBy",
+          "type": "TEXT"
+        },
+        {
+          "name": "committed_at",
+          "nullable": true,
+          "origin": "BoardCollaborativeHistory.committedAt",
+          "type": "TEXT"
+        }
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "board_id"
+          ],
+          "name": "fk_board_collaborative_history_board_id",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "board"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "board_id",
+            "entry"
+          ],
+          "method": "BTREE",
+          "name": "idx_board_collaborative_history_board_entry",
+          "unique": true
+        }
+      ],
+      "kind": "entity",
+      "name": "board_collaborative_history",
+      "origin": "BoardCollaborativeHistory",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "board_collaborative_history_pkey"
+      }
+    },
+    {
+      "checks": [
+        {
+          "column": "bytes",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_board_collaborative_snapshots_bytes"
+        },
+        {
+          "column": "seq",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_board_collaborative_snapshots_seq"
+        }
+      ],
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "type": "TEXT"
+        },
+        {
+          "name": "board_id",
+          "origin": "BoardCollaborativeSnapshots.board",
+          "type": "TEXT"
+        },
+        {
+          "name": "slot",
+          "origin": "BoardCollaborativeSnapshots.slot",
+          "type": "TEXT"
+        },
+        {
+          "name": "data",
+          "nullable": true,
+          "origin": "BoardCollaborativeSnapshots.data",
+          "type": "TEXT"
+        },
+        {
+          "name": "version_vector",
+          "nullable": true,
+          "origin": "BoardCollaborativeSnapshots.versionVector",
+          "type": "TEXT"
+        },
+        {
+          "name": "seq",
+          "nullable": true,
+          "origin": "BoardCollaborativeSnapshots.seq",
+          "type": "INTEGER"
+        },
+        {
+          "name": "shallow",
+          "nullable": true,
+          "origin": "BoardCollaborativeSnapshots.shallow",
+          "type": "INTEGER"
+        },
+        {
+          "name": "bytes",
+          "nullable": true,
+          "origin": "BoardCollaborativeSnapshots.bytes",
+          "type": "INTEGER"
+        },
+        {
+          "name": "updated_at",
+          "nullable": true,
+          "origin": "BoardCollaborativeSnapshots.updatedAt",
+          "type": "TEXT"
+        }
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "board_id"
+          ],
+          "name": "fk_board_collaborative_snapshots_board_id",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "board"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "board_id",
+            "slot"
+          ],
+          "method": "BTREE",
+          "name": "idx_board_collaborative_snapshots_board_slot",
+          "unique": true
+        }
+      ],
+      "kind": "entity",
+      "name": "board_collaborative_snapshots",
+      "origin": "BoardCollaborativeSnapshots",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "board_collaborative_snapshots_pkey"
+      }
+    },
+    {
+      "checks": [
+        {
+          "column": "bytes",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_board_collaborative_updates_bytes"
+        }
+      ],
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "type": "TEXT"
+        },
+        {
+          "name": "board_id",
+          "origin": "BoardCollaborativeUpdates.board",
+          "type": "TEXT"
+        },
+        {
+          "name": "seq",
+          "origin": "BoardCollaborativeUpdates.seq",
+          "type": "TEXT"
+        },
+        {
+          "name": "data",
+          "nullable": true,
+          "origin": "BoardCollaborativeUpdates.data",
+          "type": "TEXT"
+        },
+        {
+          "name": "author",
+          "nullable": true,
+          "origin": "BoardCollaborativeUpdates.author",
+          "type": "TEXT"
+        },
+        {
+          "name": "client_id",
+          "nullable": true,
+          "origin": "BoardCollaborativeUpdates.clientId",
+          "type": "TEXT"
+        },
+        {
+          "name": "bytes",
+          "nullable": true,
+          "origin": "BoardCollaborativeUpdates.bytes",
+          "type": "INTEGER"
+        },
+        {
+          "name": "created_at",
+          "nullable": true,
+          "origin": "BoardCollaborativeUpdates.createdAt",
+          "type": "TEXT"
+        }
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "board_id"
+          ],
+          "name": "fk_board_collaborative_updates_board_id",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "board"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "board_id",
+            "seq"
+          ],
+          "method": "BTREE",
+          "name": "idx_board_collaborative_updates_board_seq",
+          "unique": true
+        }
+      ],
+      "kind": "entity",
+      "name": "board_collaborative_updates",
+      "origin": "BoardCollaborativeUpdates",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "board_collaborative_updates_pkey"
+      }
+    },
+    {
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "BoardReferences.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "board_id",
+          "origin": "BoardReferences.board",
+          "type": "TEXT"
+        },
+        {
+          "name": "target_table",
+          "origin": "BoardReferences.targetTable",
+          "type": "TEXT"
+        },
+        {
+          "name": "target_key",
+          "origin": "BoardReferences.targetKey",
+          "type": "TEXT"
+        },
+        {
+          "default": "''",
+          "name": "role",
+          "origin": "BoardReferences.role",
+          "type": "TEXT"
+        },
+        {
+          "name": "added_by",
+          "nullable": true,
+          "origin": "BoardReferences.addedBy",
+          "type": "TEXT"
+        },
+        {
+          "default": "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+          "name": "added_at",
+          "origin": "BoardReferences.addedAt",
+          "type": "TEXT"
+        }
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "board_id"
+          ],
+          "name": "fk_board_references_board_id",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "board"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "target_table",
+            "target_key"
+          ],
+          "method": "BTREE",
+          "name": "idx_board_references_target"
+        },
+        {
+          "columns": [
+            "board_id",
+            "target_table",
+            "target_key",
+            "role"
+          ],
+          "method": "BTREE",
+          "name": "uq_board_references_target_role",
+          "unique": true
+        }
+      ],
+      "kind": "entity",
+      "name": "board_references",
+      "origin": "BoardReferences",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "board_references_pkey"
+      }
+    },
+    {
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "Invoice.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "number",
+          "origin": "Invoice.number",
+          "type": "TEXT"
+        },
+        {
+          "name": "deleted_at",
+          "nullable": true,
+          "origin": "Invoice.deletedAt",
+          "type": "TEXT"
+        }
+      ],
+      "kind": "entity",
+      "name": "invoice",
+      "origin": "Invoice",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "invoice_pkey"
+      }
+    },
+    {
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "Page.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "title",
+          "origin": "Page.title",
+          "type": "TEXT"
+        },
+        {
+          "name": "summary",
+          "nullable": true,
+          "origin": "Page.summary",
+          "type": "TEXT"
+        },
+        {
+          "holds": "json",
+          "name": "body",
+          "nullable": true,
+          "origin": "Page.body",
+          "type": "TEXT"
+        },
+        {
+          "holds": "json",
+          "name": "aside",
+          "nullable": true,
+          "origin": "Page.aside",
+          "type": "TEXT"
+        },
+        {
+          "name": "owner",
+          "origin": "Page.owner",
+          "type": "TEXT"
+        },
+        {
+          "name": "deleted_at",
+          "nullable": true,
+          "origin": "Page.deletedAt",
+          "type": "TEXT"
+        },
+        {
+          "default": "'everyone'",
+          "name": "audience",
+          "origin": "Page.audience",
+          "type": "TEXT"
+        },
+        {
+          "element": "TEXT",
+          "holds": "list",
+          "name": "audience_named",
+          "nullable": true,
+          "origin": "Page.audienceNamed",
+          "type": "TEXT"
+        },
+        {
+          "default": "'followRole'",
+          "name": "agent_access",
+          "origin": "Page.agentAccess",
+          "type": "TEXT"
+        },
+        {
+          "element": "TEXT",
+          "holds": "list",
+          "name": "effective_audience",
+          "nullable": true,
+          "origin": "Page.effectiveAudience",
+          "type": "TEXT"
+        },
+        {
+          "default": "'followRole'",
+          "name": "effective_agents",
+          "origin": "Page.effectiveAgents",
+          "type": "TEXT"
+        }
+      ],
+      "kind": "entity",
+      "name": "page",
+      "origin": "Page",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "page_pkey"
+      }
+    },
+    {
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "PageReferences.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "page_id",
+          "origin": "PageReferences.page",
+          "type": "TEXT"
+        },
+        {
+          "name": "target_table",
+          "origin": "PageReferences.targetTable",
+          "type": "TEXT"
+        },
+        {
+          "name": "target_key",
+          "origin": "PageReferences.targetKey",
+          "type": "TEXT"
+        },
+        {
+          "default": "''",
+          "name": "role",
+          "origin": "PageReferences.role",
+          "type": "TEXT"
+        },
+        {
+          "name": "added_by",
+          "nullable": true,
+          "origin": "PageReferences.addedBy",
+          "type": "TEXT"
+        },
+        {
+          "default": "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+          "name": "added_at",
+          "origin": "PageReferences.addedAt",
+          "type": "TEXT"
+        }
+      ],
+      "foreignKeys": [
+        {
+          "columns": [
+            "page_id"
+          ],
+          "name": "fk_page_references_page_id",
+          "onDelete": "CASCADE",
+          "refColumns": [
+            "id"
+          ],
+          "refTable": "page"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "target_table",
+            "target_key"
+          ],
+          "method": "BTREE",
+          "name": "idx_page_references_target"
+        },
+        {
+          "columns": [
+            "page_id",
+            "target_table",
+            "target_key",
+            "role"
+          ],
+          "method": "BTREE",
+          "name": "uq_page_references_target_role",
+          "unique": true
+        }
+      ],
+      "kind": "entity",
+      "name": "page_references",
+      "origin": "PageReferences",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "page_references_pkey"
+      }
+    },
+    {
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "type": "TEXT"
+        },
+        {
+          "name": "holder_table",
+          "origin": "ReferenceCleared.holderTable",
+          "type": "TEXT"
+        },
+        {
+          "name": "holder_key",
+          "origin": "ReferenceCleared.holderKey",
+          "type": "TEXT"
+        },
+        {
+          "name": "target_table",
+          "origin": "ReferenceCleared.targetTable",
+          "type": "TEXT"
+        },
+        {
+          "name": "target_key",
+          "origin": "ReferenceCleared.targetKey",
+          "type": "TEXT"
+        },
+        {
+          "name": "role",
+          "origin": "ReferenceCleared.role",
+          "type": "TEXT"
+        },
+        {
+          "default": "'ready'",
+          "name": "state",
+          "type": "TEXT"
+        },
+        {
+          "default": "0",
+          "name": "attempts",
+          "type": "INTEGER"
+        },
+        {
+          "default": "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+          "name": "due_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "claim_expires_at",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "name": "claim_token",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "name": "last_error",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "name": "traceparent",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "default": "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "default": "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+          "name": "updated_at",
+          "type": "TEXT"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "claim_expires_at"
+          ],
+          "method": "BTREE",
+          "name": "idx_reference_cleared_queue_claim_expires_at",
+          "where": "state = 'claimed'"
+        },
+        {
+          "columns": [
+            "due_at"
+          ],
+          "method": "BTREE",
+          "name": "idx_reference_cleared_queue_due_at",
+          "where": "state = 'ready'"
+        },
+        {
+          "columns": [
+            "updated_at"
+          ],
+          "method": "BTREE",
+          "name": "idx_reference_cleared_queue_updated_at",
+          "where": "state = 'done'"
+        }
+      ],
+      "kind": "entity",
+      "name": "reference_cleared_queue",
+      "origin": "ReferenceCleared",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "reference_cleared_queue_pkey"
+      }
+    },
+    {
+      "checks": [
+        {
+          "column": "number",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_release_number"
+        }
+      ],
+      "columns": [
+        {
+          "name": "number",
+          "origin": "Release.number",
+          "type": "INTEGER"
+        },
+        {
+          "name": "title",
+          "origin": "Release.title",
+          "type": "TEXT"
+        }
+      ],
+      "kind": "entity",
+      "name": "release",
+      "origin": "Release",
+      "primaryKey": {
+        "columns": [
+          "number"
+        ],
+        "name": "release_pkey"
+      }
+    },
+    {
+      "checks": [
+        {
+          "column": "text_hash",
+          "maxLength": 64,
+          "minLength": 64,
+          "name": "ck_search_index_text_hash"
+        }
+      ],
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "SearchIndex.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "source_table",
+          "origin": "SearchIndex.sourceTable",
+          "type": "TEXT"
+        },
+        {
+          "name": "source_key",
+          "origin": "SearchIndex.sourceKey",
+          "type": "TEXT"
+        },
+        {
+          "default": "''",
+          "name": "title",
+          "origin": "SearchIndex.title",
+          "type": "TEXT"
+        },
+        {
+          "name": "body",
+          "nullable": true,
+          "origin": "SearchIndex.body",
+          "type": "TEXT"
+        },
+        {
+          "name": "comments",
+          "nullable": true,
+          "origin": "SearchIndex.comments",
+          "type": "TEXT"
+        },
+        {
+          "name": "files",
+          "nullable": true,
+          "origin": "SearchIndex.files",
+          "type": "TEXT"
+        },
+        {
+          "name": "scope",
+          "nullable": true,
+          "origin": "SearchIndex.scope",
+          "type": "TEXT"
+        },
+        {
+          "element": "TEXT",
+          "holds": "list",
+          "name": "audience",
+          "nullable": true,
+          "origin": "SearchIndex.audience",
+          "type": "TEXT"
+        },
+        {
+          "default": "'followRole'",
+          "name": "agents",
+          "origin": "SearchIndex.agents",
+          "type": "TEXT"
+        },
+        {
+          "name": "text_hash",
+          "nullable": true,
+          "origin": "SearchIndex.textHash",
+          "type": "TEXT"
+        },
+        {
+          "element": "REAL",
+          "holds": "list",
+          "name": "embedding",
+          "nullable": true,
+          "origin": "SearchIndex.embedding",
+          "type": "TEXT"
+        },
+        {
+          "name": "embedding_model",
+          "nullable": true,
+          "origin": "SearchIndex.embeddingModel",
+          "type": "TEXT"
+        },
+        {
+          "default": "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+          "name": "indexed_at",
+          "origin": "SearchIndex.indexedAt",
+          "type": "TEXT"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "scope"
+          ],
+          "method": "BTREE",
+          "name": "idx_search_index_scope"
+        },
+        {
+          "columns": [
+            "source_table",
+            "source_key"
+          ],
+          "method": "BTREE",
+          "name": "uq_search_index_source",
+          "unique": true
+        }
+      ],
+      "kind": "entity",
+      "name": "search_index",
+      "origin": "SearchIndex",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "search_index_pkey"
+      }
+    },
+    {
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "type": "TEXT"
+        },
+        {
+          "name": "source_table",
+          "origin": "SearchIndexing.sourceTable",
+          "type": "TEXT"
+        },
+        {
+          "name": "source_key",
+          "origin": "SearchIndexing.sourceKey",
+          "type": "TEXT"
+        },
+        {
+          "default": "'ready'",
+          "name": "state",
+          "type": "TEXT"
+        },
+        {
+          "default": "0",
+          "name": "attempts",
+          "type": "INTEGER"
+        },
+        {
+          "default": "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+          "name": "due_at",
+          "type": "TEXT"
+        },
+        {
+          "name": "claim_expires_at",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "name": "claim_token",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "name": "last_error",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "name": "traceparent",
+          "nullable": true,
+          "type": "TEXT"
+        },
+        {
+          "default": "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+          "name": "created_at",
+          "type": "TEXT"
+        },
+        {
+          "default": "(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+          "name": "updated_at",
+          "type": "TEXT"
+        }
+      ],
+      "indexes": [
+        {
+          "columns": [
+            "claim_expires_at"
+          ],
+          "method": "BTREE",
+          "name": "idx_search_indexing_queue_claim_expires_at",
+          "where": "state = 'claimed'"
+        },
+        {
+          "columns": [
+            "due_at"
+          ],
+          "method": "BTREE",
+          "name": "idx_search_indexing_queue_due_at",
+          "where": "state = 'ready'"
+        },
+        {
+          "columns": [
+            "updated_at"
+          ],
+          "method": "BTREE",
+          "name": "idx_search_indexing_queue_updated_at",
+          "where": "state = 'done'"
+        },
+        {
+          "columns": [
+            "source_table",
+            "source_key"
+          ],
+          "method": "BTREE",
+          "name": "uq_search_indexing_queue_claimed_key",
+          "unique": true,
+          "where": "state = 'claimed'"
+        },
+        {
+          "columns": [
+            "source_table",
+            "source_key"
+          ],
+          "method": "BTREE",
+          "name": "uq_search_indexing_queue_ready_key",
+          "unique": true,
+          "where": "state = 'ready'"
+        }
+      ],
+      "kind": "entity",
+      "name": "search_indexing_queue",
+      "origin": "SearchIndexing",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "search_indexing_queue_pkey"
+      },
+      "queue": {
+        "keys": [
+          "source_table",
+          "source_key"
+        ],
+        "onDuplicate": "skip",
+        "serialize": true
+      }
+    },
+    {
+      "columns": [
+        {
+          "name": "slug",
+          "origin": "Topic.slug",
+          "type": "TEXT"
+        },
+        {
+          "name": "title",
+          "origin": "Topic.title",
+          "type": "TEXT"
+        }
+      ],
+      "kind": "entity",
+      "name": "topic",
+      "origin": "Topic",
+      "primaryKey": {
+        "columns": [
+          "slug"
+        ],
+        "name": "topic_pkey"
+      }
+    },
+    {
+      "columns": [
+        {
+          "default": "(lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() \u0026 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))))",
+          "name": "id",
+          "origin": "Vault.id",
+          "type": "TEXT"
+        },
+        {
+          "name": "title",
+          "origin": "Vault.title",
+          "type": "TEXT"
+        }
+      ],
+      "kind": "entity",
+      "name": "vault",
+      "origin": "Vault",
+      "primaryKey": {
+        "columns": [
+          "id"
+        ],
+        "name": "vault_pkey"
+      }
+    }
+  ],
+  "triggers": [
+    {
+      "definition": "CREATE TRIGGER \"trg_board_bump_version\" AFTER UPDATE ON \"board\" FOR EACH ROW WHEN NEW._version = OLD._version BEGIN UPDATE \"board\" SET _version = OLD._version + 1 WHERE rowid = NEW.rowid; END",
+      "name": "trg_board_bump_version",
+      "origin": "Board",
+      "table": "board"
+    },
+    {
+      "definition": "CREATE TRIGGER \"trg_board_references_document_insert\" AFTER INSERT ON \"board\" FOR EACH ROW\nBEGIN\n  -- The rows the documents of a row of Board point at (#1348), kept beside\n  -- the references an app adds, under a role of their own.\n  INSERT INTO \"board_references\" (\"board_id\", \"target_table\", \"target_key\", \"role\")\n  SELECT holder, target, key, '@document' FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"page\" AS t WHERE t.\"id\" = named.uuid)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN length(named.key) = 36 AND named.key NOT GLOB '*[^0-9A-Fa-f-]*' AND length(replace(named.key, '-', '')) = 32 AND substr(named.key, 9, 1) || substr(named.key, 14, 1) || substr(named.key, 19, 1) || substr(named.key, 24, 1) = '----' THEN lower(named.key) WHEN length(named.key) BETWEEN 1 AND 22 AND named.key NOT GLOB '*[^0-9A-Za-z]*' THEN (WITH RECURSIVE u(i, a, b, c, d) AS (SELECT 0, 0, 0, 0, 0 UNION ALL SELECT u.i + 1, (u.a * 62 + ((u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u003e\u003e 32)), (u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u0026 4294967295, (u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u0026 4294967295, (u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u0026 4294967295 FROM u WHERE u.i \u003c length(named.key)) SELECT printf('%08x-%04x-%04x-%04x-%04x%08x', u.a, u.b \u003e\u003e 16, u.b \u0026 65535, u.c \u003e\u003e 16, u.c \u0026 65535, u.d) FROM u WHERE u.i = length(named.key) AND u.a \u003c 4294967296) END AS uuid FROM (\n      SELECT DISTINCT NEW.\"id\" AS holder, coalesce(kind.column3, json_extract(doc.column1, node.path || '.attrs.table')) AS target, CAST(json_extract(doc.column1, node.path || kind.column2) AS TEXT) AS key\n      FROM (VALUES (CASE WHEN json_valid(NEW.\"body\") THEN NEW.\"body\" END)) AS doc\n      CROSS JOIN json_tree(doc.column1) AS node\n      CROSS JOIN (VALUES ('mention', '.attrs.\"key\"', NULL), ('rowLink', '.attrs.\"key\"', NULL)) AS kind\n      WHERE node.key = 'type' AND node.type = 'text' AND node.atom IN ('mention', 'rowLink') AND kind.column1 = node.atom AND instr(node.path, '\"') = 0\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ) WHERE true\n  ON CONFLICT DO NOTHING;\nEND",
+      "name": "trg_board_references_document_insert",
+      "origin": "Board",
+      "table": "board"
+    },
+    {
+      "backfill": "INSERT INTO \"board_references\" (\"board_id\", \"target_table\", \"target_key\", \"role\")\n  SELECT holder, target, key, '@document' FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"page\" AS t WHERE t.\"id\" = named.uuid)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN length(named.key) = 36 AND named.key NOT GLOB '*[^0-9A-Fa-f-]*' AND length(replace(named.key, '-', '')) = 32 AND substr(named.key, 9, 1) || substr(named.key, 14, 1) || substr(named.key, 19, 1) || substr(named.key, 24, 1) = '----' THEN lower(named.key) WHEN length(named.key) BETWEEN 1 AND 22 AND named.key NOT GLOB '*[^0-9A-Za-z]*' THEN (WITH RECURSIVE u(i, a, b, c, d) AS (SELECT 0, 0, 0, 0, 0 UNION ALL SELECT u.i + 1, (u.a * 62 + ((u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u003e\u003e 32)), (u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u0026 4294967295, (u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u0026 4294967295, (u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u0026 4294967295 FROM u WHERE u.i \u003c length(named.key)) SELECT printf('%08x-%04x-%04x-%04x-%04x%08x', u.a, u.b \u003e\u003e 16, u.b \u0026 65535, u.c \u003e\u003e 16, u.c \u0026 65535, u.d) FROM u WHERE u.i = length(named.key) AND u.a \u003c 4294967296) END AS uuid FROM (\n      SELECT DISTINCT h.\"id\" AS holder, coalesce(kind.column3, json_extract(CASE WHEN json_valid(h.\"body\") THEN h.\"body\" END, node.path || '.attrs.table')) AS target, CAST(json_extract(CASE WHEN json_valid(h.\"body\") THEN h.\"body\" END, node.path || kind.column2) AS TEXT) AS key\n      FROM \"board\" AS h\n      CROSS JOIN json_tree(CASE WHEN json_valid(h.\"body\") THEN h.\"body\" END) AS node\n      CROSS JOIN (VALUES ('mention', '.attrs.\"key\"', NULL), ('rowLink', '.attrs.\"key\"', NULL)) AS kind\n      WHERE node.key = 'type' AND node.type = 'text' AND node.atom IN ('mention', 'rowLink') AND kind.column1 = node.atom AND instr(node.path, '\"') = 0\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ) WHERE true\n  ON CONFLICT DO NOTHING",
+      "backfillNote": "Backfilling trg_board_references_document_update reads the documents of every row of board.",
+      "backfillOnWhenChange": "INSERT INTO \"board_references\" (\"board_id\", \"target_table\", \"target_key\", \"role\")\n  SELECT holder, target, key, '@document' FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"page\" AS t WHERE t.\"id\" = named.uuid)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN length(named.key) = 36 AND named.key NOT GLOB '*[^0-9A-Fa-f-]*' AND length(replace(named.key, '-', '')) = 32 AND substr(named.key, 9, 1) || substr(named.key, 14, 1) || substr(named.key, 19, 1) || substr(named.key, 24, 1) = '----' THEN lower(named.key) WHEN length(named.key) BETWEEN 1 AND 22 AND named.key NOT GLOB '*[^0-9A-Za-z]*' THEN (WITH RECURSIVE u(i, a, b, c, d) AS (SELECT 0, 0, 0, 0, 0 UNION ALL SELECT u.i + 1, (u.a * 62 + ((u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u003e\u003e 32)), (u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u0026 4294967295, (u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u0026 4294967295, (u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u0026 4294967295 FROM u WHERE u.i \u003c length(named.key)) SELECT printf('%08x-%04x-%04x-%04x-%04x%08x', u.a, u.b \u003e\u003e 16, u.b \u0026 65535, u.c \u003e\u003e 16, u.c \u0026 65535, u.d) FROM u WHERE u.i = length(named.key) AND u.a \u003c 4294967296) END AS uuid FROM (\n      SELECT DISTINCT h.\"id\" AS holder, coalesce(kind.column3, json_extract(CASE WHEN json_valid(h.\"body\") THEN h.\"body\" END, node.path || '.attrs.table')) AS target, CAST(json_extract(CASE WHEN json_valid(h.\"body\") THEN h.\"body\" END, node.path || kind.column2) AS TEXT) AS key\n      FROM \"board\" AS h\n      CROSS JOIN json_tree(CASE WHEN json_valid(h.\"body\") THEN h.\"body\" END) AS node\n      CROSS JOIN (VALUES ('mention', '.attrs.\"key\"', NULL), ('rowLink', '.attrs.\"key\"', NULL)) AS kind\n      WHERE node.key = 'type' AND node.type = 'text' AND node.atom IN ('mention', 'rowLink') AND kind.column1 = node.atom AND instr(node.path, '\"') = 0\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ) WHERE true\n  ON CONFLICT DO NOTHING",
+      "cleanup": "DELETE FROM \"board_references\" WHERE \"role\" = '@document'",
+      "cleanupTable": "board_references",
+      "definition": "CREATE TRIGGER \"trg_board_references_document_update\" AFTER UPDATE OF \"body\" ON \"board\" FOR EACH ROW\nBEGIN\n  -- The rows the documents of a row of Board point at (#1348), kept beside\n  -- the references an app adds, under a role of their own.\n  DELETE FROM \"board_references\" WHERE \"board_id\" = NEW.\"id\" AND \"role\" = '@document'\n    AND (\"target_table\", \"target_key\") NOT IN (SELECT target, key FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"page\" AS t WHERE t.\"id\" = named.uuid)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN length(named.key) = 36 AND named.key NOT GLOB '*[^0-9A-Fa-f-]*' AND length(replace(named.key, '-', '')) = 32 AND substr(named.key, 9, 1) || substr(named.key, 14, 1) || substr(named.key, 19, 1) || substr(named.key, 24, 1) = '----' THEN lower(named.key) WHEN length(named.key) BETWEEN 1 AND 22 AND named.key NOT GLOB '*[^0-9A-Za-z]*' THEN (WITH RECURSIVE u(i, a, b, c, d) AS (SELECT 0, 0, 0, 0, 0 UNION ALL SELECT u.i + 1, (u.a * 62 + ((u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u003e\u003e 32)), (u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u0026 4294967295, (u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u0026 4294967295, (u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u0026 4294967295 FROM u WHERE u.i \u003c length(named.key)) SELECT printf('%08x-%04x-%04x-%04x-%04x%08x', u.a, u.b \u003e\u003e 16, u.b \u0026 65535, u.c \u003e\u003e 16, u.c \u0026 65535, u.d) FROM u WHERE u.i = length(named.key) AND u.a \u003c 4294967296) END AS uuid FROM (\n      SELECT DISTINCT NEW.\"id\" AS holder, coalesce(kind.column3, json_extract(doc.column1, node.path || '.attrs.table')) AS target, CAST(json_extract(doc.column1, node.path || kind.column2) AS TEXT) AS key\n      FROM (VALUES (CASE WHEN json_valid(NEW.\"body\") THEN NEW.\"body\" END)) AS doc\n      CROSS JOIN json_tree(doc.column1) AS node\n      CROSS JOIN (VALUES ('mention', '.attrs.\"key\"', NULL), ('rowLink', '.attrs.\"key\"', NULL)) AS kind\n      WHERE node.key = 'type' AND node.type = 'text' AND node.atom IN ('mention', 'rowLink') AND kind.column1 = node.atom AND instr(node.path, '\"') = 0\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ));\n  INSERT INTO \"board_references\" (\"board_id\", \"target_table\", \"target_key\", \"role\")\n  SELECT holder, target, key, '@document' FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"page\" AS t WHERE t.\"id\" = named.uuid)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN length(named.key) = 36 AND named.key NOT GLOB '*[^0-9A-Fa-f-]*' AND length(replace(named.key, '-', '')) = 32 AND substr(named.key, 9, 1) || substr(named.key, 14, 1) || substr(named.key, 19, 1) || substr(named.key, 24, 1) = '----' THEN lower(named.key) WHEN length(named.key) BETWEEN 1 AND 22 AND named.key NOT GLOB '*[^0-9A-Za-z]*' THEN (WITH RECURSIVE u(i, a, b, c, d) AS (SELECT 0, 0, 0, 0, 0 UNION ALL SELECT u.i + 1, (u.a * 62 + ((u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u003e\u003e 32)), (u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u0026 4294967295, (u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u0026 4294967295, (u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u0026 4294967295 FROM u WHERE u.i \u003c length(named.key)) SELECT printf('%08x-%04x-%04x-%04x-%04x%08x', u.a, u.b \u003e\u003e 16, u.b \u0026 65535, u.c \u003e\u003e 16, u.c \u0026 65535, u.d) FROM u WHERE u.i = length(named.key) AND u.a \u003c 4294967296) END AS uuid FROM (\n      SELECT DISTINCT NEW.\"id\" AS holder, coalesce(kind.column3, json_extract(doc.column1, node.path || '.attrs.table')) AS target, CAST(json_extract(doc.column1, node.path || kind.column2) AS TEXT) AS key\n      FROM (VALUES (CASE WHEN json_valid(NEW.\"body\") THEN NEW.\"body\" END)) AS doc\n      CROSS JOIN json_tree(doc.column1) AS node\n      CROSS JOIN (VALUES ('mention', '.attrs.\"key\"', NULL), ('rowLink', '.attrs.\"key\"', NULL)) AS kind\n      WHERE node.key = 'type' AND node.type = 'text' AND node.atom IN ('mention', 'rowLink') AND kind.column1 = node.atom AND instr(node.path, '\"') = 0\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ) WHERE true\n  ON CONFLICT DO NOTHING;\nEND",
+      "name": "trg_board_references_document_update",
+      "origin": "Board",
+      "table": "board",
+      "when": "document_references = 'body of Page by '"
+    },
+    {
+      "definition": "CREATE TRIGGER \"trg_invoice_references_clear\" AFTER DELETE ON \"invoice\" FOR EACH ROW\nBEGIN\n  -- The references to the row of Invoice deleted (D154, D182), cleared,\n  -- and the row that held each told on its cleared queue.\n  INSERT INTO \"reference_cleared_queue\" (\"holder_table\", \"holder_key\", \"target_table\", \"target_key\", \"role\")\n    SELECT 'Page', CAST(\"page_id\" AS TEXT), \"target_table\", \"target_key\", \"role\" FROM \"page_references\" WHERE \"target_table\" = 'Invoice' AND \"target_key\" = CAST(OLD.\"id\" AS TEXT);\n  DELETE FROM \"page_references\" WHERE \"target_table\" = 'Invoice' AND \"target_key\" = CAST(OLD.\"id\" AS TEXT);\nEND",
+      "name": "trg_invoice_references_clear",
+      "origin": "Invoice",
+      "table": "invoice"
+    },
+    {
+      "definition": "CREATE TRIGGER \"trg_page_audience_insert\" AFTER INSERT ON \"page\" FOR EACH ROW\nBEGIN\n  -- The @audience of Page (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'page.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'page.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"page\" SET \"effective_audience\" = CASE \"page\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"page\".\"owner\" IS NULL THEN '[]' ELSE json_array(\"page\".\"owner\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"page\".\"owner\" AS value WHERE \"page\".\"owner\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"page\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"page\".\"owner\" IS NULL THEN '[]' ELSE json_array(\"page\".\"owner\") END END,\n    \"effective_agents\" = \"page\".\"agent_access\"\n    WHERE \"page\".\"id\" = NEW.\"id\";\nEND",
+      "name": "trg_page_audience_insert",
+      "origin": "Page",
+      "refuses": true,
+      "table": "page"
+    },
+    {
+      "backfill": "UPDATE \"page\" SET \"audience\" = \"audience\"",
+      "backfillNote": "Backfilling trg_page_audience_update resolves the audience of every row of page.",
+      "definition": "CREATE TRIGGER \"trg_page_audience_update\" AFTER UPDATE ON \"page\" FOR EACH ROW\nWHEN NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named')\n  OR NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none')\n  OR NEW.\"effective_audience\" IS NOT CASE NEW.\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN NEW.\"owner\" IS NULL THEN '[]' ELSE json_array(NEW.\"owner\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT NEW.\"owner\" AS value WHERE NEW.\"owner\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(NEW.\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN NEW.\"owner\" IS NULL THEN '[]' ELSE json_array(NEW.\"owner\") END END\n  OR NEW.\"effective_agents\" IS NOT NEW.\"agent_access\"\nBEGIN\n  -- The @audience of Page (D156, D182): the row's audience resolved into\n  -- effective_audience and effective_agents, whatever writes the row.\n  SELECT RAISE(ABORT, 'page.audience is none of everyone, private, named') WHERE NEW.\"audience\" IS NULL OR NEW.\"audience\" NOT IN ('everyone', 'private', 'named');\n  SELECT RAISE(ABORT, 'page.agent_access is none of followRole, readOnly, none') WHERE NEW.\"agent_access\" IS NULL OR NEW.\"agent_access\" NOT IN ('followRole', 'readOnly', 'none');\n  UPDATE \"page\" SET \"effective_audience\" = CASE \"page\".\"audience\" WHEN 'everyone' THEN NULL WHEN 'private' THEN CASE WHEN \"page\".\"owner\" IS NULL THEN '[]' ELSE json_array(\"page\".\"owner\") END WHEN 'named' THEN (SELECT json_group_array(audience_member.value) FROM (SELECT \"page\".\"owner\" AS value WHERE \"page\".\"owner\" IS NOT NULL UNION ALL SELECT value FROM json_each(COALESCE(\"page\".\"audience_named\", '[]')) WHERE value IS NOT NULL) AS audience_member) ELSE CASE WHEN \"page\".\"owner\" IS NULL THEN '[]' ELSE json_array(\"page\".\"owner\") END END,\n    \"effective_agents\" = \"page\".\"agent_access\"\n    WHERE \"page\".\"id\" = NEW.\"id\";\nEND",
+      "name": "trg_page_audience_update",
+      "origin": "Page",
+      "refuses": true,
+      "table": "page"
+    },
+    {
+      "definition": "CREATE TRIGGER \"trg_page_references_clear\" AFTER DELETE ON \"page\" FOR EACH ROW\nBEGIN\n  -- The references to the row of Page deleted (D154, D182), cleared,\n  -- and the row that held each told on its cleared queue.\n  DELETE FROM \"board_references\" WHERE \"target_table\" = 'Page' AND \"target_key\" = CAST(OLD.\"id\" AS TEXT);\n  INSERT INTO \"reference_cleared_queue\" (\"holder_table\", \"holder_key\", \"target_table\", \"target_key\", \"role\")\n    SELECT 'Page', CAST(\"page_id\" AS TEXT), \"target_table\", \"target_key\", \"role\" FROM \"page_references\" WHERE \"target_table\" = 'Page' AND \"target_key\" = CAST(OLD.\"id\" AS TEXT);\n  DELETE FROM \"page_references\" WHERE \"target_table\" = 'Page' AND \"target_key\" = CAST(OLD.\"id\" AS TEXT);\nEND",
+      "name": "trg_page_references_clear",
+      "origin": "Page",
+      "table": "page"
+    },
+    {
+      "definition": "CREATE TRIGGER \"trg_page_references_document_insert\" AFTER INSERT ON \"page\" FOR EACH ROW\nBEGIN\n  -- The rows the documents of a row of Page point at (#1348), kept beside\n  -- the references an app adds, under a role of their own.\n  INSERT INTO \"page_references\" (\"page_id\", \"target_table\", \"target_key\", \"role\")\n  SELECT holder, target, key, '@document' FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"page\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Invoice' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"invoice\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Topic' THEN (SELECT CAST(t.\"slug\" AS TEXT) FROM \"topic\" AS t WHERE t.\"slug\" = named.key)\n      WHEN 'Release' THEN (SELECT CAST(t.\"number\" AS TEXT) FROM \"release\" AS t WHERE t.\"number\" = named.key)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN length(named.key) = 36 AND named.key NOT GLOB '*[^0-9A-Fa-f-]*' AND length(replace(named.key, '-', '')) = 32 AND substr(named.key, 9, 1) || substr(named.key, 14, 1) || substr(named.key, 19, 1) || substr(named.key, 24, 1) = '----' THEN lower(named.key) WHEN length(named.key) BETWEEN 1 AND 22 AND named.key NOT GLOB '*[^0-9A-Za-z]*' THEN (WITH RECURSIVE u(i, a, b, c, d) AS (SELECT 0, 0, 0, 0, 0 UNION ALL SELECT u.i + 1, (u.a * 62 + ((u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u003e\u003e 32)), (u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u0026 4294967295, (u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u0026 4294967295, (u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u0026 4294967295 FROM u WHERE u.i \u003c length(named.key)) SELECT printf('%08x-%04x-%04x-%04x-%04x%08x', u.a, u.b \u003e\u003e 16, u.b \u0026 65535, u.c \u003e\u003e 16, u.c \u0026 65535, u.d) FROM u WHERE u.i = length(named.key) AND u.a \u003c 4294967296) END AS uuid FROM (\n      SELECT DISTINCT NEW.\"id\" AS holder, coalesce(kind.column3, json_extract(doc.column1, node.path || '.attrs.table')) AS target, CAST(json_extract(doc.column1, node.path || kind.column2) AS TEXT) AS key\n      FROM (VALUES (CASE WHEN json_valid(NEW.\"body\") THEN NEW.\"body\" END), (CASE WHEN json_valid(NEW.\"aside\") THEN NEW.\"aside\" END)) AS doc\n      CROSS JOIN json_tree(doc.column1) AS node\n      CROSS JOIN (VALUES ('mention', '.attrs.\"key\"', NULL), ('rowLink', '.attrs.\"key\"', NULL), ('InvoiceCard', '.attrs.\"invoice\"', 'Invoice'), ('InvoiceCard', '.attrs.\"replaces\"', 'Invoice')) AS kind\n      WHERE node.key = 'type' AND node.type = 'text' AND node.atom IN ('mention', 'rowLink', 'InvoiceCard') AND kind.column1 = node.atom AND instr(node.path, '\"') = 0\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ) WHERE true\n  ON CONFLICT DO NOTHING;\nEND",
+      "name": "trg_page_references_document_insert",
+      "origin": "Page",
+      "table": "page"
+    },
+    {
+      "backfill": "INSERT INTO \"page_references\" (\"page_id\", \"target_table\", \"target_key\", \"role\")\n  SELECT holder, target, key, '@document' FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"page\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Invoice' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"invoice\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Topic' THEN (SELECT CAST(t.\"slug\" AS TEXT) FROM \"topic\" AS t WHERE t.\"slug\" = named.key)\n      WHEN 'Release' THEN (SELECT CAST(t.\"number\" AS TEXT) FROM \"release\" AS t WHERE t.\"number\" = named.key)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN length(named.key) = 36 AND named.key NOT GLOB '*[^0-9A-Fa-f-]*' AND length(replace(named.key, '-', '')) = 32 AND substr(named.key, 9, 1) || substr(named.key, 14, 1) || substr(named.key, 19, 1) || substr(named.key, 24, 1) = '----' THEN lower(named.key) WHEN length(named.key) BETWEEN 1 AND 22 AND named.key NOT GLOB '*[^0-9A-Za-z]*' THEN (WITH RECURSIVE u(i, a, b, c, d) AS (SELECT 0, 0, 0, 0, 0 UNION ALL SELECT u.i + 1, (u.a * 62 + ((u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u003e\u003e 32)), (u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u0026 4294967295, (u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u0026 4294967295, (u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u0026 4294967295 FROM u WHERE u.i \u003c length(named.key)) SELECT printf('%08x-%04x-%04x-%04x-%04x%08x', u.a, u.b \u003e\u003e 16, u.b \u0026 65535, u.c \u003e\u003e 16, u.c \u0026 65535, u.d) FROM u WHERE u.i = length(named.key) AND u.a \u003c 4294967296) END AS uuid FROM (\n      SELECT DISTINCT h.\"id\" AS holder, coalesce(kind.column3, json_extract(CASE part.column1 WHEN 0 THEN CASE WHEN json_valid(h.\"body\") THEN h.\"body\" END WHEN 1 THEN CASE WHEN json_valid(h.\"aside\") THEN h.\"aside\" END END, node.path || '.attrs.table')) AS target, CAST(json_extract(CASE part.column1 WHEN 0 THEN CASE WHEN json_valid(h.\"body\") THEN h.\"body\" END WHEN 1 THEN CASE WHEN json_valid(h.\"aside\") THEN h.\"aside\" END END, node.path || kind.column2) AS TEXT) AS key\n      FROM \"page\" AS h CROSS JOIN (VALUES (0), (1)) AS part\n      CROSS JOIN json_tree(CASE part.column1 WHEN 0 THEN CASE WHEN json_valid(h.\"body\") THEN h.\"body\" END WHEN 1 THEN CASE WHEN json_valid(h.\"aside\") THEN h.\"aside\" END END) AS node\n      CROSS JOIN (VALUES ('mention', '.attrs.\"key\"', NULL), ('rowLink', '.attrs.\"key\"', NULL), ('InvoiceCard', '.attrs.\"invoice\"', 'Invoice'), ('InvoiceCard', '.attrs.\"replaces\"', 'Invoice')) AS kind\n      WHERE node.key = 'type' AND node.type = 'text' AND node.atom IN ('mention', 'rowLink', 'InvoiceCard') AND kind.column1 = node.atom AND instr(node.path, '\"') = 0\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ) WHERE true\n  ON CONFLICT DO NOTHING",
+      "backfillNote": "Backfilling trg_page_references_document_update reads the documents of every row of page.",
+      "backfillOnWhenChange": "INSERT INTO \"page_references\" (\"page_id\", \"target_table\", \"target_key\", \"role\")\n  SELECT holder, target, key, '@document' FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"page\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Invoice' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"invoice\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Topic' THEN (SELECT CAST(t.\"slug\" AS TEXT) FROM \"topic\" AS t WHERE t.\"slug\" = named.key)\n      WHEN 'Release' THEN (SELECT CAST(t.\"number\" AS TEXT) FROM \"release\" AS t WHERE t.\"number\" = named.key)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN length(named.key) = 36 AND named.key NOT GLOB '*[^0-9A-Fa-f-]*' AND length(replace(named.key, '-', '')) = 32 AND substr(named.key, 9, 1) || substr(named.key, 14, 1) || substr(named.key, 19, 1) || substr(named.key, 24, 1) = '----' THEN lower(named.key) WHEN length(named.key) BETWEEN 1 AND 22 AND named.key NOT GLOB '*[^0-9A-Za-z]*' THEN (WITH RECURSIVE u(i, a, b, c, d) AS (SELECT 0, 0, 0, 0, 0 UNION ALL SELECT u.i + 1, (u.a * 62 + ((u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u003e\u003e 32)), (u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u0026 4294967295, (u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u0026 4294967295, (u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u0026 4294967295 FROM u WHERE u.i \u003c length(named.key)) SELECT printf('%08x-%04x-%04x-%04x-%04x%08x', u.a, u.b \u003e\u003e 16, u.b \u0026 65535, u.c \u003e\u003e 16, u.c \u0026 65535, u.d) FROM u WHERE u.i = length(named.key) AND u.a \u003c 4294967296) END AS uuid FROM (\n      SELECT DISTINCT h.\"id\" AS holder, coalesce(kind.column3, json_extract(CASE part.column1 WHEN 0 THEN CASE WHEN json_valid(h.\"body\") THEN h.\"body\" END WHEN 1 THEN CASE WHEN json_valid(h.\"aside\") THEN h.\"aside\" END END, node.path || '.attrs.table')) AS target, CAST(json_extract(CASE part.column1 WHEN 0 THEN CASE WHEN json_valid(h.\"body\") THEN h.\"body\" END WHEN 1 THEN CASE WHEN json_valid(h.\"aside\") THEN h.\"aside\" END END, node.path || kind.column2) AS TEXT) AS key\n      FROM \"page\" AS h CROSS JOIN (VALUES (0), (1)) AS part\n      CROSS JOIN json_tree(CASE part.column1 WHEN 0 THEN CASE WHEN json_valid(h.\"body\") THEN h.\"body\" END WHEN 1 THEN CASE WHEN json_valid(h.\"aside\") THEN h.\"aside\" END END) AS node\n      CROSS JOIN (VALUES ('mention', '.attrs.\"key\"', NULL), ('rowLink', '.attrs.\"key\"', NULL), ('InvoiceCard', '.attrs.\"invoice\"', 'Invoice'), ('InvoiceCard', '.attrs.\"replaces\"', 'Invoice')) AS kind\n      WHERE node.key = 'type' AND node.type = 'text' AND node.atom IN ('mention', 'rowLink', 'InvoiceCard') AND kind.column1 = node.atom AND instr(node.path, '\"') = 0\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ) WHERE true\n  ON CONFLICT DO NOTHING",
+      "cleanup": "DELETE FROM \"page_references\" WHERE \"role\" = '@document'",
+      "cleanupTable": "page_references",
+      "definition": "CREATE TRIGGER \"trg_page_references_document_update\" AFTER UPDATE OF \"body\", \"aside\" ON \"page\" FOR EACH ROW\nBEGIN\n  -- The rows the documents of a row of Page point at (#1348), kept beside\n  -- the references an app adds, under a role of their own.\n  DELETE FROM \"page_references\" WHERE \"page_id\" = NEW.\"id\" AND \"role\" = '@document'\n    AND (\"target_table\", \"target_key\") NOT IN (SELECT target, key FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"page\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Invoice' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"invoice\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Topic' THEN (SELECT CAST(t.\"slug\" AS TEXT) FROM \"topic\" AS t WHERE t.\"slug\" = named.key)\n      WHEN 'Release' THEN (SELECT CAST(t.\"number\" AS TEXT) FROM \"release\" AS t WHERE t.\"number\" = named.key)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN length(named.key) = 36 AND named.key NOT GLOB '*[^0-9A-Fa-f-]*' AND length(replace(named.key, '-', '')) = 32 AND substr(named.key, 9, 1) || substr(named.key, 14, 1) || substr(named.key, 19, 1) || substr(named.key, 24, 1) = '----' THEN lower(named.key) WHEN length(named.key) BETWEEN 1 AND 22 AND named.key NOT GLOB '*[^0-9A-Za-z]*' THEN (WITH RECURSIVE u(i, a, b, c, d) AS (SELECT 0, 0, 0, 0, 0 UNION ALL SELECT u.i + 1, (u.a * 62 + ((u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u003e\u003e 32)), (u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u0026 4294967295, (u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u0026 4294967295, (u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u0026 4294967295 FROM u WHERE u.i \u003c length(named.key)) SELECT printf('%08x-%04x-%04x-%04x-%04x%08x', u.a, u.b \u003e\u003e 16, u.b \u0026 65535, u.c \u003e\u003e 16, u.c \u0026 65535, u.d) FROM u WHERE u.i = length(named.key) AND u.a \u003c 4294967296) END AS uuid FROM (\n      SELECT DISTINCT NEW.\"id\" AS holder, coalesce(kind.column3, json_extract(doc.column1, node.path || '.attrs.table')) AS target, CAST(json_extract(doc.column1, node.path || kind.column2) AS TEXT) AS key\n      FROM (VALUES (CASE WHEN json_valid(NEW.\"body\") THEN NEW.\"body\" END), (CASE WHEN json_valid(NEW.\"aside\") THEN NEW.\"aside\" END)) AS doc\n      CROSS JOIN json_tree(doc.column1) AS node\n      CROSS JOIN (VALUES ('mention', '.attrs.\"key\"', NULL), ('rowLink', '.attrs.\"key\"', NULL), ('InvoiceCard', '.attrs.\"invoice\"', 'Invoice'), ('InvoiceCard', '.attrs.\"replaces\"', 'Invoice')) AS kind\n      WHERE node.key = 'type' AND node.type = 'text' AND node.atom IN ('mention', 'rowLink', 'InvoiceCard') AND kind.column1 = node.atom AND instr(node.path, '\"') = 0\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ));\n  INSERT INTO \"page_references\" (\"page_id\", \"target_table\", \"target_key\", \"role\")\n  SELECT holder, target, key, '@document' FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"page\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Invoice' THEN (SELECT CAST(t.\"id\" AS TEXT) FROM \"invoice\" AS t WHERE t.\"id\" = named.uuid)\n      WHEN 'Topic' THEN (SELECT CAST(t.\"slug\" AS TEXT) FROM \"topic\" AS t WHERE t.\"slug\" = named.key)\n      WHEN 'Release' THEN (SELECT CAST(t.\"number\" AS TEXT) FROM \"release\" AS t WHERE t.\"number\" = named.key)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN length(named.key) = 36 AND named.key NOT GLOB '*[^0-9A-Fa-f-]*' AND length(replace(named.key, '-', '')) = 32 AND substr(named.key, 9, 1) || substr(named.key, 14, 1) || substr(named.key, 19, 1) || substr(named.key, 24, 1) = '----' THEN lower(named.key) WHEN length(named.key) BETWEEN 1 AND 22 AND named.key NOT GLOB '*[^0-9A-Za-z]*' THEN (WITH RECURSIVE u(i, a, b, c, d) AS (SELECT 0, 0, 0, 0, 0 UNION ALL SELECT u.i + 1, (u.a * 62 + ((u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u003e\u003e 32)), (u.b * 62 + ((u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u003e\u003e 32)) \u0026 4294967295, (u.c * 62 + ((u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u003e\u003e 32)) \u0026 4294967295, (u.d * 62 + instr('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, u.i + 1, 1)) - 1) \u0026 4294967295 FROM u WHERE u.i \u003c length(named.key)) SELECT printf('%08x-%04x-%04x-%04x-%04x%08x', u.a, u.b \u003e\u003e 16, u.b \u0026 65535, u.c \u003e\u003e 16, u.c \u0026 65535, u.d) FROM u WHERE u.i = length(named.key) AND u.a \u003c 4294967296) END AS uuid FROM (\n      SELECT DISTINCT NEW.\"id\" AS holder, coalesce(kind.column3, json_extract(doc.column1, node.path || '.attrs.table')) AS target, CAST(json_extract(doc.column1, node.path || kind.column2) AS TEXT) AS key\n      FROM (VALUES (CASE WHEN json_valid(NEW.\"body\") THEN NEW.\"body\" END), (CASE WHEN json_valid(NEW.\"aside\") THEN NEW.\"aside\" END)) AS doc\n      CROSS JOIN json_tree(doc.column1) AS node\n      CROSS JOIN (VALUES ('mention', '.attrs.\"key\"', NULL), ('rowLink', '.attrs.\"key\"', NULL), ('InvoiceCard', '.attrs.\"invoice\"', 'Invoice'), ('InvoiceCard', '.attrs.\"replaces\"', 'Invoice')) AS kind\n      WHERE node.key = 'type' AND node.type = 'text' AND node.atom IN ('mention', 'rowLink', 'InvoiceCard') AND kind.column1 = node.atom AND instr(node.path, '\"') = 0\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ) WHERE true\n  ON CONFLICT DO NOTHING;\nEND",
+      "name": "trg_page_references_document_update",
+      "origin": "Page",
+      "table": "page",
+      "when": "document_references = 'body,aside of Page,Invoice,Topic,Release by InvoiceCard.invoice to Invoice,InvoiceCard.replaces to Invoice'"
+    },
+    {
+      "definition": "CREATE TRIGGER \"trg_page_search_delete\" AFTER DELETE ON \"page\" FOR EACH ROW\nBEGIN\n  -- The search index row of a row of Page (D155, D186).\n  DELETE FROM \"search_index\" WHERE \"source_table\" = 'Page' AND \"source_key\" = CAST(OLD.\"id\" AS TEXT);\nEND",
+      "name": "trg_page_search_delete",
+      "origin": "Page",
+      "table": "page"
+    },
+    {
+      "definition": "CREATE TRIGGER \"trg_page_search_insert\" AFTER INSERT ON \"page\" FOR EACH ROW\nWHEN NEW.\"deleted_at\" IS NULL\nBEGIN\n  -- The search index row of a row of Page (D155, D186).\n  INSERT INTO \"search_indexing_queue\" (\"source_table\", \"source_key\")\n    SELECT 'Page', CAST(NEW.\"id\" AS TEXT) WHERE 1\n    ON CONFLICT (source_table, source_key) WHERE state = 'ready' DO NOTHING;\nEND",
+      "name": "trg_page_search_insert",
+      "origin": "Page",
+      "table": "page"
+    },
+    {
+      "definition": "CREATE TRIGGER \"trg_page_search_update\" AFTER UPDATE ON \"page\" FOR EACH ROW\nBEGIN\n  -- The search index row of a row of Page (D155, D186).\n  DELETE FROM \"search_index\" WHERE \"source_table\" = 'Page' AND \"source_key\" = CAST(OLD.\"id\" AS TEXT) AND OLD.\"id\" IS NOT NEW.\"id\";\n  DELETE FROM \"search_index\" WHERE \"source_table\" = 'Page' AND \"source_key\" = CAST(NEW.\"id\" AS TEXT) AND NEW.\"deleted_at\" IS NOT NULL;\n  UPDATE \"search_index\" SET \"audience\" = NEW.\"effective_audience\", \"agents\" = NEW.\"effective_agents\"\n    WHERE \"source_table\" = 'Page' AND \"source_key\" = CAST(NEW.\"id\" AS TEXT)\n      AND (\"audience\" IS NOT NEW.\"effective_audience\" OR \"agents\" IS NOT NEW.\"effective_agents\");\n  INSERT INTO \"search_indexing_queue\" (\"source_table\", \"source_key\")\n    SELECT 'Page', CAST(NEW.\"id\" AS TEXT) WHERE NEW.\"deleted_at\" IS NULL\n    AND (OLD.\"id\" IS NOT NEW.\"id\"\n      OR OLD.\"deleted_at\" IS NOT NULL\n      OR OLD.\"title\" IS NOT NEW.\"title\"\n      OR OLD.\"summary\" IS NOT NEW.\"summary\"\n      OR OLD.\"body\" IS NOT NEW.\"body\")\n    ON CONFLICT (source_table, source_key) WHERE state = 'ready' DO NOTHING;\nEND",
+      "name": "trg_page_search_update",
+      "origin": "Page",
+      "table": "page"
+    },
+    {
+      "definition": "CREATE TRIGGER \"trg_release_references_clear\" AFTER DELETE ON \"release\" FOR EACH ROW\nBEGIN\n  -- The references to the row of Release deleted (D154, D182), cleared,\n  -- and the row that held each told on its cleared queue.\n  INSERT INTO \"reference_cleared_queue\" (\"holder_table\", \"holder_key\", \"target_table\", \"target_key\", \"role\")\n    SELECT 'Page', CAST(\"page_id\" AS TEXT), \"target_table\", \"target_key\", \"role\" FROM \"page_references\" WHERE \"target_table\" = 'Release' AND \"target_key\" = CAST(OLD.\"number\" AS TEXT);\n  DELETE FROM \"page_references\" WHERE \"target_table\" = 'Release' AND \"target_key\" = CAST(OLD.\"number\" AS TEXT);\nEND",
+      "name": "trg_release_references_clear",
+      "origin": "Release",
+      "table": "release"
+    },
+    {
+      "definition": "CREATE TRIGGER \"trg_topic_references_clear\" AFTER DELETE ON \"topic\" FOR EACH ROW\nBEGIN\n  -- The references to the row of Topic deleted (D154, D182), cleared,\n  -- and the row that held each told on its cleared queue.\n  INSERT INTO \"reference_cleared_queue\" (\"holder_table\", \"holder_key\", \"target_table\", \"target_key\", \"role\")\n    SELECT 'Page', CAST(\"page_id\" AS TEXT), \"target_table\", \"target_key\", \"role\" FROM \"page_references\" WHERE \"target_table\" = 'Topic' AND \"target_key\" = CAST(OLD.\"slug\" AS TEXT);\n  DELETE FROM \"page_references\" WHERE \"target_table\" = 'Topic' AND \"target_key\" = CAST(OLD.\"slug\" AS TEXT);\nEND",
+      "name": "trg_topic_references_clear",
+      "origin": "Topic",
+      "table": "topic"
+    }
+  ],
+  "version": 1
+}

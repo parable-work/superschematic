@@ -45,7 +45,8 @@ type ormSearchable struct {
 	KeyType string `json:"keyType"`
 	UUID    bool   `json:"uuid,omitempty"`
 	// Title, Body and Scope are the columns an index row's title, body
-	// and scope are of, quoted.
+	// and scope are of, quoted; a RichText field in the body is the
+	// expression of its document's plain text (#1348).
 	Title string   `json:"title"`
 	Body  []string `json:"body,omitempty"`
 	Scope string   `json:"scope,omitempty"`
@@ -150,12 +151,8 @@ func searchableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel
 	if out.Title, err = quoted(td.Name, s.Title); err != nil {
 		return "", err
 	}
-	for _, field := range td.SearchBody() {
-		c, err := quoted(td.Name, field)
-		if err != nil {
-			return "", err
-		}
-		out.Body = append(out.Body, c)
+	if out.Body, err = sqlutil.SearchBody(td, table, false); err != nil {
+		return "", err
 	}
 	if s.Scope != "" {
 		if out.Scope, err = quoted(td.Name, s.Scope); err != nil {
