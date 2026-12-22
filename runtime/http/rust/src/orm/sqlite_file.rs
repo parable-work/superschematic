@@ -383,6 +383,17 @@ where
     }
 }
 
+/// Runs `work` on `connection`, a write's, in a savepoint of it, for a row
+/// of a batch (#819).
+pub(crate) fn in_batch_savepoint<T, E: From<Error>>(
+    connection: &Connection,
+    name: &str,
+    work: impl FnOnce(&Connection) -> Result<T, E>,
+) -> Result<T, E> {
+    let path = connection.path().unwrap_or_default().to_owned();
+    in_savepoint(connection, name, Path::new(&path), work)
+}
+
 /// Runs `work` on `connection` in the savepoint `name`, released when it
 /// answers and rolled back to when it fails.
 fn in_savepoint<T, E: From<Error>>(

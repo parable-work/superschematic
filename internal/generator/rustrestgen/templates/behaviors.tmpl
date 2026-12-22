@@ -208,6 +208,21 @@ impl Sent {
             }
         })
     }
+{{- if .HasBehaviorBatches }}
+
+    /// How many signals it holds.
+    fn held(&self) -> usize {
+        self.0.lock().map_or(0, |held| held.len())
+    }
+
+    /// Lets go of the signals it took once it held `count`: those of a row
+    /// a batch rolled back (#819).
+    fn back_to(&self, count: usize) {
+        if let Ok(mut held) = self.0.lock() {
+            held.truncate(count);
+        }
+    }
+{{- end }}
 
     /// Publishes the signals sent to the hub of `behaviors`: call it once
     /// the transaction that sent them has committed.
@@ -669,6 +684,167 @@ fn presented(input: &mut Value) -> Map<String, Value> {
 }
 {{- end }}
 
+{{- if .HasBehaviorBatches }}
+
+/// The rows of a batch of an operation (#819): each run as `run_operation`
+/// runs the operation, in the savepoint it is given, its result an `R`.
+struct OperationRows<'a, R> {
+    ctx: &'a RequestContext,
+    type_name: &'a str,
+    use_id: &'a str,
+    operation: &'a str,
+    params: Value,
+    caller: Caller,
+    options: ExecuteOptions,
+    host: Host<'static>,
+    {{- if .BehaviorLevels }}
+    sharer: orm::Caller,
+    {{- end }}
+    {{- if .BehaviorSignals }}
+    sent: Sent,
+    {{- end }}
+    result: std::marker::PhantomData<fn() -> R>,
+}
+
+#[async_trait::async_trait]
+impl<R: Serialize + DeserializeOwned> BatchRows for OperationRows<'_, R> {
+    {{- if .BehaviorSignals }}
+    fn begin(&self) {
+        self.sent.back_to(0);
+    }
+
+    {{- end }}
+    async fn run(
+        &self,
+        tx: &deadpool_postgres::Transaction<'_>,
+        id: &Value,
+    ) -> Result<Value, ApiError> {
+        let Self {
+            type_name,
+            use_id,
+            operation,
+            ..
+        } = *self;
+        let key = match id {
+            Value::String(key) => key.clone(),
+            other => other.to_string(),
+        };
+        {{- if .HasTenancy }}
+        if let Some(tenant) = self.ctx.tenant().cloned() {
+            let session = orm::Session::default().with_tenant(tenant);
+            orm::postgres::apply_tenant_local(tx, &session)
+                .await
+                .map_err(internal)?;
+        }
+        {{- end }}
+        {{- if .BehaviorsHeld }}
+        reach(tx, self.ctx, type_name, &key, use_id, operation).await?;
+        {{- end }}
+        {{- if .BehaviorLevels }}
+        if let Some(change) = proposed(type_name, use_id, operation, &self.params) {
+            require_change(tx, self.ctx, self.sharer.clone(), type_name, &key, change).await?;
+        }
+        {{- end }}
+        {{- if .BehaviorSignals }}
+        let held = self.sent.held();
+        {{- end }}
+        let ran = postgres::run_operation_with(
+            &self.host,
+            &**tx,
+            type_name,
+            &key,
+            use_id,
+            operation,
+            self.params.clone(),
+            self.caller.clone(),
+            &self.options,
+        )
+        .await;
+        {{- if .BehaviorSignals }}
+        if ran.is_err() {
+            self.sent.back_to(held);
+        }
+        {{- end }}
+        match ran {
+            Ok(result) => {
+                let result: R = serde_json::from_value(result).map_err(internal)?;
+                serde_json::to_value(result).map_err(internal)
+            }
+            Err(Error::Refused(refusal)) if is_problem(refusal.status) => Err(problem(*refusal)),
+            // The batch runs again.
+            Err(err) if ended(&err) => Err(ApiError::service_unavailable(
+                "The database is busy; try again",
+            )),
+            Err(err) => Err(internal(err)),
+        }
+    }
+}
+
+/// Runs `operation` of the use `use_id` on each row of `type_name` that
+/// `batch` names (#819), with `params`, as the request's caller, in one
+/// transaction of the pool, and returns how each row went, an `R` for one
+/// it wrote, or the refusal the batch stopped at.
+{{- if .HasBehaviorPreconditions }} The caller's preconditions are taken out of
+/// `params` when it `carries` them, as `run_operation_with_preconditions`
+/// takes them, and hold for every row.
+{{- end }}
+pub(crate) async fn run_batch<P, R>(
+    behaviors: &Behaviors,
+    ctx: &RequestContext,
+    type_name: &str,
+    use_id: &str,
+    operation: &str,
+    params: &P,
+    {{- if .HasBehaviorPreconditions }}
+    carries: bool,
+    {{- end }}
+    batch: Batch,
+) -> Result<BatchResult, ApiError>
+where
+    P: Serialize + ?Sized,
+    R: Serialize + DeserializeOwned,
+{
+    let {{ if .HasBehaviorPreconditions }}mut {{ end }}params = serde_json::to_value(params).map_err(internal)?;
+    let options = {{ if .HasBehaviorPreconditions }}ExecuteOptions {
+        preconditions: if carries {
+            presented(&mut params)
+        } else {
+            Map::new()
+        },
+        ..ExecuteOptions::default()
+    }{{ else }}ExecuteOptions::default(){{ end }};
+    {{- if .BehaviorStamps }}
+    let options = stamped(ctx, type_name, options);
+    {{- end }}
+    let host = {{ if or .HasTenancy .BehaviorsHeld }}host_for(ctx)?{{ else }}host(){{ end }};
+    {{- if .BehaviorSignals }}
+    let sent = Sent::default();
+    let host = sent.held_by(host);
+    {{- end }}
+    let rows = OperationRows {
+        ctx,
+        type_name,
+        use_id,
+        operation,
+        params,
+        caller: {{ if .BehaviorMatcher }}caller(behaviors, ctx){{ else }}caller(ctx){{ end }},
+        options,
+        host,
+        {{- if .BehaviorLevels }}
+        sharer: {{ if .BehaviorMatcher }}sharer(behaviors, ctx, type_name)?{{ else }}sharer(ctx){{ end }},
+        {{- end }}
+        {{- if .BehaviorSignals }}
+        sent: sent.clone(),
+        {{- end }}
+        result: std::marker::PhantomData::<fn() -> R>,
+    };
+    let result = run_on_pool(&behaviors.pool, &batch, &rows).await?;
+    {{- if .BehaviorSignals }}
+    sent.publish(behaviors);
+    {{- end }}
+    Ok(result)
+}
+{{- end }}
 {{- with .BehaviorStamps }}
 
 /// `options` with the stamps an operation's write of a row of `type_name`
