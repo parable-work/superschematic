@@ -174,6 +174,10 @@ class FieldDef:
     param_type: str = ""
     middleware: MiddlewareConfig | None = None
     type_ref: TypeRef = field(default_factory=lambda: TypeRef(name=""))
+    # The field holds a document (#1348): its JSON Schema with the
+    # x-rich-text keyword, the project's own blocks it may hold, whose
+    # patterns are in Python's dialect.
+    rich_text: dict[str, Any] | None = None
 
 
 @dataclass

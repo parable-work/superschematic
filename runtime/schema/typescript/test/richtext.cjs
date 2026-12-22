@@ -5,7 +5,16 @@ const assert = require('node:assert');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 
-const { checkRichText, richTextPlainText, richTextRefs, RICH_TEXT_MAX_NODES } = require('../dist/runtime/index.js');
+const {
+  checkRichText,
+  parseSchema,
+  parseSchemaIR,
+  richTextPlainText,
+  richTextRefs,
+  RICH_TEXT_MAX_NODES,
+  validateSchemaType,
+  writeSchemaJson,
+} = require('../dist/runtime/index.js');
 
 let failures = 0;
 
@@ -43,5 +52,26 @@ test('the checker stops at the node limit', () => {
   const more = [...nodes, { type: 'nope' }, { type: 'nope' }];
   assert.deepStrictEqual(checkRichText({ type: 'doc', content: more }), [{ path: '/content/20000', code: 'too_large' }]);
 });
+
+const card = { name: 'Card', content: 'none', attrs: { type: 'object', properties: { code: { type: 'string', pattern: '\\A[a-z]+\\z' } } } };
+const fromIR = parseSchemaIR({
+  name: 'docs',
+  kind: 'General',
+  types: { Page: { name: 'Page', fields: [{ name: 'body', typeRef: { name: 'Generic.JSON' }, richText: { blocks: ['Card'], specs: [card] } }] } },
+  scalars: { 'Generic.JSON': { name: 'Generic.JSON', languagePrimitive: 'string', typeMappings: { json_schema: 'any' } } },
+});
+for (const [form, schema] of [
+  ['the IR', fromIR],
+  ['a JSON document', parseSchema(JSON.parse(writeSchemaJson(fromIR)))],
+]) {
+  test(`validateType checks a RichText field of ${form}`, () => {
+    const body = (code) => ({ body: { type: 'doc', content: [{ type: 'Card', attrs: { code } }] } });
+    assert.strictEqual(validateSchemaType(schema, 'Page', body('abc')), true);
+    assert.strictEqual(validateSchemaType(schema, 'Page', { body: null }), true);
+    assert.deepStrictEqual(validateSchemaType(schema, 'Page', body('A1')).body, [
+      { validator: 'richText', message: '/content/0/attrs/code: bad_attr' },
+    ]);
+  });
+}
 
 console.log(`${validate.length + derive.length + 1 - failures} RichText cases passed, ${failures} failed`);

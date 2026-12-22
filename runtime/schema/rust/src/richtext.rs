@@ -690,6 +690,16 @@ fn rules() -> &'static Rules {
     })
 }
 
+/// The problems as a refusal of the field lists them, each its path and
+/// code. Past the first twenty it says how many are left.
+pub fn rich_text_messages(problems: &[RichTextProblem]) -> Vec<String> {
+    let mut messages: Vec<String> = problems.iter().take(20).map(ToString::to_string).collect();
+    if problems.len() > messages.len() {
+        messages.push(format!("and {} more", problems.len() - messages.len()));
+    }
+    messages
+}
+
 /// Every problem of value, a document as JSON, against the field spec is
 /// of, in document order: a node's own first, then its attributes' by name,
 /// its marks' and its content's. Null is no document, and a problem only of

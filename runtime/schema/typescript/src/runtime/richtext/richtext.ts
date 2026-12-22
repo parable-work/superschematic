@@ -209,6 +209,16 @@ export type RichTextProblemCode =
   | 'too_deep'
   | 'too_large';
 
+/**
+ * The problems as a refusal of the field lists them, each its path and
+ * code. Past the first twenty it says how many are left.
+ */
+export function richTextMessages(problems: readonly RichTextProblem[]): string[] {
+  const messages = problems.slice(0, 20).map(({ path, code }) => (path === '' ? code : `${path}: ${code}`));
+  if (problems.length > messages.length) messages.push(`and ${problems.length - messages.length} more`);
+  return messages;
+}
+
 /** One of a field's own blocks, as the x-rich-text keyword lists it. */
 export interface RichTextBlockSpec {
   name: string;

@@ -14,6 +14,7 @@ from ..errors import (
     has_errors as _has_errors,
     new_validation_errors,
 )
+from ..richtext import check_rich_text, rich_text_messages
 from .pattern import compile_pattern
 from .registry import ScalarValidatorRegistry, create_default_scalar_validator_registry
 from .resolver import resolve_schema
@@ -522,6 +523,11 @@ def _validate_single_field(
         if scalar is None:
             return
         field_errors = _validate_scalar_value(scalar, value, field.required, registry)
+        if field.rich_text is not None and not field_errors:
+            field_errors = [
+                ValidationError(validator="richText", message=message)
+                for message in rich_text_messages(check_rich_text(value, field.rich_text))
+            ]
         if _has_field_level_constraints(field):
             field_errors.extend(_apply_field_level_constraints(field, value))
         _set_field_errors(errors, key, field_errors)

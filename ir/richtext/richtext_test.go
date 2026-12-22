@@ -143,3 +143,10 @@ func TestDocumentKeepsWhatWasWritten(t *testing.T) {
 		t.Errorf("DecodeAttrs read %+v, %v", read, err)
 	}
 }
+
+func TestMessagesSayHowManyAreLeft(t *testing.T) {
+	got := Messages(append([]Problem{{Code: NotADocument}}, make([]Problem, 24)...))
+	if len(got) != 21 || got[0] != "not_a_document" || got[20] != "and 5 more" {
+		t.Errorf("got %q", got)
+	}
+}

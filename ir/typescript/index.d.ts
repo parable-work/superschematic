@@ -102,7 +102,22 @@ export interface FieldDef {
   paramType: string;
   middleware: MiddlewareConfig | null;
   typeRef: TypeRef;
+  /**
+   * The field holds a document (#1348): the value of the x-rich-text
+   * keyword, the project's own blocks it may hold beside the standard ones.
+   */
+  richText?: { blocks: RichTextBlockDef[] };
 }
+
+/** One of a RichText field's own blocks, from its @block class. */
+export type RichTextBlockDef = {
+  name: string;
+  content: string;
+  /** The JSON Schema of the block's attributes. */
+  attrs: Record<string, unknown>;
+  /** The attributes that hold the key of a row of a table. */
+  refs: { attr: string; table: string }[];
+};
 
 export interface TypeDef {
   name: string;

@@ -10,6 +10,7 @@ import {
 } from 'superscalar/validation';
 import { createDefaultScalarValidatorRegistry } from './registry';
 import { parseSchema, parseSchemaJson } from '../json/reader';
+import { richTextFieldMessages } from '../richtext/field';
 import { compilePattern } from './pattern';
 import { isAnyJSONScalar, jsonShapeOf, structuredJSONType } from './types';
 import type { FieldDef, SchemaInput, ScalarDef, Schema, TypeDef, UnionDef, ValidationOptions } from './types';
@@ -559,6 +560,11 @@ function validateSingleField(
       return;
     }
     const fieldErrors = validateScalarValue(scalar, value, field.required, options);
+    if (field.richText && fieldErrors.length === 0) {
+      for (const message of richTextFieldMessages(field.richText, value)) {
+        fieldErrors.push({ validator: 'richText', message });
+      }
+    }
     if (hasFieldLevelConstraints(field)) {
       fieldErrors.push(...applyFieldLevelConstraints(field, value));
     }

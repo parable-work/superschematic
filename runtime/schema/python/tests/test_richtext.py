@@ -15,6 +15,7 @@ from superschematic_schema_runtime.richtext import (
     rich_text_plain_text,
     rich_text_refs,
 )
+from superschematic_schema_runtime.validation.validate import validate_type_errors
 
 _DATA = Path(__file__).resolve().parents[2] / "testdata" / "richtext"
 _VALIDATE = json.loads((_DATA / "validate.json").read_text(encoding="utf-8"))
@@ -53,3 +54,47 @@ def test_a_document_is_the_json_it_was_read_from():
     assert document.plain_text() == "hi"
     assert [node["type"] for node in document.nodes()] == ["doc", "paragraph", "text"]
     assert json.loads(json.dumps(document)) == document
+
+
+def test_validate_type_checks_a_rich_text_field():
+    schema = {
+        "definitions": {
+            "Page": {
+                "type": "object",
+                "x-kind": "type",
+                "properties": {
+                    "body": {
+                        "$ref": "#/definitions/Generic_JSON",
+                        "x-rich-text": {
+                            "blocks": [
+                                {
+                                    "name": "Card",
+                                    "content": "none",
+                                    "attrs": {
+                                        "type": "object",
+                                        "properties": {
+                                            "code": {"type": "string", "pattern": "\\A[a-z]+\\z"}
+                                        },
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                },
+            },
+            "Generic_JSON": {
+                "x-scalar": "Generic.JSON",
+                "x-typeMapping": {"json_schema": "any"},
+            },
+        }
+    }
+
+    def body(code):
+        return {"body": {"type": "doc", "content": [{"type": "Card", "attrs": {"code": code}}]}}
+
+    assert not validate_type_errors(schema, "Page", body("abc"))
+    assert not validate_type_errors(schema, "Page", {"body": None})
+    errors = validate_type_errors(schema, "Page", body("A1"))["body"]
+    assert [(e.validator, e.message) for e in errors] == [
+        ("richText", "/content/0/attrs/code: bad_attr")
+    ]

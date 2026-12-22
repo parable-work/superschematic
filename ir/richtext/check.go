@@ -53,6 +53,22 @@ func (p Problem) String() string {
 	return p.Path + ": " + p.Code
 }
 
+// maxMessages bounds what a refusal lists of one document.
+const maxMessages = 20
+
+// Messages are the problems as a refusal of the field lists them, each its
+// path and code. Past the first twenty it says how many are left.
+func Messages(problems []Problem) []string {
+	out := make([]string, 0, min(len(problems), maxMessages+1))
+	for i, problem := range problems {
+		if i == maxMessages {
+			return append(out, fmt.Sprintf("and %d more", len(problems)-maxMessages))
+		}
+		out = append(out, problem.String())
+	}
+	return out
+}
+
 // Spec is what a field's documents are checked against: its JSON Schema, as
 // the build writes it. A Spec is safe for concurrent use.
 type Spec struct {

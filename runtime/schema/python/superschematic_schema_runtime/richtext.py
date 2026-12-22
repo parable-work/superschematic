@@ -434,6 +434,17 @@ def check_rich_text(value: Any, spec: Optional[Mapping[str, Any]] = None) -> lis
     return checker.problems
 
 
+def rich_text_messages(problems: list[RichTextProblem]) -> list[str]:
+    """The problems as a refusal of the field lists them, each its path and code.
+
+    Past the first twenty it says how many are left.
+    """
+    messages = [str(problem) for problem in problems[:20]]
+    if len(problems) > len(messages):
+        messages.append(f"and {len(problems) - len(messages)} more")
+    return messages
+
+
 def _walk(node: Any) -> Iterator[Mapping[str, Any]]:
     if isinstance(node, Mapping):
         yield node
