@@ -120,7 +120,7 @@ A generated record or page shows a document as read-only plain text. A generated
 
 `@searchable` may name a `RichText` field in `body`, and not as its `title` or `scope`. The index holds the document's plain text (#1348): the words of its paragraphs, headings and code, and an image's `alt` and a file's `name`. A search finds those words, and never the names of blocks, marks or attributes, a link's address or a mention's key.
 
-A write of the document enqueues its row, as a write of any indexed field does, and `reindexSearch` reads documents too. A Collaborative document is indexed when its draft commits. [Search across tables](/superschematic/guides/database-tables/#search-across-tables) says the rest.
+A write of the document enqueues its row, as a write of any indexed field does, and `reindexSearch` reads documents too. A Collaborative document is indexed when its draft commits. [Search across tables](/superschematic/guides/database-tables/#search-across-tables) says the rest. The [linked pages guide](/superschematic/guides/linked-pages/) shows a search over documents.
 
 ## Links and backlinks
 

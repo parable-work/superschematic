@@ -11,12 +11,6 @@ import { startWiki, type Wiki as Server } from '../server/server.ts';
 import { addCard, commentOn, linkTo, openPage, resolveThread, type OpenPage } from '../web/src/editor.ts';
 import { Wiki } from '../web/src/wiki.ts';
 
-// Whether the build derives a page's references and its search text from its
-// body (#1348). Until it does, the tests that need it are expected to fail,
-// and one that passes fails the run: then set this to true.
-const BODY_IS_LINKED_AND_SEARCHED = false;
-const testOfDerived = BODY_IS_LINKED_AND_SEARCHED ? test : test.failing;
-
 const folder = mkdtempSync(join(tmpdir(), 'linked-pages-'));
 let server: Server;
 let ann: Wiki;
@@ -100,7 +94,7 @@ test('a link, a mention and a card name another page', async () => {
   ]);
 });
 
-testOfDerived('a page lists the pages that link to it', async () => {
+test('a page lists the pages that link to it', async () => {
   const from = await newPage('Roadmap', 'After ');
   const to = await newPage('Milestones', 'One.');
   const page = await open(ann, from);
@@ -138,7 +132,7 @@ test('a search finds a page by its title', async () => {
   expect(await bob.search('zanz*')).toMatchObject([{ key: id, title: 'Zanzibar' }]);
 });
 
-testOfDerived('a search finds a page by its body', async () => {
+test('a search finds a page by its body', async () => {
   const id = await newPage('Harbour', 'Bring a periscope.');
   await until('the page indexed', async () => (await bob.search('periscope')).length > 0, 2000);
   expect(await bob.search('periscope')).toMatchObject([{ key: id, title: 'Harbour', snippet: [{ text: 'Bring a ' }, { text: 'periscope', match: true }, { text: '.' }] }]);
