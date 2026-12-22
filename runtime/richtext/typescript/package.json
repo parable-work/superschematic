@@ -1,0 +1,83 @@
+{
+  "name": "@superschematic/richtext",
+  "version": "0.0.0",
+  "description": "The browser half of a RichText field (#1348): a ProseMirror plugin that keeps an editor and the tree of blocks in the row's Collaborative draft (a Loro document) in step, the schema of the standard blocks and marks and of a project's own, the same as Tiptap extensions, undo of one's own edits, other people's cursors, the ranges comments hang on, and a renderer to HTML that needs no DOM.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./tiptap": {
+      "types": "./dist/tiptap.d.ts",
+      "import": "./dist/tiptap.js"
+    },
+    "./render": {
+      "types": "./dist/render.d.ts",
+      "import": "./dist/render.js"
+    },
+    "./style.css": "./style.css"
+  },
+  "files": [
+    "dist/*.js",
+    "dist/*.d.ts",
+    "style.css"
+  ],
+  "sideEffects": [
+    "./style.css"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun run build && tsc --noEmit -p tsconfig.test.json && bun test test && node test/node.mjs",
+    "test:browser": "bun run build && node test/browser/run.mjs",
+    "bench": "bun run build && node test/bench.mjs"
+  },
+  "peerDependencies": {
+    "@tiptap/core": "^3.0.0",
+    "@tiptap/pm": "^3.0.0",
+    "loro-crdt": "^1.21.0",
+    "prosemirror-commands": "^1.6.0",
+    "prosemirror-history": "^1.4.0",
+    "prosemirror-keymap": "^1.2.0",
+    "prosemirror-model": "^1.23.0",
+    "prosemirror-schema-list": "^1.4.0",
+    "prosemirror-state": "^1.4.3",
+    "prosemirror-transform": "^1.10.0",
+    "prosemirror-view": "^1.37.0"
+  },
+  "peerDependenciesMeta": {
+    "@tiptap/core": {
+      "optional": true
+    },
+    "@tiptap/pm": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@tiptap/core": "3.35.3",
+    "@tiptap/pm": "3.35.3",
+    "@types/bun": "1.4.0",
+    "@types/node": "22.19.9",
+    "happy-dom": "21.0.4",
+    "loro-crdt": "1.21.2",
+    "playwright-core": "1.66.1",
+    "prosemirror-commands": "1.7.3",
+    "prosemirror-history": "1.5.3",
+    "prosemirror-keymap": "1.2.3",
+    "prosemirror-model": "1.26.0",
+    "prosemirror-schema-list": "1.6.1",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-transform": "1.13.1",
+    "prosemirror-view": "1.45.0",
+    "typescript": "7.0.2"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/parable-work/superschematic",
+    "directory": "runtime/richtext/typescript"
+  }
+}

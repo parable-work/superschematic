@@ -182,8 +182,10 @@ fi
 # distribution declares its field directives with extension DecoratorSpecs
 # that write the IR Extensions slot (D18). Any transform*
 # identifier fails here, in camelCase, PascalCase or snake_case, which covers
-# IR keys, x-transform* vendor keys and Go names.
-transforms="$(scan '[Tt]ransform([A-Z]|_[a-z])' . -- "${hashes[@]}")"
+# IR keys, x-transform* vendor keys and Go names. The two hooks a ProseMirror
+# plugin filters the clipboard by are ProseMirror's names (#1348).
+transforms="$(scan '[Tt]ransform([A-Z]|_[a-z])' . -- "${hashes[@]}" \
+  | drop '^\./runtime/richtext/typescript/src/paste\.ts:[0-9]+: +transform(Copied|Pasted)\(')"
 
 if [ -n "$transforms" ]; then
   echo "scrub: transform* identifiers:" >&2
