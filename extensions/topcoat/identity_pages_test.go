@@ -1102,7 +1102,7 @@ async fn an_admin_approves_a_pending_user() {
     let pending_user = store
         .create_user_with(
             user("pending@example.com", "Penny"),
-            NewUserGrants { pending: true, roles: vec![notes_role.name.clone()], first: None, identity_trust: Default::default() },
+            NewUserGrants { pending: true, roles: vec![notes_role.name.clone()], first: None, identity_trust: Default::default(), external: None },
         )
         .await
         .unwrap();
