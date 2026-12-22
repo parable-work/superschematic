@@ -3,6 +3,8 @@ package ormgen
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -161,7 +163,8 @@ func crossTablesOf(schema *ir.Schema, tables []sqlutil.TableModel, sqlite bool) 
 		model.Searchable = string(data)
 		if sqlite {
 			onSQLite := make(map[string]searchableDef, len(searchable))
-			for name, def := range searchable {
+			for _, name := range slices.Sorted(maps.Keys(searchable)) {
+				def := searchable[name]
 				def.Document = ""
 				def.Config = ""
 				def.FTS = sqlutil.QuoteIdentifier(sqlutil.SearchFTSTable)

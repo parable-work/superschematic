@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -107,7 +108,8 @@ func ParseSpec(schema []byte) (*Spec, error) {
 		if block.Content == "blocks" {
 			rule.content = holdsBlocks
 		}
-		for name, schema := range block.Attrs.Properties {
+		for _, name := range slices.Sorted(maps.Keys(block.Attrs.Properties)) {
+			schema := block.Attrs.Properties[name]
 			if err := schema.prepare(); err != nil {
 				return nil, fmt.Errorf("richtext: block %s: attribute %s: %w", block.Name, name, err)
 			}
