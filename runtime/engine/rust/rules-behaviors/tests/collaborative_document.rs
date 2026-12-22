@@ -567,6 +567,38 @@ fn an_agent_edits_by_id_by_heading_by_words_and_in_markdown() {
 }
 
 #[test]
+fn a_comment_does_not_commit_what_editors_hold_back() {
+    let mut page = Page::new(json!({}), doc_of(&[para("one two")]));
+    let id = page.id("one two");
+    let editors = [Editor::open(&mut page, "ann", 1)];
+    let base = editors[0].doc.oplog_vv();
+    editors[0].type_after("two", " three");
+    let update = editors[0]
+        .doc
+        .export(ExportMode::updates(&base))
+        .expect("an update");
+    let held = json!({ "commit": false, "update": BASE64.encode(update) });
+    assert_eq!(page.op("ann", "applyUpdate", held)["pending"], true);
+    let before = page.row().clone();
+    let mark = json!({
+        "field": "body", "thread": "t1", "quote": "one",
+        "from": { "block": id, "offset": 0 }, "to": { "block": id, "offset": 3 },
+    });
+    let marked = page.op("bob", "annotate", mark);
+    assert_eq!(
+        (&marked["changed"], &marked["committed"]),
+        (&json!(true), &json!(false))
+    );
+    let gone = json!({ "field": "body", "thread": "t1" });
+    assert_eq!(page.op("bob", "removeAnnotation", gone)["committed"], false);
+    assert_eq!(page.row(), &before);
+    // An editor's own edit commits it all.
+    let edit = json!({ "field": "body", "edits": [{ "replaceText": "one", "with": "1" }] });
+    assert_eq!(page.op("ann", "editDocument", edit)["committed"], true);
+    assert_eq!(page.id("1 two three"), id);
+}
+
+#[test]
 fn a_comments_words_move_with_the_text_and_are_checked_when_marked() {
     let mut page = Page::new(json!({}), doc_of(&[para("née à Zürich"), para("two")]));
     let id = page.id("née à Zürich");

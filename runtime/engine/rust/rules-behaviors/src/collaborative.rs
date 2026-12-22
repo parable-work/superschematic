@@ -2350,7 +2350,7 @@ fn forget_id(block: &mut Block) {
 fn edit_document(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value> {
     let (field, spec) = document_field(cx, params)?;
     let edits = richtext::edits(params, spec).map_err(|e| refused(cx, e))?;
-    change_document(cx, params, field, spec, |doc| {
+    change_document(cx, params, field, spec, Commits::Draft, |doc| {
         for (at, edit) in edits.into_iter().enumerate() {
             doc.apply(edit, spec)
                 .map_err(|refusal| Refused::from(refusal).at(&format!("edits[{at}]")))?;
@@ -2377,7 +2377,7 @@ fn annotate(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value> {
     };
     let (from, to) = (point("from"), point("to"));
     let (thread, quote) = (text(params, "thread"), text(params, "quote"));
-    change_document(cx, params, field, spec, |doc| {
+    change_document(cx, params, field, spec, Commits::OwnMark, |doc| {
         doc.annotate(&thread, &from, &to, &quote)
             .map_err(Refused::from)
     })
@@ -2386,10 +2386,20 @@ fn annotate(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value> {
 fn remove_annotation(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value> {
     let (field, spec) = document_field(cx, params)?;
     let thread = params.get("thread").and_then(Value::as_str);
-    change_document(cx, params, field, spec, |doc| {
+    change_document(cx, params, field, spec, Commits::OwnMark, |doc| {
         doc.remove_annotation(thread.unwrap_or_default());
         Ok(())
     })
+}
+
+/// What a change of a document may commit with it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Commits {
+    /// The draft as it stands, as an editor's update does.
+    Draft,
+    /// Itself alone. A caller who may only comment does not publish what the
+    /// draft's editors hold back, so a mark made over it waits with it.
+    OwnMark,
 }
 
 // change_document makes a change to a field's document as another person's
@@ -2401,6 +2411,7 @@ fn change_document(
     params: &Value,
     field: &str,
     spec: &Spec,
+    commits: Commits,
     change: impl FnOnce(&mut Doc) -> Result<(), Refused>,
 ) -> Hook<Value> {
     let contributors = cx.sub_rows(CONTRIBUTORS)?;
@@ -2446,6 +2457,7 @@ fn change_document(
         ));
     }
 
+    let held = loaded.meta.pending && commits == Commits::OwnMark;
     let base = loaded.doc.oplog_vv();
     write_as(cx, &loaded.doc, loaded.meta.draft_seq + 1, "document");
     tree::write(&tree, &want, spec)
@@ -2461,7 +2473,7 @@ fn change_document(
             window,
             bytes,
             client_id: None,
-            commit: None,
+            commit: held.then_some(false),
             deferred: deferred(params),
         },
     )?;
