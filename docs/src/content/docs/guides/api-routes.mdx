@@ -2283,6 +2283,334 @@ goes. A column the view gains breaks no reader; one it loses, or whose
 type changes, and a dropped view are `api-breaking`. Replacing a view
 drops the grants on it. SQLite gets no view.
 
+### A batch of rows
+
+An update, a delete and a behavior's operation write one row a request.
+`batch` adds a second route beside the operation's own that runs it for a
+list of rows (#819):
+
+```ts
+// Closes an issue, with why.
+@rest(HttpMethod.PATCH, "issues/{id}/closed")
+@requirePermission(["issues.write"])
+@tableOperation({ batch: { max: 200 } })
+closeIssue(id: Identity.UUID, input: CloseIssueInput): IssueView {
+  throw new Error("schema declaration only");
+}
+```
+
+`max` is the most rows a request may name, 1 to 1000, and `batch: true` is
+a hundred. A behavior's operation is named by its use and its own name, in
+the set that serves it
+([A table's behavior operations](#a-tables-behavior-operations)):
+
+```ts
+@behaviorOperations(Task, { batch: { "status.transition": { max: 200 } } })
+@auth
+export abstract class TaskActions {}
+```
+
+| The one-row route | Its batch |
+| --- | --- |
+| `PATCH /api/issues/{id}/closed` | `POST /api/issues/batch-close-issue`, `batchCloseIssue` |
+| `DELETE /api/boards/{boardId}/tasks/{id}` | `POST /api/boards/{boardId}/tasks/batch-delete-task`, `batchDeleteTask` |
+| `POST /api/task/{id}/status/transition` | `POST /api/task/status/batch-transition`, `batchStatusTransition` |
+
+The body names the rows, and holds one input for them all, the body of the
+one-row route. An operation that takes no body has no `input`:
+
+```json
+{"ids": ["7n42DGM5Tflk9n8mt7Fhc7", "7n42DGM5Tflk9n8mt7Fhc8"], "input": {"reason": "stale"}, "onError": "continue"}
+```
+
+The rows are written in the order asked, in one transaction, each by the
+path the one-row route takes: the same permission, row rule, audience
+level, tenant, version bump and behaviors' core. Each row written leaves
+the events its own request would have left, and none of them is seen
+before the batch commits.
+
+`onError` says what a row the operation refuses does to the others:
+
+- `abort`, the default, writes nothing. The batch answers with that row's
+  problem, its status and its code, and `details.batch` says which row it
+  was:
+
+  ```json
+  {"type": "about:blank", "title": "Not Found", "status": 404, "code": "not_found", "detail": "Issue not found",
+   "details": {"batch": {"id": "7n42DGM5Tflk9n8mt7Fhc8", "index": 1}}}
+  ```
+
+- `continue` writes the rows that can be written, each in a savepoint of
+  its own. The batch answers 200 with a result for each row, in the order
+  asked:
+
+  ```json
+  {"data": {"results": [
+    {"id": "7n42DGM5Tflk9n8mt7Fhc7", "ok": true, "value": {"id": "7n42DGM5Tflk9n8mt7Fhc7", "title": "Fix the login page"}},
+    {"id": "7n42DGM5Tflk9n8mt7Fhc8", "ok": false, "problem": {"status": 404, "title": "Not Found", "detail": "Issue not found", "code": "not_found"}}
+  ]}}
+  ```
+
+A row the caller may not see is the 404 its own route answers, so a batch
+says no more about a row than a request for it does. Only a refusal, a
+status of 400 to 499, is a row's own. Any other failure is the batch's:
+it writes nothing, whatever `onError` says.
+
+| The request | Status and code |
+| --- | --- |
+| no ids, more than `max`, or an id twice | 400 `bad_request`, at `ids` |
+| rows that other writes held each of the five times the batch ran | 503 `busy`, and nothing is written |
+| more time than its `@timeout` | 504 `gateway_timeout`, and nothing is written, with the exception below |
+| a batch over a D1 database, which runs no interactive transaction | 501 `not_implemented` |
+
+Two batches that write the same rows in opposite orders each wait for the
+other, until Postgres ends one of them. The server runs that one again
+from its start, up to five times, so neither client sees it. It runs a
+batch again for nothing else: any other 503 is answered as it is.
+
+Two ids that name one row are refused, however they are spelled. A UUID may
+be written in base62, or with hyphens in upper or lower case, and the
+answer names it in base62. A text key names the row of that text alone, so
+the slugs `7` and `07` are two rows.
+
+- A batch of an [`@idempotent`](#a-call-that-runs-once) operation is
+  idempotent, with one key for the whole request. The server holds a key
+  for the route's `@timeout`, or for 60 seconds on a route without one, and
+  a repeat after that runs again. So a batch of an `@idempotent` operation
+  without a `@timeout` gets one of 60 seconds: a batch that takes longer is
+  rolled back before a repeat may run it.
+- A rate limit counts a batch as one request, and `@timeout` bounds all of
+  it. Set `max` with both in mind.
+- A batch whose time runs out while the database commits it may be kept,
+  though its caller was answered 504. Read the rows before you send it
+  again without a key.
+- One `If-Match` cannot fence many rows. The TypeScript server refuses the
+  header on a batch with a 400. The Go and Rust servers read it on no
+  route.
+- The batch is an MCP tool wherever the operation is one, under the same
+  invocation policy.
+- Take `@tableOperation` off, and you write the batch as well as the
+  operation.
+
+The build refuses a batch of a create, a read, a list, an `add` or a
+`remove`, of an encrypted operation, and of a behavior's operation that
+reads or names no row.
+
+### An export of a list
+
+`export: true` on a generated list adds a route that streams every row the
+list holds (#820). It is declared on the list because an export is the
+list: its filters, its search, its order, its guards, its row rule, its
+audience and its tenant.
+
+```ts
+@rest(HttpMethod.GET, "teams/{teamId}/issues")
+@requirePermission(["issues.read"])
+@paginated({ defaultLimit: 20, maxLimit: 100, defaultSort: "-createdAt" })
+@tableOperation({ export: true })
+listIssues(teamId: Identity.UUID, filter: FilterBy<IssueView, ["status"]>): IssueView[] {
+  throw new Error("schema declaration only");
+}
+```
+
+`GET /api/teams/{teamId}/issues/export-issues` answers
+`application/x-ndjson`, one row's JSON a line, and a last line that says
+how the rows ended:
+
+```json
+{"id": "7n42DGM5Tflk9n8mt7Fhc7", "title": "Fix the login page", "status": "open"}
+{"id": "7n42DGM5Tflk9n8mt7Fhc8", "title": "Sort by priority", "status": "open"}
+{"$end": {"rows": 2}}
+```
+
+A client must read the last line, since the 200 is sent before the rows
+are read:
+
+| The last line | What it means |
+| --- | --- |
+| `{"$end": {"rows": 2}}` | every row was sent, and how many |
+| `{"$error": {"status": 500, ...}}` | the rows stop short, for the problem it holds |
+| a row, or part of one | the connection was cut, and the rows stop short |
+
+No row is taken for either: no field's name begins with `$`. The SDKs read
+the last line for you, and raise an error unless it is `$end`
+([Exports](/superschematic/guides/client-sdks/#exports)).
+
+- The server reads `maxLimit` rows at a time, and reads the next page when
+  the client has taken the last. So an export holds one page in memory,
+  whatever its length, and a slow client holds no transaction. When the
+  client goes, the reads stop.
+- Each page starts after the last row of the one before, so rows written
+  or deleted meanwhile neither repeat a row nor skip one that stays where
+  it is. An export is not a snapshot: a row added ahead of the cursor is
+  in it, and one added behind it is not. A row whose sort column changes
+  meanwhile may be sent twice, or not at all. Sort by a column that does
+  not change, such as `createdAt`, when that matters.
+- A refusal that comes before the first row, such as a 403, is a problem
+  body, as the list's is. The route ignores `cursor` and `limit`.
+- `@timeout` bounds the first page, not the stream.
+- The server checks the caller again before each page after the first, as
+  it does for a subscription. A caller who has lost the permission, or
+  whose token has expired, gets no more rows, and the 403 or 401 as the
+  `$error` line. So a token must outlive the export it is used for. A page
+  that is already on its way is still sent.
+- The Go server checks again with the `AuthMiddleware` of its `Config`. When
+  you leave that out, and put a middleware of your own in front of
+  `RegisterRoutes`, the server cannot run it again, and an export keeps the
+  caller it began with.
+- An export is no MCP tool: an agent pages the list.
+- Take `@tableOperation` off, and you write the export as well as the list.
+
+### Import rows from a file
+
+An import has no declaration of its own. It is three things you have: a
+[`FileUpload`](#uploads), a [queue](/superschematic/guides/queues/) and a
+loop of `createOne` in the queue's worker. The upload answers at once, and
+each row is written as any other row is, through the table's behaviors and
+as the person who uploaded the file (#820).
+
+The database declares the import, what came of each of its lines, and the
+queue that carries the lines to the worker:
+
+```ts
+// One file of contacts someone uploaded, and how many lines it has.
+export abstract class ContactImport {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  lineCount: number;
+  createdBy: Identity.UUID;
+  createdAt: Temporal.DateTime;
+}
+
+// What came of one line of an import: the contact it made, or why it made
+// none. A line is written once, so a message handled again skips it.
+@index<ContactImportLine>(["contactImport", "line"], { unique: true })
+export abstract class ContactImportLine {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+  contactImport: Relation<ContactImport, { onDelete: "CASCADE" }>;
+  line: number;
+  contactId: Nullable<Identity.UUID>;
+  problem: Nullable<string>;
+}
+
+// Some of an import's lines, for ImportContacts to make contacts of.
+@queue({ retries: 5, backoff: "10s", lease: "5m" })
+export abstract class ContactsUploaded {
+  contactImportId: Identity.UUID;
+  uploadedBy: Identity.UUID;
+  firstLine: number;
+  lines: string[];
+}
+```
+
+The API declares the upload and the worker. The file holds a JSON object a
+line, the form an export has:
+
+```ts
+// The contacts to import: a JSON object a line, {"handle", "name"}, at most
+// 8 MiB of them.
+export abstract class ImportContactsInput {
+  contacts: FileUpload<{ maxBytes: 8388608; extensions: [".ndjson"] }>;
+}
+```
+
+```ts
+// Makes a contact of each uploaded line.
+@worker({ queue: ContactsUploaded, concurrency: 2 })
+export abstract class ImportContacts {}
+```
+
+The upload checks that every line is a contact before it keeps any of
+them. Then it writes the import and its messages in one transaction, so
+the worker has either all of the file or none of it. `contactOf` parses one
+line, and `LINES_PER_MESSAGE` is 200, as many as a worker settles well
+within the queue's `lease`:
+
+```ts
+      importContacts: async ({ files }, ctx) => {
+        const lines = (await files.contacts.text()).split('\n').filter(line => line.trim() !== '');
+        // Nothing is imported from a file that is not one of contacts.
+        const unread = lines.findIndex(line => contactOf(line) === undefined);
+        if (unread >= 0) throw badRequest(`Line ${unread + 1} of ${files.contacts.name} is not a contact`);
+        const contactImport = await deps.orm.as(ctx.principal).transaction(async tx => {
+          const created = await tx.contactImport.createOne({ lineCount: lines.length });
+          for (let start = 0; start < lines.length; start += LINES_PER_MESSAGE) {
+            await enqueue(tx, contactsUploadedQueue, {
+              contactImportId: created.id,
+              uploadedBy: created.createdBy,
+              firstLine: start + 1,
+              lines: lines.slice(start, start + LINES_PER_MESSAGE),
+            });
+          }
+          return created;
+        });
+        return { id: contactImport.id, lineCount: contactImport.lineCount, settled: 0 };
+      },
+```
+
+The worker makes the contacts. Each line is a transaction of two rows, the
+contact and what came of its line:
+
+```ts
+/** The problem of a line whose contact the database refused, or undefined for an error that is not the line's. */
+function problemOf(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === '23505') return 'a contact with that handle exists';
+  // Another integrity constraint, or a value too long for its column.
+  if (typeof code === 'string' && (code.startsWith('23') || code.startsWith('22'))) return 'the contact is not valid';
+  return undefined;
+}
+
+export function workers(deps: Deps): Workers {
+  return {
+    importContacts: async (message, signal) => {
+      const { contactImportId, firstLine } = message;
+      // The contacts are made by whoever uploaded them.
+      const orm = deps.orm.withUser(message.uploadedBy);
+      for (const [index, text] of message.lines.entries()) {
+        signal.throwIfAborted();
+        const line = firstLine + index;
+        const settled = await orm.contactImportLine.findOne({ contactImportId: { eq: contactImportId }, line: { eq: line } });
+        if (settled) continue;
+        try {
+          // The contact and its line commit together, so a message handled
+          // again makes no contact twice.
+          await orm.transaction(async tx => {
+            const contact = await tx.contact.createOne(contactOf(text)!);
+            await tx.contactImportLine.createOne({ contactImportId, line, contactId: contact.id });
+          });
+        } catch (error) {
+          const problem = problemOf(error);
+          // Not the line's fault: the queue handles the message again.
+          if (problem === undefined) throw error;
+          await orm.contactImportLine.createOne({ contactImportId, line, problem });
+        }
+      }
+    },
+  };
+}
+```
+
+- A queue may deliver a message twice. A line that was settled is skipped,
+  so no contact is made twice.
+- A line the database refuses says why, and the lines after it go on. An
+  error that is no line's fault fails the message, and the queue tries it
+  again.
+- `concurrency: 2` handles two messages at a time, so the contacts are not
+  made in the file's order. Use 1 when a line needs one before it.
+- `withUser` stamps `createdBy` with who uploaded the file. A table that
+  checks its caller's permissions needs them too: carry them in the
+  message, and use `orm.as({ subject, permissions })`.
+- Progress is how many `ContactImportLine` rows an import has. A list of
+  them with `@tableOperation()` shows which lines were refused, and why.
+- An `upsertMany` in place of the loop is quicker, but a table whose
+  behaviors keep rows of their own refuses it, and so does an `@audience`
+  table.
+- To keep each row's own times, pass them to `createOne` as
+  `{ import: { createdAt, updatedAt } }`
+  ([Importing rows with their times](/superschematic/guides/database-tables/#importing-rows-with-their-times)).
+
 ### Docs and tools
 
 A table operation says what it does in its declaration, so it documents

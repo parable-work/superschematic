@@ -57,6 +57,9 @@ type SDKOutput struct {
 	// client.py, which write an operation's typed filter in the bracket
 	// form (D106).
 	HasFilteredEndpoints bool
+	// HasExports gates export_rows in client.py, which reads an export
+	// (#820).
+	HasExports bool
 	// HasUnsetArgs gates the Unset type and its UNSET sentinel in client.py
 	// and __init__.py, the default of an argument that keeps null
 	// (ScalarArg.KeepsNull).
@@ -96,6 +99,8 @@ type NamespaceInfo struct {
 	HasFilteredEndpoints bool
 	// HasSortedEndpoints gates Literal, Sequence, Union for typed SortBy aliases (D60, amended).
 	HasSortedEndpoints bool
+	// HasExports gates the Iterator import, for an export (#820).
+	HasExports bool
 	// HasBinaryStream gates the BinaryStream import, for an
 	// @httpBinaryStream operation (D167).
 	HasBinaryStream bool
@@ -272,6 +277,9 @@ type EndpointInfo struct {
 	// operation streams its success body as (D167), "" for every other:
 	// the method returns the client's BinaryStream, unread.
 	BinaryStreamContentType string
+	// Export marks an export (#820): the method yields the rows the
+	// stream's lines hold.
+	Export bool
 	// Idempotent marks an @idempotent operation (D140): the method takes
 	// idempotency_key and sends it as Idempotency-Key, or a UUID it makes.
 	Idempotent bool
@@ -583,7 +591,10 @@ func Generate(apiOutput *apigen.APIOutput, packageName, typesPackage string, clo
 		if converted.Sort != nil {
 			namespace.HasSortedEndpoints = true
 		}
-		if converted.BinaryStreamContentType != "" {
+		if converted.Export {
+			namespace.HasExports = true
+			output.HasExports = true
+		} else if converted.BinaryStreamContentType != "" {
 			namespace.HasBinaryStream = true
 		}
 		for _, arg := range endpoint.ScalarArgs {
@@ -926,7 +937,12 @@ func convertEndpoint(endpoint apigen.EndpointInfo, isScopedNS bool, scopeParamOr
 	}
 	if endpoint.BinaryStream != nil {
 		converted.BinaryStreamContentType = endpoint.BinaryStream.ContentType
-		converted.OutputTypeHint = "BinaryStream"
+		if endpoint.Exports() {
+			converted.Export = true
+			converted.OutputTypeHint = "Iterator[" + pythonPageItemType(endpoint) + "]"
+		} else {
+			converted.OutputTypeHint = "BinaryStream"
+		}
 	}
 	if endpoint.Filter != nil {
 		converted.Filter = endpoint.Filter

@@ -11,7 +11,7 @@ import (
 // HasIdempotent reports whether a route the router mounts is @idempotent
 // (D140): Config then takes an IdempotencyStore.
 func (o *APIOutput) HasIdempotent() bool {
-	for _, endpoint := range o.Endpoints {
+	for _, endpoint := range o.RoutedEndpoints() {
 		if endpoint.Idempotent != nil {
 			return true
 		}

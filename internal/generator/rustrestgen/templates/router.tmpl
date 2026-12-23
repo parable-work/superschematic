@@ -731,7 +731,17 @@ fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
 
 {{- range .Endpoints }}
 {{- $endpoint := . }}
-{{- if .HasArgs }}
+{{- if .ExportOf }}
+
+/// Decodes the arguments of {{ .Namespace }}.{{ .Name }}: those of {{ .ExportOf.Name }}, and the
+/// first of its pages of the most rows a page holds.
+fn decode_{{ .SnakeName }}({{ join .DecodeParams ", " }}) -> Result<{{ .ArgsName }}, ApiError> {
+    let query = {{ $.RuntimeCrateIdent }}::export::unpaged(query);
+    let mut args = decode_{{ .ExportOf.SnakeName }}({{ if .PathArgs }}captures, {{ end }}&query)?;
+    args.page.limit = {{ .ArgsName }}::PAGE.max_limit();
+    Ok(args)
+}
+{{- else if .HasArgs }}
 
 /// Decodes the arguments of {{ .Namespace }}.{{ .Name }} in the order the TypeScript
 /// router reads them: {{ .DecodeSteps }}.
@@ -970,16 +980,109 @@ async fn run_{{ .SnakeName }}(
 {{- if .HasArgs }}
     args: {{ .ArgsName }},
 {{- end }}
-{{- if and .Table .Table.Input }}
+{{- if .TakesRawInput }}
     raw: Option<Value>,
 {{- end }}
 {{- if .Download }}
     method: &Method,
     request_headers: &HeaderMap,
 {{- end }}
+{{- if and .ExportOf (or .ServiceStep .RequiresAuth) }}
+    parts: http::request::Parts,
+{{- end }}
     request_id: Option<&str>,
-) -> http::Response<Bytes> {
-{{- if .Behavior }}
+) -> http::Response<{{ if .ExportOf }}{{ $.RuntimeCrateIdent }}::export::Lines{{ else }}Bytes{{ end }}> {
+{{- if .ExportOf }}
+    // Every row {{ .ExportOf.Name }} lists (#820), read a page at a time as the client
+    // takes them, each by the list's own handler.
+    let tables = state.implementations.tables.clone();
+{{- if or .ServiceStep .RequiresAuth }}
+    let parts = Arc::new(parts);
+{{- if .ServiceStep }}
+    let service_authenticator = Arc::clone(&state.implementations.service_authenticator);
+{{- end }}
+{{- if .RequiresAuth }}
+    let authenticator = Arc::clone(&state.implementations.authenticator);
+{{- end }}
+{{- end }}
+    {{ $.RuntimeCrateIdent }}::export::export_response(args.page.clone(), request_id, move |page| {
+{{- if or .ServiceStep .RequiresAuth }}
+        let later = page.cursor.is_some();
+        let (tables, mut ctx, parts) = (tables.clone(), ctx.clone(), Arc::clone(&parts));
+{{- if .ServiceStep }}
+        let service_authenticator = Arc::clone(&service_authenticator);
+{{- end }}
+{{- if .RequiresAuth }}
+        let authenticator = Arc::clone(&authenticator);
+{{- end }}
+{{- else }}
+        let (tables, ctx) = (tables.clone(), ctx.clone());
+{{- end }}
+        let args = {{ .ArgsName }} { page{{ if .ExportOf.HasMoreThanAPage }}, ..args.clone(){{ end }} };
+        async move {
+{{- if or .ServiceStep .RequiresAuth }}
+            // A page after the first is the caller's as it is now, as a
+            // subscription's run is, and no page once it may not read.
+            if later {
+                (ctx.service_caller, ctx.principal) = check_service_and_auth(
+                    parts.as_ref(),
+{{- if .ServiceStep }}
+                    Some(service_authenticator.as_ref()),
+                    {{ .ServiceExpr }},
+{{- else }}
+                    None,
+                    None,
+{{- end }}
+{{- if .RequiresAuth }}
+                    Some(authenticator.as_ref() as &dyn Authenticator),
+                    {{ .RequiredPermsExpr }},
+                    Some({{ rustString .Name }}),
+{{- else }}
+                    None,
+                    &[],
+                    None,
+{{- end }}
+                )
+                .await?;
+            }
+{{- end }}
+            crate::tables::{{ .ExportOf.SnakeName }}(
+                &tables,
+                ctx.principal.clone(),
+                ctx.service_caller.clone(),
+{{- if $.HasTenancy }}
+                ctx.tenant.clone(),
+{{- end }}
+                args,
+            )
+            .await
+        }
+    })
+    .await
+}
+{{- else }}
+{{- if .BatchOf }}
+{{- $of := .BatchOf }}
+    // {{ $of.Name }} once for each id of the request (#819), in one transaction,
+    // a savepoint of it for each row.
+{{- if $of.Table }}
+    let result = crate::tables::{{ .SnakeName }}(
+        &state.implementations.tables,
+        ctx.principal.clone(),
+        ctx.service_caller.clone(),
+{{- if $.HasTenancy }}
+        ctx.tenant.clone(),
+{{- end }}
+        args,
+{{- if .TakesRawInput }}
+        raw,
+{{- end }}
+    )
+    .await;
+{{- else }}
+{{ .BatchCall $.RuntimeCrateIdent $.HasBehaviorPreconditions }}
+{{- end }}
+{{- else if .Behavior }}
 {{- if .Behavior.Table }}
     // {{ .Behavior.Type }}'s {{ .Behavior.Use }} {{ .Behavior.Operation }}, a {{ .Behavior.Behavior }} (D104): the behaviors' core
     // runs it on the table as a whole, a command without a row, on a
@@ -1097,6 +1200,7 @@ async fn run_{{ .SnakeName }}(
     operation_bytes_response(result, request_id)
 {{- end }}
 }
+{{- end }}
 
 #[cfg(feature = "server")]
 async fn handle_{{ .SnakeName }}(
@@ -1127,6 +1231,9 @@ async fn handle_{{ .SnakeName }}(
 {{- end }}
 {{- if and .Subscribable $.SubscriptionsSSEEnabled }}
     extensions: http::Extensions,
+{{- end }}
+{{- if and .ExportOf (or .ServiceStep .RequiresAuth) }}
+    parts: http::request::Parts,
 {{- end }}
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 {{- if .ReadsBody }}
@@ -1179,7 +1286,7 @@ async fn handle_{{ .SnakeName }}(
         None
     };
 {{- end }}
-{{- if and .Table .Table.Input }}
+{{- if .TakesRawInput }}
     // The body as it was sent, which tells a member the request left out
     // from one it sent as null, where the input type reads both as none.
     let raw = body.clone();
@@ -1373,17 +1480,20 @@ async fn handle_{{ .SnakeName }}(
 {{- if .HasArgs }}
         args,
 {{- end }}
-{{- if and .Table .Table.Input }}
+{{- if .TakesRawInput }}
         raw,
 {{- end }}
 {{- if .Download }}
         &method,
         &headers,
 {{- end }}
+{{- if and .ExportOf (or .ServiceStep .RequiresAuth) }}
+        parts,
+{{- end }}
         request_id.as_deref(),
     )
     .await
-    .map(axum::body::Body::from)
+    .map(axum::body::Body::from{{ if .ExportOf }}_stream{{ end }})
 }
 
 {{- if .WebhookProvider }}
@@ -1505,7 +1615,7 @@ async fn dispatch_{{ .SnakeName }}(
             None
         };
 {{- end }}
-{{- if and .Table .Table.Input }}
+{{- if .TakesRawInput }}
         let raw = body.clone();
 {{- end }}
 {{- if .HasArgs }}
@@ -1562,22 +1672,26 @@ async fn dispatch_{{ .SnakeName }}(
             return response;
         }
 {{- end }}
-        run_{{ .SnakeName }}(
+        {{ if .ExportOf }}let lines = {{ end }}run_{{ .SnakeName }}(
             state.as_ref(),
             ctx,
 {{- if .HasArgs }}
             args,
 {{- end }}
-{{- if and .Table .Table.Input }}
+{{- if .TakesRawInput }}
             raw,
 {{- end }}
 {{- if .Download }}
             &parts.method,
             &parts.headers,
 {{- end }}
+{{- if and .ExportOf (or .ServiceStep .RequiresAuth) }}
+            parts.clone(),
+{{- end }}
             request_id.as_deref(),
         )
-        .await
+        .await{{ if .ExportOf }};
+        {{ $.RuntimeCrateIdent }}::export::whole(lines).await{{ end }}
     };
 {{- if .Idempotent }}
     idempotency::run_bytes(

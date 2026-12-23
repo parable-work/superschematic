@@ -1,13 +1,17 @@
 package runtime
 
 import (
+{{- if .HasExports}}
+	"bufio"
+	"bytes"
+{{- end}}
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
-{{- if .HasPagedEndpoints}}
+{{- if or .HasPagedEndpoints .HasExports}}
 	"iter"
 {{- end}}
 	"mime"
@@ -99,6 +103,62 @@ type BinaryStream struct {
 func (s *BinaryStream) Close() error {
 	return s.Body.Close()
 }
+
+{{- if .HasExports}}
+
+// ExportRows yields the rows of an export as its lines come (#820). open
+// makes the request, when the loop begins. The last line is no row and says
+// how the export ended: with every row sent, or with the problem its server
+// could not go on for, which refused makes an error of. A stream that ends
+// without one was cut, io.ErrUnexpectedEOF. An error ends the iteration,
+// yielded with the zero row, so a loop that ends without one had every row.
+// Leaving the loop before the end ends the request.
+func ExportRows[T any](operation string, open func() (*BinaryStream, error), refused func(problem []byte) error) iter.Seq2[T, error] {
+	return func(yield func(T, error) bool) {
+		var zero T
+		stream, err := open()
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer stream.Close()
+		body := bufio.NewReader(stream.Body)
+		for rows := 0; ; rows++ {
+			line, err := body.ReadBytes('\n')
+			if err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			if err != nil {
+				yield(zero, fmt.Errorf("%s was cut after %d rows: %w", operation, rows, err))
+				return
+			}
+			if bytes.HasPrefix(line, []byte(`{"$`)) {
+				// No row's field starts with a dollar sign.
+				var last struct {
+					End   json.RawMessage `json:"$end"`
+					Error json.RawMessage `json:"$error"`
+				}
+				if err := json.Unmarshal(line, &last); err != nil {
+					yield(zero, fmt.Errorf("decode the last line of %s: %w", operation, err))
+				} else if last.Error != nil {
+					yield(zero, refused(last.Error))
+				} else if last.End == nil {
+					yield(zero, fmt.Errorf("%s sent a line that is no row: %s", operation, line))
+				}
+				return
+			}
+			var row T
+			if err := json.Unmarshal(line, &row); err != nil {
+				yield(zero, fmt.Errorf("decode row %d of %s: %w", rows, operation, err))
+				return
+			}
+			if !yield(row, nil) {
+				return
+			}
+		}
+	}
+}
+{{- end}}
 
 // FilenameOf is the filename a Content-Disposition offers: filename*, the
 // name in UTF-8 (RFC 8187), before filename; "" for none.

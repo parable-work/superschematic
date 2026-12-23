@@ -191,6 +191,17 @@ const result = await sdk.{{joinCamelCase $nsName}}.{{$ep.MethodPath}}();
 {{- end}}
 {{- end}}
 
+{{- if .HasExports}}
+
+### Exports
+
+A list's export yields every row, as the server sends them: `for await`
+over its method. The request is made when the loop begins, and leaving the
+loop ends it. One the server could not finish throws its problem, an
+`ApiError`, and one that was cut a `NetworkError`: a loop that ends without
+an error had every row.
+{{- end}}
+
 {{- if .HasPagedEndpoints}}
 {{- $paged := ""}}
 {{- $pagedNamespace := ""}}

@@ -131,12 +131,15 @@ export abstract class Ticket
 import {
   Authenticated,
   HttpMethod,
+  SortBy,
+  paginated,
   requirePermission,
   rest,
   source,
   tableOperation,
   userSessions,
 } from "@superschematic/api";
+import { Nullable } from "@superschematic/schema";
 import { Desk, Ticket } from "@schemas/tickets-db";
 
 @source(Desk)
@@ -163,6 +166,11 @@ export abstract class CreateTicketInput {
   title: string;
 }
 
+@source(Ticket)
+export abstract class UpdateTicketInput {
+  title: Nullable<string>;
+}
+
 @userSessions({ register: true })
 export abstract class Auth {}
 
@@ -178,6 +186,21 @@ export class Tickets extends Authenticated {
   @requirePermission(["tickets.write"])
   @tableOperation()
   createTicket(deskId: Identity.UUID, input: CreateTicketInput): TicketView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.GET, "tickets")
+  @requirePermission(["tickets.write"])
+  @paginated({ defaultLimit: 1, maxLimit: 1, defaultSort: "title" })
+  @tableOperation({ export: true })
+  listTickets(sort: SortBy<TicketView, ["title"]>): TicketView[] {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.PATCH, "tickets/{id}")
+  @requirePermission(["tickets.write"])
+  @tableOperation({ batch: true })
+  updateTicket(id: Identity.UUID, input: UpdateTicketInput): TicketView {
     throw new Error("schema declaration only");
   }
 }
@@ -259,7 +282,6 @@ func TestTenancyTicketsPostgresEndToEnd(t *testing.T) {
   "tenancy": {`, 1),
 			strings.Replace(tenancyTicketsRustAPISchema, `import { Desk, Ticket } from "@schemas/tickets-db";`,
 				`import { Desk, Ticket } from "@schemas/tickets-db";
-import { Nullable } from "@superschematic/schema";
 import { envVars, providers } from "@superschematic/schema-config";`, 1),
 			APILanguageRust, []any{"postgres"},
 		)
@@ -329,6 +351,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -532,10 +555,45 @@ func TestTenancyTickets(t *testing.T) {
 			}
 			desks[d[0]] = body["data"].(map[string]any)["id"].(string)
 		}
+		tickets := map[string]string{}
 		for _, tk := range [][2]string{{hostA, "A first"}, {hostA, "A second"}, {hostB, "B first"}} {
 			status, body := call(tk[0], "/desks/"+desks[tk[0]]+"/tickets", map[string]any{"title": tk[1]})
 			if status != http.StatusOK || body["data"].(map[string]any)["status"] != "open" {
 				t.Fatalf("create ticket %q: %d %v", tk[1], status, body)
+			}
+			tickets[tk[1]] = body["data"].(map[string]any)["id"].(string)
+		}
+
+		// #819: a batch reaches the rows of the request's tenant alone. The
+		// other tenant's is no row, and one that continues writes the rest.
+		batch := map[string]any{"ids": []string{tickets["A first"], tickets["B first"]}, "input": map[string]any{"title": "A first"}}
+		status, body := call(hostA, "/tickets/batch-update-ticket", batch)
+		if details, _ := body["details"].(map[string]any); status != http.StatusNotFound || !reflect.DeepEqual(details["batch"], map[string]any{"id": tickets["B first"], "index": 1.0}) {
+			t.Fatalf("a batch over another tenant's ticket: %d %v", status, body)
+		}
+		batch["onError"] = "continue"
+		status, body = call(hostA, "/tickets/batch-update-ticket", batch)
+		if status != http.StatusOK {
+			t.Fatalf("a batch that continues: %d %v", status, body)
+		}
+		if results := body["data"].(map[string]any)["results"].([]any); results[0].(map[string]any)["ok"] != true || results[1].(map[string]any)["problem"].(map[string]any)["status"] != 404.0 {
+			t.Fatalf("a batch that continues: %v", results)
+		}
+		// #820: an export reads the request's tenant on every page.
+		for host, want := range map[string][]string{hostA: {"A first", "A second"}, hostB: {"B first"}} {
+			req := httptest.NewRequest(http.MethodGet, "https://"+host+"/api/tickets/export-tickets", nil)
+			req.Host = host
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			lines := strings.Split(strings.TrimSpace(rec.Body.String()), "\n")
+			if rec.Code != http.StatusOK || len(lines) != len(want)+1 || lines[len(want)] != fmt.Sprintf("{\"$end\":{\"rows\":%d}}", len(want)) {
+				t.Fatalf("the export on %s: %d %v", host, rec.Code, lines)
+			}
+			for i, title := range want {
+				if !strings.Contains(lines[i], "\""+title+"\"") {
+					t.Fatalf("the export on %s: line %d is %s, want %q", host, i, lines[i], title)
+				}
 			}
 		}
 		rows, err := admin.Query(ctx, "SELECT tenant_id::text, title, number, reference FROM ticket WHERE tenant_id = ANY($1::uuid[]) ORDER BY title", []string{tenantA, tenantB})
@@ -911,10 +969,38 @@ async fn run_scenario(label: &str, admin_dsn: &str, dsn: &str, schema: &str, ten
         assert_eq!(st, StatusCode::OK, "create desk: {desk}");
         desks.insert(host.clone(), desk["data"]["id"].as_str().unwrap().to_owned());
     }
+    let mut tickets = HashMap::new();
     for (host, title) in [(&host_a, "A first"), (&host_a, "A second"), (&host_b, "B first")] {
         let (st, ticket) = call(host.clone(), format!("/desks/{}/tickets", desks[host]), json!({"title": title})).await;
         assert_eq!(st, StatusCode::OK, "create ticket {title}: {ticket}");
         assert_eq!(ticket["data"]["status"], json!("open"));
+        tickets.insert(title, ticket["data"]["id"].as_str().unwrap().to_owned());
+    }
+
+    // #819: a batch reaches the rows of the request's tenant alone. The
+    // other tenant's is no row, and one that continues writes the rest.
+    let batch = |on_error: &str| json!({"ids": [tickets["A first"], tickets["B first"]], "input": {"title": "A first"}, "onError": on_error});
+    let (st, refused) = call(host_a.clone(), "/tickets/batch-update-ticket".into(), batch("abort")).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "a batch over another tenant's ticket: {refused}");
+    assert_eq!(refused["details"], json!({"batch": {"id": tickets["B first"], "index": 1}}));
+    let (st, part) = call(host_a.clone(), "/tickets/batch-update-ticket".into(), batch("continue")).await;
+    assert_eq!(st, StatusCode::OK, "a batch that continues: {part}");
+    let results = &part["data"]["results"];
+    assert_eq!((&results[0]["ok"], &results[1]["ok"], &results[1]["problem"]["status"]), (&json!(true), &json!(false), &json!(404)));
+    // #820: an export reads the request's tenant on every page.
+    for (host, want) in [(&host_a, vec!["A first", "A second"]), (&host_b, vec!["B first"])] {
+        let req = Request::builder()
+            .uri("/api/tickets/export-tickets")
+            .header(http::header::HOST, host)
+            .header(http::header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let mut lines: Vec<Value> = std::str::from_utf8(&bytes).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(lines.pop(), Some(json!({"$end": {"rows": want.len()}})));
+        assert_eq!(lines.iter().map(|line| line["title"].as_str().unwrap()).collect::<Vec<_>>(), want, "the export on {host}");
     }
     let numbered: Vec<(String, String, String, String)> = admin
         .query(

@@ -36,6 +36,8 @@ var featureServices = []string{
 	tsFixtures + "/fixture-audience-queue-db",
 	tsFixtures + "/fixture-audience-behaviors-api",
 	tsFixtures + "/fixture-audience-behaviors-db",
+	tsFixtures + "/fixture-batch-op-api",
+	tsFixtures + "/fixture-batch-op-db",
 	tsFixtures + "/fixture-calendar-db",
 	tsFixtures + "/fixture-merge-access-db",
 	tsFixtures + "/fixture-notifications-db",

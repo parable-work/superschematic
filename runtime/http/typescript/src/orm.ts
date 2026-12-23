@@ -2297,6 +2297,9 @@ export const ORM_MEMBERS: readonly string[] = ['actingUser', 'withUser', 'as', '
 /** The key an ORM and a transaction hold their dialect under, which no member name takes. */
 const ORM_DIALECT = Symbol.for('superschematic.orm.dialect');
 
+/** Why an ORM's database runs no transaction, on D1 (D182): what a batch is refused with (batch-routes.ts, #819). */
+const ORM_NO_TRANSACTIONS = Symbol.for('superschematic.orm.noTransactions');
+
 /** The key an ORM and a transaction hold their bound tenant and system-bypass flags under. */
 const ORM_TENANT = Symbol.for('superschematic.orm.tenant');
 
@@ -7766,6 +7769,7 @@ function txOf<R>(
   const query = queryOf(orm, runner, acting, keys);
   return withRowFeatures(orm, viewer, boundTenant, systemBypass, {
     [ORM_DIALECT]: orm.dialect ?? 'postgres',
+    [ORM_NO_TRANSACTIONS]: runner.sqlite?.noTransactions,
     [ORM_TENANT]: { tenant: boundTenant, bypass: systemBypass },
     [ORM_WAKES]: runner.wakes,
     ...repositories(orm, runner, acting, keys, rules, behaviorCaller, viewer, boundTenant, systemBypass),
@@ -7940,6 +7944,7 @@ function ormWith<R>(
   const query = queryOf(orm, runner, acting, keys);
   return withRowFeatures(orm, viewer, boundTenant, systemBypass, {
     [ORM_DIALECT]: orm.dialect ?? 'postgres',
+    [ORM_NO_TRANSACTIONS]: pool.sqlite?.noTransactions,
     [ORM_TENANT]: { tenant: boundTenant, bypass: systemBypass },
     ...repositories(orm, runner, acting, keys, rules, behaviorCaller, viewer, boundTenant, systemBypass),
     ...declaredQueries(orm, runner, viewer, boundTenant, systemBypass),

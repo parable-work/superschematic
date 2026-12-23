@@ -470,7 +470,7 @@ func (o *APIOutput) BehaviorUses() []string {
 		// The caller holds what the authenticator's own rule grants (D103).
 		runtime = append(runtime, "matched_permissions", "Authenticator")
 	}
-	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() || len(o.BehaviorStamps()) > 0 || o.HasWorkerStamps() {
+	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() || o.HasBehaviorBatches() || len(o.BehaviorStamps()) > 0 || o.HasWorkerStamps() {
 		adapter = append(adapter, "ExecuteOptions")
 	}
 	if len(o.BehaviorWorkers) > 0 {
@@ -497,6 +497,9 @@ func (o *APIOutput) BehaviorUses() []string {
 		// EventRun or event dispatch holds a transaction of the pool (D104).
 		postgresItems = append(postgresItems, "tokio_postgres")
 	}
+	if o.HasBehaviorBatches() && !o.BehaviorsHeld() {
+		postgresItems = append(postgresItems, "deadpool_postgres")
+	}
 	if o.BehaviorsHeld() {
 		// reach opens the database's repositories on the operation's
 		// transaction of the pool (D156, D181).
@@ -521,6 +524,9 @@ func (o *APIOutput) BehaviorUses() []string {
 			"use "+o.RuntimeCrateIdent+"::queue::{PostgresQueue, QueueDefinition};",
 			"use "+o.RuntimeCrateIdent+"::worker::{Claimed, SelfCompleting};",
 		)
+	}
+	if o.HasBehaviorBatches() {
+		uses = append(uses, rustutil.UseLine(o.RuntimeCrateIdent+"::batch", []string{"database_busy", "ended", "run_on_pool", "Batch", "BatchResult", "BatchRows"}))
 	}
 	if o.BehaviorSignals() {
 		// The signals a committed operation sent go to the API's hub
@@ -908,7 +914,7 @@ func (o *APIOutput) SQLiteBehaviorUses() []string {
 		// The caller holds what the authenticator's own rule grants (D103).
 		root = append(root, "matched_permissions", "Authenticator")
 	}
-	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() || len(o.BehaviorStamps()) > 0 || o.HasWorkerStamps() {
+	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() || o.HasBehaviorBatches() || len(o.BehaviorStamps()) > 0 || o.HasWorkerStamps() {
 		adapter = append(adapter, "ExecuteOptions")
 	}
 	if len(o.BehaviorWorkers) > 0 {
@@ -942,6 +948,9 @@ func (o *APIOutput) SQLiteBehaviorUses() []string {
 	}
 	if o.HasNotifierEvents() {
 		uses = append(uses, "use "+o.RuntimeCrateIdent+"::orm::notify::Notifier;")
+	}
+	if o.HasBehaviorBatches() {
+		uses = append(uses, rustutil.UseLine(o.RuntimeCrateIdent+"::batch", []string{"run_on_file", "Batch", "BatchResult"}))
 	}
 	if o.BehaviorSignals() {
 		// The signals a committed operation sent go to the API's hub

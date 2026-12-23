@@ -30,6 +30,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
+pub(crate) use super::sqlite_file::in_batch_savepoint as in_savepoint;
 pub use super::sqlite_file::{connect, Database, DatabaseOptions, HeldWrite};
 
 // The SQLite client the repositories run on, for a types crate's `orm`
@@ -47,6 +48,7 @@ use super::{
     UpsertManyOptions, UpsertOptions, Upserted, Values, WriteOptions,
 };
 use crate::auth::Principal;
+use crate::batch::{run_on_file, Batch, BatchResult};
 use crate::error::{chain, ApiError};
 use crate::queue::sqlite::{column_value, member_value, utc_timestamp};
 use crate::queue::QueueField;
@@ -394,29 +396,8 @@ impl Tables {
         request: TableRequest,
     ) -> Result<TableOutcome, ApiError> {
         let tables = self.clone();
-        let active_tenant = request.tenant.clone().or_else(|| self.tenant.clone());
         let work = move |connection: &Connection| {
-            // The route's caller acts, and runs a behavior's command with
-            // the permissions it holds, as the TypeScript server's table
-            // routes bind it.
-            // Every read and write keeps to what the caller sees (D156).
-            let mut repositories = Repositories::new(connection, (tables.definition)()?)?
-                .acting(routes::acting(principal.as_ref()))
-                .with_caller(routes::caller(
-                    principal.as_ref(),
-                    request.service_caller.as_ref(),
-                ))
-                .with_access(AccessCaller::of(principal.as_ref()));
-            if let Some(tenant) = active_tenant {
-                repositories = repositories.with_tenant(tenant);
-            }
-            if let Some(keys) = tables.keys.as_deref() {
-                repositories = repositories.with_keys(keys);
-            }
-            if let Some(rules) = tables.rules.as_deref() {
-                repositories = repositories.with_rules(rules);
-            }
-            repositories.table_operation(operation, principal.as_ref(), &request)
+            tables.serve_on(connection, operation, principal.as_ref(), &request)
         };
         // A read that may reveal a value writes its access-log row (D156),
         // which a reading connection, opened read-only, cannot.
@@ -425,6 +406,54 @@ impl Tables {
         } else {
             self.database.read_async(work).await
         }
+    }
+
+    /// Runs `operation` once for each id of `batch`, each the `key` of the
+    /// request's path, in one transaction of the file (#819).
+    pub async fn serve_batch(
+        &self,
+        operation: &'static TableOperation,
+        principal: Option<Principal>,
+        mut request: TableRequest,
+        key: &'static str,
+        batch: Batch,
+    ) -> Result<BatchResult, ApiError> {
+        let tables = self.clone();
+        run_on_file(&self.database, batch, move |connection, id| {
+            request.path.insert(key.to_owned(), id.clone());
+            tables
+                .serve_on(connection, operation, principal.as_ref(), &request)?
+                .row()
+        })
+        .await
+    }
+
+    /// Runs `operation` for `principal` on `connection`.
+    fn serve_on(
+        &self,
+        connection: &Connection,
+        operation: &TableOperation,
+        principal: Option<&Principal>,
+        request: &TableRequest,
+    ) -> Result<TableOutcome, ApiError> {
+        // The route's caller acts, and runs a behavior's command with the
+        // permissions it holds, as the TypeScript server's table routes
+        // bind it. Every read and write keeps to what the caller sees
+        // (D156).
+        let mut repositories = Repositories::new(connection, (self.definition)()?)?
+            .acting(routes::acting(principal))
+            .with_caller(routes::caller(principal, request.service_caller.as_ref()))
+            .with_access(AccessCaller::of(principal));
+        if let Some(tenant) = request.tenant.clone().or_else(|| self.tenant.clone()) {
+            repositories = repositories.with_tenant(tenant);
+        }
+        if let Some(keys) = self.keys.as_deref() {
+            repositories = repositories.with_keys(keys);
+        }
+        if let Some(rules) = self.rules.as_deref() {
+            repositories = repositories.with_rules(rules);
+        }
+        repositories.table_operation(operation, principal, request)
     }
 }
 

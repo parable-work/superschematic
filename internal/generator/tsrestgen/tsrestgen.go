@@ -242,6 +242,12 @@ type EndpointInfo struct {
 	// for every other: the router mounts it with moderationOperation over
 	// RouterOptions.moderation, and the implementation has no method for it.
 	Moderation *ModerationRoute
+	// Batch is the operation the endpoint runs for each id of its request
+	// (#819), and Export the list it streams (#820), nil for every other:
+	// the router mounts each over the handler of that operation, and the
+	// implementation has no method for it.
+	Batch  *BatchRoute
+	Export *ExportRoute
 }
 
 // TableRoute is a table operation (D106) as the router mounts it: the
@@ -1395,6 +1401,9 @@ func (o *APIOutput) RuntimeImport() string {
 			values = append(values, "behaviorPreconditions")
 		}
 	}
+	if o.HasBatches() {
+		values = append(values, "batchCheck", "batchOperation")
+	}
 	if o.HasPages && o.HasSortedPages {
 		values = append(values, "bindPage")
 	}
@@ -1601,6 +1610,8 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 	byNamespace := map[string]*NamespaceInfo{}
 	webhookProviders := map[string]struct{}{}
 	filterTableCache := map[string]map[string]*sqlutil.TableModel{}
+	// The operation each batch and export runs, by their keys.
+	repeats := map[string]string{}
 	for _, ep := range apiOutput.Endpoints {
 		// The user model's operations are the identity runtime's (D50): the
 		// implementation interfaces leave them out, and the router mounts
@@ -1613,6 +1624,20 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			endpoint.Key = keyOf(ep)
 			output.Endpoints = append(output.Endpoints, endpoint)
 			output.Identity.Routes++
+			continue
+		}
+		// A batch (#819) and an export (#820) run through the handler of
+		// the operation they repeat, and have no implementation method.
+		if op := ep.Operation; op != nil && (op.BatchOperation != nil || op.ExportOperation != nil) {
+			endpoint, err := b.repeatedEndpoint(ep)
+			if err != nil {
+				return nil, err
+			}
+			endpoint.Key = keyOf(ep)
+			row := ep
+			row.Name = schema.RepeatedOperation(op).Name
+			repeats[endpoint.Key] = keyOf(row)
+			output.Endpoints = append(output.Endpoints, endpoint)
 			continue
 		}
 		// A behavior operation runs through the database's repositories
@@ -1748,6 +1773,9 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 		if fc, ok := buildFilterCopy(schema, opts.Dependencies, ep, endpoint, filterTableCache); ok {
 			output.FilterCopies = append(output.FilterCopies, fc)
 		}
+	}
+	if err := output.bindRepeated(repeats); err != nil {
+		return nil, err
 	}
 	for _, name := range slices.Sorted(maps.Keys(byNamespace)) {
 		ns := *byNamespace[name]

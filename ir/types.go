@@ -905,6 +905,20 @@ type FieldDef struct {
 	// See [TableOperation].
 	TableOperation *TableOperation `json:"tableOperation,omitempty" yaml:"tableOperation,omitempty"`
 
+	// BatchOperation marks an operation the loader added for the batch
+	// option of a @tableOperation or a @behaviorOperations set (#819): a
+	// server routes it to a generated handler that runs the operation it
+	// names once for each id, in one transaction. Nil for every authored
+	// operation. The data forms have no key for it. See [BatchOperation].
+	BatchOperation *BatchOperation `json:"batchOperation,omitempty" yaml:"batchOperation,omitempty" jsonschema:"-"`
+
+	// ExportOperation marks an operation the loader added for the export
+	// option of a list's @tableOperation (#820): a server routes it to a
+	// generated handler that streams the list's rows. Nil for every
+	// authored operation. The data forms have no key for it. See
+	// [ExportOperation].
+	ExportOperation *ExportOperation `json:"exportOperation,omitempty" yaml:"exportOperation,omitempty" jsonschema:"-"`
+
 	// HTTPMethod is the explicit HTTP method for operation fields
 	// ("GET", "POST", "PUT", "PATCH", "DELETE"). There is no
 	// Queries-versus-Mutations default inference in v2: every operation

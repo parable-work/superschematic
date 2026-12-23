@@ -68,6 +68,9 @@ type SDKOutput struct {
 	// src/runtime.rs then carries Page and Pager, and src/lib.rs exports
 	// them.
 	HasPagedEndpoints bool
+	// HasExports reports whether an operation is an export (#820);
+	// src/runtime.rs then carries ExportRows, and src/lib.rs exports it.
+	HasExports bool
 	// HasSubscribableEndpoints reports whether any operation carries
 	// @subscribable (#696); src/subscribe.rs then provides SubscribeOptions
 	// and SubscriptionStream.
@@ -225,6 +228,9 @@ type EndpointInfo struct {
 	// operation streams its success body as (D167), "" for every other:
 	// the method returns runtime::BinaryStream, not the declared result.
 	BinaryStreamContentType string
+	// Export marks an export (#820): the method returns runtime::ExportRows,
+	// which yields the rows the stream's lines hold.
+	Export bool
 	// FileDownload marks an operation whose result is FileDownload<C> (D81):
 	// the method returns runtime::FileDownload, not the JSON envelope.
 	FileDownload bool
@@ -577,6 +583,9 @@ func Generate(apiOutput *apigen.APIOutput, crateName, typesCrate string, clock c
 		}
 		if converted.Page != nil {
 			output.HasPagedEndpoints = true
+		}
+		if converted.Export {
+			output.HasExports = true
 		}
 		if converted.Subscribable {
 			output.HasSubscribableEndpoints = true
@@ -1003,6 +1012,10 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		// The stream (D167), unread, not the declared result.
 		converted.BinaryStreamContentType = ep.BinaryStream.ContentType
 		converted.OutputRustType = "runtime::BinaryStream"
+		if ep.Exports() {
+			converted.Export = true
+			converted.OutputRustType = "runtime::ExportRows<" + outputType(ep.OutputType, 0, false, false) + ">"
+		}
 	}
 	if ep.FileDownload != nil {
 		converted.FileDownload = true

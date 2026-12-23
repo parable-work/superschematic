@@ -1076,6 +1076,42 @@ class SyncHTTPClient:
                 reason=str(err),
             )
             raise NetworkError(f"Network error: {err}") from err
+{{- if .HasExports}}
+
+    def export_rows(self, operation: str, stream: BinaryStream, decode: Callable[[Any], Any]) -> Iterator[Any]:
+        """Yield the rows of an export as its lines come (#820).
+
+        The last line is no row and says how the export ended: with every
+        row sent, or with the problem the server could not go on for, which
+        raises as an answer of its status does. A stream that ends without
+        one was cut, a NetworkError. Leaving the loop ends the request.
+        """
+        rows = 0
+        with stream:
+            while True:
+                try:
+                    line = stream._response.readline()
+                except (OSError, http.client.HTTPException) as err:
+                    raise NetworkError(f"{operation} was cut after {rows} rows: {err}") from err
+                if not line.endswith(b"\n"):
+                    raise NetworkError(f"{operation} was cut after {rows} rows")
+                row = json.loads(line)
+                if isinstance(row, dict) and "$end" in row:
+                    return
+                if isinstance(row, dict) and "$error" in row:
+                    problem = row["$error"]
+                    message = self._extract_error_message(problem) or "The export failed"
+                    status = problem.get("status", 500)
+                    code = self._extract_error_code(problem)
+                    request_id = self._extract_request_id(problem, None)
+                    if status == 401:
+                        raise AuthenticationError(message, status, problem, code=code, request_id=request_id)
+                    if status == 403:
+                        raise AuthorizationError(message, status, problem, code=code, request_id=request_id)
+                    raise APIError(message, status, problem, code=code, request_id=request_id)
+                rows += 1
+                yield decode(row)
+{{- end}}
 
     def _decode_success_payload(self, raw: bytes, content_type: str) -> Any:
         text = raw.decode("utf-8")

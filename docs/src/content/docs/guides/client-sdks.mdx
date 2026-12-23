@@ -270,6 +270,37 @@ column says what bounds it in Python and Rust.
 | Python | `BinaryStream`: `content_type`, `status_code`, `headers`, and `read(size)` or iteration for the body | `with stream:` then `for chunk in stream`, `stream.headers["X-Export-Id"]`; another media type raises `SDKError`. The timeout bounds each read, not the whole body |
 | Rust | `Result<runtime::BinaryStream, SDKError>`: `content_type` and `response`, the `reqwest::Response` | `stream.response.chunk().await` until `None`, `stream.response.headers()`, drop it to end the request; another media type is `SDKError::Contract`. The client's timeout, or `RequestOptions::timeout_ms`, bounds the whole exchange, the body included |
 
+## Exports
+
+A list with [`export: true`](/superschematic/guides/api-routes/#an-export-of-a-list)
+has a second method, `exportTasks` beside `listTasks`, that yields every
+row the list holds (#820). It takes the list's filter and sort, and no
+cursor or limit. The rows are read from the connection as you take them:
+
+```ts
+for await (const task of sdk.tasks.exportTasks(boardId, { filter: { status: 'open' }, sort: '-priority' })) {
+  await file.write(`${JSON.stringify(task)}\n`);
+}
+```
+
+| Language | The method returns | A loop |
+| --- | --- | --- |
+| TypeScript | `AsyncIterable<TaskView>` | `for await (const task of sdk.tasks.exportTasks(boardId))` |
+| Go | `iter.Seq2[types.TaskView, error]` | `for task, err := range client.TasksNamespace.ExportTasks(ctx, boardID, nil)` |
+| Python | `Iterator[TaskView]` | `for task in sdk.tasks.export_tasks(board_id):` |
+| Rust | `Result<runtime::ExportRows<TaskView>, SDKError>` | `while let Some(task) = rows.next().await { let task = task?; }` |
+
+A loop that ends without an error had every row. The SDK checks the
+export's last line, so rows that stop short are always an error after the
+last row that came: the SDK's API error with the problem's status and code
+when the server said why, and its network error when the connection was
+cut (`io.ErrUnexpectedEOF` in Go, `SDKError::Network` or
+`SDKError::Contract` in Rust). Leaving the loop early closes the
+connection, and the server stops reading. In Rust, drop the rows.
+
+In Rust the client's timeout, or `RequestOptions::timeout_ms`, bounds the
+whole export. Give a long one its own.
+
 ## Live subscriptions
 
 Each SDK has a subscribe method for each
@@ -682,6 +713,25 @@ try {
   throw error;
 }
 ```
+
+## A batch of rows
+
+An operation with [`batch`](/superschematic/guides/api-routes/#a-batch-of-rows)
+has a second method that runs it for a list of ids (#819), beside the
+operation's own:
+
+| Language | Call |
+| --- | --- |
+| TypeScript | `await sdk.tasks.batchUpdateTask({ ids, input: { title: "Renamed" }, onError: BatchOnError.Continue })` |
+| Go | `client.TasksNamespace.BatchUpdateTask(ctx, types.UpdateTaskBatchInput{Ids: ids, Input: types.UpdateTaskInput{Title: "Renamed"}})` |
+| Python | `sdk.tasks.batch_update_task({"ids": ids, "input": {"title": "Renamed"}, "onError": "continue"})` |
+| Rust | `sdk.tasks.batch_update_task(batch, None).await`, `batch` an `UpdateTaskBatchInput` |
+
+The result's `results` holds a row for each id, in the order asked: its
+`id`, `ok`, and the operation's result as `value` or the refusal as
+`problem`. A batch that aborts throws the refused row's error, whose
+`details.batch` names it. A batch of a behavior's operation sits beside it,
+`sdk.task.batchStatusTransition`.
 
 ## An idempotency key
 

@@ -28,7 +28,7 @@ use {{ .RuntimeCrateIdent }}::{ {{- if .Identity }}ApiError, IdentityAuthenticat
 use std::collections::HashMap;
 use std::sync::Arc;
 {{- range .Endpoints }}
-{{- if .HasArgs }}
+{{- if and .HasArgs (not .ExportOf) }}
 
 /// The arguments of {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ rustDocLine .Path }}`),
 /// decoded and checked by the router. `check` makes the same checks on

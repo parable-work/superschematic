@@ -7,7 +7,7 @@ import re
 {{- if .Namespace.HasIdempotentEndpoints}}
 import uuid
 {{- end}}
-{{- if or .Namespace.HasPagedEndpoints .Namespace.HasSubscribableEndpoints}}
+{{- if or .Namespace.HasPagedEndpoints .Namespace.HasSubscribableEndpoints .Namespace.HasExports}}
 from collections.abc import Iterator
 {{- end}}
 {{- if .Namespace.HasQueryLists}}
@@ -1128,7 +1128,11 @@ class {{.ClassName}}:
             stream_content_type={{pyString .BinaryStreamContentType}},
 {{- end}}
         )
+{{- if .Export}}
+        yield from self._client.export_rows("{{.MethodName}}", response, lambda row: self._coerce_response(row, "{{.OutputModelName}}", False))
+{{- else}}
         return {{template "coerceResponse" .}}
+{{- end}}
 {{- else}}
         response = self._client.request(
             method="{{.HTTPMethod}}",
@@ -1145,7 +1149,11 @@ class {{.ClassName}}:
             stream_content_type={{pyString .BinaryStreamContentType}},
 {{- end}}
         )
+{{- if .Export}}
+        yield from self._client.export_rows("{{.MethodName}}", response, lambda row: self._coerce_response(row, "{{.OutputModelName}}", False))
+{{- else}}
         return {{template "coerceResponse" .}}
+{{- end}}
 {{- end}}
 {{- end}}
 {{- end}}

@@ -126,8 +126,8 @@ func checkBehaviorOperations(schema *ir.Schema, in Input, r *Result) {
 		}
 		for _, op := range set.Operations {
 			// An operation the expansion added is the set's own; any other
-			// was authored.
-			if op.BehaviorOperation == nil {
+			// was authored. A batch of one is the set's too (#819).
+			if op.BehaviorOperation == nil && op.BatchOperation == nil {
 				r.errorf("", "%s", BehaviorOperationsMessage(set, BehaviorOperationsMember))
 				break
 			}

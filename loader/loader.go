@@ -31,6 +31,7 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/accessgrantsops"
 	"github.com/parable-work/superschematic/internal/loader/agents"
 	"github.com/parable-work/superschematic/internal/loader/audit"
+	"github.com/parable-work/superschematic/internal/loader/batchops"
 	"github.com/parable-work/superschematic/internal/loader/behaviorfields"
 	"github.com/parable-work/superschematic/internal/loader/behaviorops"
 	"github.com/parable-work/superschematic/internal/loader/bundles"
@@ -1281,6 +1282,17 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
 				return nil, err
 			}
+		}
+	}
+	// A batch of an update, a delete or a behavior's operation (#819) and
+	// an export of a list (#820) join the set that declares them, once the
+	// behavior sets hold theirs, so each meets every check an authored
+	// operation meets.
+	if err := verify.CheckBatchOperations(schema, vin).Err(); err != nil {
+		refused = append(refused, err)
+	} else if added := batchops.Expand(schema, vin.Database); len(added) > 0 {
+		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+			return nil, err
 		}
 	}
 	// A @behaviorWorker runs its table's behavior queues, which the

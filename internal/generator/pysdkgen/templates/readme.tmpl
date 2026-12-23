@@ -18,6 +18,15 @@ from {{.PackageName}} import ClientConfig, {{.SDKClassName}}
 config = ClientConfig(base_url="https://api.example.com")
 sdk = {{.SDKClassName}}(config)
 ```
+{{- if .HasExports}}
+
+## Exports
+
+A list's export yields every row, as the server sends them. The request is
+made when the loop begins, and leaving the loop ends it. One the server could
+not finish raises its problem, an `APIError`, and one that was cut a
+`NetworkError`: a loop that ends without an error had every row.
+{{- end}}
 {{- if .HasFilteredEndpoints}}
 
 ## Filters
