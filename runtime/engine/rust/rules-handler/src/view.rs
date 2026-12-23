@@ -77,6 +77,7 @@ impl Handler<'_> {
             own: None,
             readable: Some(&readable),
             reading: self.reading(),
+            keeps: &live.keeps,
             namespace: context.namespace(),
             holds: holds(live, reader.as_ref(), Held::AsCaller),
         };

@@ -892,7 +892,8 @@ impl Handler<'_> {
             | Request::Aggregate { type_name, .. } => (Some(Action::Read), type_name.as_str()),
             Request::Create { type_name, .. }
             | Request::Update { type_name, .. }
-            | Request::Delete { type_name, .. } => (Some(Action::Write), type_name.as_str()),
+            | Request::Delete { type_name, .. }
+            | Request::Restore { type_name, .. } => (Some(Action::Write), type_name.as_str()),
         };
         self.admit_caller(&context.caller)?;
         match action {

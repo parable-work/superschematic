@@ -195,11 +195,12 @@ they stand. `describe` lists them under `computed`.
 | `publish` | Makes the draft the type's next version. See below. |
 | `describe` | The live version: the key, each field with the filters and sorts it takes, the owned fields, each use with its operations, sub-tables and events. |
 | `get`, `create`, `update`, `delete` | A row. An update is a merge patch. |
+| `restore` | Brings back a deleted row. Runtime mode keeps deleted rows and development mode does not. See [Soft deletes](/superschematic/guides/runtime-mode/#soft-deletes). |
 | `lookup` | The one row a unique key's values name. See [Lookups](#lookups). |
 | `list` | A page of rows a filter keeps, in a sort's order. |
 | `operation` | A behavior's operation of a row. With no use named, the one use that declares the operation. |
 | `tableOperation` | A behavior's operation of the table as a whole, such as Pool's `pick`. |
-| `batch` | Several creates, updates, deletes and operations of rows, applied in order, all of them or none. See [Batches](#batches). |
+| `batch` | Several creates, updates, deletes, restores and operations of rows, applied in order, all of them or none. See [Batches](#batches). |
 | `aggregate` | The rows a filter keeps, folded into groups by up to three fields, each with its measures. See [Groups and totals](#groups-and-totals). |
 | `types` | The live types the caller may read, each with its version. |
 | `tools` | The MCP tools the caller may call. See below. |
@@ -300,11 +301,12 @@ refused with `400 bad_request`.
 | `GET` | `/namespaces/{namespace}/schemas/{type}` | The live version's document. |
 | `GET` | `/namespaces/{namespace}/schemas/{type}/describe` | The live version as development mode runs it. |
 | `POST` | `/namespaces/{namespace}/schemas/{type}/publish` | Publishes the draft. `?discard=true` deletes the rows it fails; a body's `renames` names the field renames it means. |
-| `GET` | `/namespaces/{namespace}/schemas/{type}/instances` | A page of rows. |
+| `GET` | `/namespaces/{namespace}/schemas/{type}/instances` | A page of rows. `?deleted=true` answers the deleted ones. |
 | `POST` | `/namespaces/{namespace}/schemas/{type}/instances` | A create: `{ "id"?, "data", "behaviors"? }`, `behaviors` being each use's create parameters. |
 | `GET` | `/namespaces/{namespace}/schemas/{type}/instances/{id}` | A row. |
 | `PATCH` | `/namespaces/{namespace}/schemas/{type}/instances/{id}` | An update, as `application/merge-patch+json`. |
 | `DELETE` | `/namespaces/{namespace}/schemas/{type}/instances/{id}` | A delete. |
+| `POST` | `/namespaces/{namespace}/schemas/{type}/instances/{id}/restore` | A restore of a deleted row, its body a merge patch or none. |
 | `POST` | `/namespaces/{namespace}/schemas/{type}/instances/{id}/operations/{operation}` | A behavior's operation of a row. |
 | `POST` | `/namespaces/{namespace}/schemas/{type}/operations/{operation}` | A behavior's operation of the table. |
 | `POST` | `/namespaces/{namespace}/schemas/{type}/instances/{id}/signals/{behavior}/{name}` | A caller's signal about a row, its data the body. `204`. |
@@ -320,7 +322,7 @@ carries its version as its `ETag`, and a create answers `201` with the
 row's `Location`. A refusal is an RFC 9457 problem with the refusal's
 `code` and its `details`. An operation is named by its name, which the
 type's one use that declares it answers. Where two uses declare it, name
-it `<use>.<operation>`. An update, a delete and an operation take the
+it `<use>.<operation>`. An update, a delete, a restore and an operation take the
 `Preconditions` header, a JSON object of each use's entry by its id.
 
 They take `If-Match` too, the row's `ETag` (#590): `If-Match: "3"` writes
@@ -370,9 +372,10 @@ sheet is:
 | `create` | `type`, `data`, and `id` and `behaviors` as the create route reads them. |
 | `update` | `type`, `id`, `patch`, a merge patch. |
 | `delete` | `type`, `id`. |
+| `restore` | `type`, `id`, and `patch`, a merge patch, if the row changes as it comes back. |
 | `operation` | `type`, `id`, `operation` (`<use>.<operation>` where two uses declare it), `params`. |
 
-An update, a delete and an operation take `expectedVersion`, the row's
+An update, a delete, a restore and an operation take `expectedVersion`, the row's
 version as `If-Match` names it, and `preconditions`.
 
 - **All of them or none.** The items apply in order in one transaction.
@@ -385,7 +388,7 @@ version as `If-Match` names it, and `preconditions`.
   type's validation, its unique fields, its relations and its behaviors'
   rules. A batch may not write what its items could not.
 - **One answer.** The answer's `results` holds each item's answer in the
-  items' order: a create's or an update's row, a delete's `deleted`, an
+  items' order: a create's, an update's or a restore's row, a delete's `deleted`, an
   operation's own answer.
 - **Later items read earlier ones.** A row a batch creates is there for
   the items after it: a line may name a sheet the batch made, and rows
@@ -664,7 +667,7 @@ question's.
 - `describe`, a get, a list and a read of the event queue ask `read`.
   A filter through a relation asks it of the type the relation reaches
   too.
-- A create, an update and a delete ask `write`.
+- A create, an update, a delete and a restore ask `write`.
 - A behavior's operation asks `write` or `read`, as its declaration says,
   and names itself as `operation`.
 - The change queue and the deadlines run as the subject `system`, which

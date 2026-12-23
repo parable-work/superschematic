@@ -79,6 +79,7 @@ fn list_rows(host: &mut Host, type_name: &str) -> Vec<Value> {
         sort: Vec::new(),
         limit: None,
         cursor: None,
+        deleted: false,
     });
     page["items"].as_array().cloned().unwrap_or_default()
 }

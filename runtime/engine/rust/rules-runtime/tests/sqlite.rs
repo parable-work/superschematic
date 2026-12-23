@@ -188,7 +188,10 @@ fn a_soft_delete_stamps_the_row_and_serves_the_live_rows_alone() {
         .expect("the book's row stays");
     assert!(book_deleted.is_some());
     assert_eq!(status, "out", "its behavior's columns stay");
-    assert_eq!(version, 3, "the create, the transition and the delete");
+    assert_eq!(
+        version, 5,
+        "the create, the transition, the delete, the restore and the delete"
+    );
 }
 
 /// What a file holds of a schema, by table: each column's type,

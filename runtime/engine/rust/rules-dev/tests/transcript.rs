@@ -403,6 +403,7 @@ impl<'s, S: Inspect> Scenario<'s, S> {
             own: None,
             readable: None,
             reading: superschematic_rules_handler::Reading::Rows,
+            keeps: &std::collections::BTreeSet::new(),
             namespace: superschematic_rules_handler::access::DEFAULT_NAMESPACE,
             holds: None,
         };

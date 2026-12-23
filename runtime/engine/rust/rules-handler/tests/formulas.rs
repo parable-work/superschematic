@@ -79,6 +79,7 @@ fn kept(host: &mut Host, filter: Value) -> Vec<String> {
         sort: Vec::new(),
         limit: None,
         cursor: None,
+        deleted: false,
     });
     page["items"]
         .as_array()
@@ -157,6 +158,7 @@ fn a_documents_formulas_are_settled_through_the_handler_and_listed_by_value() {
         sort: serde_json::from_value(json!([{"field": "total", "desc": true}])).expect("a sort"),
         limit: None,
         cursor: None,
+        deleted: false,
     });
     let ids: Vec<&str> = sorted["items"]
         .as_array()
