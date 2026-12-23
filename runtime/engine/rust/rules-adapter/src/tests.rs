@@ -2574,6 +2574,61 @@ fn a_soft_delete_stamps_the_live_row_held_to_its_version_in_place_of_deleting_it
 }
 
 #[test]
+fn a_restore_clears_the_stamp_of_the_deleted_row_held_to_its_version_and_stamps_a_patch() {
+    let core = workflow();
+    let layout = Layout::new([Table {
+        live: Some(crate::Live {
+            column: "deleted_at".into(),
+        }),
+        ..order_table()
+    }]);
+    let host = Host::new(&core, &layout);
+    let restore = |patch: Value, own_columns: Option<Value>| {
+        let store = MemoryStore::new(Dialect::Postgres, Some(draft_row()));
+        let options = ExecuteOptions {
+            own_columns: own_columns.map(own),
+            now_columns: vec!["updated_at".into()],
+            restore: crate::RestoreColumns {
+                clear: vec!["deleted_by".into()],
+                stamp: own(json!({"updated_by": "u1"})),
+            },
+            ..ExecuteOptions::default()
+        };
+        let patch = own(patch);
+        block(run::run_restore(
+            &host,
+            &store,
+            "Order",
+            KEY,
+            patch,
+            alice(),
+            &options,
+        ))
+        .expect("restored");
+        assert!(store.queries()[0]
+            .0
+            .ends_with(r#"WHERE "id" = $1 AND "deleted_at" IS NOT NULL"#));
+        store.applied()
+    };
+    // No patch: the row is as its delete found it.
+    assert_eq!(
+        restore(json!({}), Some(json!({}))),
+        [[write(
+            r#"UPDATE "order" SET "deleted_at" = NULL, "deleted_by" = NULL, "_version" = "_version" + 1 WHERE "id" = $1 AND "_version" = $2 AND "deleted_at" IS NOT NULL"#,
+            vec![text(KEY_COLUMN), Bind::Int(1)]
+        )]]
+    );
+    // A patch binds as its caller encoded it and is an update's too.
+    assert_eq!(
+        restore(json!({"title": "Two"}), Some(json!({"title": "encoded"}))),
+        [[write(
+            r#"UPDATE "order" SET "title" = $1, "updated_by" = $2, "updated_at" = statement_timestamp(), "deleted_at" = NULL, "deleted_by" = NULL, "_version" = "_version" + 1 WHERE "id" = $3 AND "_version" = $4 AND "deleted_at" IS NOT NULL"#,
+            vec![text("encoded"), text("u1"), text(KEY_COLUMN), Bind::Int(1)]
+        )]]
+    );
+}
+
+#[test]
 fn a_key_that_is_no_uuid_for_a_uuid_keyed_table_is_the_callers_400() {
     // A row key the caller gives that is no UUID, hyphenated or base62, is
     // refused as the caller's argument, worded as Go's and TypeScript's

@@ -138,16 +138,19 @@ pub struct ExecuteOptions {
     /// row's insert; on SQLite its `'now'`, the statement's, in the form of
     /// its default (sqlutil's `StampNow`). Empty for none.
     pub now_columns: Vec<String>,
-    /// The columns a delete of the command's own row sets in place of
+    /// The columns a delete of a row of the command's type sets in place of
     /// deleting it, by column (a soft-deletable table's `deletedAt` and
-    /// `deletedBy`), fenced on the version as the delete would be.
+    /// `deletedBy`), fenced on the version as the delete would be: of the
+    /// command's own row and of every row the delete takes along (#1360).
     pub soft_delete: Option<Map<String, Value>>,
+    /// What a restore of a soft-deleted row writes beside its fields.
+    pub restore: RestoreColumns,
     /// The caller's preconditions (D16, D104): each use's entry by its use
     /// id, as the core's command carries them (`{"Lease": {"token": 3}}`),
     /// set on the command over any entry of the same use it carries. The
     /// core checks each against its use's behavior before it reads the row
-    /// and hands it to that use's guard; an update, a delete and an
-    /// operation present them, and the core refuses any other command that
+    /// and hands it to that use's guard; an update, a delete, a restore and
+    /// an operation present them, and the core refuses any other command that
     /// does (`PreconditionsError`), so none is ignored. Empty for none.
     pub preconditions: Map<String, Value>,
     /// Concurrent-safe list deltas on an update command, by own field name
@@ -157,9 +160,24 @@ pub struct ExecuteOptions {
     pub list_ops: BTreeMap<String, ListOp>,
 }
 
-// A value of own_columns or soft_delete binds as its JSON scalar: a string
-// as text, a number, a boolean, null; an object or an array as its JSON
-// text.
+/// What a restore of a soft-deleted row writes beside its fields (#1360), by
+/// column.
+#[derive(Clone, Debug, Default)]
+pub struct RestoreColumns {
+    /// The columns of a delete's stamp set to NULL on every row the restore
+    /// brings back, beside the layout's live column (`deletedAt`), which it
+    /// always clears: `deletedBy`.
+    pub clear: Vec<String>,
+    /// The columns set on the command's own row when the restore changes its
+    /// own fields, by the caller's patch or a behavior's, with
+    /// [`ExecuteOptions::now_columns`]: `updatedBy`. A restore that changes
+    /// none leaves the row as its delete found it.
+    pub stamp: Map<String, Value>,
+}
+
+// A value of own_columns, soft_delete or a restore's stamp binds as its JSON
+// scalar: a string as text, a number, a boolean, null; an object or an array
+// as its JSON text.
 
 /// What a create through the core takes beside its own fields.
 #[derive(Clone, Debug, Default)]
