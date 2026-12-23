@@ -15,7 +15,7 @@ import (
 {{- if .NeedsReflect }}
 	"reflect"
 {{- end }}
-{{- if .NeedsTime }}
+{{- if .ImportsTime }}
 	"time"
 {{- end }}
 
@@ -37,12 +37,12 @@ import (
 	runtimeconformance "{{ .HTTPRuntimeGoModule }}/conformance"
 {{- end }}
 )
-{{- if and .OmitUpserts (or .NeedsTime .NeedsReflect) }}
+{{- if and .OmitUpserts (or .ImportsTime .NeedsReflect) }}
 
 // The upserts go.orm_upserts = "off" leaves out may have been the only use
 // of these imports.
 var (
-{{- if .NeedsTime }}
+{{- if .ImportsTime }}
 	_ time.Time
 {{- end }}
 {{- if .NeedsReflect }}
@@ -3726,7 +3726,7 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 	{{- end }}
 
 	{{- range .Fields }}
-	{{- if and (not .IsPrimaryKey) (not .IsInternalMetadata) (ne .Name "createdAt") (ne .Name "updatedAt") }}
+	{{- if and (not (and .IsPrimaryKey $.PrimaryKeyIsUUID)) (not .IsInternalMetadata) (ne .Name "createdAt") (ne .Name "updatedAt") }}
 	{{- if and .IsEncrypted $.UseSealedValues }}
 	// Encrypted field: {{ .Name }}
 	if sealedVals.{{ toGoName .Name }}Set {
@@ -4471,7 +4471,7 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 	{{- end }}
 
 	{{- range .Fields }}
-	{{- if and (not .IsPrimaryKey) (not .IsInternalMetadata) (ne .Name "createdAt") (ne .Name "updatedAt") }}
+	{{- if and (not (and .IsPrimaryKey $.PrimaryKeyIsUUID)) (not .IsInternalMetadata) (ne .Name "createdAt") (ne .Name "updatedAt") }}
 	{{- if and .IsEncrypted $.UseSealedValues }}
 	// Encrypted field: {{ .Name }}
 	if sealedVals.{{ toGoName .Name }}Set {
@@ -7373,7 +7373,7 @@ leaves an optional column unset: CreateMany's and UpsertMany's rows (D89).
 			}
 			row = append(row, cell)
 		}
-		{{- else if and (not .IsPrimaryKey) (not .IsInternalMetadata) (ne .Name "createdAt") (ne .Name "updatedAt") }}
+		{{- else if and (not .IsInternalMetadata) (ne .Name "createdAt") (ne .Name "updatedAt") }}
 		{{- if and .IsEncrypted $.UseSealedValues }}
 		// Encrypted field: {{ .Name }}
 		{
