@@ -3781,7 +3781,7 @@ A refusal of the core is the problem every route answers
 | 409 | `vetoed` | the behavior refuses the change, a move no transition leads to, say; `details.vetoCode` names the rule (`transition_not_allowed`; `not_principal` and `stale`, [below](#who-may-move-a-row-and-a-move-that-changes-nothing)) |
 | 409 | `conflict` | a row the operation would write collides with one that exists |
 | 422 | `invalid_instance` | the behavior's validation refuses the fields the operation would store |
-| 503 | `busy` | the row kept changing while the operation ran again, and it gave up; try again |
+| 503 | `busy` | the row kept changing while the operation ran again, and it gave up, or another transaction kept it from the database: a deadlock, a serialization failure, or a lock or statement timeout. Nothing is written; try again |
 
 A malformed key or body is the 400 any route answers, before the core
 runs, and any other failure is the server's own 500.

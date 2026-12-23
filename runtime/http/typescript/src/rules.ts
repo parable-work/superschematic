@@ -1543,6 +1543,7 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
         if (await host.store.apply([releaseOf(host, table, spending.claim)])) return { ran: false, why: 'vetoed', refusal: error.refusal };
         return { ran: false, why: 'claim lost' };
       }
+      if (isDatabaseBusyError(error)) throw new RulesRefusal(busyRefusal(type, run, attempt), { cause: error });
       if (deadline === undefined || spend === undefined || !spending.gone || !(error instanceof RulesRefusal) || error.refusal.code !== 'not_found') throw error;
       if (!(await deadlineGone(host, table, deadline))) throw error;
       // The row or the use is gone: its arming is spent alone.
@@ -1556,6 +1557,7 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
     try {
       applied = await host.store.apply(statements);
     } catch (error) {
+      if (isDatabaseBusyError(error)) throw new RulesRefusal(busyRefusal(type, run, attempt), { cause: error });
       if (isDatabaseConstraintError(error) && run.action.kind === 'operation') {
         const opAction = run.action;
         const use = table.uses.find(u => u.id === opAction.useId);
@@ -1627,6 +1629,18 @@ async function settleStale(host: RulesHost, formulas: FormulaSettling, type: str
   if (rows.length === 0) return;
   const { formulas: _settling, ...alone } = host;
   await settleFormulas(formulas, host.layout, rows, command.now, (rowType, asked, options) => execute(alone, rowType, asked, options), error => error instanceof RulesRefusal);
+}
+
+/** The SQLSTATEs of another transaction's keeping this one from the database, as the Go and Rust adapters take them: a serialization failure, a deadlock, a lock or statement timeout. */
+const BUSY_STATES: ReadonlySet<unknown> = new Set(['40001', '40P01', '55P03', '57014']);
+
+/**
+ * Whether another transaction kept a command from Postgres (#1360): it is
+ * refused as busy, whose cause is the database's error, which a batch runs
+ * its transaction again for.
+ */
+function isDatabaseBusyError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && BUSY_STATES.has((error as { code?: unknown }).code);
 }
 
 /** Returns true when an error raised by SQL apply is a database constraint violation (UNIQUE, FK, CHECK, NOT NULL, EXCLUSION) across Postgres and SQLite. */
@@ -4132,10 +4146,10 @@ export class RulesRefusal extends HttpProblem {
   /** The refusal as the core returned it. */
   readonly refusal: CoreRefusal;
 
-  constructor(refusal: CoreRefusal) {
+  constructor(refusal: CoreRefusal, options: { readonly cause?: unknown } = {}) {
     // The class rides as an extension, so a served problem keeps it as the
     // core's error JSON does.
-    super(refusal.status, refusal.message, { code: refusal.code, details: refusal.details, extensions: { class: refusal.class } });
+    super(refusal.status, refusal.message, { code: refusal.code, details: refusal.details, extensions: { class: refusal.class }, ...options });
     this.name = 'RulesRefusal';
     this.class = refusal.class;
     this.refusal = refusal;

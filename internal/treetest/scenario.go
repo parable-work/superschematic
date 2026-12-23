@@ -518,7 +518,14 @@ func restoreAgainstPurge(t *testing.T, w *tree) {
 		w.delete(t, root)
 		w.fallDue(t, root)
 		time.Sleep(time.Duration(i*10) * time.Millisecond)
-		a := w.asks(t, request{on: 1, as: w.ann, method: "POST", path: w.Plural + "/" + root + "/restore", body: body{}})
+		restore := request{on: 1, as: w.ann, method: "POST", path: w.Plural + "/" + root + "/restore", body: body{}}
+		a := w.asks(t, restore)
+		// The restore writes a row at a time and the purge deletes its rows in
+		// one statement, so Postgres may end either for a deadlock: the
+		// restore is then busy, with nothing written, and may be tried again.
+		for tries := 0; !w.api.SQLite && a.refusal() == "503 busy" && tries < 5; tries++ {
+			a = w.asks(t, restore)
+		}
 		switch strings.TrimSpace(a.refusal()) {
 		case "200":
 			w.hold(t, title, title+" live; "+title+" a live")

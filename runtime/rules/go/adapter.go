@@ -590,7 +590,10 @@ func heldInDraft(table *Table, run Command, err error) (Command, error) {
 // otherwise.
 func busyOr(err error, typeName string, command Command, attempts int) error {
 	if errors.Is(err, ErrBusy) {
-		return BusyRefusal(typeName, command, attempts)
+		refusal := BusyRefusal(typeName, command, attempts)
+		var state interface{ SQLState() string }
+		refusal.ended = errors.As(err, &state) && (state.SQLState() == "40001" || state.SQLState() == "40P01")
+		return refusal
 	}
 	return err
 }
