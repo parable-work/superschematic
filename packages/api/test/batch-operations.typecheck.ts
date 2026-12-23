@@ -1,5 +1,6 @@
 // The routes an operation adds beside its own: a batch of an update, a
-// delete or a behavior's operation (#819), and an export of a list (#820).
+// delete, a restore or a behavior's operation (#819), and an export of a
+// list (#820), which may be one of the deleted rows (#1360).
 import { HttpMethod, behaviorOperations, paginated, rest, tableOperation } from "@superschematic/api";
 
 declare abstract class BatchOpView {
@@ -23,6 +24,27 @@ export class BatchOpOperations {
   @paginated()
   @tableOperation({ export: true })
   listRows(): BatchOpView[] {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.POST, "rows/{id}/restore")
+  @tableOperation({ batch: true })
+  restoreRow(id: string): BatchOpView {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.GET, "trash")
+  @paginated()
+  @tableOperation({ by: ["ownerId"], deleted: true, export: true })
+  listDeletedRows(): BatchOpView[] {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.GET, "live")
+  @paginated()
+  // @ts-expect-error deleted is true or left out
+  @tableOperation({ deleted: false })
+  listLiveRows(): BatchOpView[] {
     throw new Error("schema declaration only");
   }
 

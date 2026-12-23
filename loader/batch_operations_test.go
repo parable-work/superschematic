@@ -211,13 +211,13 @@ func TestBatchOpRefusals(t *testing.T) {
 		{"as declared", func(*ir.Schema, func(string) *ir.FieldDef) {}, nil},
 		{"a batch of a create", func(_ *ir.Schema, op func(string) *ir.FieldDef) {
 			op("createTask").TableOperation.Batch = &ir.BatchConfig{}
-		}, []string{"Tasks.createTask: batch repeats an update (PATCH) or a delete (DELETE) for each id, and this is a POST; leave batch out"}},
+		}, []string{"Tasks.createTask: batch repeats an update (PATCH), a delete (DELETE) or a restore (a POST whose path ends in /restore) for each id, and this is a POST; leave batch out"}},
 		{"a batch of a list", func(_ *ir.Schema, op func(string) *ir.FieldDef) {
 			op("listTasks").TableOperation.Batch = &ir.BatchConfig{}
-		}, []string{"Tasks.listTasks: batch repeats an update (PATCH) or a delete (DELETE) for each id, and this is a GET; leave batch out"}},
+		}, []string{"Tasks.listTasks: batch repeats an update (PATCH), a delete (DELETE) or a restore (a POST whose path ends in /restore) for each id, and this is a GET; leave batch out"}},
 		{"a batch of a member list", func(_ *ir.Schema, op func(string) *ir.FieldDef) {
 			op("updateTask").TableOperation.Member = "audienceEdit"
-		}, []string{"Tasks.updateTask: batch repeats an update or a delete for each id, and this one adds or removes a member of audienceEdit; leave batch out"}},
+		}, []string{"Tasks.updateTask: batch repeats an update, a delete or a restore for each id, and this one adds or removes a member of audienceEdit; leave batch out"}},
 		{"too many rows", func(_ *ir.Schema, op func(string) *ir.FieldDef) {
 			op("updateTask").TableOperation.Batch.Max = 1001
 		}, []string{"Tasks.updateTask: its batch names max 1001" + range1000}},

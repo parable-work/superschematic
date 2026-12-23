@@ -172,8 +172,8 @@ func ValidateOperationMCP(mcp *OperationMCP) error {
 // @tableOperation methods that declare no @mcp of their own.
 //
 // Resolution precedence for a table operation without its own @mcp:
-//  1. Exact kind (List, Read, Create, Update, Delete, Merge)
-//  2. Group shorthand (Reads for list/read; Writes for create/update/delete/merge/add/remove)
+//  1. Exact kind (List, Read, Create, Update, Delete, Merge, Restore)
+//  2. Group shorthand (Reads for list/read; Writes for create/update/delete/merge/restore/add/remove)
 //  3. Set default (Default)
 //  4. Registry ToolInvocationPolicy.Default
 type OperationSetMCP struct {
@@ -187,7 +187,7 @@ type OperationSetMCP struct {
 	// Reads is the policy value for read-only table operations (list, read).
 	Reads string `json:"reads,omitempty" yaml:"reads,omitempty"`
 
-	// Writes is the policy value for mutating table operations (create, update, delete, merge, add, remove).
+	// Writes is the policy value for mutating table operations (create, update, delete, merge, restore, add, remove).
 	Writes string `json:"writes,omitempty" yaml:"writes,omitempty"`
 
 	// List is the policy value for list table operations.
@@ -207,6 +207,9 @@ type OperationSetMCP struct {
 
 	// Merge is the policy value for merge table operations.
 	Merge string `json:"merge,omitempty" yaml:"merge,omitempty"`
+
+	// Restore is the policy value for restore table operations (#1360).
+	Restore string `json:"restore,omitempty" yaml:"restore,omitempty"`
 }
 
 // PolicyForKind returns the configured invocation policy value for a
@@ -258,6 +261,13 @@ func (m *OperationSetMCP) PolicyForKind(kind string) string {
 		if m.Writes != "" {
 			return m.Writes
 		}
+	case TableOperationRestore:
+		if m.Restore != "" {
+			return m.Restore
+		}
+		if m.Writes != "" {
+			return m.Writes
+		}
 	case TableOperationAdd, TableOperationRemove, TableOperationUpsert:
 		if m.Writes != "" {
 			return m.Writes
@@ -282,6 +292,7 @@ func (m *OperationSetMCP) Values() [][2]string {
 		{"update", m.Update},
 		{"delete", m.Delete},
 		{"merge", m.Merge},
+		{"restore", m.Restore},
 	}
 	var out [][2]string
 	for _, kv := range candidates {
@@ -304,7 +315,7 @@ func ValidateOperationSetMCP(m *OperationSetMCP) error {
 	}
 	vals := m.Values()
 	if len(vals) == 0 {
-		return fmt.Errorf("set @mcp must declare at least one invocation policy (default, reads, writes, list, read, create, update, delete, or merge)")
+		return fmt.Errorf("set @mcp must declare at least one invocation policy (default, reads, writes, list, read, create, update, delete, merge, or restore)")
 	}
 	for _, kv := range vals {
 		if strings.TrimSpace(kv[1]) != kv[1] {

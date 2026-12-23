@@ -632,6 +632,9 @@ func (e *emitter) emitOperation(setName string, op *ir.FieldDef) {
 		if op.TableOperation.Export {
 			parts = append(parts, "export: true")
 		}
+		if op.TableOperation.Deleted {
+			parts = append(parts, "deleted: true")
+		}
 		fmt.Fprintf(&e.body, "  @%s(%s)\n", e.use("tableOperation"), optionalObjectLiteral(parts))
 	}
 	if op.Page != nil {

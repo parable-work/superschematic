@@ -223,7 +223,7 @@ func TestTableOperationsAreHeldToTheirTable(t *testing.T) {
 		{"a GET of a list with the key", func(_ *ir.Schema, op func(string) *ir.FieldDef) { op("getTeam").TypeRef.IsArray = true },
 			[]string{"Teams.getTeam: a GET whose result is a list of views lists the rows of Team, and its path holds {id}, one row's key; a GET that reads one row answers one TeamView"}},
 		{"a POST with the key", func(_ *ir.Schema, op func(string) *ir.FieldDef) { op("updateIssue").HTTPMethod = "POST" },
-			[]string{"Issues.updateIssue: a POST creates a row of Issue, and its path holds {id}, a row's key; an update of that row is a PATCH"}},
+			[]string{"Issues.updateIssue: a POST creates a row of Issue, and its path holds {id}, a row's key; an update of that row is a PATCH, and a restore of it a POST whose path ends in /restore"}},
 		{"a PATCH without the key", func(_ *ir.Schema, op func(string) *ir.FieldDef) { op("createTeam").HTTPMethod = "PATCH" },
 			[]string{"Teams.createTeam: a PATCH updates a row of Team, and its path holds no {id}, the table's key"}},
 		{"a DELETE without the key", func(_ *ir.Schema, op func(string) *ir.FieldDef) {
@@ -882,7 +882,7 @@ func TestTableOperationMemberLists(t *testing.T) {
 		{name: "max string", arg: map[string]any{"member": "watchers", "max": "10"}, err: "max must be a positive whole number"},
 		{name: "max without member", arg: map[string]any{"max": float64(10)}, err: "max applies to a member-list operation, and member is not set"},
 		{name: "overridePermission without by even with member", arg: map[string]any{"member": "watchers", "overridePermission": "issues.admin"}, err: "overridePermission lifts a row rule"},
-		{name: "unknown key", arg: map[string]any{"member": "watchers", "extra": true}, err: "takes by, overridePermission, member, of, max, batch and export, not extra"},
+		{name: "unknown key", arg: map[string]any{"member": "watchers", "extra": true}, err: "takes by, overridePermission, member, of, max, batch, export and deleted, not extra"},
 	} {
 		t.Run("decorator/"+tc.name, func(t *testing.T) {
 			op := &ir.FieldDef{Name: "testOp"}
