@@ -8374,6 +8374,10 @@
           "default": "",
           "type": "string"
         },
+        "restore": {
+          "default": "",
+          "type": "string"
+        },
         "update": {
           "default": "",
           "type": "string"
@@ -9668,6 +9672,10 @@
         "database": {
           "default": "",
           "type": "string"
+        },
+        "deleted": {
+          "default": false,
+          "type": "boolean"
         },
         "export": {
           "default": false,

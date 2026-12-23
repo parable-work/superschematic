@@ -214,7 +214,8 @@ export type MCPConfig =
  * Per-kind MCP invocation policy on an operation-set class of
  * `@tableOperation` methods (D111, #683). Operations in the set that
  * declare no `@mcp` inherit the most specific matching policy:
- * exact kind (`list`, `read`, `create`, `update`, `delete`, `merge`),
+ * exact kind (`list`, `read`, `create`, `update`, `delete`, `merge`,
+ * `restore`),
  * then `reads` / `writes`, then `default` (or `invocationPolicy`),
  * then the build's default invocation policy.
  */
@@ -223,7 +224,7 @@ export interface OperationSetMCPConfig extends MCPToolOptions {
   readonly default?: MCPInvocationPolicy;
   /** Policy for read-only `@tableOperation`s (`list`, `read`). */
   readonly reads?: MCPInvocationPolicy;
-  /** Policy for mutating `@tableOperation`s (`create`, `update`, `delete`, `merge`, `add`, `remove`). */
+  /** Policy for mutating `@tableOperation`s (`create`, `update`, `delete`, `merge`, `restore`, `add`, `remove`). */
   readonly writes?: MCPInvocationPolicy;
   readonly list?: MCPInvocationPolicy;
   readonly read?: MCPInvocationPolicy;
@@ -231,6 +232,7 @@ export interface OperationSetMCPConfig extends MCPToolOptions {
   readonly update?: MCPInvocationPolicy;
   readonly delete?: MCPInvocationPolicy;
   readonly merge?: MCPInvocationPolicy;
+  readonly restore?: MCPInvocationPolicy;
 }
 
 const noopClassDecorator: ClassDecorator = () => {};
@@ -537,10 +539,10 @@ export function subscribable(_options?: SubscribableOptions): MethodDecorator {
  */
 export type BatchOption = true | { readonly max?: number };
 
-/** The routes a table operation adds beside its own. */
+/** The routes a table operation adds beside its own, and which rows a list holds. */
 export type TableOperationRoutes = {
   /**
-   * On an update or a delete: a second route, `POST <collection>/batch-<operation>`,
+   * On an update, a delete or a restore: a second route, `POST <collection>/batch-<operation>`,
    * that runs it for each id of `{ ids, input, onError? }` in one
    * transaction (#819).
    */
@@ -551,6 +553,11 @@ export type TableOperationRoutes = {
    * value a line (#820).
    */
   readonly export?: true;
+  /**
+   * On a list of a table with `deletedAt`: the list is of the soft-deleted
+   * rows alone, the last deleted first unless the request sorts them (#1360).
+   */
+  readonly deleted?: true;
 };
 
 /**
@@ -608,17 +615,20 @@ export type TableOperationRule =
  * shape say what it does: a GET whose path holds the table's key reads a
  * row, a GET whose result is a list pages the rows (it needs @paginated),
  * a POST with one body argument creates a row, a PATCH with the key and
- * one body argument updates one, a DELETE with the key deletes one, and a
- * PUT or DELETE with `{ member }` adds to or removes from an ID-list
- * column (#814). Nothing is served that a view does not list. A caller the
+ * one body argument updates one, a DELETE with the key deletes one, a POST
+ * whose path holds the key and ends in `/restore` brings a soft-deleted one
+ * back, with the members its body sets when it takes one (#1360), and a PUT
+ * or DELETE with `{ member }` adds to or removes from an ID-list column
+ * (#814). Nothing is served that a view does not list. A caller the
  * route's guards admit reaches every row, unless the decorator names a row
  * rule (D108): `by` lists the row's members that name who may reach it,
- * and the operation then reads, lists, updates, deletes, adds or removes
- * only on the rows one of them names the caller in, a row it does not
+ * and the operation then reads, lists, updates, deletes, restores, adds or
+ * removes only on the rows one of them names the caller in, a row it does not
  * being the 404 of one that is not there, and a create sets each of them
- * but `createdBy` to the caller. `batch: true` on an update or a delete
- * adds a route that runs it for a list of ids (#819), and `export: true` on
- * a list one that streams every row (#820). Take the decorator off and the
+ * but `createdBy` to the caller. `batch: true` on an update, a delete
+ * or a restore adds a route that runs it for a list of ids (#819), and
+ * `export: true` on a list one that streams every row (#820). A list with
+ * `deleted: true` is the table's trash: its soft-deleted rows. Take the decorator off and the
  * operation is one you implement, with the same route and types.
  *
  * ```ts
@@ -641,6 +651,20 @@ export type TableOperationRule =
  * @rest(HttpMethod.PATCH, "issues/{id}/closed")
  * @tableOperation({ batch: { max: 200 } })
  * closeIssue(id: Identity.UUID, input: CloseIssueInput): IssueView {
+ *   throw new Error("schema declaration only");
+ * }
+ *
+ * // The deleted issues, and one of them live again.
+ * @rest(HttpMethod.GET, "trash/issues")
+ * @paginated()
+ * @tableOperation({ deleted: true })
+ * listDeletedIssues(): IssueView[] {
+ *   throw new Error("schema declaration only");
+ * }
+ *
+ * @rest(HttpMethod.POST, "issues/{id}/restore")
+ * @tableOperation()
+ * restoreIssue(id: Identity.UUID): IssueView {
  *   throw new Error("schema declaration only");
  * }
  *

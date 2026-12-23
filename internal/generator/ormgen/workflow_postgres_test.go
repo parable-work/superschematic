@@ -18,6 +18,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/typegen"
 	"github.com/parable-work/superschematic/internal/pgtest"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -105,6 +106,13 @@ func generateBehaviorORMModule(t *testing.T, paths naming.LocalPaths, fixture st
 	if err != nil {
 		t.Fatalf("load %s: %v", fixture, err)
 	}
+	return generateBehaviorORMModuleOf(t, paths, reg, schema, fixture, configure...)
+}
+
+// generateBehaviorORMModuleOf is generateBehaviorORMModule for schema, the
+// loaded service named fixture, which a test may have changed.
+func generateBehaviorORMModuleOf(t *testing.T, paths naming.LocalPaths, reg *registry.Registry, schema *ir.Schema, fixture string, configure ...func(*Options)) string {
+	t.Helper()
 	clock := codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 	typesModule := "example.com/schemas/types/go/" + fixture
 	root := t.TempDir()

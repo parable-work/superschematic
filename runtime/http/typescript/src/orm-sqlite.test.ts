@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebFieldKeyring, type SqlDatabase, type SqlPreparedStatement, type SqlValue } from './d1.js';
 import { FieldKeyring } from './fieldcrypt.js';
-import { NotFoundError, VersionConflictError, audienceConditions, type Clauses, type Orm, type OrmDefinition, type TableStatements, type UpsertResult } from './orm.js';
+import { NotFoundError, PageKeyError, VersionConflictError, audienceConditions, type Clauses, type Orm, type OrmDefinition, type TableStatements, type UpsertResult } from './orm.js';
 import { sqliteOrm, sqliteOrmPool } from './orm-sqlite.js';
 import { HOLDS, SEAT } from './row-rule.js';
 import { base62UUID, uuidValue } from './uuid.js';
@@ -342,7 +342,7 @@ describe('a soft-deletable table on SQLite', () => {
           liveCondition: 'note.deleted_at IS NULL',
           softDelete: 'UPDATE note SET deleted_at = ?1, deleted_by = ?2 WHERE id = ?3 AND deleted_at IS NULL',
           softDeleteMany: 'UPDATE note SET deleted_at = ?1, deleted_by = ?2%s',
-          ...(restore ? { restore: 'UPDATE note SET deleted_at = NULL, deleted_by = NULL WHERE id = ?1 AND deleted_at IS NOT NULL' } : {}),
+          ...(restore ? { deleted: ' AND deleted_at IS NOT NULL', deletedCondition: 'note.deleted_at IS NOT NULL' } : {}),
         },
       },
     },
@@ -358,9 +358,11 @@ describe('a soft-deletable table on SQLite', () => {
     readonly note: {
       createOne(input: { title: string }): Promise<BinRow>;
       getOne(id: string, options?: { includeDeleted?: boolean }): Promise<BinRow>;
-      findMany(filter: Record<string, unknown> | null, options?: { includeDeleted?: boolean }): Promise<{ rows: BinRow[] }>;
+      findOne(filter: Record<string, unknown> | null, options?: Record<string, unknown>): Promise<BinRow | null>;
+      findMany(filter: Record<string, unknown> | null, options?: Record<string, unknown>): Promise<{ rows: BinRow[]; total?: number }>;
+      findPage(filter: Record<string, unknown> | null, options?: Record<string, unknown>): Promise<{ rows: BinRow[]; next: unknown }>;
       deleteOne(id: string): Promise<void>;
-      restore(id: string): Promise<void>;
+      restore(id: string, patch?: Record<string, unknown>, options?: Record<string, unknown>): Promise<BinRow>;
     };
   }
 
@@ -448,6 +450,62 @@ describe('a soft-deletable table on SQLite', () => {
       await orm.note.deleteOne(note.id);
       await orm.note.restore(note.id);
       expect((await orm.note.getOne(note.id)).deletedAt).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
+  test('restore sets the own fields of a patch in its one statement, held as an update holds them (#1360)', async () => {
+    const db = await open('restore-patch.sqlite');
+    try {
+      await db.exec('CREATE UNIQUE INDEX note_title ON note (title) WHERE deleted_at IS NULL');
+      const orm = sqliteOrm<BinRepositories>(db, binDefinition(deletedAtFilter, true), { user: 'u1' }) as Orm<BinRepositories>;
+      const note = await orm.note.createOne({ title: 'taken' });
+      await orm.note.deleteOne(note.id);
+      await orm.note.createOne({ title: 'taken' });
+      // Another live row took the title: a restore fails as any write does, and leaves the row deleted, unless it gives another.
+      await expect(orm.note.restore(note.id)).rejects.toThrow(/UNIQUE/);
+      await expect(orm.note.restore(note.id, { title: null })).rejects.toThrow('title cannot be null');
+      await expect(orm.note.getOne(note.id)).rejects.toBeInstanceOf(NotFoundError);
+      const restored = await orm.note.restore(note.id, { title: 'mine' });
+      expect([restored.id, restored.title, restored.deletedAt, restored.deletedBy]).toEqual([note.id, 'mine', null, null]);
+      // A live row takes no restore's patch.
+      await expect(orm.note.restore(note.id, { title: 'again' })).rejects.toBeInstanceOf(NotFoundError);
+      expect((await orm.note.getOne(note.id)).title).toBe('mine');
+      await expect(orm.note.restore(note.id, {}, { expectedVersion: 1 })).rejects.toThrow(/takes expectedVersion only/);
+      await expect(orm.note.restore(note.id, {}, { preconditions: { Lease: {} } })).rejects.toThrow();
+    } finally {
+      db.close();
+    }
+  });
+
+  test('deletedOnly reads the deleted rows alone, the last deleted first, a page at a time (#1360)', async () => {
+    const db = await open('deleted-only.sqlite');
+    try {
+      const orm = sqliteOrm<BinRepositories>(db, binDefinition(deletedAtFilter, true), { user: 'u1' }) as Orm<BinRepositories>;
+      await orm.note.createOne({ title: 'live' });
+      const ids: string[] = [];
+      for (const [i, title] of ['a', 'b', 'c'].entries()) {
+        const { id } = await orm.note.createOne({ title });
+        ids.push(id);
+        await orm.note.deleteOne(id);
+        await db.prepare('UPDATE note SET deleted_at = ?1 WHERE title = ?2').bind(`2026-01-0${i + 1}T00:00:00.000Z`, title).run();
+      }
+      const titles = (rows: BinRow[]) => rows.map(row => row.title);
+      const found = await orm.note.findMany(null, { deletedOnly: true });
+      expect([titles(found.rows), found.total]).toEqual([['c', 'b', 'a'], 3]);
+      expect(titles((await orm.note.findMany({ title: { eq: 'live' } }, { deletedOnly: true })).rows)).toEqual([]);
+      expect(titles((await orm.note.findMany(null, { deletedOnly: true, orderBy: [{ field: 'title' }] })).rows)).toEqual(['a', 'b', 'c']);
+      expect((await orm.note.findOne(null, { deletedOnly: true }))?.title).toBe('c');
+      const first = await orm.note.findPage(null, { deletedOnly: true, limit: 2 });
+      expect(titles(first.rows)).toEqual(['c', 'b']);
+      const second = await orm.note.findPage(null, { deletedOnly: true, limit: 2, after: first.next });
+      expect([titles(second.rows), second.next]).toEqual([['a'], null]);
+      // The row of the key was restored: it has no place among the deleted ones, so the page says so rather than end the list.
+      await orm.note.restore(ids[1]!);
+      await expect(orm.note.findPage(null, { deletedOnly: true, limit: 2, after: first.next })).rejects.toBeInstanceOf(PageKeyError);
+      const hard = sqliteOrm<BinRepositories>(db, clockDefinition, { user: 'u1' }) as Orm<BinRepositories>;
+      await expect(hard.note.findMany(null, { deletedOnly: true })).rejects.toThrow('orm: Note keeps no deleted rows of its own, so it lists none (deletedOnly)');
     } finally {
       db.close();
     }

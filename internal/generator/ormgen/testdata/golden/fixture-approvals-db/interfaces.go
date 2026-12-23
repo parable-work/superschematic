@@ -40,6 +40,8 @@ type NoteRepositoryInterface interface {
 	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *NoteFilter) (int, error)
 	HardDeleteOne(ctx context.Context, id types.IdentityUUID) error
+	Restore(ctx context.Context, id types.IdentityUUID, patch *NoteUpdate) (*types.Note, error)
+	RestoreIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, patch *NoteUpdate) (*types.Note, error)
 	Status() NoteStatusOperations
 }
 
@@ -321,6 +323,14 @@ func (r *NoOpNoteRepository) DeleteMany(_ context.Context, _ *NoteFilter) (int, 
 
 func (r *NoOpNoteRepository) HardDeleteOne(_ context.Context, _ types.IdentityUUID) error {
 	return nil
+}
+
+func (r *NoOpNoteRepository) Restore(_ context.Context, _ types.IdentityUUID, _ *NoteUpdate) (*types.Note, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpNoteRepository) RestoreIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *NoteUpdate) (*types.Note, error) {
+	return nil, ErrNotFound
 }
 
 // Status returns operations of Note's status that find no row.

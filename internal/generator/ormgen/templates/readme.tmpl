@@ -58,7 +58,11 @@ a table with soft deletes and hard-deletes one without. They also expose
 `GetVersions`, which reads many `VersionKey` versions in one query, and
 `GetVersionsWithFields`, which reads only the fields a `*Fields` selects.
 Each keeps the order of its keys and returns nil for a missing version or a
-delete. Tables with soft deletes additionally expose `HardDeleteOne`.
+delete. Tables with soft deletes additionally expose `HardDeleteOne`, and
+`Restore`, which brings a deleted row back, with a patch of its own fields or
+nil, and returns it; one with a `_version` exposes `RestoreIfVersion` too.
+`DeletedOnly` in their find and page options reads the deleted rows alone,
+the last deleted first.
 {{- if .HasOptimisticTables }}
 Optimistic tables expose `UpdateOneIfVersion` and `DeleteOneIfVersion` too,
 but keep no history, so they have no `GetVersion`, `GetVersions`,

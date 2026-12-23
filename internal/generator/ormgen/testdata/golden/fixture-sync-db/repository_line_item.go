@@ -739,8 +739,16 @@ func (r *LineItemRepository) FindOne(ctx context.Context, filter *LineItemFilter
 	if orderJoins != "" && !usePartialFields {
 		selectFields = `"line_item"."id", "line_item"."plaid_transaction_id", "line_item"."account_id", "line_item"."reference", "line_item"."name", "line_item"."amount", "line_item"."posted_at", "line_item"."pending", "line_item"."location", "line_item"."details", "line_item"."tags", "line_item"."created_at", "line_item"."updated_at", "line_item"."updated_by", "line_item"."deleted_at"`
 	}
+	// A read of the deleted rows alone, the last deleted first unless the
+	// options name an order (#1360).
+	if opts.DeletedOnly {
+		whereClause = appendLiveWhere(whereClause, "", "", `line_item.deleted_at IS NOT NULL`, true)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY line_item.deleted_at DESC, line_item.id DESC`
+		}
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
-	if !opts.IncludeDeleted {
+	if !opts.IncludeDeleted && !opts.DeletedOnly {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `line_item.deleted_at IS NULL`, orderJoins != "")
 	}
 
@@ -972,8 +980,16 @@ func (r *LineItemRepository) FindMany(ctx context.Context, filter *LineItemFilte
 
 	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
 	orderJoins, orderByClause := buildLineItemOrderByPlan(opts.OrderBy, `line_item`)
+	// A read of the deleted rows alone, the last deleted first unless the
+	// options name an order (#1360).
+	if opts.DeletedOnly {
+		whereClause = appendLiveWhere(whereClause, "", "", `line_item.deleted_at IS NOT NULL`, true)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY line_item.deleted_at DESC, line_item.id DESC`
+		}
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
-	if !opts.IncludeDeleted {
+	if !opts.IncludeDeleted && !opts.DeletedOnly {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `line_item.deleted_at IS NULL`, orderJoins != "")
 	}
 
@@ -1324,6 +1340,13 @@ func (r *LineItemRepository) FindPage(ctx context.Context, filter *LineItemFilte
 	terms := make([]pageSortTerm, 0, len(rawSorts))
 	seen := make(map[LineItemSortField]bool, len(rawSorts))
 	keyIndex := -1
+	// A page of the deleted rows that names no sort reads the last deleted
+	// first (#1360).
+	byDeletedAt := opts.DeletedOnly && len(rawSorts) == 1 && rawSorts[0].Field == ""
+	if byDeletedAt {
+		terms = append(terms, pageSortTerm{sql: `line_item.deleted_at`, key: `page_key.deleted_at`, desc: true})
+		rawSorts = nil
+	}
 	for i, s := range rawSorts {
 		field := s.Field
 		if field == "" && len(rawSorts) == 1 {
@@ -1369,7 +1392,9 @@ func (r *LineItemRepository) FindPage(ctx context.Context, filter *LineItemFilte
 	var args []interface{}
 	conditions := filter.conditions(&args, 0)
 	pageKeyTenant := ""
-	if !opts.IncludeDeleted {
+	if opts.DeletedOnly {
+		conditions = append(conditions, `line_item.deleted_at IS NOT NULL`)
+	} else if !opts.IncludeDeleted {
 		conditions = append(conditions, `line_item.deleted_at IS NULL`)
 	}
 	comparison, direction := ">", "ASC"
@@ -1445,7 +1470,9 @@ func (r *LineItemRepository) FindPage(ctx context.Context, filter *LineItemFilte
 		// A key whose row no longer exists places no row: its value is
 		// null, which no row comes after. Only then is the page empty
 		// without being the last.
-		if err := r.pageKeyExists(ctx, key); err != nil {
+		// In the order of the deletes, a key whose row was restored since
+		// places none either.
+		if err := r.pageKeyExists(ctx, key, byDeletedAt); err != nil {
 			return nil, err
 		}
 	}
@@ -1458,9 +1485,13 @@ func (r *LineItemRepository) FindPage(ctx context.Context, filter *LineItemFilte
 }
 
 // pageKeyExists is nil when the table holds a row whose primary key is key,
-// soft-deleted or not, and ErrPageKey when it holds none.
-func (r *LineItemRepository) pageKeyExists(ctx context.Context, key any) error {
+// soft-deleted or not, and ErrPageKey when it holds none. With deleted it is
+// nil of a soft-deleted row alone (#1360).
+func (r *LineItemRepository) pageKeyExists(ctx context.Context, key any, deleted bool) error {
 	query := `SELECT EXISTS (SELECT 1 FROM line_item WHERE line_item.id = $1)`
+	if deleted {
+		query = strings.TrimSuffix(query, ")") + ` AND deleted_at IS NOT NULL` + ")"
+	}
 	var row pgx.Row
 	if r.tx != nil {
 		row = r.tx.QueryRow(ctx, query, key)
@@ -2780,8 +2811,26 @@ func (r *LineItemRepository) createBatch(ctx context.Context, batch [][]batchIns
 
 // UpdateOne updates a single LineItem record by ID
 func (r *LineItemRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *LineItemUpdate) (*types.LineItem, error) {
+	return r.updateOne(ctx, id, update, false)
+}
+
+// Restore brings back the deleted LineItem whose key is id, with patch, own
+// fields to set in the same statement, or nil (#1360): it clears deletedAt, and the row reads as it did before its delete. It is held
+// to what a delete is, and patch to what an update of the row is. It
+// returns ErrNotFound when no deleted row holds id, a live one included.
+func (r *LineItemRepository) Restore(ctx context.Context, id types.IdentityUUID, patch *LineItemUpdate) (*types.LineItem, error) {
+	return r.updateOne(ctx, id, patch, true)
+}
+
+// updateOne sets update's members on the live row whose key is id, or with
+// restore on the deleted one, which it brings back.
+func (r *LineItemRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *LineItemUpdate, restore bool) (*types.LineItem, error) {
 	if update == nil {
 		update = &LineItemUpdate{}
+	}
+	// A restore is a delete undone, so it asks for who does it as one does.
+	if restore && !HasUserID(ctx) {
+		return nil, ErrNoUserInContext
 	}
 	// Build UPDATE query
 	var setClauses []string
@@ -2857,19 +2906,27 @@ func (r *LineItemRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 		setClauses = append(setClauses, fmt.Sprintf("account_id = $%d", paramNum))
 		values = append(values, update.AccountID.ToUUID())
 	}
+	// A restore that sets nothing leaves the row as its delete found it, so
+	// only one with a patch stamps who updated it, and when.
+	stamps := !restore || len(setClauses) > 0
 
 	// Set updated_at
-	setClauses = append(setClauses, "updated_at = statement_timestamp()")
+	if stamps {
+		setClauses = append(setClauses, "updated_at = statement_timestamp()")
+	}
 
 	// Set updated_by
-	if update.UpdatedBy != nil {
+	if stamps && update.UpdatedBy != nil {
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
 		values = append(values, *update.UpdatedBy)
-	} else if HasUserID(ctx) {
+	} else if stamps && HasUserID(ctx) {
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf("updated_by = $%d", paramNum))
 		values = append(values, GetUserID(ctx))
+	}
+	if restore {
+		setClauses = append(setClauses, `deleted_at = NULL`)
 	}
 
 	if len(setClauses) == 0 {
@@ -2884,7 +2941,11 @@ func (r *LineItemRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
-	query += " AND deleted_at IS NULL"
+	if restore {
+		query += " AND deleted_at IS NOT NULL"
+	} else {
+		query += " AND deleted_at IS NULL"
+	}
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "plaid_transaction_id", "account_id", "reference", "name", "amount", "posted_at", "pending", "location", "details", "tags", "created_at", "updated_at", "updated_by", "deleted_at"`

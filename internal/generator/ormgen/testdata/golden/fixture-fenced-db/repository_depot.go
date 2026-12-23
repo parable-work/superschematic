@@ -395,8 +395,16 @@ func (r *DepotRepository) FindOne(ctx context.Context, filter *DepotFilter, opts
 	if orderJoins != "" && !usePartialFields {
 		selectFields = `"depot"."id", "depot"."name", "depot"."capacity", "depot"."revision", "depot"."deleted_at"`
 	}
+	// A read of the deleted rows alone, the last deleted first unless the
+	// options name an order (#1360).
+	if opts.DeletedOnly {
+		whereClause = appendLiveWhere(whereClause, "", "", `depot.deleted_at IS NOT NULL`, true)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY depot.deleted_at DESC, depot.id DESC`
+		}
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
-	if !opts.IncludeDeleted {
+	if !opts.IncludeDeleted && !opts.DeletedOnly {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `depot.deleted_at IS NULL`, orderJoins != "")
 	}
 
@@ -511,8 +519,16 @@ func (r *DepotRepository) FindMany(ctx context.Context, filter *DepotFilter, opt
 
 	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
 	orderJoins, orderByClause := buildDepotOrderByPlan(opts.OrderBy, `depot`)
+	// A read of the deleted rows alone, the last deleted first unless the
+	// options name an order (#1360).
+	if opts.DeletedOnly {
+		whereClause = appendLiveWhere(whereClause, "", "", `depot.deleted_at IS NOT NULL`, true)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY depot.deleted_at DESC, depot.id DESC`
+		}
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
-	if !opts.IncludeDeleted {
+	if !opts.IncludeDeleted && !opts.DeletedOnly {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `depot.deleted_at IS NULL`, orderJoins != "")
 	}
 
@@ -741,6 +757,13 @@ func (r *DepotRepository) FindPage(ctx context.Context, filter *DepotFilter, opt
 	terms := make([]pageSortTerm, 0, len(rawSorts))
 	seen := make(map[DepotSortField]bool, len(rawSorts))
 	keyIndex := -1
+	// A page of the deleted rows that names no sort reads the last deleted
+	// first (#1360).
+	byDeletedAt := opts.DeletedOnly && len(rawSorts) == 1 && rawSorts[0].Field == ""
+	if byDeletedAt {
+		terms = append(terms, pageSortTerm{sql: `depot.deleted_at`, key: `page_key.deleted_at`, desc: true})
+		rawSorts = nil
+	}
 	for i, s := range rawSorts {
 		field := s.Field
 		if field == "" && len(rawSorts) == 1 {
@@ -786,7 +809,9 @@ func (r *DepotRepository) FindPage(ctx context.Context, filter *DepotFilter, opt
 	var args []interface{}
 	conditions := filter.conditions(&args, 0)
 	pageKeyTenant := ""
-	if !opts.IncludeDeleted {
+	if opts.DeletedOnly {
+		conditions = append(conditions, `depot.deleted_at IS NOT NULL`)
+	} else if !opts.IncludeDeleted {
 		conditions = append(conditions, `depot.deleted_at IS NULL`)
 	}
 	comparison, direction := ">", "ASC"
@@ -862,7 +887,9 @@ func (r *DepotRepository) FindPage(ctx context.Context, filter *DepotFilter, opt
 		// A key whose row no longer exists places no row: its value is
 		// null, which no row comes after. Only then is the page empty
 		// without being the last.
-		if err := r.pageKeyExists(ctx, key); err != nil {
+		// In the order of the deletes, a key whose row was restored since
+		// places none either.
+		if err := r.pageKeyExists(ctx, key, byDeletedAt); err != nil {
 			return nil, err
 		}
 	}
@@ -875,9 +902,13 @@ func (r *DepotRepository) FindPage(ctx context.Context, filter *DepotFilter, opt
 }
 
 // pageKeyExists is nil when the table holds a row whose primary key is key,
-// soft-deleted or not, and ErrPageKey when it holds none.
-func (r *DepotRepository) pageKeyExists(ctx context.Context, key any) error {
+// soft-deleted or not, and ErrPageKey when it holds none. With deleted it is
+// nil of a soft-deleted row alone (#1360).
+func (r *DepotRepository) pageKeyExists(ctx context.Context, key any, deleted bool) error {
 	query := `SELECT EXISTS (SELECT 1 FROM depot WHERE depot.id = $1)`
+	if deleted {
+		query = strings.TrimSuffix(query, ")") + ` AND deleted_at IS NOT NULL` + ")"
+	}
 	var row pgx.Row
 	if r.tx != nil {
 		row = r.tx.QueryRow(ctx, query, key)
@@ -1715,7 +1746,7 @@ func (r *DepotRepository) createBatch(ctx context.Context, batch [][]batchInsert
 // It advances each @fenced field that covers a column the update sets by
 // one, and writes one the update sets itself as it stands (D119).
 func (r *DepotRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *DepotUpdate) (*types.Depot, error) {
-	return r.updateOne(ctx, id, update, nil)
+	return r.updateOne(ctx, id, update, nil, false)
 }
 
 // UpdateOneIfRevision updates a single Depot only if its current revision
@@ -1734,7 +1765,7 @@ func (r *DepotRepository) UpdateOneIfRevision(ctx context.Context, id types.Iden
 		bump:   `revision = depot.revision + 1`,
 		where:  ` AND revision = $%d`,
 		value:  expected,
-	})
+	}, false)
 }
 
 // fenceMiss tells apart why a write fenced on a @fenced field matched no row:
@@ -1759,9 +1790,23 @@ func (r *DepotRepository) fenceMiss(ctx context.Context, id types.IdentityUUID) 
 	return ErrVersionConflict
 }
 
-func (r *DepotRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *DepotUpdate, fence *fenceCondition) (*types.Depot, error) {
+// Restore brings back the deleted Depot whose key is id, with patch, own
+// fields to set in the same statement, or nil (#1360): it clears deletedAt, and the row reads as it did before its delete. It is held
+// to what a delete is, and patch to what an update of the row is. It
+// returns ErrNotFound when no deleted row holds id, a live one included.
+func (r *DepotRepository) Restore(ctx context.Context, id types.IdentityUUID, patch *DepotUpdate) (*types.Depot, error) {
+	return r.updateOne(ctx, id, patch, nil, true)
+}
+
+// updateOne sets update's members on the live row whose key is id, or with
+// restore on the deleted one, which it brings back.
+func (r *DepotRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *DepotUpdate, fence *fenceCondition, restore bool) (*types.Depot, error) {
 	if update == nil {
 		update = &DepotUpdate{}
+	}
+	// A restore is a delete undone, so it asks for who does it as one does.
+	if restore && !HasUserID(ctx) {
+		return nil, ErrNoUserInContext
 	}
 	// Build UPDATE query
 	var setClauses []string
@@ -1786,6 +1831,9 @@ func (r *DepotRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 	// Set updated_at
 
 	// Set updated_by
+	if restore {
+		setClauses = append(setClauses, `deleted_at = NULL`)
+	}
 
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
@@ -1810,7 +1858,11 @@ func (r *DepotRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 		values = append(values, fence.value)
 		query += fmt.Sprintf(fence.where, paramNum)
 	}
-	query += " AND deleted_at IS NULL"
+	if restore {
+		query += " AND deleted_at IS NOT NULL"
+	} else {
+		query += " AND deleted_at IS NULL"
+	}
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "name", "capacity", "revision", "deleted_at"`

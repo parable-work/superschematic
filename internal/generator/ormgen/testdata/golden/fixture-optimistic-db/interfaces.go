@@ -40,6 +40,8 @@ type ShelfRepositoryInterface interface {
 	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *ShelfFilter) (int, error)
 	HardDeleteOne(ctx context.Context, id types.IdentityUUID) error
+	Restore(ctx context.Context, id types.IdentityUUID, patch *ShelfUpdate) (*types.Shelf, error)
+	RestoreIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, patch *ShelfUpdate) (*types.Shelf, error)
 }
 
 // ReadOnlyStockRepositoryInterface is the reads of StockRepositoryInterface (D150).
@@ -320,6 +322,14 @@ func (r *NoOpShelfRepository) DeleteMany(_ context.Context, _ *ShelfFilter) (int
 
 func (r *NoOpShelfRepository) HardDeleteOne(_ context.Context, _ types.IdentityUUID) error {
 	return nil
+}
+
+func (r *NoOpShelfRepository) Restore(_ context.Context, _ types.IdentityUUID, _ *ShelfUpdate) (*types.Shelf, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpShelfRepository) RestoreIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *ShelfUpdate) (*types.Shelf, error) {
+	return nil, ErrNotFound
 }
 
 func (db *NoOpDatabase) GetStockRepository() StockRepositoryInterface {

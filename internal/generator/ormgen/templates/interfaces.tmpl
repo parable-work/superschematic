@@ -110,6 +110,10 @@ type {{ .TypeName }}RepositoryInterface interface {
 	DeleteMany(ctx context.Context, filter *{{ .TypeName }}Filter) (int, error)
 	{{- if .HasSoftDelete }}
 	HardDeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) error
+	Restore(ctx context.Context, id {{ .PrimaryKeyType }}, patch *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error)
+	{{- if .HasIfVersion }}
+	RestoreIfVersion(ctx context.Context, id {{ .PrimaryKeyType }}, expectedVersion int64, patch *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error)
+	{{- end }}
 	{{- end }}
 	{{- if .Merge }}
 	MergeInto(ctx context.Context, from, into {{ .PrimaryKeyType }}) (*MergeResult, error)
@@ -571,6 +575,16 @@ func (r *NoOp{{ .Name }}) DeleteMany(_ context.Context, _ *{{ .TypeName }}Filter
 func (r *NoOp{{ .Name }}) HardDeleteOne(_ context.Context, _ {{ .PrimaryKeyType }}) error {
 	return nil
 }
+
+func (r *NoOp{{ .Name }}) Restore(_ context.Context, _ {{ .PrimaryKeyType }}, _ *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
+	return nil, ErrNotFound
+}
+{{- if .HasIfVersion }}
+
+func (r *NoOp{{ .Name }}) RestoreIfVersion(_ context.Context, _ {{ .PrimaryKeyType }}, _ int64, _ *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
+	return nil, ErrNotFound
+}
+{{- end }}
 {{- end }}
 {{- if .Merge }}
 

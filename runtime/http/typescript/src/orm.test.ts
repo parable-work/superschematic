@@ -1591,11 +1591,11 @@ describe('IfVersion fences (D106) and @versioned history readers (D79)', () => {
             ...doc,
             // A read of a row the caller may see finds it by its key.
             columns: doc.columns.map(column => (column.key ? { ...column, filter: ['eq', 'in'] } : column)),
-            statements: { ...doc.statements, restore: 'UPDATE doc SET deleted_at = NULL, _version = _version + 1 WHERE id = ?1 AND deleted_at IS NOT NULL' },
+            statements: { ...doc.statements, deleted: ' AND deleted_at IS NOT NULL', deletedCondition: 'doc.deleted_at IS NOT NULL' },
           },
         },
       };
-      type Restoring = { doc: DocRepo & { restore(id: string): Promise<void> } };
+      type Restoring = { doc: DocRepo & { restore(id: string, patch?: Record<string, unknown>, options?: { expectedVersion?: number }): Promise<DocRow> } };
       const asOwner = sqliteOrm<Restoring>(db, def, { user: U1 });
       const asOther = sqliteOrm<Restoring>(db, def, { user: U2 });
       await asOwner.doc.createOne({ id: 'd1', title: 'Mine', effectiveAudience: [U1], effectiveAgents: [] });
@@ -1604,7 +1604,10 @@ describe('IfVersion fences (D106) and @versioned history readers (D79)', () => {
       await asOwner.doc.deleteOne('d1');
       await expect(asOther.doc.restore('d1')).rejects.toBeInstanceOf(NotFoundError);
       await expect(asOwner.doc.getOne('d1')).rejects.toBeInstanceOf(NotFoundError);
-      await asOwner.doc.restore('d1');
+      // expectedVersion fences it, and tells a row at another version from one that is not deleted (#1360).
+      await expect(asOwner.doc.restore('d1', {}, { expectedVersion: 1 })).rejects.toBeInstanceOf(VersionConflictError);
+      expect((await asOwner.doc.restore('d1', {}, { expectedVersion: 2 }))._version).toBe(3);
+      await expect(asOwner.doc.restore('d1', {}, { expectedVersion: 3 })).rejects.toBeInstanceOf(NotFoundError);
       const restored = await asOwner.doc.getOne('d1');
       expect([restored.title, restored.deletedAt, restored._version]).toEqual(['Mine', null, 3]);
       // The restore is a version of the row's history, live again.

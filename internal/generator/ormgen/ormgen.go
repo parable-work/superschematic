@@ -759,6 +759,62 @@ func (r Repository) ReadsLive() bool {
 	return r.HasSoftDelete || r.LiveRoot
 }
 
+// KeepsDeleted reports whether a delete leaves the table's rows deleted in
+// place, so that a read lists them (DeletedOnly) and Restore brings one
+// back (#1360). The released rows of a graph member are written by no
+// repository, so theirs has neither.
+func (r Repository) KeepsDeleted() bool {
+	return r.HasSoftDelete && !r.Released
+}
+
+// RestoresRow reports whether the repository's own statement restores a
+// row, rather than the core of the behaviors the table composes.
+func (r Repository) RestoresRow() bool {
+	return r.KeepsDeleted() && !r.HasBehaviors
+}
+
+// DeletedAtSQL is deletedAt's column qualified by the table, which a list
+// of the deleted rows reads the newest of first (#1360).
+func (r Repository) DeletedAtSQL() string {
+	return r.Table.Quoted + "." + r.Table.AuditQuoted(sqlutil.AuditDeletedAt)
+}
+
+// DeletedAtPageKey is deletedAt's column of the row a page's key names, as
+// a statement's PageAfter reads it.
+func (r Repository) DeletedAtPageKey() string {
+	return "page_key." + r.Table.AuditQuoted(sqlutil.AuditDeletedAt)
+}
+
+// DeletedOrder is the order a read of the deleted rows that names none
+// reads them in: the last deleted first, then by the key.
+func (r Repository) DeletedOrder() string {
+	return " ORDER BY " + r.DeletedAtSQL() + " DESC, " + r.Table.Quoted + "." + r.Table.KeyColumn().Quoted + " DESC"
+}
+
+// IsDeleted is the condition that a row the statement names no table of is
+// deleted.
+func (r Repository) IsDeleted() string {
+	return strings.TrimPrefix(r.SQL.Deleted, " AND ")
+}
+
+// DeletedVersion is the statement that reads the _version of a deleted row
+// by its key, as SQL.Version reads a live one's.
+func (r Repository) DeletedVersion() string {
+	return strings.TrimSuffix(r.SQL.Version, r.SQL.Live) + r.SQL.Deleted
+}
+
+// KeepsDeleted reports whether a repository's table keeps its deleted rows
+// (Repository.KeepsDeleted).
+func (o *ORMOutput) KeepsDeleted() bool {
+	return slices.ContainsFunc(o.Repositories, Repository.KeepsDeleted)
+}
+
+// RestoresRows reports whether a repository's own statement restores a row
+// (Repository.RestoresRow).
+func (o *ORMOutput) RestoresRows() bool {
+	return slices.ContainsFunc(o.Repositories, Repository.RestoresRow)
+}
+
 // ReleasedRepositories are the repositories that only read, those of a
 // graph member's released rows (Repository.Released, D139), in the
 // output's order, which the README names.

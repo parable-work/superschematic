@@ -526,8 +526,16 @@ func (r *SubscriptionRepository) FindOne(ctx context.Context, filter *Subscripti
 	if orderJoins != "" && !usePartialFields {
 		selectFields = `"subscription"."id", "subscription"."subscriber", "subscription"."label_id", "subscription"."deleted_at", "subscription"."deleted_by"`
 	}
+	// A read of the deleted rows alone, the last deleted first unless the
+	// options name an order (#1360).
+	if opts.DeletedOnly {
+		whereClause = appendLiveWhere(whereClause, "", "", `subscription.deleted_at IS NOT NULL`, true)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY subscription.deleted_at DESC, subscription.id DESC`
+		}
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
-	if !opts.IncludeDeleted {
+	if !opts.IncludeDeleted && !opts.DeletedOnly {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `subscription.deleted_at IS NULL`, orderJoins != "")
 	}
 
@@ -678,8 +686,16 @@ func (r *SubscriptionRepository) FindMany(ctx context.Context, filter *Subscript
 
 	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
 	orderJoins, orderByClause := buildSubscriptionOrderByPlan(opts.OrderBy, `subscription`)
+	// A read of the deleted rows alone, the last deleted first unless the
+	// options name an order (#1360).
+	if opts.DeletedOnly {
+		whereClause = appendLiveWhere(whereClause, "", "", `subscription.deleted_at IS NOT NULL`, true)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY subscription.deleted_at DESC, subscription.id DESC`
+		}
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
-	if !opts.IncludeDeleted {
+	if !opts.IncludeDeleted && !opts.DeletedOnly {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `subscription.deleted_at IS NULL`, orderJoins != "")
 	}
 
@@ -955,6 +971,13 @@ func (r *SubscriptionRepository) FindPage(ctx context.Context, filter *Subscript
 	terms := make([]pageSortTerm, 0, len(rawSorts))
 	seen := make(map[SubscriptionSortField]bool, len(rawSorts))
 	keyIndex := -1
+	// A page of the deleted rows that names no sort reads the last deleted
+	// first (#1360).
+	byDeletedAt := opts.DeletedOnly && len(rawSorts) == 1 && rawSorts[0].Field == ""
+	if byDeletedAt {
+		terms = append(terms, pageSortTerm{sql: `subscription.deleted_at`, key: `page_key.deleted_at`, desc: true})
+		rawSorts = nil
+	}
 	for i, s := range rawSorts {
 		field := s.Field
 		if field == "" && len(rawSorts) == 1 {
@@ -1000,7 +1023,9 @@ func (r *SubscriptionRepository) FindPage(ctx context.Context, filter *Subscript
 	var args []interface{}
 	conditions := filter.conditions(&args, 0)
 	pageKeyTenant := ""
-	if !opts.IncludeDeleted {
+	if opts.DeletedOnly {
+		conditions = append(conditions, `subscription.deleted_at IS NOT NULL`)
+	} else if !opts.IncludeDeleted {
 		conditions = append(conditions, `subscription.deleted_at IS NULL`)
 	}
 	comparison, direction := ">", "ASC"
@@ -1076,7 +1101,9 @@ func (r *SubscriptionRepository) FindPage(ctx context.Context, filter *Subscript
 		// A key whose row no longer exists places no row: its value is
 		// null, which no row comes after. Only then is the page empty
 		// without being the last.
-		if err := r.pageKeyExists(ctx, key); err != nil {
+		// In the order of the deletes, a key whose row was restored since
+		// places none either.
+		if err := r.pageKeyExists(ctx, key, byDeletedAt); err != nil {
 			return nil, err
 		}
 	}
@@ -1089,9 +1116,13 @@ func (r *SubscriptionRepository) FindPage(ctx context.Context, filter *Subscript
 }
 
 // pageKeyExists is nil when the table holds a row whose primary key is key,
-// soft-deleted or not, and ErrPageKey when it holds none.
-func (r *SubscriptionRepository) pageKeyExists(ctx context.Context, key any) error {
+// soft-deleted or not, and ErrPageKey when it holds none. With deleted it is
+// nil of a soft-deleted row alone (#1360).
+func (r *SubscriptionRepository) pageKeyExists(ctx context.Context, key any, deleted bool) error {
 	query := `SELECT EXISTS (SELECT 1 FROM subscription WHERE subscription.id = $1)`
+	if deleted {
+		query = strings.TrimSuffix(query, ")") + ` AND deleted_at IS NOT NULL` + ")"
+	}
 	var row pgx.Row
 	if r.tx != nil {
 		row = r.tx.QueryRow(ctx, query, key)
@@ -1954,8 +1985,27 @@ func (r *SubscriptionRepository) createBatch(ctx context.Context, batch [][]batc
 
 // UpdateOne updates a single Subscription record by ID
 func (r *SubscriptionRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *SubscriptionUpdate) (*types.Subscription, error) {
+	return r.updateOne(ctx, id, update, false)
+}
+
+// Restore brings back the deleted Subscription whose key is id, with patch, own
+// fields to set in the same statement, or nil (#1360): it clears deletedAt
+// and deletedBy, and the row reads as it did before its delete. It is held
+// to what a delete is, and patch to what an update of the row is. It
+// returns ErrNotFound when no deleted row holds id, a live one included.
+func (r *SubscriptionRepository) Restore(ctx context.Context, id types.IdentityUUID, patch *SubscriptionUpdate) (*types.Subscription, error) {
+	return r.updateOne(ctx, id, patch, true)
+}
+
+// updateOne sets update's members on the live row whose key is id, or with
+// restore on the deleted one, which it brings back.
+func (r *SubscriptionRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *SubscriptionUpdate, restore bool) (*types.Subscription, error) {
 	if update == nil {
 		update = &SubscriptionUpdate{}
+	}
+	// A restore is a delete undone, so it asks for who does it as one does.
+	if restore && !HasUserID(ctx) {
+		return nil, ErrNoUserInContext
 	}
 	// Build UPDATE query
 	var setClauses []string
@@ -1976,6 +2026,9 @@ func (r *SubscriptionRepository) UpdateOne(ctx context.Context, id types.Identit
 	// Set updated_at
 
 	// Set updated_by
+	if restore {
+		setClauses = append(setClauses, `deleted_at = NULL`, `deleted_by = NULL`)
+	}
 
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
@@ -1989,7 +2042,11 @@ func (r *SubscriptionRepository) UpdateOne(ctx context.Context, id types.Identit
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
-	query += " AND deleted_at IS NULL"
+	if restore {
+		query += " AND deleted_at IS NOT NULL"
+	} else {
+		query += " AND deleted_at IS NULL"
+	}
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "subscriber", "label_id", "deleted_at", "deleted_by"`

@@ -959,7 +959,9 @@ pub const POSTGRES: &str = r#"{
         "softDeleteIfVersion": "UPDATE shelf SET deleted_at = $1, deleted_by = $2 WHERE id = $3 AND _version = $4 AND deleted_at IS NULL",
         "delete": "DELETE FROM shelf WHERE id = $1",
         "deleteIfVersion": "DELETE FROM shelf WHERE id = $1 AND _version = $2",
-        "version": "SELECT _version FROM shelf WHERE id = $1 AND deleted_at IS NULL"
+        "version": "SELECT _version FROM shelf WHERE id = $1 AND deleted_at IS NULL",
+        "deleted": " AND deleted_at IS NOT NULL",
+        "deletedCondition": "shelf.deleted_at IS NOT NULL"
       },
       "softDelete": true,
       "uniqueKeys": {

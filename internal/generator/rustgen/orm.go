@@ -734,6 +734,11 @@ var ormStatements = []string{
 // one has none of, and its definition leaves out.
 var ormEncryptedStatements = []string{"stale", "reseal"}
 
+// ormSoftDeleteStatements are the statements of a soft-deletable table the
+// Rust runtime restores its rows and lists its deleted ones with (#1360),
+// left out of any other table, which has none.
+var ormSoftDeleteStatements = []string{"deleted", "deletedCondition"}
+
 // ormTenantStatements are the statements of a @tenantScoped table the Rust
 // runtime runs (#923), left out of non-tenant tables so their definitions stay
 // byte-identical.
@@ -748,10 +753,15 @@ var ormMaterializedStatements = []string{"refresh", "refreshConcurrently"}
 
 // tableStatements are a table's statements the Rust runtime runs, by the
 // names its orm::Statements declares: ormStatements, then each of
-// ormEncryptedStatements, ormTenantStatements and ormMaterializedStatements
-// the table has.
+// ormSoftDeleteStatements, ormEncryptedStatements, ormTenantStatements and
+// ormMaterializedStatements the table has.
 func tableStatements(all []sqlutil.NamedStatement) orderedStrings {
 	out := named(all, ormStatements)
+	for _, st := range named(all, ormSoftDeleteStatements) {
+		if st.SQL != "" {
+			out = append(out, st)
+		}
+	}
 	for _, st := range named(all, ormEncryptedStatements) {
 		if st.SQL != "" {
 			out = append(out, st)

@@ -790,6 +790,20 @@ impl<C: GenericClient + Sync> Repository<'_, C> {
         self.runner().delete_one(key, options).await
     }
 
+    /// Restores the deleted row whose key is `key`, setting `patch`'s
+    /// members in the same statement, and answers it (#1042, #1360): held to
+    /// what `delete_one` is, and the patch to what `update_one` holds it to.
+    /// [`Error::NotFound`] when the key holds no deleted row, a live row's
+    /// among them.
+    pub async fn restore(
+        &self,
+        key: &Value,
+        patch: &Values,
+        options: &WriteOptions,
+    ) -> Result<Values, Error> {
+        self.runner().restore(key, patch, options).await
+    }
+
     /// Removes the row whose key is `key`, deleted or not, whatever the
     /// table; [`Error::NotFound`] when there is none. On a table that
     /// composes behaviors a live row is removed by the core's delete, with
@@ -1207,6 +1221,23 @@ where
     /// soft-deletable table.
     pub async fn delete_one(&self, key: &Key, options: &WriteOptions) -> Result<(), Error> {
         self.repository.delete_one(&wire(key)?, options).await
+    }
+
+    /// Restores the deleted row whose key is `key`, setting `patch`'s
+    /// members in the same statement, and answers it (#1042, #1360): held to
+    /// what `delete_one` is, and the patch to what `update_one` holds it to.
+    /// [`Error::NotFound`] when the key holds no deleted row, a live row's
+    /// among them.
+    pub async fn restore(
+        &self,
+        key: &Key,
+        patch: &Update,
+        options: &WriteOptions,
+    ) -> Result<Row, Error> {
+        row(self
+            .repository
+            .restore(&wire(key)?, &values(patch)?, options)
+            .await?)
     }
 
     /// Removes the row whose key is `key`, deleted or not.

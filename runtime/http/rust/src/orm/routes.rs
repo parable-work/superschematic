@@ -1724,6 +1724,7 @@ impl<C: Client> Routes<'_, C> {
             after,
             limit: u32::try_from(page.limit).ok().filter(|limit| *limit > 0),
             include_deleted: false,
+            deleted_only: false,
         };
         let found = self
             .runner

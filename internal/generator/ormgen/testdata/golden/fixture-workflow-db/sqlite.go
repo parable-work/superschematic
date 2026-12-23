@@ -1279,7 +1279,8 @@ func (t *sqliteTable) update(ctx context.Context, q sqliteQuerier, key any, sets
 // ErrVersionConflict when a live row holds the key, ErrNotFound when none
 // does.
 func (t *sqliteTable) versionMiss(ctx context.Context, q sqliteQuerier, key any) error {
-	rows, err := q.QueryContext(ctx, t.st.version, key)
+	query := t.st.version
+	rows, err := q.QueryContext(ctx, query, key)
 	if err != nil {
 		return sqliteFailure(err)
 	}
