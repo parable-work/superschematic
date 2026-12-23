@@ -43,13 +43,23 @@ pub enum ReadRequest {
     /// the host answers the row when the command's caller may read it by
     /// its table's `@audience` and row access rules, and none otherwise, as
     /// it answers a key no row holds; when false (a rule's own read), the
-    /// row whoever the caller is.
+    /// row whoever the caller is. With `write` beside `as_caller` (#1360),
+    /// the row only when the caller may WRITE it, by the audience's edit
+    /// level and its grants: what a move into a row asks of it. `write`
+    /// without `as_caller` asks nothing, and the core refuses it as a
+    /// behavior's defect. With `deleted` (#1360), the row only when it is
+    /// soft-deleted, in place of only when it is live: what a restore and a
+    /// purge read; none on a table with no soft delete.
     Row {
         #[serde(rename = "type")]
         type_name: String,
         key: String,
         #[serde(default, skip_serializing_if = "is_false")]
         as_caller: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        write: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        deleted: bool,
     },
     /// Whether a type has any rows ([`Answer::HasRows`]): what a config
     /// change that would strand a row's state reads.
@@ -184,6 +194,56 @@ pub enum ReadRequest {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         except: Vec<String>,
     },
+    /// The live rows above a row of a type ([`Answer::Linked`], #1360),
+    /// not the row itself: `field` is an own field of the type that holds
+    /// the key of another row of it (a page's `parentId`), and the walk
+    /// takes the row it names, then the row that one names, and so on,
+    /// nearest first, at most `depth` rows, each with its distance
+    /// ([`KeyedRow::depth`]). It ends at a row whose field holds none and
+    /// at a key no live row holds. A cycle runs to `depth`, and a key it
+    /// repeats is how the core tells one. With `as_caller`, the rows the
+    /// command's caller may read alone: that keeps rows out of the answer
+    /// and never out of the walk, so a readable row above a hidden one is
+    /// still answered. `more` is false. A type the host does not have
+    /// answers no rows. A host answers it with one statement or one walk in
+    /// memory, never a request per level.
+    Above {
+        #[serde(rename = "type")]
+        type_name: String,
+        field: String,
+        key: String,
+        depth: u32,
+        #[serde(default, skip_serializing_if = "is_false")]
+        as_caller: bool,
+    },
+    /// The live rows below a row of a type ([`Answer::Linked`], #1360),
+    /// not the row itself: those whose `field` holds its key, those whose
+    /// `field` holds one of theirs, and so on, at most `depth` levels down,
+    /// each with its distance ([`KeyedRow::depth`]), by distance and then
+    /// key, at most `limit`, after the cursor `after` when given, `more`
+    /// when others follow. The walk meets each key once, at its nearest,
+    /// and never `key`, so it ends on a cycle. With `deleted`, the
+    /// soft-deleted rows alone, each reached through soft-deleted rows, in
+    /// place of the live ones; the row itself may be either. `as_caller`
+    /// and `write` keep the rows the command's caller may read, or may
+    /// write, as [`ReadRequest::Row`]'s do: they keep rows out of the
+    /// answer and never out of the walk.
+    Below {
+        #[serde(rename = "type")]
+        type_name: String,
+        field: String,
+        key: String,
+        depth: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Cursor>,
+        limit: usize,
+        #[serde(default, skip_serializing_if = "is_false")]
+        as_caller: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        write: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        deleted: bool,
+    },
     /// One row of a use's shared table by its key ([`Answer::SharedRow`]):
     /// a table its behavior keeps for the type's table as a whole rather
     /// than per row ([`crate::TableDecl::shared`]), by the type, the use's
@@ -217,6 +277,71 @@ pub enum ReadRequest {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         agents: Vec<String>,
     },
+}
+
+/// Where a page of a [`ReadRequest::Below`] starts (#1360): the distance
+/// and the key of the last row before it, in the walk's order, by distance
+/// and then key.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cursor {
+    pub depth: u32,
+    pub key: String,
+}
+
+impl Cursor {
+    pub fn new(depth: u32, key: impl Into<String>) -> Self {
+        Cursor {
+            depth,
+            key: key.into(),
+        }
+    }
+}
+
+/// Which rows a [`ReadRequest::Below`] walks and keeps (#1360): the live
+/// rows whoever the caller is unless it says otherwise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Walk {
+    /// Only the rows the command's caller may read.
+    pub as_caller: bool,
+    /// Beside `as_caller`, only the rows the caller may write.
+    pub write: bool,
+    /// The soft-deleted rows, reached through soft-deleted rows, in place
+    /// of the live ones.
+    pub deleted: bool,
+}
+
+impl Walk {
+    /// The live rows the command's caller may read.
+    pub fn readable() -> Self {
+        Walk {
+            as_caller: true,
+            ..Walk::default()
+        }
+    }
+
+    /// The live rows the command's caller may write.
+    pub fn writable() -> Self {
+        Walk {
+            as_caller: true,
+            write: true,
+            ..Walk::default()
+        }
+    }
+
+    /// The soft-deleted rows.
+    pub fn deleted() -> Self {
+        Walk {
+            deleted: true,
+            ..Walk::default()
+        }
+    }
+
+    /// The same rows, those that are soft-deleted in place of the live ones.
+    pub fn of_deleted(mut self) -> Self {
+        self.deleted = true;
+        self
+    }
 }
 
 /// The side of a value a [`ReadRequest::Neighbor`] reads on, in a field's
@@ -335,6 +460,8 @@ impl ReadRequest {
             type_name: type_name.into(),
             key: key.into(),
             as_caller: false,
+            write: false,
+            deleted: false,
         }
     }
 
@@ -345,7 +472,93 @@ impl ReadRequest {
             type_name: type_name.into(),
             key: key.into(),
             as_caller: true,
+            write: false,
+            deleted: false,
         }
+    }
+
+    /// A row of a type by its key that the command's caller may write
+    /// (#1360).
+    pub fn row_to_write(type_name: impl Into<String>, key: impl Into<String>) -> Self {
+        ReadRequest::Row {
+            type_name: type_name.into(),
+            key: key.into(),
+            as_caller: true,
+            write: true,
+            deleted: false,
+        }
+    }
+
+    /// A soft-deleted row of a type by its key (#1360).
+    pub fn row_deleted(type_name: impl Into<String>, key: impl Into<String>) -> Self {
+        ReadRequest::Row {
+            type_name: type_name.into(),
+            key: key.into(),
+            as_caller: false,
+            write: false,
+            deleted: true,
+        }
+    }
+
+    /// The live rows above a row of a type by an own field that holds the
+    /// key of another row of it, nearest first, at most `depth`; those the
+    /// command's caller may read alone with `as_caller` (#1360).
+    pub fn above(
+        type_name: impl Into<String>,
+        field: impl Into<String>,
+        key: impl Into<String>,
+        depth: u32,
+        as_caller: bool,
+    ) -> Self {
+        ReadRequest::Above {
+            type_name: type_name.into(),
+            field: field.into(),
+            key: key.into(),
+            depth,
+            as_caller,
+        }
+    }
+
+    /// One page of the rows below a row of a type, at most `depth` levels
+    /// down, by distance and then key: `limit` at most, after a cursor when
+    /// given, of the rows `walk` names (#1360).
+    pub fn below(
+        type_name: impl Into<String>,
+        field: impl Into<String>,
+        key: impl Into<String>,
+        depth: u32,
+        limit: usize,
+        after: Option<Cursor>,
+        walk: Walk,
+    ) -> Self {
+        ReadRequest::Below {
+            type_name: type_name.into(),
+            field: field.into(),
+            key: key.into(),
+            depth,
+            after,
+            limit,
+            as_caller: walk.as_caller,
+            write: walk.write,
+            deleted: walk.deleted,
+        }
+    }
+
+    /// Whether it asks for the rows a caller may write without asking for
+    /// the caller's rows, which no host answers (#1360).
+    pub(crate) fn writes_as_no_one(&self) -> bool {
+        matches!(
+            self,
+            ReadRequest::Row {
+                as_caller: false,
+                write: true,
+                ..
+            } | ReadRequest::Below {
+                as_caller: false,
+                write: true,
+                ..
+            }
+        )
     }
 
     /// Whether a type has any rows.
@@ -802,8 +1015,9 @@ pub enum Answer {
     /// [`ReadRequest::Count`] gives (#587); 0 for a row that has none, or
     /// that does not exist.
     Count(u64),
-    /// The rows a [`ReadRequest::Linked`], a [`ReadRequest::Holding`] or a
-    /// [`ReadRequest::Rows`] asks for, and whether more follow; the one
+    /// The rows a [`ReadRequest::Linked`], a [`ReadRequest::Holding`], a
+    /// [`ReadRequest::Rows`], a [`ReadRequest::Above`] or a
+    /// [`ReadRequest::Below`] asks for, and whether more follow; the one
     /// row a [`ReadRequest::Neighbor`] asks for, or none.
     Linked(LinkedRows),
     /// The shared table's row of the key, or `None` when it has none.
@@ -821,7 +1035,9 @@ pub enum Answer {
 /// across the table names, each with
 /// its key, in key order, and whether more follow it. A type the host does
 /// not have answers no rows. The core's rules never depend on the order; a
-/// host orders by its key column (the reference host by code point).
+/// host orders by its key column (the reference host by code point). A walk
+/// (#1360) is the exception: its rows come nearest first, which its order
+/// and its cursor say.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkedRows {
@@ -844,6 +1060,11 @@ pub struct KeyedRow {
     /// a holding read.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tables: BTreeMap<String, BTreeMap<String, Vec<SubRow>>>,
+    /// With a walk ([`ReadRequest::Above`], [`ReadRequest::Below`], #1360),
+    /// how many steps the row is from the row the walk starts at: 1 for its
+    /// parent or a child. Absent for every other read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u32>,
 }
 
 impl KeyedRow {
@@ -853,7 +1074,14 @@ impl KeyedRow {
             key: key.into(),
             row,
             tables: BTreeMap::new(),
+            depth: None,
         }
+    }
+
+    /// The row at a distance from the row a walk starts at (#1360).
+    pub fn at_depth(mut self, depth: u32) -> Self {
+        self.depth = Some(depth);
+        self
     }
 
     /// The rows of one sub-table of a use, as a read across a table took
@@ -1182,10 +1410,57 @@ mod tests {
         assert!(page.rows[0].table("Budget", "holds").is_empty());
         assert!(page.rows[1].table("Budget", "meters").is_empty());
         assert!(page.more);
-        // A linked read's rows write no tables.
+        // A linked read's rows write no tables and no distance.
         assert_eq!(
             serde_json::to_value(KeyedRow::new("t1", Row::default())).unwrap(),
             json!({"key": "t1", "row": {"own": {}, "owned": {}, "version": 0}})
+        );
+    }
+
+    /// A walk and a row read for a write or from the deleted rows write
+    /// only the members they set (#1360).
+    #[test]
+    fn a_walk_reads_as_json() {
+        for (read, written) in [
+            (
+                ReadRequest::row_to_write("Page", "p1"),
+                json!({"kind": "row", "type": "Page", "key": "p1", "asCaller": true, "write": true}),
+            ),
+            (
+                ReadRequest::row_deleted("Page", "p1"),
+                json!({"kind": "row", "type": "Page", "key": "p1", "deleted": true}),
+            ),
+            (
+                ReadRequest::above("Page", "parentId", "p1", 64, false),
+                json!({"kind": "above", "type": "Page", "field": "parentId", "key": "p1", "depth": 64}),
+            ),
+            (
+                ReadRequest::below("Page", "parentId", "p1", 64, 500, None, Walk::default()),
+                json!({"kind": "below", "type": "Page", "field": "parentId", "key": "p1", "depth": 64, "limit": 500}),
+            ),
+            (
+                ReadRequest::below(
+                    "Page",
+                    "parentId",
+                    "p1",
+                    64,
+                    500,
+                    Some(Cursor::new(2, "p9")),
+                    Walk::writable().of_deleted(),
+                ),
+                json!({"kind": "below", "type": "Page", "field": "parentId", "key": "p1", "depth": 64,
+                    "after": {"depth": 2, "key": "p9"}, "limit": 500, "asCaller": true, "write": true, "deleted": true}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&read).unwrap(), written);
+            assert_eq!(
+                serde_json::from_value::<ReadRequest>(written).unwrap(),
+                read
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(KeyedRow::new("p2", Row::default()).at_depth(1)).unwrap(),
+            json!({"key": "p2", "row": {"own": {}, "owned": {}, "version": 0}, "depth": 1})
         );
     }
 }

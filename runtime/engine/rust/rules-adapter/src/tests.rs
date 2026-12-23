@@ -3107,7 +3107,8 @@ fn a_row_a_change_finds_gone_has_its_deadlines_and_sub_table_rows_deleted_unless
         executed.changes.rows,
         [RowWrite::Gone {
             type_name: "Probe".into(),
-            key: KEY.into()
+            key: KEY.into(),
+            keeps: Vec::new(),
         }]
     );
     let any = |text: &str| Statement {

@@ -369,6 +369,8 @@ impl Bridge<'_> {
                 type_name,
                 key,
                 as_caller,
+                write: false,
+                deleted: false,
             } => {
                 if *as_caller {
                     // A caller-scoped reference cannot distinguish a hidden
@@ -1183,8 +1185,10 @@ impl Bridge<'_> {
                     now_rows.push((type_name, id, Some(after)));
                 }
                 RowWrite::Delete {
-                    expected_version, ..
-                } => {
+                    expected_version,
+                    owned,
+                    ..
+                } if owned.is_empty() => {
                     writes.push(StoreWrite::Delete {
                         type_name: type_name.clone(),
                         id: id.clone(),
@@ -1197,7 +1201,7 @@ impl Bridge<'_> {
                     deleted.insert((type_name.clone(), id.clone()));
                     now_rows.push((type_name, id, None));
                 }
-                RowWrite::Gone { .. } => {
+                RowWrite::Gone { keeps, .. } if keeps.is_empty() => {
                     writes.push(StoreWrite::Gone {
                         type_name: type_name.clone(),
                         id: id.clone(),

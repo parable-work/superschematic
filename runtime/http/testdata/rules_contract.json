@@ -175,6 +175,13 @@
         "key": "o1"
       },
       {
+        "kind": "restore",
+        "key": "o1",
+        "patch": {
+          "parentId": null
+        }
+      },
+      {
         "kind": "operation",
         "key": "o1",
         "useId": "status",
@@ -335,7 +342,9 @@
         "kind": "row",
         "type": "Order",
         "key": "o1",
-        "asCaller": true
+        "asCaller": true,
+        "write": true,
+        "deleted": true
       },
       {
         "kind": "hasRows",
@@ -417,6 +426,29 @@
         ]
       },
       {
+        "kind": "above",
+        "type": "Page",
+        "field": "parentId",
+        "key": "p1",
+        "depth": 64,
+        "asCaller": true
+      },
+      {
+        "kind": "below",
+        "type": "Page",
+        "field": "parentId",
+        "key": "p1",
+        "depth": 64,
+        "after": {
+          "depth": 2,
+          "key": "p7"
+        },
+        "limit": 500,
+        "asCaller": true,
+        "write": true,
+        "deleted": true
+      },
+      {
         "kind": "sharedRow",
         "type": "Order",
         "useId": "Numbering",
@@ -436,6 +468,12 @@
         "agents": [
           "triage"
         ]
+      }
+    ],
+    "CoreCursor": [
+      {
+        "depth": 2,
+        "key": "p7"
       }
     ],
     "CoreTableRef": [
@@ -490,7 +528,8 @@
               }
             ]
           }
-        }
+        },
+        "depth": 1
       }
     ],
     "CoreLinkedRows": [
@@ -520,7 +559,8 @@
                   }
                 ]
               }
-            }
+            },
+            "depth": 1
           }
         ],
         "more": true
@@ -628,7 +668,8 @@
                     }
                   ]
                 }
-              }
+              },
+              "depth": 1
             }
           ],
           "more": true
@@ -695,7 +736,9 @@
           "kind": "row",
           "type": "Order",
           "key": "o1",
-          "asCaller": true
+          "asCaller": true,
+          "write": true,
+          "deleted": true
         },
         "answer": {
           "row": {
@@ -721,7 +764,9 @@
               "kind": "row",
               "type": "Order",
               "key": "o1",
-              "asCaller": true
+              "asCaller": true,
+              "write": true,
+              "deleted": true
             },
             "answer": {
               "row": {
@@ -751,7 +796,9 @@
             "kind": "row",
             "type": "Order",
             "key": "o1",
-            "asCaller": true
+            "asCaller": true,
+            "write": true,
+            "deleted": true
           }
         ]
       },
@@ -939,6 +986,12 @@
         "key": null
       }
     ],
+    "CoreDeadlineRef": [
+      {
+        "useId": "Tree",
+        "name": "purge"
+      }
+    ],
     "CoreRowWrite": [
       {
         "kind": "create",
@@ -971,12 +1024,43 @@
         "kind": "delete",
         "type": "Order",
         "key": "o1",
-        "expectedVersion": 2
+        "expectedVersion": 2,
+        "owned": {
+          "status": {
+            "status": "draft"
+          }
+        }
+      },
+      {
+        "kind": "restore",
+        "type": "Order",
+        "key": "o1",
+        "expectedVersion": 3,
+        "own": {
+          "title": "Chair"
+        },
+        "owned": {
+          "status": {
+            "status": "draft"
+          }
+        }
+      },
+      {
+        "kind": "purge",
+        "type": "Order",
+        "key": "o1",
+        "expectedVersion": 4
       },
       {
         "kind": "gone",
         "type": "Order",
-        "key": "o1"
+        "key": "o1",
+        "keeps": [
+          {
+            "useId": "Tree",
+            "name": "purge"
+          }
+        ]
       }
     ],
     "CoreSubRowWrite": [

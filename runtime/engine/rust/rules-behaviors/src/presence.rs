@@ -441,7 +441,7 @@ impl Behavior for Presence {
     // beat, a create once its status is set. A delete takes the row's
     // deadline with it.
     fn after_change(&self, cx: &Cx<'_, PresenceConfig>, change: &Change<'_>) -> Hook<()> {
-        if matches!(change, Change::Delete)
+        if change.removes()
             || cx.config().ttl_by_state.is_empty()
             || is_missed(cx.get("missed").as_ref())
         {

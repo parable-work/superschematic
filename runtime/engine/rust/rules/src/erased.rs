@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use crate::behavior::{
-    Behavior, Change, ConfigError, ConfigTarget, ContractQuery, Declaration, GuardRequest, Heard,
-    Hook, Listen, ValidationRequest,
+    Along, AlongOf, Behavior, Change, ConfigError, ConfigTarget, ContractQuery, Declaration,
+    GuardRequest, Heard, Hook, Listen, ValidationRequest,
 };
 use crate::context::{ConfigCx, Cx, View};
 use crate::namespace::NamespaceCx;
@@ -91,6 +91,7 @@ pub(crate) trait Erased: Send + Sync {
     ) -> Option<Vec<ValidationIssue>>;
     fn operation(&self, scope: Scope<'_>, name: &str, params: &Value) -> Hook<Value>;
     fn deadline(&self, scope: Scope<'_>, name: &str, payload: &Value) -> Hook<()>;
+    fn along(&self, scope: Scope<'_>, what: AlongOf) -> Hook<Along>;
     fn after_change(&self, scope: Scope<'_>, change: &Change<'_>) -> Hook<()>;
     fn listens(&self, config: &(dyn Any + Send + Sync)) -> Option<Vec<Listen>>;
     fn heard(&self, scope: Scope<'_>, heard: &Heard<'_>) -> Hook<()>;
@@ -285,6 +286,10 @@ impl<B: Behavior> Erased for Typed<B> {
 
     fn deadline(&self, scope: Scope<'_>, name: &str, payload: &Value) -> Hook<()> {
         self.0.deadline(&self.cx(scope)?, name, payload)
+    }
+
+    fn along(&self, scope: Scope<'_>, what: AlongOf) -> Hook<Along> {
+        self.0.along(&self.cx(scope)?, what)
     }
 
     fn after_change(&self, scope: Scope<'_>, change: &Change<'_>) -> Hook<()> {

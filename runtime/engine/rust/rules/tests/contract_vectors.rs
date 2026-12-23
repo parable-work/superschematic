@@ -22,10 +22,10 @@ use serde_json::{json, Map, Value};
 
 use superschematic_rules::{
     Action, Anchor, Answer, Answered, Answers, Assurance, Caller, ChangeSet, Code, Command,
-    Condition, DeadlineChange, DecisionReceiptRecord, FieldSpec, KeyedRow, LinkedRows, ListOp,
-    LockKey, OutboxEvent, Outcome, ReadRequest, Refusal, RelationSpec, Row, RowChange, RowImage,
-    RowRef, RowWrite, SharedRow, SharedRowChange, SharedRowWrite, Side, Signal, Step, SubRow,
-    SubRowChange, SubRowWrite, TableRef, TypeSpec, UseSpec, WriteKind,
+    Condition, Cursor, DeadlineChange, DeadlineRef, DecisionReceiptRecord, FieldSpec, KeyedRow,
+    LinkedRows, ListOp, LockKey, OutboxEvent, Outcome, ReadRequest, Refusal, RelationSpec, Row,
+    RowChange, RowImage, RowRef, RowWrite, SharedRow, SharedRowChange, SharedRowWrite, Side,
+    Signal, Step, SubRow, SubRowChange, SubRowWrite, TableRef, TypeSpec, UseSpec, WriteKind,
 };
 
 fn object(value: Value) -> Map<String, Value> {
@@ -134,6 +134,10 @@ fn actions() -> Vec<Action> {
         Action::Delete {
             key: "o1".to_owned(),
         },
+        Action::Restore {
+            key: "o1".to_owned(),
+            patch: object(json!({"parentId": null})),
+        },
         Action::Operation {
             key: "o1".to_owned(),
             use_id: "status".to_owned(),
@@ -198,6 +202,15 @@ fn row_request() -> ReadRequest {
         type_name: "Order".to_owned(),
         key: "o1".to_owned(),
         as_caller: true,
+        write: true,
+        deleted: true,
+    }
+}
+
+fn cursor() -> Cursor {
+    Cursor {
+        depth: 2,
+        key: "p7".to_owned(),
     }
 }
 
@@ -262,6 +275,24 @@ fn read_requests() -> Vec<ReadRequest> {
             side: Side::Before,
             except: vec!["r3".to_owned()],
         },
+        ReadRequest::Above {
+            type_name: "Page".to_owned(),
+            field: "parentId".to_owned(),
+            key: "p1".to_owned(),
+            depth: 64,
+            as_caller: true,
+        },
+        ReadRequest::Below {
+            type_name: "Page".to_owned(),
+            field: "parentId".to_owned(),
+            key: "p1".to_owned(),
+            depth: 64,
+            after: Some(cursor()),
+            limit: 500,
+            as_caller: true,
+            write: true,
+            deleted: true,
+        },
         ReadRequest::SharedRow {
             type_name: "Order".to_owned(),
             use_id: "Numbering".to_owned(),
@@ -301,6 +332,7 @@ fn keyed_row() -> KeyedRow {
             "Approvals".to_owned(),
             BTreeMap::from([("signOffs".to_owned(), vec![sub_row()])]),
         )]),
+        depth: Some(1),
     }
 }
 
@@ -384,6 +416,13 @@ fn row_ref() -> RowRef {
     }
 }
 
+fn deadline_ref() -> DeadlineRef {
+    DeadlineRef {
+        use_id: "Tree".to_owned(),
+        name: "purge".to_owned(),
+    }
+}
+
 fn row_writes() -> Vec<RowWrite> {
     vec![
         RowWrite::Create {
@@ -403,10 +442,24 @@ fn row_writes() -> Vec<RowWrite> {
             type_name: "Order".to_owned(),
             key: "o1".to_owned(),
             expected_version: 2,
+            owned: owned(),
+        },
+        RowWrite::Restore {
+            type_name: "Order".to_owned(),
+            key: "o1".to_owned(),
+            expected_version: 3,
+            own: object(json!({"title": "Chair"})),
+            owned: owned(),
+        },
+        RowWrite::Purge {
+            type_name: "Order".to_owned(),
+            key: "o1".to_owned(),
+            expected_version: 4,
         },
         RowWrite::Gone {
             type_name: "Order".to_owned(),
             key: "o1".to_owned(),
+            keeps: vec![deadline_ref()],
         },
     ]
 }
@@ -564,6 +617,7 @@ fn contract() -> Map<String, Value> {
     put("CoreRowChange", values(&[row_change()]));
     put("CoreCommand", values(&[command()]));
     put("CoreReadRequest", values(&read_requests()));
+    put("CoreCursor", values(&[cursor()]));
     put("CoreTableRef", values(&[table_ref()]));
     put("CoreRow", values(&[row()]));
     put("CoreSubRow", values(&[sub_row()]));
@@ -587,6 +641,7 @@ fn contract() -> Map<String, Value> {
             },
         ]),
     );
+    put("CoreDeadlineRef", values(&[deadline_ref()]));
     put("CoreRowWrite", values(&row_writes()));
     put("CoreSubRowWrite", values(&sub_row_writes()));
     put("CoreSharedRowWrite", values(&shared_row_writes()));

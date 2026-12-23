@@ -1632,6 +1632,11 @@ impl Behavior for Holds {
         if matches!(change, Change::Delete) {
             return let_go(cx);
         }
+        // The delete before a purge let go of them, and the rows that say
+        // they are held stayed as they were (#1360).
+        if change.removes() {
+            return Ok(());
+        }
         let config = cx.config();
         let (status, entered_at) = status_of(cx);
         let taken = stored(cx)?;

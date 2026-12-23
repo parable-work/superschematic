@@ -3283,6 +3283,7 @@ fn an_update_merges_its_patch_and_a_delete_is_held_to_the_version() {
             type_name: "Order".into(),
             key: "o1".into(),
             expected_version: 4,
+            owned: BTreeMap::new(),
         }]
     );
 }
@@ -4085,7 +4086,8 @@ fn a_gone_row_writes_gone_and_runs_no_use_of_it() {
         changes.rows,
         vec![RowWrite::Gone {
             type_name: "Child".into(),
-            key: "c1".into()
+            key: "c1".into(),
+            keeps: Vec::new(),
         }]
     );
     assert_eq!(
@@ -4359,7 +4361,7 @@ fn preconditions_are_checked_before_the_row_is_read() {
     );
 }
 
-/// Only an update, a delete and an operation of a row present
+/// Only an update, a delete, a restore and an operation of a row present
 /// preconditions: any other action that carries them is refused.
 #[test]
 fn only_a_rows_update_delete_or_operation_presents_preconditions() {
@@ -4395,7 +4397,7 @@ fn only_a_rows_update_delete_or_operation_presents_preconditions() {
         assert_eq!(refusal.class, "PreconditionsError");
         assert_eq!(
             refusal.message,
-            format!("preconditions of Order: a {kind} takes no preconditions: an update, a delete or an operation of a row presents them")
+            format!("preconditions of Order: a {kind} takes no preconditions: an update, a delete, a restore or an operation of a row presents them")
         );
     }
 }
@@ -4930,7 +4932,7 @@ fn an_operation_and_a_table_operation_are_each_found_apart() {
     assert_eq!(refusal.class, "PreconditionsError");
     assert_eq!(
         refusal.message,
-        "preconditions of Order: a tableOperation takes no preconditions: an update, a delete or an operation of a row presents them"
+        "preconditions of Order: a tableOperation takes no preconditions: an update, a delete, a restore or an operation of a row presents them"
     );
 }
 

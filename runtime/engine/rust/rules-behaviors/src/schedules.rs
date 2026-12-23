@@ -630,7 +630,7 @@ impl Behavior for Schedules {
     // endOn on every write through the core but a create and a delete: a
     // Workflow transition, an update, a deadline, a heard write's own.
     fn after_change(&self, cx: &Cx<'_, SchedulesConfig>, change: &Change<'_>) -> Hook<()> {
-        if matches!(change, Change::Create | Change::Delete) {
+        if change.removes() || matches!(change, Change::Create) {
             return Ok(());
         }
         end_on(cx)

@@ -69,6 +69,8 @@ impl Source for Memory {
                 type_name,
                 key,
                 as_caller,
+                write: false,
+                deleted: false,
             } => {
                 let named = (type_name.clone(), key.clone());
                 if *as_caller && self.kept.contains(&named) {
