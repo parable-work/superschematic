@@ -1268,7 +1268,8 @@ Each part of the class is one member of the declaration:
 
 - The class's JSDoc is its `description`. The options of
   `@declaresBehavior` give its `name` (the class's own when absent),
-  `requires`, `conflicts`, `armsDeadlines`, `hearsChanges`, the contracts
+  `requires`, `conflicts`, `armsDeadlines`, `hearsChanges`, `purges` (the
+  deadlines that purge a soft-deleted row), the contracts
   it `provides` and `asks`, its `vetoes` (an enum: each member is a code, and its JSDoc
   is the code's description), and its `crate` or its `rules`.
 - The last type parameter's constraint is the config. A first one, when

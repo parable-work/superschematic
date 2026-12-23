@@ -30,16 +30,28 @@
 //! command arms again outlives it. It is generic: it knows no behavior, and
 //! maps logical names onto memory the way a database adapter maps them
 //! onto its layout.
+//!
+//! A type the store keeps deleted rows of ([`Store::set_soft_deletes`],
+//! #1360) is a table with soft delete: a delete moves the row into the
+//! trash with its stamp, where no read finds it but one that asks for the
+//! deleted rows, its sub-table rows stay and of its deadlines only the ones
+//! the command arms, which purge it; a restore moves it back, and a purge
+//! deletes it for good. A read as the command's caller keeps the rows the
+//! host's read filter admits, and one of the rows the caller may write the
+//! ones its write filter does ([`MemoryHost::with_read_filter`],
+//! [`MemoryHost::with_write_filter`]); a host given neither admits every
+//! row.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
 use superschematic_rules::{
-    key_of, merge_patch, Action, Answer, Answers, Caller, ChangeSet, Code, Command, Core,
-    DeadlineChange, KeyedRow, LinkedRows, LockKey, OutboxEvent, Outcome, ReadRequest, Refusal, Row,
-    RowChange, RowImage, RowRef, RowWrite, SharedRow, SharedRowChange, Side, Step, SubRow,
-    SubRowChange, TableRef, TypeSpec, WriteKind, MAX_ROUNDS,
+    key_of, merge_patch, Action, Answer, Answers, Caller, ChangeSet, Code, Command, Core, Cursor,
+    DeadlineChange, DeadlineRef, KeyedRow, LinkedRows, LockKey, OutboxEvent, Outcome, ReadRequest,
+    Refusal, Row, RowChange, RowImage, RowRef, RowWrite, SharedRow, SharedRowChange, Side, Step,
+    SubRow, SubRowChange, TableRef, TypeSpec, WriteKind, MAX_ROUNDS,
 };
 use superschematic_rules_behaviors::subjects::canonical_subject;
 
@@ -97,6 +109,58 @@ impl StoredRow {
         }
     }
 }
+
+/// A soft-deleted row (#1360): the row, and when and by whom it was
+/// deleted, one time for every row a command deletes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Trashed {
+    pub row: StoredRow,
+    /// The command's time, `deletedAt`, in epoch milliseconds.
+    pub at: i64,
+    /// The command's caller, `deletedBy`.
+    pub by: String,
+}
+
+/// Which rows a read as the command's caller keeps: by the caller, the
+/// row's type, its key and the row, live or deleted.
+#[derive(Clone)]
+struct RowFilter(Arc<AdmitsRow>);
+
+type AdmitsRow = dyn Fn(&Caller, &str, &str, &StoredRow) -> bool;
+
+impl std::fmt::Debug for RowFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RowFilter")
+    }
+}
+
+impl RowFilter {
+    fn everything() -> Self {
+        RowFilter(Arc::new(|_, _, _, _| true))
+    }
+}
+
+// Whose rows a read answers, as its request says.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Whose {
+    Anyones,
+    Readable,
+    Writable,
+}
+
+impl Whose {
+    fn of(as_caller: bool, write: bool) -> Self {
+        match (as_caller, write) {
+            (true, true) => Whose::Writable,
+            (true, false) => Whose::Readable,
+            (false, _) => Whose::Anyones,
+        }
+    }
+}
+
+// Whether a read keeps a row: whose rows it asks for, its type, its key and
+// the row.
+type Keeps<'k> = &'k dyn Fn(Whose, &str, &str, &StoredRow) -> bool;
 
 /// A write of a row the change trigger of a type whose writes its behaviors
 /// hear wrote to the outbox (D103): the row's type and key, and the change.
@@ -176,12 +240,14 @@ pub struct Logged {
 }
 
 impl Logged {
-    /// `create`, `update`, `delete`, `operation` or `deadline`: a row's
-    /// update is the command's kind.
+    /// `create`, `update`, `delete`, `restore`, `purge`, `operation` or
+    /// `deadline`: a row's update is the command's kind.
     pub fn kind(&self) -> &'static str {
         match &self.write {
             RowWrite::Create { .. } => "create",
             RowWrite::Delete { .. } => "delete",
+            RowWrite::Restore { .. } => "restore",
+            RowWrite::Purge { .. } => "purge",
             _ => match &self.command.action {
                 Action::Operation { .. } => "operation",
                 Action::Deadline { .. } => "deadline",
@@ -190,19 +256,25 @@ impl Logged {
         }
     }
 
-    /// The own fields the write set: a create's, an update's patch; empty
-    /// for an operation, a deadline and a delete.
+    /// The own fields the write set: a create's, an update's or a restore's
+    /// patch; empty for an operation, a deadline and a delete.
     pub fn own(&self) -> Map<String, Value> {
         match &self.write {
-            RowWrite::Create { own, .. } | RowWrite::Update { own, .. } => own.clone(),
+            RowWrite::Create { own, .. }
+            | RowWrite::Update { own, .. }
+            | RowWrite::Restore { own, .. } => own.clone(),
             _ => Map::new(),
         }
     }
 
-    /// The owned fields the write set, by use id; empty for a delete.
+    /// The owned fields the write set, by use id: a delete's are the ones
+    /// it wrote with its stamp.
     pub fn owned(&self) -> BTreeMap<String, Map<String, Value>> {
         match &self.write {
-            RowWrite::Create { owned, .. } | RowWrite::Update { owned, .. } => owned.clone(),
+            RowWrite::Create { owned, .. }
+            | RowWrite::Update { owned, .. }
+            | RowWrite::Delete { owned, .. }
+            | RowWrite::Restore { owned, .. } => owned.clone(),
             _ => BTreeMap::new(),
         }
     }
@@ -277,6 +349,10 @@ fn diff_patch(before: &Map<String, Value>, after: &Map<String, Value>) -> Map<St
 pub struct Store {
     types: BTreeMap<String, TypeVersions>,
     rows: BTreeMap<String, BTreeMap<String, StoredRow>>,
+    /// The types whose deletes keep the row, and the rows they keep, by
+    /// type and key.
+    soft_deletes: BTreeSet<String>,
+    trash: BTreeMap<String, BTreeMap<String, Trashed>>,
     sub_rows: BTreeMap<SubRowKey, Map<String, Value>>,
     /// The rows of the uses' shared tables (D103's step 4), by type, use
     /// id, table and key, each with its version, which no row's delete
@@ -366,6 +442,25 @@ impl Store {
         self.rows
             .get(type_name)
             .is_some_and(|rows| !rows.is_empty())
+    }
+
+    /// The types whose deletes keep the row, as a table with soft delete
+    /// does (#1360). A delete of any other type's row is for good.
+    pub fn set_soft_deletes<T: Into<String>>(&mut self, types: impl IntoIterator<Item = T>) {
+        self.soft_deletes = types.into_iter().map(Into::into).collect();
+    }
+
+    /// A soft-deleted row by its type and key.
+    pub fn trashed(&self, type_name: &str, key: &str) -> Option<&Trashed> {
+        self.trash.get(type_name).and_then(|rows| rows.get(key))
+    }
+
+    /// The keys of a type's soft-deleted rows, in key order.
+    pub fn trash(&self, type_name: &str) -> Vec<&str> {
+        self.trash
+            .get(type_name)
+            .map(|rows| rows.keys().map(String::as_str).collect())
+            .unwrap_or_default()
     }
 
     /// Writes a row as a database writes one past the adapter (a repair,
@@ -597,12 +692,67 @@ impl Store {
 
     // ---- what the core asks ----
 
-    /// The answer to one of the core's reads, from memory; `None` for a
-    /// kind of read this host does not answer.
+    /// The answer to one of the core's reads, from memory, to a caller who
+    /// reads and writes every row; `None` for a kind of read this host does
+    /// not answer.
     pub fn answer(&self, request: &ReadRequest) -> Option<Answer> {
+        self.answer_keeping(request, &|_, _, _, _| true)
+    }
+
+    // answer_keeping answers a read with the rows `keeps` admits of those
+    // it asks for as the caller.
+    fn answer_keeping(&self, request: &ReadRequest, keeps: Keeps<'_>) -> Option<Answer> {
         match request {
-            ReadRequest::Row { type_name, key, .. } => {
-                Some(Answer::Row(self.row(type_name, key).map(StoredRow::as_row)))
+            ReadRequest::Row {
+                type_name,
+                key,
+                as_caller,
+                write,
+                deleted,
+            } => {
+                let row = if *deleted {
+                    self.trashed(type_name, key).map(|trashed| &trashed.row)
+                } else {
+                    self.row(type_name, key)
+                };
+                let whose = Whose::of(*as_caller, *write);
+                Some(Answer::Row(
+                    row.filter(|row| keeps(whose, type_name, key, row))
+                        .map(StoredRow::as_row),
+                ))
+            }
+            ReadRequest::Above {
+                type_name,
+                field,
+                key,
+                depth,
+                as_caller,
+            } => {
+                let whose = Whose::of(*as_caller, false);
+                let mut rows = self.above(type_name, field, key, *depth);
+                rows.retain(|(_, key, row)| keeps(whose, type_name, key, row));
+                Some(Answer::Linked(walked(rows, usize::MAX)))
+            }
+            ReadRequest::Below {
+                type_name,
+                field,
+                key,
+                depth,
+                after,
+                limit,
+                as_caller,
+                write,
+                deleted,
+            } => {
+                let whose = Whose::of(*as_caller, *write);
+                let mut rows = self.below(type_name, field, key, *depth, *deleted);
+                rows.retain(|(depth, key, row)| {
+                    after
+                        .as_ref()
+                        .is_none_or(|after| Cursor::new(*depth, *key) > *after)
+                        && keeps(whose, type_name, key, row)
+                });
+                Some(Answer::Linked(walked(rows, *limit)))
             }
             ReadRequest::HasRows { type_name } => Some(Answer::HasRows(self.has_rows(type_name))),
             ReadRequest::Spec { type_name } => Some(Answer::Spec(self.live(type_name).cloned())),
@@ -621,14 +771,18 @@ impl Store {
                 key,
                 after,
                 limit,
-                ..
-            } => Some(Answer::Linked(self.linked(
-                type_name,
-                field,
-                key,
-                after.as_deref(),
-                *limit,
-            ))),
+                as_caller,
+            } => {
+                let whose = Whose::of(*as_caller, false);
+                Some(Answer::Linked(self.linked_keeping(
+                    type_name,
+                    field,
+                    key,
+                    after.as_deref(),
+                    *limit,
+                    |key, row| keeps(whose, type_name, key, row),
+                )))
+            }
             ReadRequest::Holding {
                 type_name,
                 use_id,
@@ -912,6 +1066,20 @@ impl Store {
         after: Option<&str>,
         limit: usize,
     ) -> LinkedRows {
+        self.linked_keeping(type_name, field, key, after, limit, |_, _| true)
+    }
+
+    // linked_keeping is linked over the rows `keeps` admits, which it asks
+    // before it counts a page.
+    fn linked_keeping(
+        &self,
+        type_name: &str,
+        field: &str,
+        key: &str,
+        after: Option<&str>,
+        limit: usize,
+        keeps: impl Fn(&str, &StoredRow) -> bool,
+    ) -> LinkedRows {
         let mut rows: Vec<KeyedRow> = self
             .rows
             .get(type_name)
@@ -920,12 +1088,96 @@ impl Store {
             .filter(|(row_key, row)| {
                 row.own.get(field).and_then(key_of).as_deref() == Some(key)
                     && after.is_none_or(|after| row_key.as_str() > after)
+                    && keeps(row_key, row)
             })
             .map(|(row_key, row)| KeyedRow::new(row_key.clone(), row.as_row()))
             .collect();
         let more = rows.len() > limit;
         rows.truncate(limit);
         LinkedRows { rows, more }
+    }
+
+    // above walks up from a row, live or deleted, by an own field that
+    // holds the key of another row of its type (#1360): the live row it
+    // names, then the one that one names, at most `depth`, each with its
+    // distance. A cycle runs to `depth`.
+    fn above(
+        &self,
+        type_name: &str,
+        field: &str,
+        key: &str,
+        depth: u32,
+    ) -> Vec<(u32, &str, &StoredRow)> {
+        let mut found = Vec::new();
+        let mut at = self
+            .row(type_name, key)
+            .or_else(|| self.trashed(type_name, key).map(|trashed| &trashed.row));
+        for depth in 1..=depth {
+            let next = at
+                .and_then(|row| row.own.get(field))
+                .and_then(key_of)
+                .and_then(|key| self.rows.get(type_name)?.get_key_value(&key));
+            let Some((key, row)) = next else {
+                break;
+            };
+            found.push((depth, key.as_str(), row));
+            at = Some(row);
+        }
+        found
+    }
+
+    // below walks down from a row, live or deleted: the live rows whose
+    // field holds its key, or the deleted ones, then those whose field holds
+    // one of theirs, at most `depth` levels, by distance and then key. Each
+    // key is met once and never the row's own, so a cycle ends.
+    fn below(
+        &self,
+        type_name: &str,
+        field: &str,
+        key: &str,
+        depth: u32,
+        deleted: bool,
+    ) -> Vec<(u32, &str, &StoredRow)> {
+        let rows: Vec<(&str, &StoredRow)> = if deleted {
+            self.trash
+                .get(type_name)
+                .into_iter()
+                .flatten()
+                .map(|(key, trashed)| (key.as_str(), &trashed.row))
+                .collect()
+        } else {
+            self.rows
+                .get(type_name)
+                .into_iter()
+                .flatten()
+                .map(|(key, row)| (key.as_str(), row))
+                .collect()
+        };
+        let mut children: BTreeMap<String, Vec<(&str, &StoredRow)>> = BTreeMap::new();
+        for (key, row) in rows {
+            if let Some(parent) = row.own.get(field).and_then(key_of) {
+                children.entry(parent).or_default().push((key, row));
+            }
+        }
+        let mut met = BTreeSet::from([key]);
+        let mut level = vec![key];
+        let mut found = Vec::new();
+        for depth in 1..=depth {
+            let mut next: Vec<(&str, &StoredRow)> = level
+                .iter()
+                .filter_map(|key| children.get(*key))
+                .flatten()
+                .copied()
+                .filter(|(key, _)| met.insert(key))
+                .collect();
+            if next.is_empty() {
+                break;
+            }
+            next.sort_by_key(|(key, _)| *key);
+            level = next.iter().map(|(key, _)| *key).collect();
+            found.extend(next.into_iter().map(|(key, row)| (depth, key, row)));
+        }
+        found
     }
 
     // ---- applying ----
@@ -938,7 +1190,8 @@ impl Store {
     /// arming, which applies only while the deadline is still armed at the
     /// time the command names; then its sub-table rows, its events and its
     /// deadlines, those of a row it deletes left out, since the row's go with
-    /// it. The
+    /// it, but for a deadline armed on a row a soft delete keeps, which
+    /// purges it (#1360). The
     /// command runs on a row of `type_name`. Returns the version of the
     /// command's own row after the write; `None` when the change set does
     /// not write that row, or deletes it.
@@ -963,22 +1216,59 @@ impl Store {
         let own_key = command.action.key();
         let mut version = None;
         let mut deleted: Vec<(String, String)> = Vec::new();
+        let spent = match &command.action {
+            Action::Deadline {
+                key,
+                use_id,
+                name,
+                at,
+                payload,
+            } => {
+                // One cleared or moved since the run read it is not this
+                // arming's, and the command runs again to find so. It is
+                // checked before the row's writes, since a purge takes the
+                // row's deadlines with it, the one that purges it among them
+                // (#1360).
+                let armed = DeadlineKey {
+                    type_name: type_name.to_owned(),
+                    key: key.clone(),
+                    use_id: use_id.clone(),
+                    name: name.clone(),
+                };
+                if !self.armed_with(&armed, *at, payload) {
+                    return Err(ApplyError::Moved);
+                }
+                Some(armed)
+            }
+            _ => None,
+        };
         for write in &changes.rows {
             let key = keyed(&write.row())?;
-            if let RowWrite::Gone { type_name, .. } = write {
-                self.gone(type_name, &key);
+            if let RowWrite::Gone {
+                type_name, keeps, ..
+            } = write
+            {
+                self.gone(type_name, &key, keeps);
                 continue;
             }
+            // A deleted row's restore is heard as an insert and its purge
+            // not at all: the row was gone to every reader before both.
             let held = self
                 .row(write.type_name(), &key)
                 .filter(|_| !matches!(write, RowWrite::Create { .. }));
             let image = held.map(StoredRow::image);
-            let before = held.map(|row| row.owned.clone()).unwrap_or_default();
-            let after = self.write(write.type_name(), &key, write)?;
+            let before = held
+                .or_else(|| {
+                    self.trashed(write.type_name(), &key)
+                        .map(|trashed| &trashed.row)
+                })
+                .map(|row| row.owned.clone())
+                .unwrap_or_default();
+            let after = self.write(write.type_name(), &key, write, command)?;
             if write.type_name() == type_name && Some(key.as_str()) == own_key {
                 version = after;
             }
-            if matches!(write, RowWrite::Delete { .. }) {
+            if matches!(write, RowWrite::Delete { .. } | RowWrite::Purge { .. }) {
                 deleted.push((write.type_name().to_owned(), key.clone()));
             }
             let left = self.row(write.type_name(), &key).map(StoredRow::image);
@@ -997,29 +1287,11 @@ impl Store {
                 unchanged,
             });
         }
-        if let Action::Deadline {
-            key,
-            use_id,
-            name,
-            at,
-            payload,
-        } = &command.action
-        {
-            // The deadline fell due: it is spent, right after the row's
-            // writes and before the change set's own deadline changes, so
-            // an arming the command makes again outlives the spend. One
-            // cleared or moved since the run read it is not this arming's,
-            // and the command runs again to find so.
-            let armed = DeadlineKey {
-                type_name: type_name.to_owned(),
-                key: key.clone(),
-                use_id: use_id.clone(),
-                name: name.clone(),
-            };
-            if !self.armed_with(&armed, *at, payload) {
-                return Err(ApplyError::Moved);
-            }
-            self.deadlines.remove(&armed);
+        // The deadline that fell due is spent right after the row's writes
+        // and before the change set's own deadline changes, so an arming
+        // the command makes again outlives the spend.
+        if let Some(spent) = spent {
+            self.deadlines.remove(&spent);
         }
         // A delete takes the row's sub-table rows and deadlines with it, so
         // the change set's own for it go nowhere.
@@ -1065,7 +1337,9 @@ impl Store {
         }
         for change in &changes.deadlines {
             let key = keyed(change.row())?;
-            if gone(change.row(), &key) {
+            // One the command arms on a row its delete keeps is written
+            // after the row's others went: it is what purges the row.
+            if gone(change.row(), &key) && self.trashed(&change.row().type_name, &key).is_none() {
                 continue;
             }
             self.write_deadline(&key, change)?;
@@ -1079,12 +1353,14 @@ impl Store {
         type_name: &str,
         key: &str,
         write: &RowWrite,
+        command: &Command,
     ) -> Result<Option<i64>, ApplyError> {
         let ordinal = self.next_ordinal;
+        let kept = self.trashed(type_name, key).is_some();
         let rows = self.rows.entry(type_name.to_owned()).or_default();
         match write {
             RowWrite::Create { own, owned, .. } => {
-                if rows.contains_key(key) {
+                if kept || rows.contains_key(key) {
                     return Err(ApplyError::Refused(Refusal::new(
                         Code::Conflict,
                         format!("{type_name} {key} already exists"),
@@ -1117,34 +1393,112 @@ impl Store {
                 Ok(Some(row.version))
             }
             RowWrite::Delete {
-                expected_version, ..
+                expected_version,
+                owned,
+                ..
             } => {
                 match rows.get(key) {
                     Some(row) if row.version == *expected_version => {}
                     _ => return Err(ApplyError::Moved),
                 }
-                rows.remove(key);
-                // The row's sub-table rows and deadlines go with it.
-                self.sub_rows
-                    .retain(|at, _| !(at.type_name == type_name && at.key == key));
-                self.deadlines
-                    .retain(|at, _| !(at.type_name == type_name && at.key == key));
+                let Some(mut row) = rows.remove(key) else {
+                    return Err(ApplyError::Moved);
+                };
+                if self.soft_deletes.contains(type_name) {
+                    set_owned(&mut row.owned, owned);
+                    row.version += 1;
+                    self.trash.entry(type_name.to_owned()).or_default().insert(
+                        key.to_owned(),
+                        Trashed {
+                            row,
+                            at: command.now,
+                            by: command.caller.subject.clone(),
+                        },
+                    );
+                } else {
+                    // The row's sub-table rows go with it.
+                    self.drop_sub_rows(type_name, key);
+                }
+                self.drop_deadlines(type_name, key, &[]);
+                Ok(None)
+            }
+            RowWrite::Restore {
+                expected_version,
+                own,
+                owned,
+                ..
+            } => {
+                let mut row = self.take_trashed(type_name, key, *expected_version)?;
+                row.own = merge_patch(&row.own, own);
+                set_owned(&mut row.owned, owned);
+                row.version += 1;
+                let version = row.version;
+                self.rows
+                    .entry(type_name.to_owned())
+                    .or_default()
+                    .insert(key.to_owned(), row);
+                Ok(Some(version))
+            }
+            RowWrite::Purge {
+                expected_version, ..
+            } => {
+                self.take_trashed(type_name, key, *expected_version)?;
+                self.drop_sub_rows(type_name, key);
+                self.drop_deadlines(type_name, key, &[]);
                 Ok(None)
             }
             other => Err(ApplyError::Refused(unknown("row write", other))),
         }
     }
 
+    // take_trashed takes a soft-deleted row held to its version out of the
+    // trash: one that is not there, or moved, has the command run again.
+    fn take_trashed(
+        &mut self,
+        type_name: &str,
+        key: &str,
+        expected_version: i64,
+    ) -> Result<StoredRow, ApplyError> {
+        self.trash
+            .get_mut(type_name)
+            .filter(|rows| {
+                rows.get(key)
+                    .is_some_and(|trashed| trashed.row.version == expected_version)
+            })
+            .and_then(|rows| rows.remove(key))
+            .map(|trashed| trashed.row)
+            .ok_or(ApplyError::Moved)
+    }
+
+    fn drop_sub_rows(&mut self, type_name: &str, key: &str) {
+        self.sub_rows
+            .retain(|at, _| !(at.type_name == type_name && at.key == key));
+    }
+
+    // drop_deadlines clears a row's deadlines, but for the ones it keeps.
+    fn drop_deadlines(&mut self, type_name: &str, key: &str, keeps: &[DeadlineRef]) {
+        self.deadlines.retain(|at, _| {
+            !(at.type_name == type_name && at.key == key)
+                || keeps
+                    .iter()
+                    .any(|kept| kept.use_id == at.use_id && kept.name == at.name)
+        });
+    }
+
     // gone applies a change command's row found gone: its deadlines go, and
-    // its sub-table rows with them, unless the row came back since.
-    fn gone(&mut self, type_name: &str, key: &str) {
+    // its sub-table rows with them, unless the row came back since. A
+    // soft-deleted one keeps its sub-table rows and the deadlines that purge
+    // it (#1360).
+    fn gone(&mut self, type_name: &str, key: &str, keeps: &[DeadlineRef]) {
         if self.row(type_name, key).is_some() {
             return;
         }
-        self.sub_rows
-            .retain(|at, _| !(at.type_name == type_name && at.key == key));
-        self.deadlines
-            .retain(|at, _| !(at.type_name == type_name && at.key == key));
+        if self.trashed(type_name, key).is_some() {
+            self.drop_deadlines(type_name, key, keeps);
+            return;
+        }
+        self.drop_sub_rows(type_name, key);
+        self.drop_deadlines(type_name, key, &[]);
     }
 
     fn write_sub_row(&mut self, at: SubRowKey, change: &SubRowChange) -> Result<(), ApplyError> {
@@ -1223,6 +1577,18 @@ impl Store {
             other => return Err(ApplyError::Refused(unknown("deadline change", other))),
         }
         Ok(())
+    }
+}
+
+// walked is a walk's rows as the core reads them, one page of `limit`.
+fn walked(rows: Vec<(u32, &str, &StoredRow)>, limit: usize) -> LinkedRows {
+    LinkedRows {
+        more: rows.len() > limit,
+        rows: rows
+            .into_iter()
+            .take(limit)
+            .map(|(depth, key, row)| KeyedRow::new(key, row.as_row()).at_depth(depth))
+            .collect(),
     }
 }
 
@@ -1313,6 +1679,8 @@ pub struct MemoryHost {
     attempts: usize,
     ids: IdSource,
     requests: u64,
+    reads: RowFilter,
+    writes: RowFilter,
 }
 
 /// The ids the host makes for a create that names none: the ones queued
@@ -1348,6 +1716,8 @@ impl MemoryHost {
             attempts: MAX_ATTEMPTS,
             ids: IdSource::default(),
             requests: 0,
+            reads: RowFilter::everything(),
+            writes: RowFilter::everything(),
         };
         host.hear();
         host
@@ -1391,6 +1761,39 @@ impl MemoryHost {
     fn hear(&mut self) {
         let hearing = self.hearing();
         self.store.set_hearing(hearing);
+    }
+
+    /// The host with the rows a caller may read, by the caller, the row's
+    /// type, its key and the row, as a table's `@audience` and grants say:
+    /// what a read as the command's caller keeps. Every row without it.
+    pub fn with_read_filter(
+        mut self,
+        keeps: impl Fn(&Caller, &str, &str, &StoredRow) -> bool + 'static,
+    ) -> Self {
+        self.reads = RowFilter(Arc::new(keeps));
+        self
+    }
+
+    /// The host with the rows a caller may write (#1360), as
+    /// [`MemoryHost::with_read_filter`]: what a read of the rows the
+    /// command's caller may write keeps. Every row without it, whatever the
+    /// read filter says.
+    pub fn with_write_filter(
+        mut self,
+        keeps: impl Fn(&Caller, &str, &str, &StoredRow) -> bool + 'static,
+    ) -> Self {
+        self.writes = RowFilter(Arc::new(keeps));
+        self
+    }
+
+    // keeps is whether a read for a command keeps a row: every one for a
+    // rule's own read, and the caller's own by the host's filters.
+    fn keeps(&self, caller: &Caller, whose: Whose, name: &str, key: &str, row: &StoredRow) -> bool {
+        match whose {
+            Whose::Anyones => true,
+            Whose::Readable => (self.reads.0)(caller, name, key, row),
+            Whose::Writable => (self.writes.0)(caller, name, key, row),
+        }
     }
 
     /// The host with a bound of its own on how many times a command runs
@@ -1765,12 +2168,16 @@ impl MemoryHost {
                         }
                         // A kind of read this host does not take is its
                         // own failure, not the caller's or a behavior's.
-                        let answer = self.store.answer(&request).ok_or_else(|| {
-                            Refusal::internal(format!(
-                                "the reference host answers no read of this kind: {}",
-                                serde_json::to_string(&request).unwrap_or_default()
-                            ))
-                        })?;
+                        let keeps = |whose, name: &str, key: &str, row: &StoredRow| {
+                            self.keeps(&command.caller, whose, name, key, row)
+                        };
+                        let answer =
+                            self.store.answer_keeping(&request, &keeps).ok_or_else(|| {
+                                Refusal::internal(format!(
+                                    "the reference host answers no read of this kind: {}",
+                                    serde_json::to_string(&request).unwrap_or_default()
+                                ))
+                            })?;
                         answers.answer(request, answer);
                     }
                 }

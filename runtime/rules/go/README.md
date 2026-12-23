@@ -126,7 +126,7 @@ commands with.
   entry by its use id (`{"Lease": {"token": 3}}`), as the command presents
   them, or as `ExecuteOptions.Preconditions` gives them to a command that
   presents none; the core checks them before it reads the row of an
-  update, a delete or an operation, and refuses any other command that
+  update, a delete, a restore or an operation, and refuses any other command that
   presents one. Nothing of the adapter's reads an entry.
 - It applies a change set as one unit (`Store.Apply`): a create's insert
   after a check that the table holds no row of the key (`conflict`), an

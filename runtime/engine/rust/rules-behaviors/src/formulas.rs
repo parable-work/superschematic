@@ -889,7 +889,7 @@ impl Behavior for Formulas {
     // its formulas read and what they were settled under, and records the
     // override of an overridable field a caller or another behavior wrote.
     fn after_change(&self, cx: &Cx<'_, FormulasConfig>, change: &Change<'_>) -> Hook<()> {
-        if matches!(change, Change::Delete) {
+        if change.removes() {
             return Ok(());
         }
         record_overrides(cx, change)?;

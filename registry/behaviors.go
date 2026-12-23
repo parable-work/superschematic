@@ -125,6 +125,12 @@ type BehaviorDeclaration struct {
 	// a table that composes it gets a change queue, which its change
 	// trigger writes and a @behaviorWorker runs (D103).
 	HearsChanges bool `json:"hearsChanges,omitempty"`
+	// Purges names the deadlines the behavior arms that purge a
+	// soft-deleted row (superschematic_rules::Declaration::purges, #1360):
+	// the only ones a deleted row keeps, each of which deletes it for good
+	// when it falls due. Only a behavior a Rust implementation runs, whose
+	// declaration arms deadlines, names any.
+	Purges []string `json:"purges,omitempty"`
 	// Operations are the operations the behavior adds to a type, beside
 	// the create, get, list, update and delete every schema has.
 	Operations []BehaviorOperation `json:"operations,omitempty"`
@@ -143,8 +149,8 @@ type BehaviorDeclaration struct {
 	// typing indicator, a draft being written.
 	Signals []BehaviorSignal `json:"signals,omitempty"`
 	// PreconditionSchema is the JSON Schema of the entry a caller sends
-	// for the behavior in the preconditions of an update, a delete or an
-	// operation: an object schema that sets "additionalProperties": false,
+	// for the behavior in the preconditions of an update, a delete, a
+	// restore or an operation: an object schema that sets "additionalProperties": false,
 	// as a paramsSchema does. An engine checks a caller's entry against it
 	// and hands it to the behavior's guard. Absent, the behavior takes
 	// none.
@@ -519,7 +525,9 @@ const behaviorNameDescriptor = "a letter A-Z followed by letters and digits"
 // sub-table whose name is not camelCase or repeats, whose key names no
 // string field of it, or whose field is untyped, volatile or named id
 // (checkBehaviorTables); a veto code that is not lowercase snake case of at
-// most 64 characters, or repeats; a Package that is not an npm package
+// most 64 characters, or repeats; a deadline that purges on a behavior that
+// arms none or whose rules are declarative, or one that is not an identifier
+// or repeats (checkBehaviorPurges); a Package that is not an npm package
 // name, or that is RulesPackage on an extension's behavior; a rules crate on a
 // core behavior, or one whose crate is not a Cargo package name, whose
 // path is empty, absolute or not clean, or whose register expression is
@@ -604,6 +612,9 @@ func (r *Registry) RegisterBehavior(spec BehaviorSpec) error {
 		return err
 	}
 	if err := checkBehaviorVetoes(decl); err != nil {
+		return err
+	}
+	if err := checkBehaviorPurges(decl); err != nil {
 		return err
 	}
 	if err := checkBehaviorPaths(decl); err != nil {
@@ -712,6 +723,33 @@ func checkBehaviorCreateParams(decl BehaviorDeclaration) error {
 	}
 	if _, isSchema := params.AdditionalProperties.(map[string]any); params.AdditionalProperties != false && !isSchema {
 		return fmt.Errorf("registry: behavior %s createParamsSchema must set \"additionalProperties\": false or a schema, so no create parameter goes unchecked", decl.Name)
+	}
+	return nil
+}
+
+// checkBehaviorPurges holds the deadlines that purge a soft-deleted row
+// (#1360) to a camelCase name each, named once, on a behavior that arms
+// deadlines and has a Rust implementation: no declarative rule runs on a
+// delete, where one is armed.
+func checkBehaviorPurges(decl BehaviorDeclaration) error {
+	if len(decl.Purges) == 0 {
+		return nil
+	}
+	if !decl.ArmsDeadlines {
+		return fmt.Errorf("registry: behavior %s purges by a deadline (%s) and arms none: set \"armsDeadlines\": true", decl.Name, strings.Join(decl.Purges, ", "))
+	}
+	if decl.Declarative() {
+		return fmt.Errorf("registry: behavior %s purges by a deadline (%s) and its rules are declarative, and none of them runs on a delete, which arms one", decl.Name, strings.Join(decl.Purges, ", "))
+	}
+	seen := map[string]bool{}
+	for _, name := range decl.Purges {
+		if !behaviorFieldName.MatchString(name) {
+			return fmt.Errorf("registry: behavior %s purges deadline %q, which is not an identifier", decl.Name, name)
+		}
+		if seen[name] {
+			return fmt.Errorf("registry: behavior %s purges deadline %q twice", decl.Name, name)
+		}
+		seen[name] = true
 	}
 	return nil
 }

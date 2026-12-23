@@ -157,6 +157,16 @@ pub struct Declaration {
     /// its trigger writes, which a worker of the API runs (D103).
     #[serde(default, skip_serializing_if = "is_false")]
     pub hears_changes: bool,
+    /// The names of the deadlines it arms that purge a deleted row (#1360).
+    /// Only these may be armed on a row a command deletes, and a host keeps
+    /// their arming on the row a soft delete stamps. When one falls due the
+    /// core runs no handler of its own ([`Behavior::deadline`]): it reads the
+    /// soft-deleted row, asks the row's uses what a purge takes along
+    /// ([`Behavior::along`]) and deletes them all for good, or writes nothing
+    /// when the row is no longer soft-deleted. A restore clears them.
+    /// Absent in JSON when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub purges: Vec<String>,
     /// The fields among `fields` it computes at a read and no column holds
     /// (Timers' `deadlines`), which a write of the row does not carry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -422,6 +432,19 @@ impl Declaration {
     pub fn arms_deadlines(mut self) -> Self {
         self.arms_deadlines = true;
         self
+    }
+
+    /// The declaration with a deadline that purges a deleted row (#1360),
+    /// which makes it one that arms deadlines.
+    pub fn purges(mut self, name: impl Into<String>) -> Self {
+        self.arms_deadlines = true;
+        self.purges.push(name.into());
+        self
+    }
+
+    /// Whether a deadline of its name purges a deleted row (#1360).
+    pub fn is_purge(&self, name: &str) -> bool {
+        self.purges.iter().any(|purge| purge == name)
     }
 
     /// The declaration of a behavior that hears its row's writes.
@@ -810,7 +833,17 @@ pub enum GuardRequest<'a> {
         /// reads (Workflow's named state, #817).
         writer: Option<&'a str>,
     },
+    /// The delete of the command's row, or of a row it takes along
+    /// ([`Behavior::along`]).
     Delete,
+    /// The restore of a soft-deleted row (#1360), the command's or one it
+    /// brings back with it, whose patch is empty. A purge asks no guard: the
+    /// row's delete was the one to refuse.
+    Restore {
+        patch: &'a Map<String, Value>,
+        /// The own fields after the patch.
+        after: &'a Map<String, Value>,
+    },
     Operation {
         /// The use whose operation it is.
         use_id: &'a str,
@@ -854,13 +887,14 @@ pub enum GuardRequest<'a> {
 }
 
 impl<'a> GuardRequest<'a> {
-    /// `create`, `update`, `delete`, or the operation's name: what a veto
-    /// refuses.
+    /// `create`, `update`, `delete`, `restore`, or the operation's name:
+    /// what a veto refuses.
     pub fn action(&self) -> &'a str {
         match self {
             GuardRequest::Create { .. } => "create",
             GuardRequest::Update { .. } => "update",
             GuardRequest::Delete => "delete",
+            GuardRequest::Restore { .. } => "restore",
             GuardRequest::Operation { operation, .. } | GuardRequest::Table { operation, .. } => {
                 operation
             }
@@ -922,6 +956,14 @@ pub enum Change<'a> {
         before: &'a Map<String, Value>,
     },
     Delete,
+    /// The restore of a soft-deleted row (#1360).
+    Restore {
+        /// The own fields before the restore's patch.
+        before: &'a Map<String, Value>,
+    },
+    /// The delete for good of a soft-deleted row (#1360), whose delete was
+    /// heard when it was made.
+    Purge,
     /// A writing operation a caller called, or another row's use called
     /// with `call_on()`.
     Operation {
@@ -948,16 +990,98 @@ pub enum Change<'a> {
 }
 
 impl Change<'_> {
-    /// `create`, `update`, `delete`, `operation`, `deadline` or `heard`.
+    /// `create`, `update`, `delete`, `restore`, `purge`, `operation`,
+    /// `deadline` or `heard`.
     pub fn kind(&self) -> &'static str {
         match self {
             Change::Create => "create",
             Change::Update { .. } => "update",
             Change::Delete => "delete",
+            Change::Restore { .. } => "restore",
+            Change::Purge => "purge",
             Change::Operation { .. } => "operation",
             Change::Deadline { .. } => "deadline",
             Change::Heard => "heard",
         }
+    }
+
+    /// Whether it took the row away, a delete or a purge (#1360): its hook
+    /// reads the row as it was and writes nothing on it.
+    pub fn removes(&self) -> bool {
+        matches!(self, Change::Delete | Change::Purge)
+    }
+}
+
+/// What takes rows along ([`Behavior::along`], #1360).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AlongOf {
+    /// The delete of the command's row.
+    Delete,
+    /// Its restore, its own fields as the caller's patch leaves them.
+    Restore,
+    /// Its delete for good, by a deadline that purges
+    /// ([`Declaration::purges`]).
+    Purge,
+}
+
+impl AlongOf {
+    /// `delete`, `restore` or `purge`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AlongOf::Delete => "delete",
+            AlongOf::Restore => "restore",
+            AlongOf::Purge => "purge",
+        }
+    }
+}
+
+/// The rows a use has a delete, a restore or a purge of the command's row
+/// take along, and what it writes with them ([`Behavior::along`], #1360).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Along {
+    /// Rows of the command's row's type, nearest first. The core writes a
+    /// delete's and a purge's in the opposite order, before the command's
+    /// row, so a row goes before the row it points at.
+    pub rows: Vec<AlongRow>,
+    /// The asking use's owned fields to write on the command's row; null
+    /// clears one. A purge writes none.
+    pub set: Map<String, Value>,
+    /// A merge patch of the command's row's own fields, applied after the
+    /// caller's and held to an update's validation. A restore's alone.
+    pub patch: Map<String, Value>,
+    /// Whether the command's row stays, soft-deleted as it is. A purge's
+    /// alone: one that finds more rows than it takes at once purges the
+    /// farthest and arms its deadline again ([`Cx::arm`]) for the rest.
+    pub stays: bool,
+}
+
+/// One row a use has a delete, a restore or a purge take along ([`Along`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AlongRow {
+    pub key: String,
+    /// The row as the walk read it ([`crate::ReadRequest::Below`]), whose
+    /// version its write is held to: the core reads it no second time.
+    pub row: Row,
+    /// The asking use's owned fields to write on it; null clears one. A
+    /// purge writes none.
+    pub set: Map<String, Value>,
+}
+
+impl AlongRow {
+    /// A row a walk read, with nothing to write on it.
+    pub fn new(key: impl Into<String>, row: Row) -> Self {
+        AlongRow {
+            key: key.into(),
+            row,
+            set: Map::new(),
+        }
+    }
+
+    /// The row with an owned field of the asking use's to write.
+    pub fn with(mut self, field: impl Into<String>, value: impl Into<Value>) -> Self {
+        self.set.insert(field.into(), value.into());
+        self
     }
 }
 
@@ -1244,7 +1368,28 @@ pub trait Behavior: Send + Sync + 'static {
         )))
     }
 
-    /// Runs after a create (after every initializer), an update, a delete,
+    /// The rows of the row's type that a delete, a restore or a purge of
+    /// the command's row takes along (#1360): a page's subpages. Asked of
+    /// each use once, about the command's row alone, after its guards, and
+    /// never about a row taken along, so nothing recurses. Each row taken
+    /// along is then written as the command's is, under its own guards and
+    /// after-change hooks as if the caller had asked for it by itself: a
+    /// veto refuses the whole command, without naming the row unless the
+    /// vetoing behavior does. Two uses that name one row take it once, with
+    /// what each sets. The default takes none.
+    ///
+    /// It decides on rows across the table, so it takes the locks that
+    /// serialize them ([`crate::View::lock`]) and reads after them. A write
+    /// it makes itself through the context is held as an after-change
+    /// hook's is: none on a row the command deletes, but a deadline that
+    /// purges it.
+    fn along(&self, cx: &Cx<'_, Self::Config>, what: AlongOf) -> Hook<Along> {
+        let _ = (cx, what);
+        Ok(Along::default())
+    }
+
+    /// Runs after a create (after every initializer), an update, a delete, a
+    /// restore, a purge,
     /// a writing operation a caller called, a deadline, or a write heard
     /// from the outbox whose hearing hooks wrote the row ([`Change::Heard`]),
     /// in list order; and on another row, after a create of it

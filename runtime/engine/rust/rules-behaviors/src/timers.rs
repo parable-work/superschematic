@@ -451,7 +451,7 @@ impl Behavior for Timers {
     // deadlines with it.
     fn after_change(&self, cx: &Cx<'_, TimersConfig>, change: &Change<'_>) -> Hook<()> {
         let written = match change {
-            Change::Delete => return Ok(()),
+            Change::Delete | Change::Purge => return Ok(()),
             Change::Deadline { use_id, .. } | Change::Operation { use_id, .. }
                 if *use_id == cx.use_id() =>
             {

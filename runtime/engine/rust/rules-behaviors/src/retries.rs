@@ -1117,7 +1117,7 @@ impl Behavior for Retries {
 // where it was arm nothing, and the deadline's own command leaves the
 // status in from only when its move was refused.
 fn rearm(cx: &Cx<'_, RetriesConfig>, then: &StatusMove, change: &Change<'_>) -> Hook<()> {
-    if matches!(change, Change::Create | Change::Delete) {
+    if change.removes() || matches!(change, Change::Create) {
         return Ok(());
     }
     let Some(status) = status_of(cx).filter(|status| then.moves_from(status)) else {

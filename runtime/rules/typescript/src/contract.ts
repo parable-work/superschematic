@@ -95,6 +95,8 @@ export type Action =
     }
   | { readonly kind: 'update'; readonly key: string; readonly patch: Readonly<Record<string, unknown>>; readonly listOps?: Readonly<Record<string, ListOp>> }
   | { readonly kind: 'delete'; readonly key: string }
+  /** The restore of a soft-deleted row (#1360), with a patch of its own fields that lands with it: not_found for a key that names no deleted row, a live one's among them. */
+  | { readonly kind: 'restore'; readonly key: string; readonly patch?: Readonly<Record<string, unknown>> }
   | { readonly kind: 'operation'; readonly key: string; readonly useId: string; readonly operation: string; readonly params?: unknown }
   /** An operation of a use on the table as a whole (D104), one its declaration's scope schema gives: no row, so no key, and no preconditions; it reads rows through the read across a table and writes them only through its calls on each. */
   | { readonly kind: 'tableOperation'; readonly useId: string; readonly operation: string; readonly params?: unknown }
@@ -151,15 +153,16 @@ export interface Command {
    * The caller's preconditions (D16, D104): each use's entry by its use id
    * (an implemented use's id is its behavior's name, { Lease: { token: 3 } }),
    * which the core checks against the use's behavior before it reads the
-   * row, and hands that use's guard. Only an update, a delete and an
-   * operation present them; absent or empty for none.
+   * row, and hands that use's guard. Only an update, a delete, a
+   * restore and an operation present them; absent or empty for none.
    */
   readonly preconditions?: Readonly<Record<string, unknown>>;
 }
 
 /** What the core asks the host to read (superschematic_rules::ReadRequest), tagged by kind. Open. */
 export type ReadRequest =
-  | { readonly kind: 'row'; readonly type: string; readonly key: string; readonly asCaller?: boolean }
+  /** One row: with asCaller, one the command's caller may read, and with write beside it one it may write; with deleted, a soft-deleted row and no live one (#1360). */
+  | { readonly kind: 'row'; readonly type: string; readonly key: string; readonly asCaller?: boolean; readonly write?: boolean; readonly deleted?: boolean }
   | { readonly kind: 'hasRows'; readonly type: string }
   | { readonly kind: 'spec'; readonly type: string }
   /**
@@ -215,12 +218,47 @@ export type ReadRequest =
       readonly side: 'before' | 'after';
       readonly except?: readonly string[];
     }
+  /**
+   * The live rows above a row by an own field that holds the key of a row of
+   * the same type (#1360): the row its field names, then the one that row's
+   * names, at most depth, nearest first, answered as a linked read is with
+   * each row's depth and more false. The row it starts from may be live or
+   * deleted, and is not answered. With asCaller, a row the caller may not
+   * read is left out and the walk goes on past it.
+   */
+  | { readonly kind: 'above'; readonly type: string; readonly field: string; readonly key: string; readonly depth: number; readonly asCaller?: boolean }
+  /**
+   * The rows below a row by such a field (#1360): the live ones whose field
+   * holds its key, then those whose field holds one of theirs, at most depth
+   * levels, by level and then by key, after the cursor after when given, at
+   * most limit; with deleted, the soft-deleted ones alone. asCaller and
+   * write keep the rows as a row read's do, and the walk goes on past one
+   * left out. A cycle ends it.
+   */
+  | {
+      readonly kind: 'below';
+      readonly type: string;
+      readonly field: string;
+      readonly key: string;
+      readonly depth: number;
+      readonly after?: Cursor;
+      readonly limit: number;
+      readonly asCaller?: boolean;
+      readonly write?: boolean;
+      readonly deleted?: boolean;
+    }
   /** The row of a key of a use's shared table (Answer sharedRow), a table its behavior keeps for the type's table as a whole rather than per row (D103's step 4: Numbering's counts), with its version. */
   | { readonly kind: 'sharedRow'; readonly type: string; readonly useId: string; readonly table: string; readonly key: string }
   /** The live versions of the types that compose a behavior and that the command's caller may read (Answer specs, D77's primitive 3), in name order: what an operation of the namespace runs over. The host asks its access policy of each type and leaves out one the caller may not read. */
   | { readonly kind: 'composing'; readonly behavior: string }
   /** The permissions each subject holds now (D200), what a rule that reads a permission again at each guard reads of the subjects who signed earlier, and those of each of agents through its agent role (#625); no Agent when agents is absent. */
   | { readonly kind: 'permissions'; readonly subjects: readonly string[]; readonly agents?: readonly string[] };
+
+/** Where a page of a walk below a row ended (superschematic_rules::Cursor, #1360): the last row's distance from the row the walk starts at, and its key. */
+export interface Cursor {
+  readonly depth: number;
+  readonly key: string;
+}
 
 /** One sub-table of a use, as a read across a table names it (superschematic_rules::TableRef, D104): the use's id and the sub-table's declared name. */
 export interface TableRef {
@@ -247,6 +285,8 @@ export interface KeyedRow {
   readonly row: Row;
   /** With a read across a table (D104), the rows of each sub-table it names, by use id and then the table's declared name, each table's in key order, an empty list for a row that has none; absent for a linked or a holding read. */
   readonly tables?: Readonly<Record<string, Readonly<Record<string, readonly SubRow[]>>>>;
+  /** With a walk above or below a row (#1360), the row's distance from it, 1 for the nearest; absent for every other read. */
+  readonly depth?: number;
 }
 
 /** The rows a linked read asks for, and whether more follow (superschematic_rules::LinkedRows). */
@@ -345,9 +385,27 @@ export type RowWrite =
       readonly own: Readonly<Record<string, unknown>>;
       readonly owned: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
     }
-  | { readonly kind: 'delete'; readonly type: string; readonly key: string; readonly expectedVersion: number }
-  /** A row a change command found gone (D103): no write of it; its deadlines go, and its sub-table rows when no row of the key is left at all. */
-  | { readonly kind: 'gone'; readonly type: string; readonly key: string };
+  /** A delete: owned holds the owned fields a soft delete writes with its stamp (#1360), absent when empty, which a hard delete ignores. */
+  | { readonly kind: 'delete'; readonly type: string; readonly key: string; readonly expectedVersion: number; readonly owned?: Readonly<Record<string, Readonly<Record<string, unknown>>>> }
+  /** A soft-deleted row live again (#1360), held to its version, with the own and owned fields that land with it. */
+  | {
+      readonly kind: 'restore';
+      readonly type: string;
+      readonly key: string;
+      readonly expectedVersion: number;
+      readonly own: Readonly<Record<string, unknown>>;
+      readonly owned: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+    }
+  /** A soft-deleted row deleted for good (#1360), with its sub-table rows and its deadlines. */
+  | { readonly kind: 'purge'; readonly type: string; readonly key: string; readonly expectedVersion: number }
+  /** A row a change command found gone (D103): no write of it; its deadlines go, and its sub-table rows when no row of the key is left at all. A soft-deleted row keeps the deadlines keeps names (#1360), absent for none: the ones that purge it. */
+  | { readonly kind: 'gone'; readonly type: string; readonly key: string; readonly keeps?: readonly DeadlineRef[] };
+
+/** A deadline of a row by its use and name (superschematic_rules::DeadlineRef, #1360). */
+export interface DeadlineRef {
+  readonly useId: string;
+  readonly name: string;
+}
 
 /** What happens to a sub-table row, tagged by kind. Open. */
 export type SubRowChange =
@@ -534,6 +592,8 @@ export interface BehaviorDeclaration {
   readonly armsDeadlines?: boolean;
   /** Whether the behavior hears its row's writes, which a table that composes it keeps in a change queue its trigger writes (D103). */
   readonly hearsChanges?: boolean;
+  /** The deadlines it arms that purge a soft-deleted row, by name, the only ones a deleted row keeps (#1360); absent for none. */
+  readonly purges?: readonly string[];
   /** The JSON Schema of the entry a caller presents the behavior as a command's precondition (D16, D104); absent for a behavior that takes none. */
   readonly preconditionSchema?: unknown;
   readonly operations?: readonly DeclaredOperation[];

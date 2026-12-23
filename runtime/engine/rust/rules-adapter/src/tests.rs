@@ -3107,7 +3107,8 @@ fn a_row_a_change_finds_gone_has_its_deadlines_and_sub_table_rows_deleted_unless
         executed.changes.rows,
         [RowWrite::Gone {
             type_name: "Probe".into(),
-            key: KEY.into()
+            key: KEY.into(),
+            keeps: Vec::new(),
         }]
     );
     let any = |text: &str| Statement {
@@ -3990,7 +3991,7 @@ fn the_callers_preconditions_reach_the_command_and_its_uses_guard_and_a_malforme
     );
     assert_eq!(
         refused.message,
-        "preconditions of Order: a create takes no preconditions: an update, a delete or an operation of a row presents them"
+        "preconditions of Order: a create takes no preconditions: an update, a delete, a restore or an operation of a row presents them"
     );
     let prepared = block(run::prepare_create(
         &host,

@@ -204,7 +204,7 @@ type ExecuteOptions struct {
 	// entry by its use id, added to the command's own, an entry here
 	// standing in for the command's of the same use, as TypeScript's and
 	// Rust's adapters merge them: what a repository's WithPreconditions
-	// gives an update, a delete or an operation. The core refuses any other
+	// gives an update, a delete, a restore or an operation. The core refuses any other
 	// command that presents one.
 	Preconditions Preconditions
 	// ExpectedVersion, when non-nil, fences an update or delete of the
@@ -977,7 +977,7 @@ func keyOfCommand(command Command) string {
 	switch command.Action.Kind {
 	case ActionCreate:
 		return command.Action.ID
-	case ActionUpdate, ActionDelete, ActionOperation, ActionDeadline, ActionChange:
+	case ActionUpdate, ActionDelete, ActionRestore, ActionOperation, ActionDeadline, ActionChange:
 		return command.Action.Key
 	}
 	return ""
@@ -1107,6 +1107,14 @@ func settle(ctx context.Context, host Host, core Core, spec TypeSpec, command Co
 	return nil, nil, Internal("%s of %s: the run still asked for reads or locks after %d rounds", command.Action.name(), spec.Name, MaxRounds)
 }
 
+// sameCursor reports whether two walks go on after the same row.
+func sameCursor(a, b *Cursor) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 // sameRequest reports whether a and b ask for one read: each member alike,
 // a read across a table's values and a sub-table read's condition (#588)
 // by their JSON text.
@@ -1114,6 +1122,9 @@ func sameRequest(a, b ReadRequest) bool {
 	if a.Kind != b.Kind || a.Type != b.Type || a.Key != b.Key || a.UseID != b.UseID || a.Table != b.Table ||
 		a.Field != b.Field || a.Value != b.Value || a.After != b.After || a.Limit != b.Limit ||
 		len(a.Equal) != len(b.Equal) || len(a.Where) != len(b.Where) || !slices.Equal(a.Tables, b.Tables) || !slices.Equal(a.Subjects, b.Subjects) || !slices.Equal(a.Agents, b.Agents) ||
+		// A row read as deleted, or as the caller may write it, is another
+		// read than the live row's of the same key (#1360).
+		a.AsCaller != b.AsCaller || a.Write != b.Write || a.Deleted != b.Deleted || a.Depth != b.Depth || !sameCursor(a.Cursor, b.Cursor) ||
 		a.Side != b.Side || !slices.Equal(a.Except, b.Except) {
 		return false
 	}
@@ -1155,6 +1166,9 @@ func jsonText(value any) string {
 func answerOf(ctx context.Context, host Host, request ReadRequest) (Answer, *rawSubRowsCapture, error) {
 	switch request.Kind {
 	case ReadKindRow:
+		if request.Write || request.Deleted {
+			return Answer{}, nil, Internal("the adapter answers no read of this kind: %s", jsonText(request))
+		}
 		table := host.Layout.Types[request.Type]
 		if table == nil {
 			return Answer{Kind: ReadKindRow}, nil, nil
@@ -1942,6 +1956,9 @@ func statementsOf(ctx context.Context, host Host, typeName string, command Comma
 			if write.Key == nil {
 				return nil, Internal("a delete of %s reached the adapter without a key", write.Type)
 			}
+			if len(write.Owned) > 0 {
+				return nil, Internal("the adapter takes no row write of this kind: %s", rawOrJSON(write))
+			}
 			if mine && opts.SoftDelete != nil {
 				soft := sortedAssignments(opts.SoftDelete)
 				sets := make([]string, 0, len(soft)+1+len(table.Fences))
@@ -1977,6 +1994,9 @@ func statementsOf(ctx context.Context, host Host, typeName string, command Comma
 		case RowGone:
 			if write.Key == nil {
 				return nil, Internal("a gone row of %s reached the adapter without a key", write.Type)
+			}
+			if len(write.Keeps) > 0 {
+				return nil, Internal("the adapter takes no row write of this kind: %s", rawOrJSON(write))
 			}
 			gone, err := goneStatements(table, dialect, *write.Key)
 			if err != nil {

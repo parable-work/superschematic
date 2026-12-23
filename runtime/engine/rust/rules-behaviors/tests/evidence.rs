@@ -213,6 +213,7 @@ impl Source for Observer<'_> {
             type_name,
             key,
             as_caller: true,
+            ..
         } = request
         {
             assert!(self.locks.contains(&format!("Evidence/{type_name}/{key}")));

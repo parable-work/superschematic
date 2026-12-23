@@ -288,6 +288,13 @@ func (r *behaviorClassReader) readOptions(class string, marker decoratorRef, out
 			} else {
 				decl.Conflicts = names
 			}
+		case "purges":
+			names, ok := stringList(value)
+			if !ok {
+				bad("a list of the names of the deadlines that purge a deleted row")
+			} else {
+				decl.Purges = names
+			}
 		case "armsDeadlines", "hearsChanges":
 			if value != true {
 				bad("true, or left out")
@@ -335,7 +342,7 @@ func (r *behaviorClassReader) readOptions(class string, marker decoratorRef, out
 			}
 			decl.Rules = data
 		default:
-			r.fail(p, "behavior class %s: @declaresBehavior has no option %s (name, requires, conflicts, armsDeadlines, hearsChanges, vetoes, provides, asks, crate, rules)", class, key)
+			r.fail(p, "behavior class %s: @declaresBehavior has no option %s (name, requires, conflicts, armsDeadlines, hearsChanges, purges, vetoes, provides, asks, crate, rules)", class, key)
 		}
 	}
 	// A behavior's rules are its crate's hooks or its declaration's, not

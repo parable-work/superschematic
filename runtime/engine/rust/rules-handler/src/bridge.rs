@@ -369,6 +369,8 @@ impl Bridge<'_> {
                 type_name,
                 key,
                 as_caller,
+                write: false,
+                deleted: false,
             } => {
                 if *as_caller {
                     // A caller-scoped reference cannot distinguish a hidden
@@ -1022,35 +1024,7 @@ impl Bridge<'_> {
         mut changes: ChangeSet,
         answers: &StoreAnswers,
     ) -> Ran {
-        let create_key = match &command.action {
-            Action::Create { id, .. } => id.clone(),
-            _ => None,
-        };
-        let fill = |row: &mut superschematic_rules::RowRef| {
-            if row.key.is_none() && row.type_name == spec.name {
-                row.key.clone_from(&create_key);
-            }
-        };
-        for write in &mut changes.rows {
-            if let RowWrite::Create { type_name, key, .. } = write {
-                if key.is_none() && *type_name == spec.name {
-                    key.clone_from(&create_key);
-                }
-            }
-        }
-        for sub in &mut changes.sub_rows {
-            fill(&mut sub.row);
-        }
-        for event in &mut changes.events {
-            fill(&mut event.row);
-        }
-        for change in &mut changes.deadlines {
-            match change {
-                DeadlineChange::Arm { row, .. } | DeadlineChange::Clear { row, .. } => fill(row),
-                _ => {}
-            }
-        }
-
+        name_created(spec, command, &mut changes);
         let mut writes = Vec::new();
         for shared in &changes.shared_rows {
             let change = match &shared.change {
@@ -1183,8 +1157,10 @@ impl Bridge<'_> {
                     now_rows.push((type_name, id, Some(after)));
                 }
                 RowWrite::Delete {
-                    expected_version, ..
-                } => {
+                    expected_version,
+                    owned,
+                    ..
+                } if owned.is_empty() => {
                     writes.push(StoreWrite::Delete {
                         type_name: type_name.clone(),
                         id: id.clone(),
@@ -1197,7 +1173,7 @@ impl Bridge<'_> {
                     deleted.insert((type_name.clone(), id.clone()));
                     now_rows.push((type_name, id, None));
                 }
-                RowWrite::Gone { .. } => {
+                RowWrite::Gone { keeps, .. } if keeps.is_empty() => {
                     writes.push(StoreWrite::Gone {
                         type_name: type_name.clone(),
                         id: id.clone(),
@@ -1385,6 +1361,39 @@ pub fn hearing(core: &Core, specs: &BTreeMap<String, TypeSpec>) -> BTreeSet<Stri
         }
     }
     hearing
+}
+
+// name_created gives the row a create makes without an id the key the
+// command holds, wherever the change set names the row.
+fn name_created(spec: &TypeSpec, command: &Command, changes: &mut ChangeSet) {
+    let create_key = match &command.action {
+        Action::Create { id, .. } => id.clone(),
+        _ => None,
+    };
+    let fill = |row: &mut superschematic_rules::RowRef| {
+        if row.key.is_none() && row.type_name == spec.name {
+            row.key.clone_from(&create_key);
+        }
+    };
+    for write in &mut changes.rows {
+        if let RowWrite::Create { type_name, key, .. } = write {
+            if key.is_none() && *type_name == spec.name {
+                key.clone_from(&create_key);
+            }
+        }
+    }
+    for sub in &mut changes.sub_rows {
+        fill(&mut sub.row);
+    }
+    for event in &mut changes.events {
+        fill(&mut event.row);
+    }
+    for change in &mut changes.deadlines {
+        match change {
+            DeadlineChange::Arm { row, .. } | DeadlineChange::Clear { row, .. } => fill(row),
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1399,6 +1399,8 @@ async fn answer_of<S: Store>(
             type_name,
             key,
             as_caller,
+            write: false,
+            deleted: false,
         } => Ok((
             Answer::Row(match layout.table(type_name) {
                 Some(table) if *as_caller => read_row_as_caller(host, store, table, key).await?,
@@ -2335,6 +2337,7 @@ fn fences_of<S: Store>(
                     type_name,
                     key,
                     as_caller,
+                    ..
                 },
                 Answer::Row(row),
             ) => {
@@ -3022,8 +3025,9 @@ async fn statements_of<S: Store>(
             RowWrite::Delete {
                 key,
                 expected_version,
+                owned,
                 ..
-            } => match options.soft_delete.as_ref().filter(|_| mine) {
+            } if owned.is_empty() => match options.soft_delete.as_ref().filter(|_| mine) {
                 Some(soft) => {
                     deleted.push((table, key, false));
                     let mut binder = Binder::new(dialect);
@@ -3057,7 +3061,7 @@ async fn statements_of<S: Store>(
                     )?
                 }
             },
-            RowWrite::Gone { key, .. } => {
+            RowWrite::Gone { key, keeps, .. } if keeps.is_empty() => {
                 statements.extend(gone_of(dialect, table, key)?);
                 continue;
             }

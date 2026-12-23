@@ -169,7 +169,7 @@ impl Behavior for ServiceClock {
 
     fn after_change(&self, cx: &Cx<'_, Self::Config>, change: &Change<'_>) -> Hook<()> {
         match change {
-            Change::Delete => Ok(()),
+            Change::Delete | Change::Purge => Ok(()),
             Change::Deadline { use_id, .. } if *use_id == cx.use_id() => Ok(()),
             _ => reconcile(cx, cx.now(), None),
         }

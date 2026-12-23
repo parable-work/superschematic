@@ -1520,7 +1520,7 @@ impl Behavior for Approvals {
     // gate of the state the row is in. A delete takes the row's sub-table
     // rows with it.
     fn after_change(&self, cx: &Cx<'_, ApprovalsConfig>, change: &Change<'_>) -> Hook<()> {
-        if matches!(change, Change::Delete) {
+        if change.removes() {
             return Ok(());
         }
         let rows = cx.sub_rows(SIGN_OFFS)?;
