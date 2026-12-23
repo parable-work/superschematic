@@ -549,7 +549,7 @@ mod pg {
     use deadpool_postgres::GenericClient;
     use serde_json::{Map, Value};
 
-    use super::super::postgres::{query_rows, Repositories, Tables};
+    use super::super::postgres::{apply_tenant_local, query_rows, Repositories, Tables};
     use super::super::{AccessCaller, Bound, Definition, Error, FindOptions, Values};
     #[cfg(feature = "server")]
     use super::shared::Settings;
@@ -635,8 +635,16 @@ mod pg {
                 .await
         }
 
+        /// Runs a statement in the session's tenant, which it sets first, as
+        /// a repository does: a source's occurrences may be its
+        /// transaction's first read, and row-level security shows none of a
+        /// tenant's to a statement that names no tenant.
         async fn query(&self, sql: &str, args: &[Bound]) -> Result<Vec<Vec<Value>>, Error> {
-            query_rows(self.repositories.client(), sql, args).await
+            let client = self.repositories.client();
+            if self.definition().tables.iter().any(|t| t.tenant_scoped) {
+                apply_tenant_local(client, self.repositories.session()).await?;
+            }
+            query_rows(client, sql, args).await
         }
 
         async fn issue_grant(&self, input: &IssueGrant) -> Result<IssuedGrant, Error> {

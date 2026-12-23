@@ -2,7 +2,7 @@ import { reachesOf, rolesByName } from './access.js';
 import type { Principal } from './auth.js';
 import { accessCallerOf } from './caller.js';
 import { requestIdOf } from './envelope.js';
-import { audienceConditions, ormDialect, ormTenantScope, type PlainRepository } from './orm.js';
+import { audienceConditions, heldQuery, ormDialect, ormTenantScope, type PlainRepository } from './orm.js';
 import { badRequest, methodNotAllowed, problemResponse, unauthorized, type HttpProblem } from './problem.js';
 import { postgresQuery, searchPlan } from './search-query.js';
 import { NoTenantError } from './tenancy.js';
@@ -244,7 +244,7 @@ async function reachOfRow(system: object, grants: readonly CopiedGrant[], table:
 const grantsLock = (database: string) => `search_environment:${database}:grants`;
 const rowLock = (database: string, table: string, key: string) => `search_environment:${database}:${table}:${key}`;
 
-/** The search database's statement runner, as the system. */
+/** The search database as the system, whose statements heldQuery runs: its index may be a tenant's (#923). */
 function indexRunner(index: EnvironmentIndex): OrmShape {
   return (index.orm as OrmShape).asSystem();
 }
@@ -295,7 +295,8 @@ async function copyRows(system: OrmShape, copy: EnvironmentCopy, table: string, 
         if (rowTenant === undefined || rowTenant === null || rowTenant === '') {
           throw new NoTenantError('copyRows: tenant-scoped environment search index requires a tenantId');
         }
-        await index.query(
+        await heldQuery(
+          index,
           `INSERT INTO ${target} AS e (${tCol}, database, source_table, source_key, object, title, body, comments, files, scope, audience, agents, reach, text_hash, embedding, embedding_model, version, indexed_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::uuid[], $12, $13::text[], $14, $15::float8[], $16, $17, now())
            ON CONFLICT (${tCol}, database, source_table, source_key, object) DO UPDATE SET
@@ -308,7 +309,8 @@ async function copyRows(system: OrmShape, copy: EnvironmentCopy, table: string, 
             : [rowTenant, copy.database, table, key, ENVIRONMENT_OBJECT_ROW, '', null, null, null, null, [], 'none', [], null, null, null, String(row.version)]
         );
       } else {
-        await index.query(
+        await heldQuery(
+          index,
           `INSERT INTO ${target} AS e (database, source_table, source_key, object, title, body, comments, files, scope, audience, agents, reach, text_hash, embedding, embedding_model, version, indexed_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::uuid[], $11, $12::text[], $13, $14::float8[], $15, $16, now())
            ON CONFLICT (database, source_table, source_key, object) DO UPDATE SET
@@ -345,7 +347,8 @@ async function copyGrant(system: OrmShape, copy: EnvironmentCopy, key: string): 
     await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [grantsLock(copy.database)]);
     const clearArgs: unknown[] = [copy.database, id];
     const clearTenant = activeTenantId !== undefined ? (clearArgs.push(activeTenantId), ` AND ${tCol} = $${clearArgs.length}`) : '';
-    await index.query(
+    await heldQuery(
+      index,
       `UPDATE ${target} SET reach = ARRAY(SELECT e FROM unnest(reach) AS e WHERE e <> $2 AND left(e, length($2) + 1) <> $2 || ':' ORDER BY e)
        WHERE database = $1${clearTenant} AND EXISTS (SELECT 1 FROM unnest(reach) AS e WHERE e = $2 OR left(e, length($2) + 1) = $2 || ':')`,
       clearArgs
@@ -364,7 +367,8 @@ async function copyGrant(system: OrmShape, copy: EnvironmentCopy, key: string): 
         addArgs.push(activeTenantId);
         extra += ` AND ${tCol} = $${addArgs.length}`;
       }
-      await index.query(
+      await heldQuery(
+        index,
         `UPDATE ${target} SET reach = ARRAY(SELECT DISTINCT e FROM unnest(array_append(COALESCE(reach, '{}'), $3)) AS e ORDER BY e)
          WHERE database = $1 AND source_table = $2 AND object = '${ENVIRONMENT_OBJECT_ROW}' AND text_hash IS NOT NULL${extra}`,
         addArgs
@@ -458,7 +462,7 @@ export async function reindexEnvironmentSearch(orm: object, copy: EnvironmentCop
         readArgs.push(activeTenantId);
         where += ` AND ${tCol} = $${readArgs.length}`;
       }
-      const { rows } = await system.query(`SELECT source_key FROM ${definition.index} WHERE ${where} ORDER BY source_key LIMIT ${batch}`, readArgs);
+      const { rows } = await heldQuery(system, `SELECT source_key FROM ${definition.index} WHERE ${where} ORDER BY source_key LIMIT ${batch}`, readArgs);
       const keys = rows.map(row => String(row.source_key));
       count += (await copyRows(system, copy, table, definition, keys, grants)).size;
       kept.push(...keys);
@@ -467,7 +471,7 @@ export async function reindexEnvironmentSearch(orm: object, copy: EnvironmentCop
     }
     const delArgs: unknown[] = [copy.database, table, kept];
     const delTenant = activeTenantId !== undefined ? (delArgs.push(activeTenantId), ` AND ${tCol} = $${delArgs.length}`) : '';
-    await index.query(`DELETE FROM ${target} WHERE database = $1 AND source_table = $2${delTenant} AND (text_hash IS NULL OR NOT (source_key = ANY($3::text[])))`, delArgs);
+    await heldQuery(index, `DELETE FROM ${target} WHERE database = $1 AND source_table = $2${delTenant} AND (text_hash IS NULL OR NOT (source_key = ANY($3::text[])))`, delArgs);
   }
   return count;
 }

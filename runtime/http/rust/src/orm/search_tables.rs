@@ -1142,7 +1142,7 @@ mod pg {
     /// system does, where row-level security holds the source's. When `tx`
     /// is a savepoint, that lasts until the caller's transaction ends, as
     /// `Repositories::as_system`'s does.
-    async fn index_as_system<C: GenericClient + Sync>(
+    pub(super) async fn index_as_system<C: GenericClient + Sync>(
         tx: &C,
         tenant_scoped: bool,
     ) -> Result<(), Error> {

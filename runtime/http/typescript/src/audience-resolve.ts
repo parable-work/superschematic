@@ -1,3 +1,5 @@
+import { heldQuery } from './orm.js';
+
 /*
 An audience resolved through a queue (D156, #734).
 
@@ -42,7 +44,7 @@ export interface ResolveAudienceOptions {
 export const AUDIENCE_RESOLVE_BATCH = 500;
 
 interface ResolveOrm {
-  asSystem(): { query(text: string, values: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
+  asSystem(): object;
 }
 
 interface ResolveRepository {
@@ -68,7 +70,7 @@ export async function resolveAudience(orm: object, message: AudienceResolving, o
   let after: string | null = null;
   let resolved = 0;
   for (;;) {
-    const row: Record<string, unknown> | undefined = (await system.query(statement, [message.parentKey, after, batch])).rows[0];
+    const row: Record<string, unknown> | undefined = (await heldQuery(system, statement, [message.parentKey, after, batch])).rows[0];
     const n = Number(row?.resolved ?? 0);
     resolved += n;
     if (n === 0 || row?.last === null || row?.last === undefined) return resolved;

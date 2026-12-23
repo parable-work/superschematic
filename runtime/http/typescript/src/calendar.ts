@@ -3,7 +3,7 @@ import { GRANT_TOKEN_PREFIX, grantEnded, grantTokenHash, issueGrant, revokeGrant
 import { requestIdOf } from './envelope.js';
 import { badRequest, notFound, problemResponse, unauthorized, type HttpProblem } from './problem.js';
 import { sha256 } from './sha256.js';
-import { ormDialect, type PlainRepository } from './orm.js';
+import { heldQuery, ormDialect, type PlainRepository } from './orm.js';
 import { quoteIdentifier as quote } from './sql-text.js';
 import { uuidFromDb } from './uuid.js';
 
@@ -211,7 +211,9 @@ async function occurrencesOf(db: OrmShape, repository: RepositoryShape, source: 
   const [p1, p2] = sqlite ? ['?1', '?2'] : ['$1', '$2'];
   // A wall due (Temporal.LocalDateTime) is its canonical text, 2026-10-31T09:00:00: SQLite's column holds it, and Postgres writes a TIMESTAMP's JSON so, where pg would read the column as a Date in the process's zone.
   const due = sqlite ? quote(occ.due) : `(to_jsonb(${quote(occ.due)}) #>> '{}')`;
-  const { rows } = await db.asSystem().query(
+  // Held to the tenant the caller reads in; whose rows the caller may see is the repository's read, below.
+  const { rows } = await heldQuery(
+    db,
     `SELECT ${quote(occ.row)} AS row, ${quote(occ.key)} AS key, ${due} AS due, ${quote(occ.dueAt)} AS due_at, ${quote(occ.state)} AS state FROM ${quote(occ.table)} WHERE ${quote(occ.dueAt)} >= ${p1} AND ${quote(occ.dueAt)} < ${p2} ORDER BY ${quote(occ.dueAt)}, ${quote(occ.key)} LIMIT ${limit + 1}`,
     [from, to]
   );
