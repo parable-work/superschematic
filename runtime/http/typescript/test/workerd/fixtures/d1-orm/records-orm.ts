@@ -224,11 +224,13 @@ export const fixtureReferencesDbRules: RulesLayout = {
             },
             {
               "name": "markRead",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             },
             {
               "name": "follow",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             },
             {
               "name": "listMessages",

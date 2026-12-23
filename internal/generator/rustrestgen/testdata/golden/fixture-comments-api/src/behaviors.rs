@@ -98,11 +98,13 @@ pub const RULES_LAYOUT: &str = r#"{
             },
             {
               "name": "markRead",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             },
             {
               "name": "follow",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             },
             {
               "name": "listMessages",
@@ -695,11 +697,13 @@ pub const RULES_LAYOUT: &str = r#"{
             },
             {
               "name": "markRead",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             },
             {
               "name": "follow",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             },
             {
               "name": "listMessages",
