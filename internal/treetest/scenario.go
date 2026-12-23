@@ -65,6 +65,7 @@ var cases = []struct {
 	{"one row a delete took restores alone, with its own part", nil, partRestore},
 	{"a restore names a new parent, and one that is deleted is refused", nil, newParent},
 	{"a move takes null for the top, and needs a parent", nil, moves},
+	{"a tool's move takes null for the top, and needs a parent", nil, toolMoves},
 	{"a copy takes null for the top", func(t Table) bool { return !t.Levels }, copyToTop},
 	{"a purge deletes at its time the row and all deleted below it", nil, purge},
 	{"a purge of a row restored meanwhile deletes nothing", nil, purgeOfRestored},
@@ -410,6 +411,43 @@ func moves(t *testing.T, w *tree) {
 	}
 }
 
+// toolMoves holds the API's MCP tool to the route's three states (#1360).
+func toolMoves(t *testing.T, w *tree) {
+	root := w.create(t, "tool", "")
+	a := w.create(t, "tool a", root)
+	b := w.create(t, "tool b", a)
+	// A tool with no argument for its body sends an empty one.
+	below := w.ask(t, "POST", "mcp", body{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": body{
+		"name": strings.ToLower(w.Name) + "_tree_subtree", "arguments": body{"id": root},
+	}})
+	if !strings.Contains(below.text, b) {
+		t.Errorf("%s: %s, want both rows below", below.asked, below.text)
+	}
+	for _, c := range []struct {
+		sent    body
+		refused string
+		parent  string
+	}{{body{"id": b}, "invalid_argument", a}, {body{"id": b, "parent": nil}, "", ""}, {body{"id": b, "parent": root}, "", root}} {
+		said := w.ask(t, "POST", "mcp", body{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": body{
+			"name": strings.ToLower(w.Name) + "_tree_move_to", "arguments": c.sent,
+		}})
+		var result struct {
+			Result *struct {
+				IsError bool
+			}
+		}
+		if err := json.Unmarshal([]byte(said.text), &result); err != nil || result.Result == nil {
+			t.Fatalf("%s: %v: %s", said.asked, err, said.text)
+		}
+		if result.Result.IsError != (c.refused != "") || !strings.Contains(said.text, c.refused) {
+			t.Errorf("%s: %s, want the refusal %q", said.asked, said.text, c.refused)
+		}
+		if parent := w.get(t, b).parent(); parent != c.parent {
+			t.Errorf("after the tool's move with %v the row is under %q, want %q", c.sent, parent, c.parent)
+		}
+	}
+}
+
 // copyToTop holds the parameter's three states alone (#1360): what a copy
 // copies is not the scenario's yet.
 func copyToTop(t *testing.T, w *tree) {
@@ -549,7 +587,9 @@ func createAgainstDelete(t *testing.T, w *tree) {
 		switch strings.TrimSpace(got[1].refusal()) {
 		case "200":
 			w.hold(t, title, title+" deleted; "+title+" child deleted with "+title)
-		case w.noParent():
+		// The delete may commit between an audience's check of the parent and
+		// Tree's, so both refusals are right on every table.
+		case w.noParent(), "409 parent_deleted":
 			w.hold(t, title, title+" deleted")
 		default:
 			t.Errorf("%s: %s", got[1].asked, got[1].text)

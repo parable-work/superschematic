@@ -332,6 +332,8 @@ func (s *server) send(r request) (answer, error) {
 	if body != nil {
 		asked.Header.Set("Content-Type", "application/json")
 	}
+	// The MCP endpoint wants both.
+	asked.Header.Set("Accept", "application/json, text/event-stream")
 	asked.Host = r.as.host
 	asked.Header.Set("Authorization", "Bearer "+base62(r.as.id)+"~")
 	response, err := client.Do(asked)
@@ -343,6 +345,7 @@ func (s *server) send(r request) (answer, error) {
 	if err != nil {
 		return out, err
 	}
+	text = bytes.TrimPrefix(text, []byte("event: message\ndata: "))
 	out.status, out.text = response.StatusCode, string(text)
 	if err := json.Unmarshal(text, &out.body); err != nil {
 		return out, fmt.Errorf("%s: %d %s: %w", out.asked, out.status, text, err)
