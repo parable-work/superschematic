@@ -1856,9 +1856,9 @@ It takes a [`batch`](#a-batch-of-rows), at
 `POST /api/folders/batch-restore-folder`. Its MCP tool says it is not
 destructive. The TypeScript, Go and Rust servers serve both shapes, on
 Postgres and SQLite. The load refuses them on a table with no `deletedAt`
-and on a projection. A table that composes behaviors has the routes, and
-its repository refuses the restore
-([Restore a row](/superschematic/guides/database-tables/#restore-a-row)).
+and on a projection. A table that composes behaviors restores through
+their core, which may refuse it
+([Restore a row that has behaviors](/superschematic/guides/database-tables/#restore-a-row-that-has-behaviors)).
 
 A generated resource UI shows live rows, so it leaves both out and the
 build says so. Their operation models are there to build a trash page
@@ -4046,7 +4046,9 @@ fired again, and neither do Timers' own operations (`fireTimer`,
 `resetTimer`, `snoozeTimer`) and its other deadlines: they write Timers'
 state alone, and a snooze outlasts the command that made it. A write
 beside the row, a message of its conversation (`Comments`), moves no
-version of the row and starts nothing. An `updatedAt` column is no
+version of the row and starts nothing. A soft delete drops a row's
+deadlines, and a restore arms the pending ones again, each at its own
+time, and starts this one again (#1360). An `updatedAt` column is no
 substitute: a repository stamps it in its statement, after the behaviors
 have run. Each write of the row rewrites the deadline's sub-table row and
 replaces its message in the deadline queue, in the write's transaction.

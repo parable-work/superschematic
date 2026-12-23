@@ -102,6 +102,10 @@ already reached, warning first. Delivery can retry. Deduplicate
 notifications by ticket ID, cycle and event kind. Reaching the target
 leaves the Workflow state unchanged.
 
+The clock runs on while a row is soft-deleted, and tells nothing. A
+restore arms the warning and the breach again, and one already reached is
+told once, at once.
+
 ## Replay the example
 
 From the repository root, run the fixture against the in-memory host.
