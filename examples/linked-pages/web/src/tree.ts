@@ -132,6 +132,7 @@ export class PageTree {
 
   /** Runs what the person asked for. When the wiki refuses it, says why and draws what is there. */
   private async attempt(run: () => Promise<void>): Promise<void> {
+    this.options.say('');
     try {
       await run();
     } catch (error) {

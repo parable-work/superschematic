@@ -58,7 +58,8 @@ function view(shown?: 'page' | 'trash'): void {
 /** What names other pages: the tree, the pages above the title and the lists to link from. */
 async function around(): Promise<void> {
   const id = openId;
-  const [pages, above] = await Promise.all([wiki.pages(), id ? wiki.above(id) : []]);
+  // A page deleted this moment is in none; its editor tells of it.
+  const [pages, above] = await Promise.all([wiki.pages(), id ? wiki.above(id).catch(() => []) : []]);
   if (id !== openId) return;
   at('above').replaceChildren(...above.map(page => element('li', pageLink(page.id, page.title))));
   for (const [id, label] of [['link', 'Link to…'], ['card', 'Page card…']] as const) {
@@ -122,7 +123,7 @@ async function trash(): Promise<void> {
   shows++;
   leave();
   say('');
-  await showTrash({ wiki, place: at('deleted'), onRestored: id => void show(id), say });
+  await showTrash({ wiki, place: at('deleted'), onRestored: id => void show(id).then(() => tree.focus(id)), say });
   view('trash');
   await around();
 }

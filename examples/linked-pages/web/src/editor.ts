@@ -23,12 +23,17 @@ export interface OpenPageOptions {
 
 export async function openPage({ wiki, id, place, onOpen, onChange, onGone }: OpenPageOptions) {
   let binding: RichTextBinding | undefined;
+  let closed = false;
   const session = createCollaborativeSession(bindCollaborativeRow(wiki.sdk.page.collaborative, id), {
     createDoc: () => new LoroDoc(),
     onPresence: event => binding?.receivePresence(event),
     onReset: ({ doc }) => binding?.rebind(doc),
-    // A session that closes on an error is one the server ended.
-    onStateChange: ({ status, lastError }) => void (status === 'closed' && lastError && onGone?.()),
+    // A session closed by nobody here is one the server ended.
+    onStateChange: ({ status }) => {
+      if (status !== 'closed' || closed) return;
+      closed = true;
+      onGone?.();
+    },
   });
   await session.connect();
 
@@ -45,6 +50,7 @@ export async function openPage({ wiki, id, place, onOpen, onChange, onGone }: Op
   const editor = new Editor({ element: place, extensions: [...richTextExtensions(bound), linkedPages(wiki, onOpen)], onUpdate: () => onChange?.() });
 
   const close = (): void => {
+    closed = true;
     editor.destroy();
     bound.destroy();
     session.disconnect();

@@ -163,7 +163,7 @@ function sidebar(wiki: Wiki, agree = true) {
   const said: string[] = [];
   const opened: string[] = [];
   let gone = 0;
-  const say = (words: string) => void said.push(words);
+  const say = (words: string) => void (words && said.push(words));
   const ask = (question: string) => (say(question), agree);
   const open = (id: string) => void opened.push(id);
   const tree = new PageTree({ wiki, place, onOpen: open, onAdded: open, onGone: () => void gone++, say, ask });
@@ -327,11 +327,19 @@ test('a page is deleted only when the person agrees', async () => {
 
 test('a person who has a deleted page open is told', async () => {
   const id = await newPage('Fleeting', 'Not for long.');
-  let gone = false;
-  const page = await openPage({ wiki: bob, id, place: document.createElement('div'), onGone: () => (gone = true) });
+  let told = 0;
+  const page: OpenPage = await openPage({
+    wiki: bob,
+    id,
+    place: document.createElement('div'),
+    onGone: () => {
+      told++;
+      page.close();
+    },
+  });
   await ann.sdk.pages.deletePage(id);
-  await until('Bob told', () => gone);
-  page.close();
+  await until('Bob told', () => told > 0);
+  expect(told).toBe(1);
 });
 
 test('the search and the backlinks leave out what is deleted', async () => {
