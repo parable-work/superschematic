@@ -10,7 +10,7 @@ use common::{admin, object, Host};
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Caller, Code};
 use superschematic_rules_handler::filter::Sort;
-use superschematic_rules_handler::Request;
+use superschematic_rules_handler::{Request, Store, StoreWrite, Unit};
 
 const HOUR: i64 = 3_600_000;
 
@@ -1236,4 +1236,80 @@ fn a_create_gives_an_aliased_name_and_an_update_cannot() {
         .unwrap_err();
     assert_eq!(refused.code, Code::InvalidInstance, "{}", refused.message);
     assert_eq!(host.get("Company", &id).expect("read")["name"], "Acme");
+}
+
+/// Development mode holds no row to an audience, so it takes no type that
+/// declares one, and answers nothing about rows while one an earlier
+/// release published is live.
+#[test]
+fn development_mode_takes_no_audience() {
+    let page = |audience: bool| {
+        let mut document = json!({"name": "Page", "fields": [
+            {"name": "id", "typeRef": {"name": "Identity.UUID"}, "key": true},
+            {"name": "owner", "typeRef": {"name": "Identity.UUID"}, "required": true}
+        ]});
+        if audience {
+            document["audience"] = json!({"owner": "owner", "default": "private"});
+        }
+        document
+    };
+    let mut host = Host::new();
+    let refused = host.refused(&Request::Define {
+        document: page(true),
+    });
+    assert_eq!(refused.code, Code::InvalidSchema, "{refused:?}");
+    assert!(refused.message.contains("runtime mode"), "{refused:?}");
+
+    // A draft kept before is not published either.
+    let write = |host: &mut Host, write: StoreWrite| {
+        host.store.begin().expect("a transaction");
+        host.store
+            .apply(&Unit::of(vec![write]))
+            .expect("the write applies");
+        host.store.commit().expect("it commits");
+    };
+    write(
+        &mut host,
+        StoreWrite::PutDraft {
+            type_name: "Page".into(),
+            document: page(true),
+        },
+    );
+    let publish = Request::Publish {
+        type_name: "Page".into(),
+        discard: false,
+        renames: Vec::new(),
+    };
+    assert_eq!(host.refused(&publish).code, Code::InvalidSchema);
+
+    host.publish(order());
+    host.create("Order", json!({"title": "Desk"}))
+        .expect("an order");
+    write(
+        &mut host,
+        StoreWrite::PutVersion {
+            type_name: "Page".into(),
+            version: 1,
+            document: page(true),
+        },
+    );
+    let id = "00000000-0000-4000-8000-000000000001";
+    for request in [
+        json!({"kind": "get", "type": "Page", "id": id}),
+        json!({"kind": "list", "type": "Page"}),
+        json!({"kind": "create", "type": "Page", "data": {"owner": id}}),
+        json!({"kind": "aggregate", "type": "Page", "measures": [{"name": "n", "op": "count"}]}),
+        json!({"kind": "list", "type": "Order"}),
+    ] {
+        let request: Request = serde_json::from_value(request).expect("a request");
+        let refused = host.refused(&request);
+        assert_eq!(refused.code, Code::Conflict, "{request:?}: {refused:?}");
+        assert!(refused.message.contains("Page"), "{refused:?}");
+    }
+
+    // A version without it serves again.
+    host.publish(page(false));
+    host.create("Page", json!({"id": id, "owner": id}))
+        .expect("a page");
+    assert_eq!(host.list("Order", Value::Null).len(), 1);
 }

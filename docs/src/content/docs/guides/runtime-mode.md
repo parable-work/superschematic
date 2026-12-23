@@ -81,13 +81,10 @@ mode. Its rows live in its table: a field is a column, a relation a
 foreign key, a behavior's fields columns of the table, and its
 collections sub-tables beside it.
 
-A publish whose documents hold a table that declares `@audience` is
-refused, and so is its plan, naming the table (`invalid_schema`, class
-`PlanError`). The handler serves a type's rows by
-[the access policy](/superschematic/guides/development-mode/#the-access-policy),
-which decides for a type, and holds no row to an audience. Take
-`@audience` off the table, or serve it from a compiled build, whose
-repositories hold every read and write to it.
+A table may declare
+[`@audience`](/superschematic/guides/api-routes/#a-tables-audience), and
+the handler holds each of its rows to it (see
+[Rows only some callers see](#rows-only-some-callers-see)).
 
 Development mode's General documents publish as they are, each an
 instance type and its behaviors. They publish as the tables `format
@@ -305,6 +302,104 @@ does. It reaches no row that points at it, since a foreign key fires on a
 delete and not on an update. A create of a deleted row's key is a
 `conflict`, and a relation to it is refused as a row that does not exist.
 
+## Rows only some callers see
+
+A type whose table declares
+[`@audience`](/superschematic/guides/api-routes/#a-tables-audience) gives
+each row who may read it, comment on it and change it, by the rule a
+compiled server keeps (#1325). The access policy decides first, for the
+type, and the audience then narrows it to the caller's rows. Its
+decorator reads the same in both modes: `inheritFrom`, `default`,
+`agents`, [`levels`](/superschematic/guides/api-routes/#read-comment-edit),
+`sharePermission` and `operationLevels`.
+
+The plan writes the columns, indexes and triggers a build writes, and the
+database resolves each row's audience, through its parents where it
+inherits. A publish that gives a table with rows an audience, or changes
+one, resolves every row in the plan's own steps, as a migration does.
+
+- **Reads.** A get, a lookup, a list, an aggregate, a filter through a
+  relation and the values a behavior computes answer the rows the caller
+  may read. A list, a lookup and an aggregate are held in their query, so
+  a page is full and a count counts no other row. A row the caller may
+  not read is the `404` of a key no row holds.
+- **Writes.** Whoever reads a row of a table without levels may write it.
+  On a table with levels an update or a delete needs the last one, and a
+  behavior's operation the level its declaration or `operationLevels`
+  gives. A caller who reads the row and lacks the level is answered `403
+  forbidden`, with the level in `details.needs`. Changing whom a row is
+  shared with, its owner included, needs its owner or an editor who holds
+  `sharePermission`, and is otherwise a `403` whose `details.needs` is
+  `share`.
+- **Relations.** A write that points a row at one its caller may not read
+  is refused as one that points at no row. A create under the row an
+  audience inherits from, and a move there, need that row's last level.
+- **What a refusal names.** A unique key held by a row the caller may not
+  read is a `conflict` that names the fields and not the row. A delete
+  that such a row restricts does not name it, and the answer to a delete
+  leaves out the rows it took with it that the caller could not read.
+- **Operations of the table.** They read the caller's rows, and a row one
+  writes must be a row the caller may write. An operation of the
+  namespace reads the caller's rows too. One that writes is refused to
+  every caller but `system` where a type that composes its behavior
+  declares an audience.
+- **Events and signals.** A page and a stream carry the events of rows
+  the caller may read as the rows stand at the read, and none of a row
+  that is gone. `next`, `more` and `after=head` count those alone. A
+  cursor is a place in the whole queue, so a gap between two says that
+  the queue holds events of other rows, and no more. A signal reaches the
+  streams of callers who may read its row.
+
+`effectiveAudience`, `effectiveAgents` and the later levels' lists are
+the database's. `describe` marks them `readOnly`, the tools' inputs leave
+them out, and a write that gives one changes nothing.
+
+### Who the caller is
+
+An audience names principals by their UUIDs, so what the host passes as
+the `Caller` decides which rows it reads:
+
+- `subject` is the caller's own id. One that is no UUID, such as a
+  service's name, is named by no audience: it reads the rows everyone may
+  and no other. Give a service that must read more a UUID and name it in
+  the rows, or a team's.
+- `teams` lists the ids of the teams it belongs to. Runtime mode resolves
+  no [team](/superschematic/guides/api-routes/#teams), since it runs no
+  authenticator. Your host reads them, teams of teams included, when it
+  builds the caller:
+
+  ```rust
+  let caller = Caller::new(user_id, permissions).in_teams(team_ids);
+  ```
+
+- `kind` says whether it is an `agent`. An agent run also holds what its
+  `acting_for` holds, as far as each row's agent access goes. Set it from
+  what your host verified. An `Acting-For` header that names a subject
+  the host did not is refused to an agent run without the permission
+  `actFor`, in a namespace where a type declares an audience.
+- The background's own caller, `system`, runs the deadlines and the
+  change queue and reads and writes every row, as a compiled server's
+  jobs do. Authenticate no caller under that name.
+
+An owner is the type's own field, `createdBy` unless the decorator names
+another. A create that gives no `createdBy` stamps the caller's subject.
+One that names another principal gives the row away.
+
+### What is refused
+
+- A table whose audience names a
+  [`queue`](/superschematic/reference/decorators/) is refused at the
+  publish and at its plan, naming the table (`invalid_schema`, class
+  `PlanError`): the worker that passes the audience down is generated
+  code. Leave `queue` out, and a parent's change resolves its children in
+  its own transaction.
+- [Development mode](/superschematic/guides/development-mode/) takes no
+  type with an audience: it keeps rows in JSON columns, where no trigger
+  resolves one. Add the decorator when you publish to runtime mode. A
+  [move with rows](#from-development-mode-with-its-rows) gives each row
+  the declaration's default, or the audience its own `audience` and
+  `audienceNamed` fields give.
+
 ## A runner that is a job
 
 On a platform whose migration runner is a job, such as gcp's migration
@@ -468,7 +563,9 @@ let moved = runtime.publish_from(&mut dev, &Publish::default().service("jobs-db"
    store's types are live at, each document once.
 3. It replays each row as a create through its type's rules, as the
    host's runner, after the rows its relations point at. A row carries its
-   own fields and its id alone: a behavior's state starts fresh.
+   own fields and its id alone: a behavior's state starts fresh. Where a
+   type declares an audience, the replay runs as `system`, so no row is
+   held to the runner's.
 4. It lists each row the runtime refused with its refusal, and the rest
    move. The answer is the publish's, with `rows`.
 
@@ -508,8 +605,8 @@ generated routes.
   The Go library (`runtime/rules-handler/go`) serves development mode's
   host loop and store alone so far; runtime mode in Go and the Python
   library are later steps.
-- A table with an audience: the handler's reads and writes of a runtime
-  type held to its `@audience`, which a publish refuses until then
+- An audience whose `queue` passes it down, `@searchable`, `@references`
+  and `@attachments`
   ([#1325](https://github.com/parable-work/superschematic/issues/1325)).
 - A move of rows into a database that holds rows, or of a behavior's
   state; a row of a cycle of relations, which is refused; and rows a

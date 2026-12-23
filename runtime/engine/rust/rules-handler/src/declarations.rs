@@ -50,6 +50,11 @@ pub struct DeclaredOperation {
     /// asked of the policy as a read (`"asks": "read"`, D77: Comments'
     /// markRead and follow).
     pub asks_read: bool,
+    /// The level of a row's audience its caller needs, as the file gives it
+    /// (`"level"`, #1324: Comments' `post` is `comment`); empty for none,
+    /// which is `read` for one that reads or asks read and `edit` for one
+    /// that writes ([`crate::audience::Audience::operation_needs`]).
+    pub level: String,
     pub description: String,
     /// Its parameters' JSON Schema, as the file gives it.
     pub params: Value,
@@ -371,6 +376,7 @@ fn read(file: &Value) -> Result<Declared, String> {
                 writes: operation.get("writes") == Some(&Value::Bool(true)),
                 table: scope == Some("schema"),
                 asks_read: operation.get("asks").and_then(Value::as_str) == Some("read"),
+                level: text(operation.get("level")),
                 description: text(operation.get("description")),
                 params: operation
                     .get("paramsSchema")

@@ -100,6 +100,7 @@ const caller = {
   kind: 'agent',
   actingForKind: 'user',
   agent: 'triage',
+  teams: ['triagers'],
   assurance: { signedInAt: 1000, userVerified: true },
   channel: 'sms',
   exactPermissions: true,

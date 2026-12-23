@@ -762,3 +762,44 @@ fn blueprint_child_create_checks_write_access_on_child_type() {
         .expect("list steps");
     assert_eq!(steps["items"].as_array().map(Vec::len), Some(1));
 }
+
+/// A filter through a relation reads the relation's target, so it asks the
+/// policy about that type as a read of it does.
+#[test]
+fn a_filter_through_a_relation_asks_about_the_type_it_reaches() {
+    let mut host = Guarded::new(json!("permission"));
+    let all = Caller::new("all", ["Folder", "Page"]);
+    let folder =
+        json!({"name": "Folder", "fields": [{"name": "name", "typeRef": {"name": "string"}}]});
+    let page = json!({"name": "Page", "fields": [
+        {"name": "title", "typeRef": {"name": "string"}},
+        {"name": "folder", "typeRef": {"name": "Folder"}, "relation": {"type": "Folder"}}
+    ]});
+    for document in [folder, page] {
+        let type_name = document["name"].as_str().expect("a name").to_owned();
+        host.as_(&all, &Request::Define { document })
+            .expect("defined");
+        let publish = Request::Publish {
+            type_name,
+            discard: false,
+            renames: Vec::new(),
+        };
+        host.as_(&all, &publish).expect("published");
+    }
+    let through = json!({"anyOf": [{"title": {"eq": "x"}}, {"folder": {"name": {"eq": "Plans"}}}]});
+    for request in [
+        json!({"kind": "list", "type": "Page", "filter": through}),
+        json!({"kind": "aggregate", "type": "Page", "filter": through, "measures": [{"name": "n", "op": "count"}]}),
+    ] {
+        let request: Request = serde_json::from_value(request).expect("a request");
+        let one = Caller::new("one", ["Page.read"]);
+        let refused = host.as_(&one, &request).expect_err("Folder is not its");
+        assert_eq!(refused.code, Code::Forbidden);
+        assert!(
+            refused.message.contains("one may not read Folder"),
+            "{refused:?}"
+        );
+        let both = Caller::new("both", ["Page.read", "Folder.read"]);
+        host.as_(&both, &request).expect("both types are its");
+    }
+}

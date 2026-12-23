@@ -3,7 +3,8 @@
 //! fixture-audience-levels-api's generated router over
 //! fixture-audience-levels-db's Rust repositories, on the database the
 //! store module opens. The cases are the TypeScript server's (tsrestgen's
-//! audience_levels_runtime.test.ts), and the last three the Rust server's.
+//! audience_levels_runtime.test.ts), and the first and the last three the
+//! Rust server's.
 //!
 //! A request names its caller in its Authorization header:
 //! `<subject>:<permissions>` is a user holding those permissions, and
@@ -12,6 +13,7 @@
 
 mod store;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use api::runtime::orm::{Error, Values};
@@ -228,6 +230,81 @@ fn case(name: &str) {
     println!("case: {name}");
 }
 
+/// Text with each `$name` read as the value of it a step names, the
+/// longest name first.
+fn named(text: &str, names: &BTreeMap<String, String>) -> String {
+    let mut names: Vec<(&String, &String)> = names.iter().collect();
+    names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+    names.iter().fold(text.to_owned(), |text, (name, value)| text.replace(&format!("${name}"), value))
+}
+
+/// The steps of audience_parity.json, whose answers runtime mode's handler
+/// gives too (rules-runtime's tests/common/audience.rs).
+async fn parity(app: &App) {
+    let table: Value = serde_json::from_str(include_str!("audience_parity.json")).unwrap();
+    let mut names = BTreeMap::new();
+    for (name, n) in table["callers"].as_object().unwrap() {
+        names.insert(name.clone(), uuid(u128::from_str_radix(n.as_str().unwrap(), 16).unwrap()));
+    }
+    let nowhere = uuid(0xff);
+    for step in table["steps"].as_array().unwrap() {
+        let Some(call) = step["call"].as_str() else {
+            continue;
+        };
+        let (who, permissions) = step["as"].as_str().unwrap().split_once(':').unwrap_or((step["as"].as_str().unwrap(), ""));
+        let who = match who.strip_prefix("agent=").and_then(|agent| agent.split_once('/')) {
+            Some((run, for_whom)) => format!("agent={}/{}", names[run], names[for_whom]),
+            None => names[who].clone(),
+        };
+        let as_ = format!("{who}:{permissions}");
+        let (method, path) = call.split_once(' ').unwrap();
+        let method: Method = method.parse().unwrap();
+        let ask = |names: &BTreeMap<String, String>| {
+            let body = step.get("body").map(|body| serde_json::from_str(&named(&body.to_string(), names)).unwrap());
+            (named(path, names), body)
+        };
+        let (at, body) = ask(&names);
+        if let Some(titles) = step.get("titles") {
+            let (mut pages, mut listed, mut cursor) = (Vec::new(), Vec::new(), String::new());
+            loop {
+                let page = app.ok(Method::GET, &format!("{at}?limit={}{cursor}", step["limit"]), &as_, None).await;
+                let items = page["items"].as_array().unwrap();
+                pages.push(items.len());
+                listed.extend(items.iter().map(|row| row["title"].as_str().unwrap().to_owned()));
+                match page["next"].as_str() {
+                    Some(next) => cursor = format!("&cursor={next}"),
+                    None => break,
+                }
+            }
+            listed.sort();
+            assert_eq!((json!(pages), json!(listed)), (step["pages"].clone(), titles.clone()), "{step}");
+            continue;
+        }
+        let answer = app.call(method.clone(), &at, &as_, body).await;
+        if let Some(needs) = step["lacks"].as_str() {
+            assert_eq!((answer.status, answer.body["details"]["needs"].as_str()), (403, Some(needs)), "{step}: {answer:?}");
+        } else if let Some(hidden) = step["alike"].as_str() {
+            assert!(step["absent"] != true || answer.status == 404, "{step}: {answer:?}");
+            assert!((400..500).contains(&answer.status), "{step}: {answer:?}");
+            let mut elsewhere = names.clone();
+            let hidden = hidden.trim_start_matches('$');
+            let row = elsewhere.insert(hidden.to_owned(), nowhere.clone()).unwrap();
+            let (path, body) = ask(&elsewhere);
+            let missing = app.call(method, &path, &as_, body).await;
+            assert_eq!(answer.said(&row, &nowhere), missing.said(&row, &nowhere), "{step}");
+        } else {
+            assert_eq!(answer.status, 200, "{step}: {answer:?}");
+            for (name, shown) in step["shows"].as_object().into_iter().flatten() {
+                let shown: Value = serde_json::from_str(&named(&shown.to_string(), &names)).unwrap();
+                assert_eq!(answer.body["data"][name], shown, "{step}: {answer:?}");
+            }
+            if let Some(name) = step["save"].as_str() {
+                names.insert(name.to_owned(), key(&answer.body["data"]));
+            }
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn levels() {
     let store = Store::open().await;
@@ -238,6 +315,11 @@ async fn levels() {
         (uuid(0xa1), uuid(0xa2), uuid(0xa3), uuid(0xa4), uuid(0xa5), uuid(0xb1));
     // A key no row holds.
     let nowhere = uuid(0xff);
+    // First, over an empty store and callers of its own, since a list is
+    // compared whole.
+    parity(&app).await;
+    case("the answers runtime mode gives for the same rows and callers");
+
     // The folder every case shares, whose documents inherit what it holds.
     let folder = key(&app
         .post(

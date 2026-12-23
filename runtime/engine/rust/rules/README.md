@@ -107,9 +107,9 @@ the entry its update gave (`attribution`), which Provenance records.
 
 1. Build the command (`Command::new`, since `Command` may gain members):
    the caller (`Caller`: subject, permissions, `stands_in` for a service
-   standing in for an end user, which holds none, and `acting_for`, the
-   subject an agent acts for, D77), the time in epoch
-   milliseconds, the action, and the host's id for the request
+   standing in for an end user, which holds none, `acting_for`, the
+   subject an agent acts for, D77, and `teams`, the ids of the teams it is
+   in, which an audience may name), the time in epoch milliseconds, the action, and the host's id for the request
    (`with_request`), unique per command and the same for every run of it,
    which the keys a behavior makes are derived from. A create carries the id
    the host will write, the caller's or one the host made; `None` leaves the

@@ -30,6 +30,8 @@ use superschematic_rules::{
 use superschematic_rules_behaviors::subjects::canonical_subject;
 
 use crate::access::DEFAULT_NAMESPACE;
+use crate::audience::{self, Reader};
+use crate::document::Model;
 use crate::store::{Reading, StoreAnswer, StoreAnswers, StoreRead, StoreWrite, StoredRow};
 use crate::values::same;
 
@@ -91,6 +93,64 @@ pub struct Bridge<'a> {
     pub reading: Reading,
     /// The active namespace for refusals; empty reads as `default`.
     pub namespace: &'a str,
+    /// Which of the core's reads are held to the caller's audience (D156);
+    /// none when `None`, as a store whose types declare no audience and the
+    /// `system` caller have it.
+    pub holds: Option<Holds<'a>>,
+}
+
+/// How the core's reads are held to the audience of the rows they read. The
+/// core reads every row, as it does on a compiled server, so a behavior's
+/// own rules see what they decide on; a read it makes as the caller
+/// (`as_caller`: Rollups' values, a Comments block's reference, what
+/// Evidence cites) answers the rows the caller may read, and so do the
+/// reads of a command whose answer names rows it was not asked about
+/// ([`Held`]).
+pub struct Holds<'a> {
+    pub reader: &'a Reader,
+    /// Every type's live version, whose audience a read of it is held to.
+    pub models: &'a BTreeMap<String, Model>,
+    pub held: Held,
+}
+
+/// Which reads of a command are held to the caller, beside those it makes
+/// as the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// No other: a command on one row, which the caller was held to first.
+    AsCaller,
+    /// Those of the command's own type: an operation of the table, whose
+    /// answer names its rows (Pool's `pick`, Aliased's `resolve`,
+    /// Calendar's `findAvailability`).
+    Table,
+    /// Every one: an operation of the namespace.
+    Every,
+}
+
+impl Holds<'_> {
+    // of is the reader a read of a type is held to, if it is.
+    fn of(&self, own: &TypeSpec, type_name: &str, as_caller: bool) -> Option<&Reader> {
+        let held = as_caller
+            || match self.held {
+                Held::AsCaller => false,
+                Held::Table => own.name == type_name,
+                Held::Every => true,
+            };
+        (held && self.model(type_name).is_some()).then_some(self.reader)
+    }
+
+    // model is a type's version, when it declares an audience.
+    fn model(&self, type_name: &str) -> Option<&Model> {
+        self.models
+            .get(type_name)
+            .filter(|model| model.audience.is_some())
+    }
+
+    // reads is whether the caller may read a row of a type.
+    fn reads(&self, type_name: &str, row: &StoredRow) -> bool {
+        self.model(type_name)
+            .is_none_or(|model| audience::reads(model, row, Some(self.reader)))
+    }
 }
 
 /// Whether the command's caller may read a type, by its name.
@@ -219,6 +279,49 @@ fn page(rows: Vec<KeyedRow>, after: Option<&str>, limit: usize) -> LinkedRows {
 }
 
 impl Bridge<'_> {
+    // reader is who a read of a type's rows is held to, for the store's
+    // query; none for a read of every row.
+    fn reader(&self, own: &TypeSpec, type_name: &str, as_caller: bool) -> Option<Reader> {
+        self.holds
+            .as_ref()
+            .and_then(|holds| holds.of(own, type_name, as_caller))
+            .cloned()
+    }
+
+    // sees is whether a read of a type answers a row: every one for a read
+    // that is held to no one.
+    fn sees(&self, own: &TypeSpec, type_name: &str, as_caller: bool, row: &StoredRow) -> bool {
+        self.holds.as_ref().is_none_or(|holds| {
+            holds.of(own, type_name, as_caller).is_none() || holds.reads(type_name, row)
+        })
+    }
+
+    // hidden is whether the row a read of its sub-tables names is one the
+    // read is not answered for; `None` while the store has not answered
+    // the row, which `ask` then asks.
+    fn hidden(
+        &self,
+        own: &TypeSpec,
+        type_name: &str,
+        id: &str,
+        answers: &StoreAnswers,
+        ask: &mut dyn FnMut(StoreRead),
+    ) -> Option<bool> {
+        if self.reader(own, type_name, false).is_none() {
+            return Some(false);
+        }
+        match row_of(answers, type_name, id) {
+            Some(row) => Some(!row.is_some_and(|row| self.sees(own, type_name, false, row))),
+            None => {
+                ask(StoreRead::Row {
+                    type_name: type_name.to_owned(),
+                    id: id.to_owned(),
+                });
+                None
+            }
+        }
+    }
+
     fn spec_of<'s>(&'s self, own: &'s TypeSpec, type_name: &str) -> Option<&'s TypeSpec> {
         if own.name == type_name {
             return Some(own);
@@ -277,7 +380,10 @@ impl Bridge<'_> {
                     self.check_readable(own, caller, type_name)?;
                 }
                 match row_of(answers, type_name, key) {
-                    Some(row) => Some(Answer::Row(row.map(core_row))),
+                    Some(row) => Some(Answer::Row(
+                        row.filter(|row| self.sees(own, type_name, *as_caller, row))
+                            .map(core_row),
+                    )),
                     None => {
                         ask(StoreRead::Row {
                             type_name: type_name.clone(),
@@ -305,6 +411,7 @@ impl Bridge<'_> {
                             equal: Map::new(),
                             after: None,
                             limit: 1,
+                            reader: self.reader(own, type_name, false),
                         };
                         match answers.get(&read) {
                             Some(StoreAnswer::Rows(rows)) => {
@@ -331,6 +438,11 @@ impl Bridge<'_> {
                 ..
             } => {
                 self.check_readable(own, caller, type_name)?;
+                match self.hidden(own, type_name, key, answers, &mut ask) {
+                    Some(false) => {}
+                    Some(true) => return Ok(Some(Answer::SubRows(Vec::new()))),
+                    None => return Ok(None),
+                }
                 let read = StoreRead::SubRows {
                     type_name: type_name.clone(),
                     id: key.clone(),
@@ -356,6 +468,11 @@ impl Bridge<'_> {
                 condition,
             } => {
                 self.check_readable(own, caller, type_name)?;
+                match self.hidden(own, type_name, key, answers, &mut ask) {
+                    Some(false) => {}
+                    Some(true) => return Ok(Some(Answer::Count(0))),
+                    None => return Ok(None),
+                }
                 let read = StoreRead::SubRows {
                     type_name: type_name.clone(),
                     id: key.clone(),
@@ -384,6 +501,7 @@ impl Bridge<'_> {
                 key,
                 after,
                 limit,
+                as_caller,
                 ..
             } => {
                 self.check_readable(own, caller, type_name)?;
@@ -414,6 +532,7 @@ impl Bridge<'_> {
                             key: key.clone(),
                             after: after.clone(),
                             limit: limit.saturating_add(1),
+                            reader: self.reader(own, type_name, *as_caller),
                         };
                         match answers.get(&read) {
                             Some(StoreAnswer::Rows(rows)) => {
@@ -473,6 +592,7 @@ impl Bridge<'_> {
                             value: value.clone(),
                             after: after.clone(),
                             limit: limit.saturating_add(1),
+                            reader: self.reader(own, type_name, false),
                         };
                         match answers.get(&read) {
                             Some(StoreAnswer::Rows(rows)) => {
@@ -580,6 +700,7 @@ impl Bridge<'_> {
                             equal: equal.clone(),
                             after: after.clone(),
                             limit: limit.saturating_add(1),
+                            reader: self.reader(own, type_name, false),
                         };
                         let Some(StoreAnswer::Rows(rows)) = answers.get(&read) else {
                             ask(read);
@@ -687,6 +808,7 @@ impl Bridge<'_> {
                             value: value.clone(),
                             side: *side,
                             except: except.clone(),
+                            reader: self.reader(own, type_name, false),
                         };
                         match answers.get(&read) {
                             Some(StoreAnswer::Rows(rows)) => Some(Answer::Linked(LinkedRows {
@@ -713,6 +835,16 @@ impl Bridge<'_> {
                 table,
                 key,
             } => {
+                // A row of a shared table is no one row's, so no audience
+                // says who may read it.
+                if self.holds.as_ref().is_some_and(|holds| {
+                    holds.held == Held::Every && holds.of(own, type_name, false).is_some()
+                }) {
+                    return Err(Refusal::forbidden(format!(
+                        "{} may not read what {use_id} keeps of {type_name} as a whole: its rows are held to an audience",
+                        caller.subject
+                    )));
+                }
                 let read = StoreRead::SharedRow {
                     type_name: type_name.clone(),
                     use_id: use_id.clone(),
@@ -1269,6 +1401,7 @@ mod tests {
             readable: Some(&|name| name != "Source"),
             reading: Reading::Rows,
             namespace: "",
+            holds: None,
         };
         let mut answers = StoreAnswers::new();
         answers.answer(

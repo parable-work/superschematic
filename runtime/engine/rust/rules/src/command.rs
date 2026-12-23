@@ -54,6 +54,12 @@ pub struct Caller {
     /// not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The ids of the teams the caller belongs to, directly or through
+    /// another team (#735), as the host's authentication resolved them: an
+    /// audience that names a team admits its members (D156). Empty for a
+    /// host that resolves none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teams: Vec<String>,
     /// How the host authenticated the caller for this call (D200), which an
     /// Approvals requirement's proof reads. `None` when the host reports
     /// nothing, which proves nothing.
@@ -166,6 +172,12 @@ impl Caller {
     pub fn run_of(mut self, agent: impl Into<String>) -> Self {
         self.kind = Some("agent".to_owned());
         self.agent = Some(agent.into());
+        self
+    }
+
+    /// The caller as a member of teams, by their ids (#735).
+    pub fn in_teams<T: Into<String>>(mut self, teams: impl IntoIterator<Item = T>) -> Self {
+        self.teams = teams.into_iter().map(Into::into).collect();
         self
     }
 

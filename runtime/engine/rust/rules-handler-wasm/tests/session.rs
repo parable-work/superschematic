@@ -273,6 +273,14 @@ fn script() -> Vec<Request> {
             type_name: "Project".into(),
             key: object(json!({"name": "Ship"})),
         },
+        // A type that declares an audience (#1325), which development mode
+        // holds no row to and so takes none of.
+        Request::Define {
+            document: json!({"name": "Diary", "audience": {"owner": "owner", "default": "private"}, "fields": [
+                {"name": "id", "typeRef": {"name": "string"}, "key": true},
+                {"name": "owner", "typeRef": {"name": "Identity.UUID"}, "required": true}
+            ]}),
+        },
     ]
 }
 
@@ -386,6 +394,7 @@ fn the_session_answers_alike_through_the_abi_and_as_recorded() {
             (38, "invalid_instance"),
             (41, "invalid_instance"),
             (45, "not_found"),
+            (46, "invalid_schema"),
         ]
     );
     let session = json!({

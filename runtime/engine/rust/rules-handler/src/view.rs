@@ -21,9 +21,9 @@
 use serde_json::{Map, Value};
 use superschematic_rules::{Action, Command, Refusal};
 
-use crate::bridge::{Bridge, Ran};
+use crate::bridge::{Bridge, Held, Ran};
 use crate::document::{owned_field_name, Model, Use};
-use crate::handler::{Context, Handler, Live, Reads};
+use crate::handler::{holds, Context, Handler, Live, Reads};
 use crate::store::StoredRow;
 
 impl Handler<'_> {
@@ -69,6 +69,7 @@ impl Handler<'_> {
                 schema,
             )
         };
+        let reader = live.reader(&context.caller);
         let bridge = Bridge {
             core: self.core(),
             specs: &live.specs,
@@ -77,6 +78,7 @@ impl Handler<'_> {
             readable: Some(&readable),
             reading: self.reading(),
             namespace: context.namespace(),
+            holds: holds(live, reader.as_ref(), Held::AsCaller),
         };
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {

@@ -46,6 +46,11 @@ pub fn describe(model: &Model, version: i64, declarations: &Declarations) -> Val
             if !field.description.is_empty() {
                 entry["description"] = Value::String(field.description.clone());
             }
+            // A value the store sets whatever a write gives it: an audience
+            // resolved (D156).
+            if field.kept {
+                entry["readOnly"] = json!(true);
+            }
             entry
         })
         .collect();

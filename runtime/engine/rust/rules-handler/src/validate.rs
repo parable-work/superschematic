@@ -71,9 +71,12 @@ pub fn own_fields(
     }
     for field in &model.fields {
         let path = format!("/{}", field.name);
-        match data.get(&field.name) {
+        // A value the store keeps is no write's to give: one a client sends
+        // back with the row it read changes nothing.
+        let given = data.get(&field.name).filter(|_| !field.kept);
+        match given {
             None | Some(Value::Null) => {
-                let cleared = data.contains_key(&field.name);
+                let cleared = given.is_some();
                 match mode {
                     Mode::Create => {
                         if let Some(default) = &field.default {
@@ -155,6 +158,7 @@ pub fn given_at_create(
         list_max: None,
         default: None,
         description: String::new(),
+        kept: false,
     };
     Some(value(&field, given, &format!("/{name}")).map(Some))
 }

@@ -77,11 +77,76 @@ fn a_publish_asks_each_behaviors_config_change_rule() {
 }
 
 #[test]
-fn a_table_with_an_audience_is_refused() {
+fn an_audience_answers_as_a_compiled_server_does() {
     let Some(binaries) = binaries() else {
         return skipped();
     };
-    common::audience_refused(&opener(file("audience")), &binaries);
+    common::audience::answers_as_a_compiled_server(&opener(file("audience-parity")), &binaries);
+}
+
+#[test]
+fn an_audience_holds_every_read_of_a_row() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::audience::reads_hold_every_row(&opener(file("audience-reads")), &binaries);
+}
+
+#[test]
+fn an_audience_holds_every_read_through_a_row() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::audience::reads_through_a_row_hold_every_row(
+        &opener(file("audience-through")),
+        &binaries,
+    );
+}
+
+#[test]
+fn an_audience_holds_every_write_of_a_row() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::audience::writes_hold_every_row(&opener(file("audience-writes")), &binaries);
+}
+
+#[test]
+fn an_audience_holds_table_operations_and_not_the_background() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::audience::table_operations_and_the_background(
+        &opener(file("audience-table")),
+        &binaries,
+    );
+}
+
+#[test]
+fn an_audience_holds_events_signals_and_tools() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::audience::events_signals_and_tools_hold_every_row(
+        &opener(file("audience-events")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_publish_resolves_the_audience_of_every_row() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::audience::publishes_resolve_every_row(&opener(file("audience-publish")), &binaries);
+}
+
+#[test]
+fn an_audience_a_queue_resolves_is_refused() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::audience::a_queued_audience_is_refused(&opener(file("audience-queue")), &binaries);
 }
 
 #[test]
@@ -517,4 +582,30 @@ fn partial_unique_indexes_and_audit_actors_are_enforced_and_stamped() {
     assert_eq!(created_by_2.as_deref(), Some("alice"));
     assert!(deleted_at.is_some());
     assert_eq!(deleted_by.as_deref(), Some("bob"));
+}
+
+/// A development store's rows move under their types' audiences.
+#[test]
+fn a_move_gives_every_row_its_audience() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let mut dev = superschematic_rules_dev::Dev::memory().expect("a development store");
+    common::audience::a_move_gives_every_row_its_audience(
+        &opener(file("audience-move")),
+        &binaries,
+        &mut dev,
+    );
+}
+
+/// An operation of the namespace reads the rows its caller may read.
+#[test]
+fn an_audience_holds_an_operation_of_the_namespace() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::audience::namespace_operations_hold_every_row(
+        &opener(file("audience-namespace")),
+        &binaries,
+    );
 }

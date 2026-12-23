@@ -120,7 +120,8 @@ fn json_type(kind: &Kind) -> Value {
 }
 
 /// The JSON Schema of a type's own fields as a write gives them: each
-/// field's type, a list's items, and, for a create, the required ones.
+/// field's type, a list's items, and, for a create, the required ones. A
+/// field whose value the store keeps is no write's to give.
 fn fields_schema(model: &Model, create: bool) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::new();
@@ -137,7 +138,7 @@ fn fields_schema(model: &Model, create: bool) -> Value {
             required.push(Value::from(model.key.name.as_str()));
         }
     }
-    for field in &model.fields {
+    for field in model.fields.iter().filter(|field| !field.kept) {
         let mut schema = json_type(&field.kind);
         if field.list {
             schema = json!({"type": "array", "items": schema});

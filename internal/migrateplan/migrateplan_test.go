@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -370,26 +371,61 @@ func TestAnswerLayout(t *testing.T) {
 	assert.Contains(t, string(line), `"layout":{"types":`)
 }
 
-// TestAnswerLayoutRefusesAnAudience: a request with layout whose documents
-// hold a table that declares @audience is refused, naming the table (D156,
-// D117): a runtime handler holds no row to an audience. The same documents
-// plan without a layout, as a compiled build's do.
-func TestAnswerLayoutRefusesAnAudience(t *testing.T) {
+// TestAnswerLayoutCarriesAnAudience: a request with layout whose documents
+// hold a table that declares @audience plans the columns, indexes and
+// triggers a build writes, and its layout carries each of the audience's
+// columns as the row's own, which the runtime handler holds a caller to
+// (D156, #1325).
+func TestAnswerLayoutCarriesAnAudience(t *testing.T) {
 	const noteDocument = `{
 		"name": "shop-db", "kind": "DB",
 		"scalars": {"Identity.UUID": {"name": "Identity.UUID", "languagePrimitive": "string", "typeMappings": {"sql": "UUID"}}},
-		"types": {"Note": {"name": "Note", "role": "DBTable", "audience": {"owner": "owner"}, "fields": [
+		"types": {"Note": {"name": "Note", "role": "DBTable", "audience": {"owner": "owner"%s}, "fields": [
 			{"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
 			{"name": "owner", "typeRef": {"name": "Identity.UUID"}, "required": true}
 		]}}
 	}`
-	_, err := answer(t, request("null", orderDocument, noteDocument))
-	require.NoError(t, err)
+	layoutOf := func(audience string) (*Response, []string, error) {
+		body := strings.TrimSuffix(request("null", orderDocument, fmt.Sprintf(noteDocument, audience)), "}") + `, "layout": true}`
+		response, err := answer(t, body)
+		if err != nil {
+			return nil, nil, err
+		}
+		var layout struct {
+			Types map[string]struct {
+				Own []struct{ Field, Column, Type string } `json:"own"`
+			} `json:"types"`
+		}
+		require.NoError(t, json.Unmarshal(response.Layout, &layout))
+		own := []string{}
+		for _, column := range layout.Types["Note"].Own {
+			own = append(own, column.Field+" "+column.Column+" "+column.Type)
+		}
+		return response, own, nil
+	}
 
-	body := strings.TrimSuffix(request("null", orderDocument, noteDocument), "}") + `, "layout": true}`
-	_, err = answer(t, body)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "Note declares an audience (@audience), which runtime mode does not serve")
+	response, own, err := layoutOf("")
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"owner owner Identity.UUID",
+		"audience audience string",
+		"audienceNamed audience_named Identity.UUID",
+		"agentAccess agent_access string",
+		"effectiveAudience effective_audience Identity.UUID",
+		"effectiveAgents effective_agents string",
+	}, own)
+	assert.Contains(t, string(response.Plan), "CREATE TRIGGER")
+	assert.Contains(t, string(response.Plan), "effective_audience")
+
+	_, own, err = layoutOf(`, "levels": ["read", "comment", "edit"], "sharePermission": "note.share"`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"audienceEveryone audience_everyone string",
+		"audienceComment audience_comment Identity.UUID",
+		"effectiveComment effective_comment Identity.UUID",
+		"audienceEdit audience_edit Identity.UUID",
+		"effectiveEdit effective_edit Identity.UUID",
+	}, own[6:])
 }
 
 // TestResponseJSON: a response is one line of JSON, its plan's bytes as

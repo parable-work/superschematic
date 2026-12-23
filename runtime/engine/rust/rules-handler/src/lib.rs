@@ -59,6 +59,7 @@
 
 pub mod access;
 pub mod aggregate;
+pub mod audience;
 mod batch;
 mod bridge;
 pub mod declarations;
@@ -97,7 +98,7 @@ pub use serve::{
 };
 pub use signals::HostSignal;
 pub use store::{
-    Armed, Draft, DueDeadline, HeldSubRow, QueuedChange, QueuedEvent, Reading, Store, StoreAnswer,
-    StoreAnswers, StoreRead, StoreWrite, StoredRow, Unit, Version,
+    Armed, Draft, DueDeadline, Fresh, HeldSubRow, QueuedChange, QueuedEvent, Reading, Store,
+    StoreAnswer, StoreAnswers, StoreRead, StoreWrite, StoredRow, Unit, Version,
 };
 pub use validate::{own_fields, stored_fields, Mode};

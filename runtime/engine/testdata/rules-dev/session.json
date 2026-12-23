@@ -1907,6 +1907,54 @@
           "message": "no Project holds name \"Ship\""
         }
       }
+    },
+    {
+      "request": {
+        "kind": "define",
+        "document": {
+          "name": "Diary",
+          "audience": {
+            "owner": "owner",
+            "default": "private"
+          },
+          "fields": [
+            {
+              "name": "id",
+              "typeRef": {
+                "name": "string"
+              },
+              "key": true
+            },
+            {
+              "name": "owner",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ]
+        }
+      },
+      "context": {
+        "request": "r46",
+        "id": "00000000-0000-002f-0000-000000000000"
+      },
+      "answer": {
+        "refused": {
+          "code": "invalid_schema",
+          "status": 422,
+          "class": "SchemaDocumentError",
+          "message": "schema Diary: /audience: development mode holds no row to an audience, so it takes no type that declares one: take the audience off while the type is developed here, or publish the document in runtime mode, which holds each row to it",
+          "details": {
+            "issues": [
+              {
+                "path": "/audience",
+                "message": "development mode holds no row to an audience, so it takes no type that declares one: take the audience off while the type is developed here, or publish the document in runtime mode, which holds each row to it"
+              }
+            ]
+          }
+        }
+      }
     }
   ]
 }

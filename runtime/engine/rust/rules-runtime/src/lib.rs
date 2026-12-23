@@ -1183,7 +1183,14 @@ impl Runtime {
         }
         let mut answer = self.publish(&publish)?;
         let rows = replay::ordered(&held.rows, &publish.documents, &self.declarations);
-        let runner = self.runner.clone();
+        // A row of a type with an audience is held to no one's as it moves
+        // (D156), whoever the host's runner is: the declaration's default
+        // is its audience, and its owner its own field's.
+        let runner = if self.store.holds_audiences() {
+            superschematic_rules_handler::access::system_caller()
+        } else {
+            self.runner.clone()
+        };
         let mut replayed = 0;
         let mut refused = Vec::new();
         for row in &rows {

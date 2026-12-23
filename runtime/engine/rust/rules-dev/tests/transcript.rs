@@ -338,6 +338,7 @@ impl<'s, S: Inspect> Scenario<'s, S> {
         let applied = store
             .apply(&Unit {
                 signals: Vec::new(),
+                fresh: Vec::new(),
                 writes,
             })
             .expect("the drop applies");
@@ -366,6 +367,7 @@ impl<'s, S: Inspect> Scenario<'s, S> {
         };
         let unit = Unit {
             signals: Vec::new(),
+            fresh: Vec::new(),
             writes: vec![StoreWrite::Update {
                 type_name: type_name.clone(),
                 id: key.clone(),
@@ -402,6 +404,7 @@ impl<'s, S: Inspect> Scenario<'s, S> {
             readable: None,
             reading: superschematic_rules_handler::Reading::Rows,
             namespace: superschematic_rules_handler::access::DEFAULT_NAMESPACE,
+            holds: None,
         };
         for _ in 0..8 {
             store.begin()?;
@@ -421,6 +424,7 @@ impl<'s, S: Inspect> Scenario<'s, S> {
                     Ran::Changed(changed) => {
                         let unit = Unit {
                             signals: Vec::new(),
+                            fresh: Vec::new(),
                             writes: changed.writes.clone(),
                         };
                         if store.apply(&unit)? {

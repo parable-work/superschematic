@@ -76,3 +76,27 @@ func TestRuntimeLayoutHoldsADeclaredAuditFieldAsOwn(t *testing.T) {
 		t.Errorf("Question's audit = %+v, want none", question.Audit)
 	}
 }
+
+// A table whose audience a queue resolves has no runtime layout, since a
+// runtime environment runs no worker for the queue; one that resolves in
+// the writer's transaction carries its columns as its own (#1325).
+func TestRuntimeLayoutRefusesAnAudienceAQueueResolves(t *testing.T) {
+	reg := registry.New(naming.Default())
+	schema, err := loader.LoadService("../../loader/tsreader/testdata/services/fixture-audience-queue-db", loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = behaviorlayout.RuntimeOf(schema, reg)
+	if err == nil || !strings.Contains(err.Error(), "declares an audience whose changes the queue AudienceResolving resolves") {
+		t.Errorf("RuntimeOf = %v, want a refusal that names the queue", err)
+	}
+
+	sheet := runtimeLayoutOf(t, "../../loader/tsreader/testdata/services/fixture-audience-levels-db").Types["Sheet"]
+	var own []string
+	for _, c := range sheet.Own {
+		own = append(own, c.Field)
+	}
+	if got := strings.Join(own, ","); got != "owner,title,audience,audienceNamed,agentAccess,effectiveAudience,effectiveAgents,audienceEveryone,audienceEdit,effectiveEdit" {
+		t.Errorf("Sheet's own = %s", got)
+	}
+}

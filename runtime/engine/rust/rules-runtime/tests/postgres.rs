@@ -126,9 +126,49 @@ scenario!(
     common::config_change_rules
 );
 scenario!(
-    a_table_with_an_audience_is_refused,
-    "audience",
-    common::audience_refused
+    an_audience_answers_as_a_compiled_server_does,
+    "audience_parity",
+    common::audience::answers_as_a_compiled_server
+);
+scenario!(
+    an_audience_holds_every_read_of_a_row,
+    "audience_reads",
+    common::audience::reads_hold_every_row
+);
+scenario!(
+    an_audience_holds_every_read_through_a_row,
+    "audience_through",
+    common::audience::reads_through_a_row_hold_every_row
+);
+scenario!(
+    an_audience_holds_every_write_of_a_row,
+    "audience_writes",
+    common::audience::writes_hold_every_row
+);
+scenario!(
+    an_audience_holds_table_operations_and_not_the_background,
+    "audience_table",
+    common::audience::table_operations_and_the_background
+);
+scenario!(
+    an_audience_holds_an_operation_of_the_namespace,
+    "audience_namespace",
+    common::audience::namespace_operations_hold_every_row
+);
+scenario!(
+    an_audience_holds_events_signals_and_tools,
+    "audience_events",
+    common::audience::events_signals_and_tools_hold_every_row
+);
+scenario!(
+    a_publish_resolves_the_audience_of_every_row,
+    "audience_publish",
+    common::audience::publishes_resolve_every_row
+);
+scenario!(
+    an_audience_a_queue_resolves_is_refused,
+    "audience_queue",
+    common::audience::a_queued_audience_is_refused
 );
 scenario!(
     a_list_answers_in_sql_as_development_mode_does_from_every_row,
@@ -562,4 +602,21 @@ fn a_move_reads_its_neighbor_by_the_positions_index() {
         by_rank(&indexes_after) >= by_rank(&indexes_before) + 4,
         "the position's index answered no neighbor read: {indexes_before:?} then {indexes_after:?}"
     );
+}
+
+/// A development store's rows move under their types' audiences.
+#[test]
+fn a_move_gives_every_row_its_audience() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let (Some(development), Some(database)) = (
+        Database::new("audience_dev"),
+        Database::new("audience_moved"),
+    ) else {
+        return;
+    };
+    let mut dev = superschematic_rules_dev::Dev::postgres(&development.url, "superschematic_dev")
+        .expect("a development store");
+    common::audience::a_move_gives_every_row_its_audience(&database.open(), &binaries, &mut dev);
 }

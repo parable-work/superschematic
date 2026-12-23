@@ -106,7 +106,8 @@ type RelationSpec struct {
 // StandsIn for a service standing in for an end user, which holds none;
 // ActingFor the subject it acts for (D77), which Provenance records (D73);
 // Kind and ActingForKind what each is (D156), "" for a user; Agent the
-// Agent whose run it is (D158); Assurance how the host verified it for the
+// Agent whose run it is (D158); Teams the ids of the teams it belongs to
+// (#735), which an audience may name; Assurance how the host verified it for the
 // call (D200), which an Approvals requirement's proof reads; and Channel
 // the channel kind the call came over (D157, #606), a reply's or an inbound
 // message's, which Comments records as a message's via, "" for a call over
@@ -122,6 +123,7 @@ type Caller struct {
 	Kind          string     `json:"kind,omitempty"`
 	ActingForKind string     `json:"actingForKind,omitempty"`
 	Agent         string     `json:"agent,omitempty"`
+	Teams         []string   `json:"teams,omitempty"`
 	Assurance     *Assurance `json:"assurance,omitempty"`
 	Channel       string     `json:"channel,omitempty"`
 

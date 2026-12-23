@@ -27,18 +27,21 @@ import (
 // for a table's behaviors are that table's, so none is a type of the
 // document.
 //
-// A table that declares @audience (D156) has no runtime layout yet, and
-// RuntimeOf refuses its schema: what holds a row to its audience is the
-// compiled repositories' condition on each read and write, and the handler
-// serves a type's rows by its access policy alone.
+// A table that declares @audience (D156) carries its audience's columns
+// among its own, and the document the handler serves says the rest: the
+// handler holds each request to a row's audience as a compiled repository
+// does, and the table's triggers, which the plan writes, resolve it in the
+// transaction of the write. One whose cascade a queue resolves is refused:
+// a runtime environment runs no worker that takes the queue's messages, so
+// a parent's change would leave its children's audiences as they were.
 func RuntimeOf(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
 	layout := &Layout{Types: map[string]*Table{}}
 	if schema == nil {
 		return layout, nil
 	}
 	for _, td := range sqlutil.TableTypes(schema) {
-		if td.Audience != nil {
-			return nil, fmt.Errorf("%s declares an audience (@audience), which runtime mode does not serve: the handler serves a type's rows by its access policy alone and holds none to an audience; take @audience off the table, or serve it from a compiled build", td.Name)
+		if td.Audience != nil && td.Audience.Queue != "" {
+			return nil, fmt.Errorf("%s declares an audience whose changes the queue %s resolves (@audience queue), which runtime mode does not serve: it runs no worker for the queue; leave queue out, so each write resolves the rows below it in its own transaction, or serve the table from a compiled build", td.Name, td.Audience.Queue)
 		}
 	}
 	tables, err := sqlutil.TablesOf(schema, nil)

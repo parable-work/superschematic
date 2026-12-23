@@ -315,6 +315,7 @@ mod tests {
             list_max: None,
             default: None,
             description: String::new(),
+            kept: false,
         }
     }
 

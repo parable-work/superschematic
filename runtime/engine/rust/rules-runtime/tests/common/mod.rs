@@ -11,6 +11,7 @@
 
 #![allow(dead_code)]
 
+pub mod audience;
 pub mod moves;
 pub mod parity;
 
@@ -894,51 +895,6 @@ pub fn config_change_rules(open: Open<'_>, binaries: &Binaries) {
     let again = runtime.publish(&at.publish()).expect("the same documents");
     assert_eq!(again["changed"], json!([]), "{again}");
     assert_eq!(again["stale"], json!([]), "{again}");
-}
-
-/// A publish whose documents hold a table that declares `@audience` is
-/// refused whole, and so is its plan (D156): the handler holds no row to an
-/// audience. Nothing is applied, so the database then takes another
-/// publish from empty.
-pub fn audience_refused(open: Open<'_>, binaries: &Binaries) {
-    let clock = Clock::now();
-    let mut runtime = host(open, binaries, &clock);
-    let documents = vec![document(json!({
-        "Project": project(),
-        "Note": {"name": "Note", "role": "DBTable", "audience": {"owner": "owner"}, "fields": [
-            key(),
-            {"name": "owner", "typeRef": {"name": "Identity.UUID"}, "required": true},
-            {"name": "title", "typeRef": {"name": "string"}, "required": true}
-        ]}
-    }))];
-    let refusals = [
-        runtime
-            .plan(&Publish::of(documents.clone()))
-            .expect_err("a plan of a table with an audience"),
-        runtime
-            .publish(&Publish::of(documents))
-            .expect_err("a publish of a table with an audience"),
-    ];
-    for refused in refusals {
-        assert_eq!(refused.code, Code::InvalidSchema);
-        assert_eq!(refused.class, "PlanError");
-        assert!(
-            refused.message.contains(
-                "Note declares an audience (@audience), which runtime mode does not serve"
-            ),
-            "{}",
-            refused.message
-        );
-    }
-    for type_name in ["Note", "Project"] {
-        let refused = ask(&mut runtime, json!({"kind": "list", "type": type_name}))
-            .expect_err("nothing is published");
-        assert_eq!(refused.code, Code::NotFound);
-    }
-    let first = runtime
-        .publish(&Publish::of(vec![v1()]))
-        .expect("v1 publishes");
-    assert_eq!(first["from"], "", "the refused publish applied nothing");
 }
 
 /// The plan and the layout the CLI answers for documents from a model:

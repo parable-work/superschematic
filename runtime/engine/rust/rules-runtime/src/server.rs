@@ -284,10 +284,10 @@ async fn stream(routes: Routes, query: EventsQuery, caller: Caller) -> Response 
         None
     };
     let start = {
-        let query = query.clone();
+        let (query, caller) = (query.clone(), caller.clone());
         blocking(&routes.runtime, move |runtime| {
             runtime
-                .events_head_in(query.namespace())
+                .events_head_as(query.namespace(), &caller)
                 .map(|head| query.start(head))
         })
         .await

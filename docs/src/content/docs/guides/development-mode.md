@@ -91,6 +91,13 @@ or its only type. A document may also be the type itself, with `name`,
 - `required`, `unique`, `default` and the validate rules (`validateMaxLength`,
   `validateMin` and the rest) hold each write, as a table's columns and
   their checks hold them.
+- A type that declares
+  [`@audience`](/superschematic/guides/api-routes/#a-tables-audience) is
+  refused at define: development mode holds no row to one.
+  [Runtime mode](/superschematic/guides/runtime-mode/#rows-only-some-callers-see)
+  does, so add the decorator when you publish there. A store in which an
+  earlier release published such a type answers no request about rows
+  until a version without it is published.
 - The field marked `key` is the row's key. With none, the key is `id`, a
   UUID the host makes.
 - A field with `relation` holds its target's key under `<field>Id`
@@ -655,6 +662,8 @@ question's.
 - `define` and `publish` ask about the type they name. A define asks once
   its document reads.
 - `describe`, a get, a list and a read of the event queue ask `read`.
+  A filter through a relation asks it of the type the relation reaches
+  too.
 - A create, an update and a delete ask `write`.
 - A behavior's operation asks `write` or `read`, as its declaration says,
   and names itself as `operation`.

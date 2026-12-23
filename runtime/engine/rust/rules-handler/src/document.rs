@@ -18,10 +18,14 @@
 //! itself (`status`), its other fields the field's name then theirs
 //! (`statusEnteredAt`), and a type anchor's fields the behavior's storage
 //! key then theirs (`leaseHolder`).
+//!
+//! A type's `audience` ([`crate::audience`]) adds the columns the loader
+//! gives a table that declares `@audience`, whatever the document lists.
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Code, FieldSpec, Refusal, SchemaIssue, TypeSpec, UseSpec};
 
+use crate::audience::Audience;
 use crate::declarations::Declarations;
 
 /// What kind of value a field holds, as a column of its IR type does.
@@ -111,6 +115,10 @@ pub struct Field {
     pub list_max: Option<u64>,
     pub default: Option<Value>,
     pub description: String,
+    /// Whether the store keeps its value: a resolved column of an audience
+    /// ([`crate::audience::Audience`]), which a trigger sets at each write
+    /// whatever the write gives it.
+    pub kept: bool,
 }
 
 /// A type's key: the field the document marks `key`, or `id`, a UUID the
@@ -193,6 +201,9 @@ pub struct Model {
     /// Each unique key, by own field names (and optional partial index
     /// predicate): a field's `unique` and an index's `unique`.
     pub uniques: Vec<Unique>,
+    /// The type's `@audience` (D156): who reads, comments on and changes a
+    /// row. Its columns are among `fields`.
+    pub audience: Option<Audience>,
 }
 
 impl Model {
@@ -535,6 +546,7 @@ fn read_field(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
+            kept: false,
         })));
     }
     let kind = kind_of_ir(type_name)
@@ -632,7 +644,24 @@ fn read_field(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
+        kept: false,
     })))
+}
+
+/// A document whose types declare no audience, for a store that holds no
+/// row to one ([`crate::Reading::Rows`]); `None` for one that declares none.
+pub(crate) fn without_audience(document: &Value) -> Option<Value> {
+    let mut stripped = document.clone();
+    let mut found = false;
+    if let Some(type_def) = stripped.as_object_mut() {
+        found |= type_def.shift_remove("audience").is_some();
+    }
+    if let Some(types) = stripped.get_mut("types").and_then(Value::as_object_mut) {
+        for type_def in types.values_mut().filter_map(Value::as_object_mut) {
+            found |= type_def.shift_remove("audience").is_some();
+        }
+    }
+    found.then_some(stripped)
 }
 
 /// Reads a schema document into its instance type's model, with every
@@ -733,6 +762,15 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
             Some(Read::Field(field)) => fields.push(*field),
             None => {}
         }
+    }
+    let audience = Audience::read(
+        type_def.get("audience"),
+        &format!("{at}/audience"),
+        &fields,
+        &mut issues,
+    );
+    if let Some(audience) = &audience {
+        fields.extend(audience.fields());
     }
     let key = key.unwrap_or_else(|| Key {
         name: "id".to_owned(),
@@ -892,6 +930,7 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
         uses,
         owned,
         uniques,
+        audience,
     })
 }
 

@@ -24,6 +24,9 @@ type Caller struct {
 	ActingForKind string `json:"actingForKind,omitempty"`
 	// Agent is the Agent whose run the caller is (D158, D200).
 	Agent string `json:"agent,omitempty"`
+	// Teams are the ids of the teams the caller belongs to (#735), which an
+	// audience may name (D156).
+	Teams []string `json:"teams,omitempty"`
 	// Assurance is how the host verified the caller for this call (D200).
 	Assurance *Assurance `json:"assurance,omitempty"`
 	// Channel is the channel kind the call came over (D157, #606).
