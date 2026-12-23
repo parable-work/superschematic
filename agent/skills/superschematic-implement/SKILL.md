@@ -39,7 +39,7 @@ Each entry has the helper's signature and when to use it. Read it before writing
    )
    ```
 
-5. Throw the runtime's problems (`notFound()`, `conflict("...")`), and let the rest be a 500.
+5. Throw the runtime's problems (`notFound()`, `conflict("...")`), and let the rest be a 500. A repository's `NotFoundError` is a 500 here too, so catch it, or read with `findOne` and check for null.
 6. Test it through the generated SDK or router, not by calling the function.
 
 ## What goes wrong

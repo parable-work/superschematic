@@ -174,6 +174,22 @@ var runtimeCatalogs = map[string]runtimePage{
 					source:    "runtime/http/typescript/src/queue-orm.ts",
 				},
 			}},
+			{title: "Signing people in yourself", intro: "For an app that verifies who a person is at an identity provider, over `@userSessions({ passwords: false })`.", helpers: []runtimeHelper{
+				{
+					need:      "Sign people in with Google or another OpenID Connect issuer",
+					signature: "export function createOidcSignInRoutes(options: OidcSignInRoutesOptions): Hono {",
+					from:      "`@superschematic/http-runtime/oidc`",
+					use:       "The login and callback routes over the built-in sessions. `...googleOidc({ ... })` gives Google's options.",
+					source:    "runtime/http/typescript/src/oidc.ts",
+				},
+				{
+					need:      "Start a session for a user you verified",
+					signature: "async issueSession(userId: string, transport: SessionTransport = 'bearer'): Promise<IssuedSession> {",
+					from:      "the `IdentityService`",
+					use:       "It has no caller to check, so give it only an id your code looked up from an identity it verified, never one a request chose.",
+					source:    "runtime/http/typescript/src/identity/service.ts",
+				},
+			}},
 			{title: "Answering", helpers: []runtimeHelper{
 				{
 					need:      "Answer a status or a header of your own",
@@ -193,7 +209,7 @@ var runtimeCatalogs = map[string]runtimePage{
 					need:      "Say a row does not exist",
 					signature: "export function notFound(detail = 'Not Found', extra: Extra = {}): HttpProblem {",
 					from:      tsRuntime,
-					use:       "`getOne` and a write by id throw it for you. After `findOne`, throw it for null.",
+					use:       "A repository's own `NotFoundError`, from `getOne` or a write by id, answers 500 in a handler of yours: catch it, or read with `findOne` and throw this for null.",
 					source:    "runtime/http/typescript/src/problem.ts",
 				},
 				{
@@ -207,7 +223,7 @@ var runtimeCatalogs = map[string]runtimePage{
 					need:      "Say the row's state does not allow it",
 					signature: "export function conflict(detail = 'Conflict', extra: Extra = {}): HttpProblem {",
 					from:      tsRuntime,
-					use:       "A workflow's transition, a stale version and a unique key answer 409 without it.",
+					use:       "A generated table operation answers a stale version and a taken key 409 by itself, and `behaviorOperation` a refused move. In a handler of yours, catch the repository's error and throw this.",
 					source:    "runtime/http/typescript/src/problem.ts",
 				},
 				{
@@ -292,6 +308,15 @@ var runtimeCatalogs = map[string]runtimePage{
 					source:    "runtime/schema/go/rowrefs/rowrefs.go",
 				},
 			}},
+			{title: "Signing people in yourself", intro: "For an app that verifies who a person is at an identity provider, over `@userSessions({ passwords: false })`.", helpers: []runtimeHelper{
+				{
+					need:      "Start a session for a user you verified",
+					signature: "func (s *Service) IssueSession(ctx context.Context, userID string, transport Transport) (IssuedSession, error) {",
+					from:      "`runtime/http/go/identity`",
+					use:       "It has no caller to check, so give it only an id your code looked up (`UserOfLogin`) from an identity it verified, never one a request chose.",
+					source:    "runtime/http/go/identity/service.go",
+				},
+			}},
 			{title: "Answering", intro: "Return an error of `runtime/http/go/apperror`; the route writes it as `application/problem+json`. Any other error answers 500 and is logged, not sent.", helpers: []runtimeHelper{
 				{
 					need:      "Refuse a request as invalid",
@@ -318,7 +343,7 @@ var runtimeCatalogs = map[string]runtimePage{
 					need:      "Say the row's state does not allow it",
 					signature: "func ConflictError(message string, err error) *AppError {",
 					from:      "`runtime/http/go/apperror`",
-					use:       "A workflow's transition and a stale version answer 409 without it.",
+					use:       "A generated table or behavior operation answers its own conflicts.",
 					source:    "runtime/http/go/apperror/apperror.go",
 				},
 				{
@@ -373,6 +398,22 @@ var runtimeCatalogs = map[string]runtimePage{
 					source:    "runtime/http/rust/src/orm/store.rs",
 				},
 			}},
+			{title: "Signing people in yourself", intro: "For an app that verifies who a person is at an identity provider, over `@userSessions({ passwords: false })`.", helpers: []runtimeHelper{
+				{
+					need:      "Sign people in with Google or another OpenID Connect issuer",
+					signature: "pub fn oidc_sign_in_router(flow: Arc<OidcSignInFlow>) -> axum::Router {",
+					from:      "`superschematic_http_runtime::oidc`",
+					use:       "The login and callback routes over the built-in sessions (`IdentitySessions`). `google_oidc` gives Google's options.",
+					source:    "runtime/http/rust/src/oidc/sign_in.rs",
+				},
+				{
+					need:      "Start a session for a user you verified",
+					signature: "pub async fn issue_session(",
+					from:      "the identity `Service`",
+					use:       "Takes the user's id and a `Transport`. It has no caller to check, so give it only an id your code looked up (`user_of_login`) from an identity it verified, never one a request chose.",
+					source:    "runtime/http/rust/src/identity/service.rs",
+				},
+			}},
 			{title: "Answering", intro: "Return an `ApiError`; the route writes it as `application/problem+json`.", helpers: []runtimeHelper{
 				{
 					need:      "Refuse a request as invalid",
@@ -399,7 +440,7 @@ var runtimeCatalogs = map[string]runtimePage{
 					need:      "Say the row's state does not allow it",
 					signature: "pub fn conflict(message: impl Into<String>) -> Self {",
 					from:      "`superschematic_http_runtime::ApiError`",
-					use:       "A workflow's transition and a stale version answer 409 without it.",
+					use:       "A generated table or behavior operation answers its own conflicts.",
 					source:    "runtime/http/rust/src/error.rs",
 				},
 				{

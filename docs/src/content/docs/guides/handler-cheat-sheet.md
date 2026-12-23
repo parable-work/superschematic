@@ -54,7 +54,7 @@ authenticated the caller and checked the operation's permissions.
 
 | To | Call | Not |
 | --- | --- | --- |
-| Read one, or answer 404 | `deps.orm.ticket.getOne(id, { include: { customer: true } })` | `findOne`, then a null check |
+| Read one, or answer 404 | `await deps.orm.ticket.findOne({ id: { eq: id } })`, then `throw notFound()` for null | `getOne` alone: its `NotFoundError` is a 500 in a handler of yours |
 | Read many | `deps.orm.ticket.findMany(filter, { limit, count: false })` | `SELECT` |
 | Write several, or none | `deps.orm.transaction(async tx => { ... })` | Writes one after another |
 | Fence a write on the version read | `deps.orm.ticket.updateOneIfVersion(...)` | Read, compare, write |
@@ -124,8 +124,13 @@ finds a raw query on a modeled table, and a caller written by hand.
 
 Each comes from `@superschematic/http-runtime`, and is sent as
 `application/problem+json`. Any other error answers 500, with its text
-kept in the log. A unique key, a stale version and `getOne` answer 409,
-409 and 404 with nothing written.
+kept in the log.
+
+That holds for a repository's errors too. A generated table operation
+answers a missing row 404 and a taken key or a stale version 409; in a
+handler of yours, catch the ones a caller can cause (`NotFoundError` and
+`VersionConflictError`, from `@superschematic/http-runtime/postgres`) and
+throw the problem you mean.
 
 A shape, a length or a range belongs in the schema
 ([`Validate`](/superschematic/guides/modeling-types/)), which the route,
