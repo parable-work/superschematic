@@ -247,12 +247,20 @@ type secretStore struct{ ext Extension }
 
 var _ registry.SecretStore = secretStore{}
 
-// storedName is the Secret Manager name of the secret id names.
+// storedName is the Secret Manager name of the secret id names: for an
+// application secret, its graph node's, which a member of a parameterized
+// environment has from its parent, or the one the environment's values
+// give when its graph holds none.
 func storedName(env *ir.ResolvedEnvironment, id string) string {
-	if strings.Contains(id, ".") {
-		return secretName(env.Stack, id)
+	if !strings.Contains(id, ".") {
+		return id
 	}
-	return id
+	if node := env.Resources.Resource(secretNodeID(id)); node != nil && node.Type == TypeSecret {
+		if name, ok := node.Properties["secretId"].(string); ok {
+			return name
+		}
+	}
+	return secretName(registry.StackEnvironment{Stack: env.Stack, Name: env.Environment, Values: env.Values}, id)
 }
 
 func (s secretStore) Exists(ctx context.Context, env *ir.ResolvedEnvironment, id string) (bool, error) {

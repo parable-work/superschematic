@@ -280,6 +280,25 @@ func (c *deployContext) environmentsOn(target string) ([]*ir.ResolvedEnvironment
 	return out, nil
 }
 
+// warnConflicts writes a warning for each environment of the stack that
+// could not be deployed beside c's (stack.Conflicts), on w. An environment
+// that does not resolve is passed over: this command is not about it, and
+// the build and check report it.
+func (c *deployContext) warnConflicts(w io.Writer) {
+	for _, e := range c.stack.Environments {
+		if e.Name == c.env.Environment {
+			continue
+		}
+		other, err := stack.Resolve(c.reg, stack.Input{Stack: c.stack, Services: c.services, Environment: e.Name, SchemasRoot: c.schemasRoot})
+		if err != nil {
+			continue
+		}
+		for _, conflict := range stack.Conflicts(c.reg, []*ir.ResolvedEnvironment{c.env, other}) {
+			_, _ = fmt.Fprintf(w, "warning: %s\n", conflict)
+		}
+	}
+}
+
 // ciGitHub is the branch the stack's generated GitHub Actions workflow
 // deploys from, its outputs.ci.github branch or registry.DefaultCIBranch
 // when it names none or has no workflow, and the workflow's path from
@@ -784,6 +803,7 @@ why it is safe. A missing file or directory acknowledges nothing.`,
 				return err
 			}
 			defer c.close()
+			c.warnConflicts(cmd.ErrOrStderr())
 			if err := gate.acknowledge(&g, c); err != nil {
 				return err
 			}
@@ -1123,6 +1143,7 @@ removes.`,
 				return err
 			}
 			defer c.close()
+			c.warnConflicts(cmd.ErrOrStderr())
 			if err := gate.acknowledge(&g, c); err != nil {
 				return err
 			}

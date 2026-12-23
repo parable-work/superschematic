@@ -172,6 +172,45 @@ func demoImage(n int) string {
 	return "demo-api=" + stacktest.ImageRepository("demo-api") + "@sha256:" + strings.Repeat(fmt.Sprintf("%x", n), 64)
 }
 
+// TestStackConflictsAreWarnings: two environments the target says could not
+// be deployed beside each other are a warning of the build, of check, and
+// of the plan and the deploy of either, and stop none of them.
+func TestStackConflictsAreWarnings(t *testing.T) {
+	stackDir := demoTree(t)
+	var pairs []string
+	ext := &stacktest.Extension{Conflicts: func(a, b *ir.ResolvedEnvironment) []string {
+		pairs = append(pairs, a.Environment+" "+b.Environment)
+		return []string{a.Environment + " and " + b.Environment + " name resources alike"}
+	}}
+	useTerminal(t, &fakeTerminal{answers: []string{"key-1"}})
+	run := func(args ...string) (stdout, stderr string) {
+		t.Helper()
+		pairs = nil
+		var out, errs bytes.Buffer
+		root := New(Config{}, ext)
+		root.SetOut(&out)
+		root.SetErr(&errs)
+		root.SetArgs(args)
+		require.NoError(t, root.Execute(), "%v: %s", args, errs.String())
+		return out.String(), errs.String()
+	}
+	// A data form's environments with no order come by name.
+	const declared = "warning: Preview and Staging name resources alike"
+
+	stdout, stderr := run("build", stackDir, "--out", t.TempDir())
+	assert.Contains(t, stdout+stderr, declared)
+	assert.Equal(t, []string{"Preview Staging"}, pairs, "Dev is on another target")
+	stdout, stderr = run("check", stackDir)
+	assert.Contains(t, stdout+stderr, declared)
+	_, stderr = run("stack", "plan", "Preview", "--param", "pr=1", "--stack", stackDir)
+	assert.Contains(t, stderr, declared)
+	// The environment planned or deployed comes first.
+	_, stderr = run("stack", "plan", "Staging", "--stack", stackDir)
+	assert.Contains(t, stderr, "warning: Staging and Preview name resources alike")
+	_, stderr = run("stack", "deploy", "Staging", "--image", demoImage(1), "--stack", stackDir)
+	assert.Contains(t, stderr, "warning: Staging and Preview name resources alike")
+}
+
 // TestStackCommands runs plan, deploy, secrets set, outputs, bootstrap and
 // destroy over the demo tree on the fake target, which records the calls.
 func TestStackCommands(t *testing.T) {

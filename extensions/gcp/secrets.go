@@ -17,10 +17,20 @@ import (
 // secretName is the Secret Manager id of a stack secret: the stack, the
 // declaring type and the field joined with hyphens
 // (`Shop-PaymentsSecrets-STRIPE_KEY`). No TypeScript identifier holds a
-// hyphen, so the three parts never run together.
-func secretName(stack, secret string) string {
-	return stack + "-" + strings.ReplaceAll(secret, ".", "-")
+// hyphen, so the three parts never run together. An environment that names
+// its resources after itself (resourceScope) has its name after the
+// stack's (`Shop-staging-PaymentsSecrets-STRIPE_KEY`), and a member of a
+// parameterized environment reads its parent's.
+func secretName(env registry.StackEnvironment, secret string) string {
+	name := env.Stack
+	if scope := resourceScope(ownerOf(env)); scope != "" {
+		name += "-" + scope
+	}
+	return name + "-" + strings.ReplaceAll(secret, ".", "-")
 }
+
+// secretNodeID is the graph node of the stack secret secret names.
+func secretNodeID(secret string) string { return "secret." + secret }
 
 // secretMemberNodes returns a workload's nodes for the variable of one
 // secret member of a derived field (ir.DerivedVariable.Secret), such as
@@ -84,7 +94,7 @@ func secretMemberNodes(env registry.StackEnvironment, v values, d ir.ResolvedDep
 // (the preview reads staging's values), and the server's accessor grant.
 // ref is what the server's environment variable references.
 func secretNodes(env registry.StackEnvironment, v values, server, secret string, member ir.Output) (nodes []*ir.Resource, ref ir.Output) {
-	id := "secret." + secret
+	id := secretNodeID(secret)
 	return []*ir.Resource{
 		{
 			ID:        id,
@@ -93,7 +103,7 @@ func secretNodes(env registry.StackEnvironment, v values, server, secret string,
 			Inherited: len(env.Parameters) > 0,
 			Properties: map[string]any{
 				"project":     v.project,
-				"secretId":    secretName(env.Stack, secret),
+				"secretId":    secretName(env, secret),
 				"replication": map[string]any{"auto": map[string]any{}},
 			},
 		},

@@ -31,7 +31,8 @@ func OutDir(outputRoot, service string) string {
 // Generate resolves every environment of the stack c.Schema declares and
 // writes each one's environment.json under OutDir, which it empties first so
 // a removed environment leaves no file behind. Nothing is written unless
-// every environment resolves.
+// every environment resolves. Two environments that could not be deployed
+// beside each other are a warning (stack.Conflicts).
 func Generate(c registry.GenerateContext) error {
 	st := ir.StackOf(c.Schema)
 	if st == nil {
@@ -44,6 +45,9 @@ func Generate(c registry.GenerateContext) error {
 	resolved, err := Resolve(c, st, services)
 	if err != nil {
 		return err
+	}
+	for _, conflict := range stack.Conflicts(c.Registry, resolved) {
+		c.Warnf("%s", conflict)
 	}
 	dir := OutDir(c.Options.OutputRoot, st.Name)
 	if err := os.RemoveAll(dir); err != nil {

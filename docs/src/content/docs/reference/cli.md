@@ -1804,6 +1804,10 @@ has a hazard of a `--fail-on` class that no `--allow` names and no
 acknowledgment of `--acknowledgments` acknowledges, or when an
 acknowledgment matches no hazard of the plans
 ([Migration acknowledgments](/superschematic/guides/stacks/#migration-acknowledgments)).
+On stderr it warns, as `stack deploy` does, of another environment of the
+stack that could not be deployed beside this one, such as one on gcp whose
+resources have the same names in the same project
+([Two environments in one project](/superschematic/guides/stacks/#two-environments-in-one-project)).
 
 | Flag | Default | Meaning |
 | --- | --- | --- |

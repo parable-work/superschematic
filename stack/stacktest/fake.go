@@ -229,6 +229,9 @@ type Extension struct {
 	NoQueueRunner bool
 
 	PrivilegelessMigrations bool
+
+	// Conflicts is the target's TargetSpec.Conflicts; nil finds none.
+	Conflicts func(a, b *ir.ResolvedEnvironment) []string
 }
 
 // Name is the extension's name.
@@ -524,6 +527,7 @@ func (e *Extension) Register(r *registry.Registry) error {
 			{Name: PolicyPublic, Check: checkPublic},
 			{Name: PolicyHighAvailability, Check: checkHighAvailability},
 		},
+		Conflicts:  e.Conflicts,
 		State:      e.State,
 		Secrets:    e.Secrets,
 		Bootstrap:  e.Bootstrap,

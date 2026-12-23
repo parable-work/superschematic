@@ -28,7 +28,8 @@ const (
 )
 
 // serviceName names a server's service, and its service account, after
-// the deployable: `shop-api`, or `shop-api-pr123` under a parameter. A
+// the deployable: `shop-api`, or `shop-api-pr123` under a parameter, with
+// the environment's name after the deployable's under resourceNames. A
 // job's, a worker's and every other workload's Cloud Run resource is
 // named the same way (workloadName).
 func serviceName(ctx registry.PlatformContext) any {
@@ -42,19 +43,27 @@ func serviceName(ctx registry.PlatformContext) any {
 // job, a worker, a deriver or an app, and its database's for a runner, is
 // shortened to the account id's 30 characters when longer (D97). A
 // declared deployable's is the author's, and kept: checkLength refuses it
-// when too long, naming the deployable to rename.
+// when too long, naming the deployable to rename. With the environment's
+// name after it (resourceScope) the name is no longer the author's alone,
+// and is shortened as a default one's is.
 func workloadName(env registry.StackEnvironment, d ir.ResolvedDeployable) (any, bool) {
-	if d.Declared {
+	if d.Declared && resourceScope(env) == "" {
 		return resname.Suffixed(env, kebab(d.Name), "-"), false
 	}
-	return resname.Fitted(env, kebab(d.Name), "-", accountIDMax)
+	return named(env, kebab(d.Name), "-", accountIDMax)
 }
 
 // siteName names a site's bucket's suffix, its load balancer's nodes and
 // its host after the deployable, as serviceName names a server, but
 // unshortened: a site has no service account, and the names it makes
-// have limits of their own (lowerSite).
+// have limits of their own (lowerSite). With the environment's name after
+// it (resourceScope) it is shortened to siteNameMax, and its host is not
+// named by it (hostName).
 func siteName(ctx registry.PlatformContext) any {
+	if resourceScope(ctx.Environment) != "" {
+		name, _ := named(ctx.Environment, kebab(ctx.Deployable.Name), "-", siteNameMax)
+		return name
+	}
 	return resname.Suffixed(ctx.Environment, kebab(ctx.Deployable.Name), "-")
 }
 
@@ -74,7 +83,7 @@ func servicePublicAddress(ctx registry.PlatformContext) any {
 	case !d.Exposed:
 		return nil
 	case ctx.Environment.Domain != "":
-		return resname.Join("https://", d.ResourceName, ".", ctx.Environment.Domain)
+		return resname.Join("https://", hostName(ctx.Environment, d), ".", ctx.Environment.Domain)
 	}
 	return serviceAddress(ctx)
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/resname"
 )
 
@@ -39,6 +40,93 @@ const (
 	nameLabel = "superschematic-deployable"
 	labelMax  = 63
 )
+
+// Names per environment. A resource is named after its deployable, or its
+// stack, and not its environment, so two environments of one stack in one
+// project would make two resources under one name. An environment whose
+// values set resourceNames to environment has its name, in kebab case, in
+// the name of every resource it makes, after the deployable's or the
+// stack's: shop-api-staging, and under a parameter
+// shop-api-preview-pr123. It is opt-in, since a resource given another name
+// is another resource: a deploy that turns it on replaces every one the
+// environment has, its databases included.
+//
+// What bootstrap makes is the project's, one for all its environments, and
+// holds no environment: the state bucket and key, the image repository, the
+// CI, builder and migrator accounts, the scaler's role and the migration
+// job. So does a host under the environment's domain, which is the
+// environment's own (hostName).
+const (
+	resourceNamesKey         = "resourceNames"
+	resourceNamesEnvironment = "environment"
+
+	// siteNameMax is how many characters a site's name holds under
+	// resourceNames, which leaves its load balancer's names, 63 characters
+	// each, room for the name of an API on its origin.
+	siteNameMax = 40
+
+	// networkNameMax is how many characters the part of the network's names
+	// before their suffixes holds under resourceNames, the longest of which
+	// is -memorystore, in a Compute Engine name's 63.
+	networkNameMax = 63 - len("-memorystore")
+)
+
+// resourceScope is the environment's name in its resources' names, or
+// empty when its values do not set resourceNames to environment.
+func resourceScope(env registry.StackEnvironment) string {
+	if env.Values[resourceNamesKey] != resourceNamesEnvironment {
+		return ""
+	}
+	return kebab(env.Name)
+}
+
+// ownerOf is the environment that makes what a member of a parameterized
+// environment inherits: its base (section 5.4). Any other environment makes
+// its own.
+func ownerOf(env registry.StackEnvironment) registry.StackEnvironment {
+	if env.Base != "" {
+		env.Name, env.Values = env.Base, env.BaseValues
+	}
+	env.Parameters = nil
+	return env
+}
+
+// named is the name in env of a resource called base: resname.Fitted's,
+// with the environment's name after base when resourceNames says so. Then a
+// name over max characters shortens base and keeps the environment's name
+// whole, unless too little of base would be left, when it shortens the two
+// together. The second result says whether it was shortened.
+func named(env registry.StackEnvironment, base, sep string, max int) (any, bool) {
+	scope := resourceScope(env)
+	if scope == "" {
+		return resname.Fitted(env, base, sep, max)
+	}
+	if sep != "-" {
+		scope = strings.ReplaceAll(scope, "-", sep)
+	}
+	whole := base + sep + scope
+	if part, short := resname.Fit(resname.Suffixed(env, whole, sep), base, sep, max); short {
+		return resname.Suffixed(env, part+sep+scope, sep), true
+	}
+	return resname.Fitted(env, whole, sep, max)
+}
+
+// hostName is the label of an exposed deployable's host under the
+// environment's domain: its resource's name without the environment's,
+// whatever resourceNames says. The domain is the environment's own, so a
+// host needs no more to tell two environments apart, and a site's address
+// does not change with its resources' names.
+func hostName(env registry.StackEnvironment, d ir.ResolvedDeployable) any {
+	if resourceScope(env) == "" {
+		return d.ResourceName
+	}
+	env.Values = nil
+	ctx := registry.PlatformContext{Environment: env, Deployable: d}
+	if d.Kind == ir.DeployableSite {
+		return siteName(ctx)
+	}
+	return serviceName(ctx)
+}
 
 // labelValue is name as a label's value: each character a label does not
 // take made a hyphen, shortened to labelMax.

@@ -74,7 +74,9 @@ const (
 // and worker's trace export on (telemetry.go, D67, amended): to an OTLP/HTTP
 // endpoint, Cloud Trace's unless it names a collector's, sampling a share
 // of the traces when it says, with the collector's headers from a stack
-// secret when it names one (#644).
+// secret when it names one (#644). resourceNames says what names the
+// environment's resources: stack, the default, the stack and its
+// deployables alone, or environment, the environment too (resourceScope).
 const targetValues = `{
   "type": "object",
   "required": ["project", "region"],
@@ -83,6 +85,7 @@ const targetValues = `{
     "projectNumber": {"type": "string", "pattern": "^[1-9][0-9]{5,19}$"},
     "region": {"type": "string", "pattern": "^[a-z]+-[a-z]+[0-9]+$"},
     "production": {"type": "boolean"},
+    "resourceNames": {"enum": ["stack", "environment"]},
     "telemetry": {
       "type": "object",
       "properties": {

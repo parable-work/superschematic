@@ -689,6 +689,18 @@ func (l *checkLoad) check(service buildplan.Service) {
 				findings = append(findings, d)
 			}
 		}
+		// Two environments of a stack that could not be deployed beside
+		// each other, which the build warns of too.
+		for _, d := range l.checkStackConflicts(schema, cfg) {
+			file := d.File
+			if file != "" && !filepath.IsAbs(file) {
+				file = filepath.Join(service.Dir, filepath.FromSlash(file))
+			}
+			if file == "" {
+				file = service.ConfigPath
+			}
+			findings = append(findings, checkDiagnostic{File: file, Severity: string(verify.SeverityWarning), Message: d.Msg})
+		}
 		if hasServiceSentinel(service.Dir, cfg, c.reg) {
 			changed, err := sentinel.EmitHandle(service.Dir, cfg, c.reg, sentinel.HandleTypesOf(schema))
 			if err != nil {
@@ -753,8 +765,20 @@ func (l *checkLoad) checkScaffoldDependencies(schema *ir.Schema, cfg *schemaconf
 // against the discovered services' configs and loaded schemas without
 // generating or writing any files under dist/.
 func (l *checkLoad) checkPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaConfig) error {
+	return generator.CheckPreflight(schema, cfg, l.preflightOptions())
+}
+
+// checkStackConflicts returns a stack's environments that could not be
+// deployed beside each other (generator.CheckStackConflicts).
+func (l *checkLoad) checkStackConflicts(schema *ir.Schema, cfg *schemaconfig.SchemaConfig) []*verify.Diagnostic {
+	return generator.CheckStackConflicts(schema, cfg, l.preflightOptions())
+}
+
+// preflightOptions are a build's options over the discovered services'
+// configs and loaded schemas.
+func (l *checkLoad) preflightOptions() generator.Options {
 	c := l.checker
-	return generator.CheckPreflight(schema, cfg, generator.Options{
+	return generator.Options{
 		SchemasRoot:    c.schemasRoot,
 		Naming:         c.names,
 		Registry:       c.reg,
@@ -763,7 +787,7 @@ func (l *checkLoad) checkPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaCo
 			depCfg, ok := l.configs[name]
 			return depCfg, ok
 		},
-	})
+	}
 }
 
 // checkProjectionStamps renders the projection migrations a build of the

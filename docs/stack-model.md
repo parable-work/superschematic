@@ -1615,6 +1615,10 @@ bucket (D57).
   secret (`<Type>.<FIELD>`) whose value is the collector's headers
   (section 8.11, #644). A server's, job's or worker's `telemetry: false`
   or `true` turns its own export off or on;
+- `resourceNames`, which is optional: `stack`, the default, names each
+  resource after its deployable or the stack, and `environment` puts the
+  environment's name after that, in kebab case, so two environments of one
+  stack can share a project (section 7.2);
 - secret values, through `stack secrets set`.
 
 Bootstrap reads the GitHub repository from the git remote.
@@ -1672,6 +1676,25 @@ execution each time the schedule fires, whether or not the last has
 ended, where `stack dev` skips a run that comes due while the last goes
 on (section 8.7): a job whose run may outlast its interval keeps its runs
 apart itself.
+
+Two environments of one stack in one project would make each of these
+under one name, the accounts, the instance, the buckets, the secrets, the
+network and the load balancers' nodes among them. Under `resourceNames:
+"environment"` each of an environment's names holds the environment's:
+`shop-api-staging`, `shop-api-preview-pr123`, `shop_db_staging`,
+`<project>-<stack>-<bucket>-staging`, `<stack>-staging` for the network,
+`<Stack>-staging-<Type>-<FIELD>` for a secret. One over its limit shortens
+the part before the environment's name. A member of a parameterized
+environment names what it inherits as its parent does, from the parent's
+name and values. What bootstrap makes (section 7.3) is the project's and
+keeps its names, and a host stays `<deployable>.<domain>`, since the domain
+is the environment's own. The setting is opt-in because a resource with
+another name is another resource: turning it on replaces every resource of a
+deployed environment, its databases included. The target's `Conflicts`
+hook compares each pair of a stack's environments and says which names, or
+which host, both would take; the build, `check`, `stack plan` and `stack
+deploy` print it as a warning, since a stack may declare two environments
+and deploy one.
 
 Every node sets its `project`, so the provisioner needs no provider
 configuration, and the network lives in the environment's graph rather

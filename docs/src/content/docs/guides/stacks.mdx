@@ -484,6 +484,7 @@ declare module "@superschematic/stack" {
         projectNumber?: string;
         region: string;
         production?: boolean;
+        resourceNames?: "stack" | "environment";
         telemetry?: {
           endpoint?: string;
           sampleRatio?: number;
@@ -581,7 +582,7 @@ TypeScript twin.
 | Key | What it sets |
 | --- | --- |
 | `target` | the target that places every deployable no setting places elsewhere: `local`, or `gcp`, `cloudflare`, `kubernetes`, `workerd` or `embedded` in the installed binary |
-| `<target>` | the target's values, under the target's name: `gcp: { project, projectNumber, region, production, telemetry }`, `cloudflare: { accountId, workersSubdomain, secretsStoreId, telemetry, drainerTick }`, `kubernetes: { namespace, imageRepository, serviceAccountIssuer, jwksUrl, clusterDomain }`, `workerd: { mode, isolateMode, experimentalCluster, port, compatibilityDate, cluster, telemetry, kubernetes }`, `embedded: { port }`, or `local: { runtime, postgresImage, postgresPort, storageImage, storagePort, storageCorsHeaders, memoryStoreImage, memoryStorePort }` |
+| `<target>` | the target's values, under the target's name: `gcp: { project, projectNumber, region, production, resourceNames, telemetry }`, `cloudflare: { accountId, workersSubdomain, secretsStoreId, telemetry, drainerTick }`, `kubernetes: { namespace, imageRepository, serviceAccountIssuer, jwksUrl, clusterDomain }`, `workerd: { mode, isolateMode, experimentalCluster, port, compatibilityDate, cluster, telemetry, kubernetes }`, `embedded: { port }`, or `local: { runtime, postgresImage, postgresPort, storageImage, storagePort, storageCorsHeaders, memoryStoreImage, memoryStorePort }` |
 | `domain` | where exposed servers are reached; each gets the host `<server>.<domain>` |
 | `dns` | the DNS platform that holds the domain's records and its values, as its one key: `{ "gcp.clouddns": {...} }` or `{ cloudflare: {...} }`. Without it, the target's default |
 | `settings` | per deployable: `of` a handle, a Bucket's or a MemoryStore's among them, or an `@server` or `@database` class, platform settings as the other keys, `env`, and optionally `platform` to place it on another platform than the target's, another provider's among them ([Mix providers in one environment](#mix-providers-in-one-environment)). A job's element names the job beside its API's handle, `{ of: ShopOrders, job: "ShipOrders" }`, and takes `schedule`, `timeZone` and `enabled` too ([Jobs](#jobs)); a worker's names the worker, `{ of: ShopOrders, worker: "FulfilOrders" }`, and takes `instances`, `concurrency`, `enabled`, `mode` and `idle` ([Queues and workers](#queues-and-workers)); a deriver's names it beside its API's handle, `{ of: ShopCart, deriver: "TriageTickets" }`, and takes `enabled`, `instances`, `concurrency`, `models` and `dailyCostCapMicros` ([Derivers](#derivers)); an app's names it beside its API's handle, `{ of: ShopStock, app: "Backoffice" }`, and takes `enabled` ([Apps](#apps)); a memory store's takes `enabled`, and `enabled: false` runs the environment without it ([Memory stores](/superschematic/guides/memory-stores/#run-it-locally)). `runner: true` beside a DB's handle, which named an engine's runner, is refused: a table's deadlines and changes are its API's `@behaviorWorker`'s, which an element names as it names a worker (D103) |
@@ -2052,9 +2053,11 @@ one deployable to both gcp and cloudflare leaves it out of `images`.
 The gcp target is `extensions/gcp`, linked in the installed binary. Its
 values are `project` and `region`, which are required, `production`,
 `projectNumber`, the project's number, which `stack bootstrap` records
-and the [generated CI](#generated-ci) signs in with, and `telemetry`,
-which sends every server's, job's and worker's traces to Cloud Trace, or
-to a collector its `endpoint` names
+and the [generated CI](#generated-ci) signs in with, `resourceNames`,
+which lets two environments share a project
+([Two environments in one project](#two-environments-in-one-project)),
+and `telemetry`, which sends every server's, job's and worker's traces to
+Cloud Trace, or to a collector its `endpoint` names
 ([Traces](/superschematic/guides/traces/#on-google-cloud)). Only an
 account whose deployable exports to Cloud Trace holds the Cloud Trace
 agent role: the next deploy removes it from every other, so code of your
@@ -2157,6 +2160,59 @@ or IAM authentication.
 Every
 resource type is pinned at pulumi-gcp 9.37.1 in `extensions/gcp/schemas`,
 and resolution checks each node's properties against it.
+
+### Two environments in one project
+
+A resource is named after its deployable or the stack, not after its
+environment, so give each environment a project of its own. Two in one
+project would each make a Cloud Run service `shop-api` and a secret
+`Shop-PaymentsSecrets-STRIPE_KEY`, and only one of them can be deployed.
+The build, `check`, `stack plan` and `stack deploy` warn of such a pair.
+It is a warning, since a stack may declare both and deploy one.
+
+To keep both in one project, have an environment put its own name in the
+names of its resources:
+
+```ts
+@environment({
+  target: "gcp",
+  domain: "staging.acme.dev",
+  gcp: { project: "acme-shop", region: "us-east1", resourceNames: "environment" },
+})
+export abstract class Staging {}
+```
+
+The environment's name, in kebab case, goes after the deployable's or the
+stack's, and before a parameter:
+
+| Resource | `resourceNames: "stack"`, the default | `resourceNames: "environment"` |
+| --- | --- | --- |
+| Cloud Run service, its account, its load balancer's nodes | `shop-api` | `shop-api-staging` |
+| the same in the member `pr=123` of `Preview` | `shop-api-pr123` | `shop-api-preview-pr123` |
+| Cloud SQL instance and database | `shop-db`, `shop_db` | `shop-db-staging`, `shop_db_staging` |
+| bucket | `acme-shop-shop-shop-media` | `acme-shop-shop-shop-media-staging` |
+| network | `shop` | `shop-staging` |
+| secret | `Shop-PaymentsSecrets-STRIPE_KEY` | `Shop-staging-PaymentsSecrets-STRIPE_KEY` |
+
+A name over its limit shortens the deployable's part and keeps the
+environment's, a declared deployable's name among them. A host stays
+`<deployable>.<domain>`, so give each environment a `domain` of its own.
+What `stack bootstrap` makes is the project's and serves every
+environment in it: the state bucket, the image repository, the CI's
+accounts and the migration job. An environment that extends another
+inherits the setting, and a member of a parameterized environment reads
+its parent's instance, secrets and network under the parent's names.
+Environments that both [scale a worker](#scale-a-worker-with-its-queue)
+share one grant on the migration job, so destroying one takes it from the
+other: give those projects of their own.
+
+**Set it before the first deploy.** A resource with another name is
+another resource. On an environment that is already deployed, the next
+deploy makes new resources under the new names, an empty database
+instance, empty buckets and secrets with no values among them, and
+deletes the old ones, or fails on a database whose deletion protection is
+on and on a bucket that holds objects. Where one environment is deployed
+and one is not, set it on the one that is not; one of the two is enough.
 
 ### Scale a worker with its queue
 

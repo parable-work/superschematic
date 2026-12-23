@@ -3,7 +3,6 @@ package gcp
 import (
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
-	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // The Cloud SQL platform (section 7.2): a database is a Cloud SQL Postgres
@@ -16,9 +15,18 @@ import (
 // creates its own databases on it, named with the parameter's value
 // (section 5.4).
 
-// instanceName names a database's instance after the deployable. Under a
-// parameter it is still the parent's instance.
-func instanceName(ctx registry.PlatformContext) any { return kebab(ctx.Deployable.Name) }
+// instanceName names a database's instance after the deployable, and its
+// environment under resourceNames. Under a parameter it is still the
+// parent's instance, by the parent's name for it. Cloud SQL holds a
+// project's id, a colon and an instance's name to 98 characters.
+func instanceName(ctx registry.PlatformContext) any {
+	owner := ownerOf(ctx.Environment)
+	if resourceScope(owner) == "" {
+		return kebab(ctx.Deployable.Name)
+	}
+	name, _ := named(owner, kebab(ctx.Deployable.Name), "-", 97-len(valuesOf(ctx.Environment).project))
+	return name
+}
 
 // instanceAddress is the instance connection name, `project:region:name`,
 // which the Cloud SQL connector dials.
@@ -102,7 +110,7 @@ func lowerDatabase(ctx registry.PlatformContext) (registry.Lowered, error) {
 	for _, svc := range d.Services {
 		// A database is named after its DB service, shortened when over
 		// Postgres's 63 characters (D97).
-		name, _ := resname.Fitted(env, snake(svc.Name), "_", postgresIdentifierMax)
+		name, _ := named(env, snake(svc.Name), "_", postgresIdentifierMax)
 		if err := checkLength("the database name of "+svc.Name, name, 1, postgresIdentifierMax, "the DB service"); err != nil {
 			return registry.Lowered{}, err
 		}

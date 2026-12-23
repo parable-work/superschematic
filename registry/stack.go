@@ -43,6 +43,14 @@ type StackEnvironment struct {
 	// Values are the target's environment values, the parent's merged in.
 	Values map[string]any
 
+	// Base is, for a parameterized environment, the nearest one it extends
+	// that has no parameters, whose resources its members share (section
+	// 5.4), and BaseValues are that one's values, its own parents' merged
+	// in. A platform names a resource a member inherits from these, as the
+	// base names it. Both are empty for any other environment.
+	Base       string
+	BaseValues map[string]any
+
 	// Domain is where exposed servers are reached; empty for none.
 	Domain string
 
@@ -477,6 +485,14 @@ type TargetSpec struct {
 
 	// Policies are the target's rules over the resource graph.
 	Policies []PolicyRule
+
+	// Conflicts returns what keeps two environments of one stack, both on
+	// the target, from being deployed beside each other, one message each,
+	// such as a resource both would make under one name in one project. It
+	// is pure. Each is a warning and refuses nothing: a stack may declare
+	// both and deploy one. The build, check, plan and deploy report them.
+	// Nil finds none.
+	Conflicts func(a, b *ir.ResolvedEnvironment) []string
 
 	// State keeps the target's deploy state: the provisioner's state
 	// backend and each run's deploy manifest (section 11.2). Plan, deploy,
