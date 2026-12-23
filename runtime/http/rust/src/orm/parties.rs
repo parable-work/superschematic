@@ -23,7 +23,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::store::{Db, PgClient};
+use super::store::{Db, PgClient, StoreRepositories};
 use super::{Definition, Error, FindOptions, Values, ACCESS_GRANTS, ACCESS_ROLES};
 use crate::access::{reaches_of, ActiveGrantsFilter};
 use crate::auth::{GrantReach, Principal, PrincipalKind};
@@ -87,17 +87,16 @@ fn strings(row: Option<&Values>, member: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The role named `name`, a row of the UserRole table, read as the system;
-/// none for a database without one, or no such role.
+/// The role named `name`, a row of the UserRole table, read through
+/// `system`, the system's repositories; none for a database without one, or
+/// no such role.
 pub(crate) async fn role_named<C: PgClient>(
-    client: Db<'_, C>,
-    definition: &Definition,
+    system: &StoreRepositories<'_, C>,
     name: &str,
 ) -> Result<Option<Values>, Error> {
-    let Some(roles) = definition.access_table(ACCESS_ROLES) else {
+    let Some(roles) = system.definition().access_table(ACCESS_ROLES) else {
         return Ok(None);
     };
-    let system = client.repositories(definition)?.as_system();
     let mut filter = Values::new();
     filter.insert("name".to_owned(), json!({ "eq": name }));
     system
@@ -118,15 +117,24 @@ pub async fn party_principal<C: PgClient>(
     grant: Option<&str>,
     now: SystemTime,
 ) -> Result<Principal, Error> {
-    let active = client
-        .active_grants(
-            definition,
-            &ActiveGrantsFilter {
-                holder: Some(party.key.clone()),
-                now: Some(now),
-                ..ActiveGrantsFilter::default()
-            },
-        )
+    let system = client.repositories(definition)?.as_system();
+    party_principal_as(&system, party, grant, now).await
+}
+
+/// [`party_principal`] read through `system`, the system's repositories, in
+/// the tenant they are kept to (#923).
+pub(crate) async fn party_principal_as<C: PgClient>(
+    system: &StoreRepositories<'_, C>,
+    party: &PartyRef,
+    grant: Option<&str>,
+    now: SystemTime,
+) -> Result<Principal, Error> {
+    let active = system
+        .active_grants(&ActiveGrantsFilter {
+            holder: Some(party.key.clone()),
+            now: Some(now),
+            ..ActiveGrantsFilter::default()
+        })
         .await?;
     let mut permissions: Vec<String> = Vec::new();
     let mut grants = Vec::new();
@@ -135,7 +143,7 @@ pub async fn party_principal<C: PgClient>(
         if grant.is_some_and(|grant| !same_uuid(&id, grant)) {
             continue;
         }
-        let role = role_named(client, definition, &text(&row, "role")).await?;
+        let role = role_named(system, &text(&row, "role")).await?;
         for permission in strings(role.as_ref(), "permissions") {
             if !permissions.contains(&permission) {
                 permissions.push(permission);

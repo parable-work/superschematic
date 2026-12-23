@@ -322,6 +322,8 @@ type rustEnvironmentSearch struct {
 	Index    string `json:"index"`
 	Document string `json:"document"`
 	Config   string `json:"config,omitempty"`
+	// TenantScoped holds a search to the tenant it runs in (#923).
+	TenantScoped bool `json:"tenantScoped,omitempty"`
 }
 
 // environmentSearchOf is the schema's environment search index definition, or
@@ -344,7 +346,7 @@ func environmentSearchOf(schema *ir.Schema, tables []sqlutil.TableModel) (*rustE
 	if td.SearchFolds {
 		config = ir.SearchFoldedConfig
 	}
-	out := &rustEnvironmentSearch{Index: index.Quoted, Document: ir.SearchDocumentIn(config, searchIndexAlias)}
+	out := &rustEnvironmentSearch{Index: index.Quoted, Document: ir.SearchDocumentIn(config, searchIndexAlias), TenantScoped: index.TenantScoped}
 	if config != ir.SearchTextConfig {
 		out.Config = config
 	}

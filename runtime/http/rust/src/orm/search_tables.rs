@@ -627,7 +627,10 @@ mod pg {
     use http::{Method, StatusCode};
     use serde_json::{json, Map, Value};
 
-    use super::super::postgres::{apply_tenant_local, query_rows, Repositories, Tables};
+    use super::super::postgres::{
+        apply_tenant_local, begin_in_tenant, commit, query_rows, tenant_to_set, Repositories,
+        Tables,
+    };
     use super::super::{
         audience_conditions, AccessCaller, Audience, Bound, Definition, Error, Marks, Session,
     };
@@ -641,6 +644,7 @@ mod pg {
     use crate::providers::{ModelEmbedRequest, ModelProvider};
     #[cfg(feature = "server")]
     use crate::response::error_response;
+    use crate::tenancy::TenantContext;
     use crate::uuid62::{parse_uuid, uuid_to_base62};
     use crate::ApiError;
 
@@ -1518,7 +1522,8 @@ mod pg {
     /// The search route (D155), as a router the app merges into its own:
     /// `GET {base}?q&tables&scope&limit&offset`, the caller's search as
     /// `{ data: SearchResult }`; 401 with no caller, 400 for a request it
-    /// cannot read, 405 for another method.
+    /// cannot read, 405 for another method. A tenant's tables are searched
+    /// in the tenant the request resolved (#923), and 403 with none.
     #[cfg(feature = "server")]
     pub fn search_routes(routes: SearchRoutes) -> Router {
         let base = routes
@@ -1551,17 +1556,43 @@ mod pg {
         };
         let request = request_of(&parts)?;
         let definition = routes.tables.definition()?;
-        let client = routes.tables.pool().get().await.map_err(|err| {
+        let mut client = routes.tables.pool().get().await.map_err(|err| {
             tracing::error!(error = %err, "database unreachable");
             ApiError::service_unavailable("The database is temporarily unavailable")
         })?;
-        let mut repositories = Repositories::new(&client, definition)?;
-        if let Some(tenant) = crate::tenancy::tenant_from_parts(&parts).cloned() {
-            repositories = repositories.with_tenant(tenant);
-        }
-        let result =
-            search_tables(&repositories, Some(&principal), &request, &routes.options).await?;
+        let resolved = crate::tenancy::tenant_of(&parts.extensions);
+        let result = search_in(
+            &mut client,
+            definition,
+            resolved.as_ref(),
+            &principal,
+            &request,
+            &routes.options,
+        )
+        .await?;
         Ok((StatusCode::OK, Json(json!({ "data": result }))).into_response())
+    }
+
+    /// [`search_tables`] for a request, in `tenant`, the one it resolved: a
+    /// tenant's index is read in a transaction that names it (#923), and
+    /// not at all with no tenant ([`Error::NoTenant`]).
+    async fn search_in(
+        client: &mut deadpool_postgres::Client,
+        definition: &Definition,
+        tenant: Option<&TenantContext>,
+        principal: &Principal,
+        request: &SearchRequest,
+        options: &SearchOptions,
+    ) -> Result<SearchResult, Error> {
+        let Some(tenant) = tenant_to_set(definition, tenant) else {
+            let repositories = Repositories::new(&*client, definition)?;
+            return search_tables(&repositories, Some(principal), request, options).await;
+        };
+        let tx = begin_in_tenant(client, tenant).await?;
+        let repositories = Repositories::new(&tx, definition)?.with_tenant(tenant.clone());
+        let result = search_tables(&repositories, Some(principal), request, options).await?;
+        commit(tx).await?;
+        Ok(result)
     }
 
     /// Runs a call of [`search_mcp_tool`] as `principal`: its result, or
@@ -1580,7 +1611,9 @@ mod pg {
 
     /// Search as a tool of a generated router's MCP endpoint (#617):
     /// [`search_mcp_tool`], each call run as the endpoint's caller over the
-    /// database's repositories ([`call_search_tool`]).
+    /// database's repositories, in the task's tenant (#923), which the tenant
+    /// layer sets for the endpoint's request; a tenant's tables are not
+    /// searched with none.
     #[derive(Clone)]
     pub struct SearchTool {
         /// The database's pool and definition.
@@ -1603,10 +1636,21 @@ mod pg {
             let failed =
                 |err: &dyn std::fmt::Display| crate::mcp::ToolError::Failed(err.to_string().into());
             let definition = self.tables.definition().map_err(|err| failed(&err))?;
-            let client = self.tables.pool().get().await.map_err(|err| failed(&err))?;
-            let repositories =
-                Repositories::new(&client, definition).map_err(|err| failed(&err))?;
-            match call_search_tool(&repositories, Some(principal), arguments, &self.options).await {
+            let mut client = self.tables.pool().get().await.map_err(|err| failed(&err))?;
+            let current = crate::tenancy::current_tenant();
+            let found = async {
+                let request = search_tool_request(arguments)?;
+                search_in(
+                    &mut client,
+                    definition,
+                    current.as_ref(),
+                    principal,
+                    &request,
+                    &self.options,
+                )
+                .await
+            };
+            match found.await {
                 Ok(result) => Ok(crate::mcp::CallOutcome::Result(json!(result))),
                 Err(Error::Invalid(message)) => Ok(crate::mcp::CallOutcome::Problem(
                     crate::response::problem_body(&ApiError::bad_request(message), None),

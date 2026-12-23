@@ -11,27 +11,37 @@
 //! #735, and restrictions, #931), and what the calendar's routes and MCP
 //! tool serve, run over tenant-requests-db. A server authenticates in the
 //! tenant the request resolved (the tenant layer runs first). With none
-//! resolved a read finds nothing: it never bypasses the policies, which
-//! would answer one tenant's rows to another.
+//! resolved a read finds nothing or is refused: it never bypasses the
+//! policies, which would answer one tenant's rows to another.
+//!
+//! So do the search routes and MCP tools (D155, and #740's over
+//! tenant-index-db), the active grants' route (#735), and whom the notifier
+//! says reads a row (D153); a run's token (D158) resolves over
+//! fixture-agent-runs-db, each table a Workspace's.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::Router;
 use http_body_util::BodyExt;
+use runtime::access::routes::{AccessGrantsOperation, AccessGrantsQuery};
 use runtime::access::{access_log_of, issue_grant, GrantAuthenticator, IssueGrant, Logged, PostgresTeams, TeamAuthenticator};
 use runtime::mcp::{CallOutcome, EndpointTool};
 use runtime::moderation::postgres::PostgresRestrictions;
 use runtime::moderation::{AuthenticatorOptions, ModerationAuthenticator};
+use runtime::orm::agents::Agents;
 use runtime::orm::calendar::{calendar_routes, read_calendar, CalendarOptions, CalendarRead, CalendarRoutes, CalendarTool};
+use runtime::orm::notify::{NoticeWork, Notifier, RecipientRef, RoutedEvent, RoutedEvents, RoutedHost};
 use runtime::orm::postgres::{deadpool_postgres, tokio_postgres, Repositories, Tables};
 use runtime::orm::search_tables::{
-    index_environment_search, reindex_environment_search, EnvironmentCopy, EnvironmentIndex, Indexed, SearchIndexing, SearchOptions,
+    environment_search_routes, index_environment_search, reindex_environment_search, search_routes, EnvironmentCopy, EnvironmentIndex,
+    EnvironmentSearchOptions, EnvironmentSearchRoutes, EnvironmentSearchTool, Indexed, SearchIndexing, SearchOptions, SearchRoutes, SearchTool,
 };
 use runtime::orm::{Definition, Error, Values};
+use runtime::queue::QueueDefinition;
 use runtime::tenancy::{scope_tenant, tenant_layer, TenantContext, TenantResolutionConfig};
 use runtime::{bearer_token, ApiError, Authenticator, Principal, PrincipalKind};
 use serde_json::{json, Value};
@@ -453,13 +463,20 @@ fn meetings() -> String {
     )
 }
 
+/// The routes as alpha.test and beta.test serve them, each its tenant's; any
+/// other host reaches them with no tenant.
+fn by_host(routes: Router) -> Router {
+    let hosts = HashMap::from([("alpha.test".to_owned(), ALPHA.to_owned()), ("beta.test".to_owned(), BETA.to_owned())]);
+    routes.layer(tenant_layer(TenantResolutionConfig::host(Arc::new(hosts)).with_fail_closed_on_unknown_host(false)))
+}
+
 /// The calendar's window: the 45 days from now.
 fn window() -> (i64, i64) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
     (now, now + 45 * 86_400_000)
 }
 
-/// An answer of the calendar's routes to a call `who` makes of `host`: its
+/// An answer of a router's routes to a call `who` makes of `host`: its
 /// status and its text.
 async fn call(router: &Router, host: &str, method: &str, path: &str, who: Option<&str>, body: Option<Value>) -> (u16, String) {
     let mut request = http::Request::builder().method(method).uri(path).header(http::header::HOST, host);
@@ -477,10 +494,7 @@ async fn call(router: &Router, host: &str, method: &str, path: &str, who: Option
 async fn the_calendars_routes_are_the_tenants() {
     case("the calendar's routes serve the request's tenant, and a feed in its own tenant alone");
     let (db, tables) = requests(&meetings()).await;
-    let hosts = HashMap::from([("alpha.test".to_owned(), ALPHA.to_owned()), ("beta.test".to_owned(), BETA.to_owned())]);
-    // A host of no tenant reaches the routes with none.
-    let tenants = TenantResolutionConfig::host(Arc::new(hosts)).with_fail_closed_on_unknown_host(false);
-    let router = calendar_routes(CalendarRoutes::new(tables, Arc::new(Callers))).layer(tenant_layer(tenants));
+    let router = by_host(calendar_routes(CalendarRoutes::new(tables, Arc::new(Callers))));
     let (from, to) = window();
     let read = format!("/api/calendar?from={from}&to={to}");
     for (host, own, other) in [("alpha.test", "Alpha's review", "Beta's review"), ("beta.test", "Beta's review", "Alpha's review")] {
@@ -541,4 +555,345 @@ async fn the_calendars_tool_is_the_tenants() {
     }
     no_setting_is_left(&db).await;
     db.drop().await;
+}
+
+/// What a search route's answer or a tool's result holds: each hit's title,
+/// and how many there are.
+fn hits(found: &Value) -> (Vec<&str>, u64) {
+    let titles = found["items"].as_array().unwrap().iter().map(|item| item["title"].as_str().unwrap()).collect();
+    (titles, found["total"].as_u64().unwrap())
+}
+
+/// Holds a search route and a search tool to the tenant each call is made
+/// in: a memo of each tenant matches the words.
+async fn searches(routes: Router, tool: &dyn EndpointTool) {
+    let router = by_host(routes);
+    let ada = Principal::new(ADA, Vec::<String>::new());
+    let arguments = json!({ "q": "review" }).as_object().unwrap().clone();
+    for (host, tenant, title) in [("alpha.test", ALPHA, "Alpha's review"), ("beta.test", BETA, "Beta's review")] {
+        let (status, text) = call(&router, host, "GET", "/api/search?q=review", Some(ADA), None).await;
+        assert_eq!(status, 200, "{text}");
+        assert_eq!(hits(&serde_json::from_str::<Value>(&text).unwrap()["data"]), (vec![title], 1));
+        let outcome = scope_tenant(TenantContext::for_test(tenant, None), tool.call(&ada, &arguments)).await.unwrap();
+        let CallOutcome::Result(found) = outcome else { panic!("the tool refused its arguments") };
+        assert_eq!(hits(&found), (vec![title], 1));
+    }
+    // With no tenant, no tenant's: the search is refused.
+    let (status, text) = call(&router, "other.test", "GET", "/api/search?q=review", Some(ADA), None).await;
+    assert_eq!(status, 403, "{text}");
+    assert!(!text.contains("review"), "{text}");
+    assert!(tool.call(&ada, &arguments).await.is_err());
+}
+
+#[tokio::test]
+async fn a_search_is_the_tenants() {
+    case("the search route and its MCP tool find the request's tenant's rows alone");
+    let seed = format!(
+        "INSERT INTO search_index (tenant_id, source_table, source_key, title)
+           VALUES ('{ALPHA}', 'Memo', gen_random_uuid()::text, 'Alpha''s review'), ('{BETA}', 'Memo', gen_random_uuid()::text, 'Beta''s review');"
+    );
+    let (db, tables) = requests(&seed).await;
+    // The owner's role, which the policies do not hold, is held to the
+    // tenant by the statement itself.
+    for tables in [tables, Tables::new(db.owner.clone(), requests_types::orm::postgres_definition)] {
+        let tool = SearchTool { tables: tables.clone(), options: SearchOptions::default() };
+        searches(search_routes(SearchRoutes::new(tables, Arc::new(Callers))), &tool).await;
+    }
+    no_setting_is_left(&db).await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn an_environments_search_is_the_tenants() {
+    case("the environment's search route and its MCP tool find the request's tenant's rows alone");
+    let seed = format!(
+        "{}
+         INSERT INTO environment_search_index (tenant_id, database, source_table, source_key, title, version)
+           VALUES ('{ALPHA}', 'app', 'Memo', gen_random_uuid()::text, 'Alpha''s review', 1),
+                  ('{BETA}', 'app', 'Memo', gen_random_uuid()::text, 'Beta''s review', 2);",
+        workspaces()
+    );
+    let definition = tenant_index_types::orm::postgres_definition;
+    let db = Database::open("tenant_index", definition().unwrap(), include_str!("../create_tenant_index.sql"), &seed).await;
+    let sources = BTreeMap::from([("app".to_owned(), requests_types::orm::postgres_definition().unwrap())]);
+    for pool in [&db.app, &db.owner] {
+        let index = Tables::new(pool.clone(), definition);
+        let tool = EnvironmentSearchTool { index: index.clone(), sources: sources.clone(), options: EnvironmentSearchOptions::default() };
+        searches(environment_search_routes(EnvironmentSearchRoutes::new(index, sources.clone(), Arc::new(Callers))), &tool).await;
+    }
+    no_setting_is_left(&db).await;
+    db.drop().await;
+}
+
+/// A grant to `holder` of a row through the role `role`: its key and token.
+async fn grants_row(db: &Database, tenant: &str, holder: (&str, PrincipalKind), role: &str, target: (&str, &str)) -> (String, String) {
+    let input = IssueGrant {
+        holder: holder.0.to_owned(),
+        holder_kind: holder.1,
+        role: role.to_owned(),
+        target_type: target.0.to_owned(),
+        target_id: target.1.to_owned(),
+        starts_at: None,
+        ends_at: None,
+        ends_when: None,
+    };
+    let issued = tx(&db.app, db.definition, tenant, async |r| issue_grant(r, &input).await).await.unwrap();
+    (issued.grant["id"].as_str().unwrap().to_owned(), issued.token)
+}
+
+#[tokio::test]
+async fn the_active_grants_are_the_tenants() {
+    case("the active grants' route lists the request's tenant's grants alone");
+    let (db, tables) = requests(VIEWER).await;
+    // Ada's memo in alpha, Ben's in beta, and the party's grant of each;
+    // alpha's ends with its target's state, which the list reads.
+    let memo = async |tenant, owner: &str| db.create(tenant, "Memo", json!({ "title": "Review", "owner": owner })).await;
+    let (alpha, beta) = (memo(ALPHA, ADA).await, memo(BETA, BEN).await);
+    let (on_alpha, _) = grants_row(&db, ALPHA, (PARTY, PrincipalKind::Party), "viewer", ("Memo", &alpha)).await;
+    let (on_beta, _) = grants_row(&db, BETA, (PARTY, PrincipalKind::Party), "viewer", ("Memo", &beta)).await;
+    let client = db.owner.get().await.unwrap();
+    client.batch_execute("UPDATE \"grant\" SET ends_when_field = 'title', ends_when_state = 'Closed'").await.unwrap();
+    drop(client);
+
+    let route = AccessGrantsOperation::new("access.admin", &[("Memo", "owner")]);
+    let query = |holder: Option<&str>, table: Option<&str>, key: Option<&str>| {
+        AccessGrantsQuery::new(holder.as_ref(), table.as_ref(), key.as_ref()).unwrap()
+    };
+    let every = || query(None, None, None);
+    let of_target = |key: &str| query(None, Some("Memo"), Some(key));
+    let of_party = || query(Some(PARTY), None, None);
+    let listed = async |tenant: Option<&str>, principal: Principal, query: AccessGrantsQuery| -> Result<Vec<String>, u16> {
+        let read = tables.active_grants_route(route, Some(principal), query);
+        let answer = match tenant {
+            Some(tenant) => scope_tenant(TenantContext::for_test(tenant, None), read).await,
+            None => read.await,
+        };
+        answer
+            .map(|grants| grants.as_array().unwrap().iter().map(|grant| grant["id"].as_str().unwrap().to_owned()).collect())
+            .map_err(|err| err.status.as_u16())
+    };
+    let administrator = || Principal::new(ADA, ["access.admin"]);
+    let user = |who: &str| Principal::new(who, Vec::<String>::new());
+    let party = || Principal::new(PARTY, Vec::<String>::new()).of_kind(PrincipalKind::Party);
+    for (tenant, own, target, other, owner) in [(ALPHA, &on_alpha, &alpha, &beta, ADA), (BETA, &on_beta, &beta, &alpha, BEN)] {
+        let own = Ok(vec![own.clone()]);
+        assert_eq!(listed(Some(tenant), administrator(), every()).await, own);
+        assert_eq!(listed(Some(tenant), administrator(), of_target(other)).await, Ok(Vec::new()));
+        assert_eq!(listed(Some(tenant), party(), of_party()).await, own);
+        // A row's owner lists its grants, in the row's tenant alone.
+        assert_eq!(listed(Some(tenant), user(owner), of_target(target)).await, own);
+        let elsewhere = if tenant == ALPHA { BETA } else { ALPHA };
+        assert_eq!(listed(Some(elsewhere), user(owner), of_target(target)).await, Err(403));
+    }
+    // With no tenant, no tenant's: the list is refused.
+    assert_eq!(listed(None, administrator(), every()).await, Err(403));
+    assert_eq!(listed(None, party(), of_party()).await, Err(403));
+    assert_eq!(listed(None, user(ADA), of_target(&alpha)).await, Err(403));
+    no_setting_is_left(&db).await;
+    db.drop().await;
+}
+
+/// A run of alpha's, running and acting for the principal `acting_for`
+/// names, a kind, an id and a party's table.
+fn run(id: &str, acting_for: (&str, &str, &str)) -> String {
+    let (kind, subject, table) = acting_for;
+    format!(
+        "INSERT INTO agent_run (id, tenant_id, status, agent, agent_name, definition_version, \"trigger\", targets, acting_for_kind, acting_for, acting_for_table)
+           VALUES ('{id}', '{ALPHA}', 'running', gen_random_uuid(), 'reviewer', 1, 'manual', '[]', '{kind}', '{subject}', NULLIF('{table}', ''));"
+    )
+}
+
+#[tokio::test]
+async fn a_runs_token_is_its_tenants() {
+    case("a run's token is the run's principal in the run's tenant alone");
+    const FOR_ADA: &str = "00000000-0000-4000-8000-0000000000e5";
+    const FOR_CUSTOMER: &str = "00000000-0000-4000-8000-0000000000e6";
+    const TASK: &str = "00000000-0000-4000-8000-0000000000f7";
+    // The agent may do more than whom it acts for: a user by its role, or a
+    // customer by its grant, each read in the run's tenant.
+    let seed = format!(
+        "{}
+         INSERT INTO account (id, email) VALUES ('{ADA}', 'ada@example.test');
+         INSERT INTO task (id, tenant_id, title, state) VALUES ('{TASK}', '{ALPHA}', 'Fix the pump', 'open');
+         INSERT INTO role (name, permissions, reaches)
+           VALUES ('worker-agent', ARRAY['tasks.read', 'tasks.write', 'invoices.pay'], ARRAY['TaskNote:task', 'Invoice:task']),
+                  ('reader', ARRAY['tasks.read'], NULL),
+                  ('customer', ARRAY['tasks.write'], ARRAY['TaskNote:task']);
+         INSERT INTO user_role_grant (tenant_id, user_id, role_id) SELECT '{ALPHA}', '{ADA}', id FROM role WHERE name = 'reader';
+         INSERT INTO user_role_grant (tenant_id, user_id, role_id) SELECT '{BETA}', '{ADA}', id FROM role WHERE name = 'customer';
+         {}{}",
+        workspaces(),
+        run(FOR_ADA, ("user", ADA, "")),
+        run(FOR_CUSTOMER, ("party", &hyphen(PARTY), "Customer")),
+    );
+    let definition = agents_types::orm::postgres_definition;
+    let db = Database::open("agents", definition().unwrap(), include_str!("../create_agents.sql"), &seed).await;
+    let on_task = ("Task", TASK);
+    let (_, for_ada) = grants_row(&db, ALPHA, (FOR_ADA, PrincipalKind::Agent), "worker-agent", on_task).await;
+    let (_, for_customer) = grants_row(&db, ALPHA, (FOR_CUSTOMER, PrincipalKind::Agent), "worker-agent", on_task).await;
+    grants_row(&db, ALPHA, (PARTY, PrincipalKind::Party), "customer", on_task).await;
+
+    let requests = QueueDefinition::parse(agents_types::queues::AGENT_RUN_REQUEST_QUEUE).unwrap();
+    let agents = Agents::new(Tables::new(db.app.clone(), definition), requests, "http://127.0.0.1:9/api/agents").unwrap();
+    let runs = agents.authenticator(None).unwrap();
+    for (run, token, permission, reaches) in
+        [(FOR_ADA, &for_ada, "tasks.read", vec!["Invoice", "TaskNote"]), (FOR_CUSTOMER, &for_customer, "tasks.write", vec!["TaskNote"])]
+    {
+        let as_requested = runs.authenticate(&request(Some(ALPHA), token)).await.unwrap().unwrap();
+        // The agent routes read the token in the task's tenant.
+        let as_served = scope_tenant(TenantContext::for_test(ALPHA, None), agents.principal_of(token)).await.unwrap().unwrap();
+        for principal in [as_requested, as_served] {
+            assert_eq!((principal.kind, hyphen(&principal.subject)), (PrincipalKind::Agent, run.to_owned()));
+            assert_eq!(principal.permissions, [permission]);
+            let grants = principal.grants.as_ref().unwrap();
+            assert_eq!(grants.iter().map(|grant| hyphen(&grant.target_id)).collect::<Vec<_>>(), [TASK]);
+            assert_eq!(grants[0].reaches.keys().map(String::as_str).collect::<Vec<_>>(), reaches);
+        }
+        for tenant in [Some(BETA), None] {
+            assert_eq!(runs.authenticate(&request(tenant, token)).await.unwrap_err().status, http::StatusCode::UNAUTHORIZED);
+        }
+        assert!(scope_tenant(TenantContext::for_test(BETA, None), agents.principal_of(token)).await.unwrap().is_none());
+        assert!(agents.principal_of(token).await.unwrap().is_none());
+    }
+    no_setting_is_left(&db).await;
+    db.drop().await;
+}
+
+/// tenant-requests-db with what decides who reads a memo: Ada is in a team
+/// of each tenant and has a role in each, and the party has a grant of a
+/// memo of alpha's.
+struct Readers {
+    db: Database,
+    tables: Tables,
+    /// Alpha's memo whose audience is Ben and alpha's team.
+    teams: String,
+    /// Alpha's memo whose audience is Ben and beta's team, by its id.
+    others: String,
+    /// Alpha's memo everyone sees, which the party has a grant of.
+    open: String,
+    /// Alpha's memo everyone sees, and no grant's.
+    ungranted: String,
+}
+
+/// What a reader reads of alpha's memos, and the permissions it holds:
+/// `teams`, `others`, `open` and `ungranted`.
+type Read = ([bool; 4], Option<Vec<String>>);
+
+impl Readers {
+    async fn open() -> Self {
+        let team = |tenant: &str| format!("00000000-0000-4000-8000-0000000{}001", &tenant[34..]);
+        let mut seed = "INSERT INTO role (name, permissions) VALUES ('viewer', ARRAY['alpha.read']), ('editor', ARRAY['beta.write']);".to_owned();
+        for (tenant, role) in [(ALPHA, "viewer"), (BETA, "editor")] {
+            let team = team(tenant);
+            seed += &format!(
+                "INSERT INTO team (id, tenant_id, name) VALUES ('{team}', '{tenant}', 'Reviewers');
+                 INSERT INTO team_member (tenant_id, team, member) VALUES ('{tenant}', '{team}', '{ADA}');
+                 INSERT INTO user_role_grant (tenant_id, user_id, role_id) SELECT '{tenant}', '{ADA}', id FROM role WHERE name = '{role}';"
+            );
+        }
+        let (db, tables) = requests(&seed).await;
+        let memo = async |audience: Option<String>| {
+            let row = match audience {
+                Some(team) => json!({ "title": "Review", "owner": BEN, "audience": "named", "audienceNamed": [team] }),
+                None => json!({ "title": "Review", "owner": BEN }),
+            };
+            db.create(ALPHA, "Memo", row).await
+        };
+        let (teams, others) = (memo(Some(team(ALPHA))).await, memo(Some(team(BETA))).await);
+        let (open, ungranted) = (memo(None).await, memo(None).await);
+        grants_row(&db, ALPHA, (PARTY, PrincipalKind::Party), "viewer", ("Memo", &open)).await;
+        Self { db, tables, teams, others, open, ungranted }
+    }
+
+    fn memos(&self) -> [String; 4] {
+        [self.teams.clone(), self.others.clone(), self.open.clone(), self.ungranted.clone()]
+    }
+
+    fn notifier(&self) -> Notifier {
+        Notifier::new(self.tables.clone(), QueueDefinition::parse(requests_types::queues::NOTICE_WORK_QUEUE).unwrap()).unwrap()
+    }
+}
+
+/// Ada, and the party.
+fn readers() -> [RecipientRef; 2] {
+    let party = RecipientRef { kind: "party".to_owned(), id: PARTY.to_owned(), table: None };
+    [RecipientRef::user(ADA), party]
+}
+
+/// What Ada and the party read of alpha's memos in alpha, and that Ada's
+/// role there is what it may do.
+fn in_alpha() -> [Read; 2] {
+    [([true, false, true, true], Some(vec!["alpha.read".to_owned()])), ([false, false, true, false], None)]
+}
+
+#[tokio::test]
+async fn a_reader_is_the_tenants() {
+    case("a reader reads a row through its teams, grants and roles in the task's tenant alone");
+    let fixture = Readers::open().await;
+    let notifier = fixture.notifier();
+    let read = async |tenant: Option<&str>| {
+        let mut out = Vec::new();
+        for reader in readers() {
+            let mut reads = [false; 4];
+            for (slot, memo) in reads.iter_mut().zip(fixture.memos()) {
+                let read = notifier.reads_row(Some(&reader), "Memo", &memo);
+                *slot = match tenant {
+                    Some(tenant) => scope_tenant(TenantContext::for_test(tenant, None), read).await.unwrap(),
+                    None => read.await.unwrap_or(false),
+                };
+            }
+            out.push(reads);
+        }
+        out
+    };
+    assert_eq!(read(Some(ALPHA)).await, in_alpha().map(|(reads, _)| reads));
+    for tenant in [Some(BETA), None] {
+        assert_eq!(read(tenant).await, [[false; 4]; 2]);
+    }
+    no_setting_is_left(&fixture.db).await;
+    fixture.db.drop().await;
+}
+
+/// What each reader read as an event was routed, in the route's
+/// transaction, after the event's row was read as the system.
+struct Hook {
+    memos: [String; 4],
+    read: Mutex<Vec<Read>>,
+}
+
+#[async_trait::async_trait]
+impl RoutedEvents for Hook {
+    async fn routed(&self, host: &RoutedHost<'_, '_>, event: &RoutedEvent) -> Result<(), runtime::BoxError> {
+        host.record("Memo", event.key.as_deref().unwrap()).await?;
+        for reader in readers() {
+            let mut reads = [false; 4];
+            for (slot, memo) in reads.iter_mut().zip(&self.memos) {
+                *slot = host.reads(Some(&reader), "Memo", memo).await?;
+            }
+            let held = host.current_permissions(&reader).await?;
+            self.read.lock().unwrap().push((reads, held));
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_routed_events_reader_is_the_tenants() {
+    case("a routed event's reader is held to the teams, grants and roles of the event's tenant");
+    let fixture = Readers::open().await;
+    let routed = async |tenant: &str| {
+        let hook = Arc::new(Hook { memos: fixture.memos(), read: Mutex::default() });
+        let notifier = fixture.notifier().with_routed_events(hook.clone());
+        let event = json!({ "id": ADA, "table": "Memo", "key": fixture.teams, "kind": "memo.shared" });
+        let work = NoticeWork { step: "route".to_owned(), event: Some(event), ..NoticeWork::default() };
+        // The dispatch queue's worker runs a message in its tenant.
+        scope_tenant(TenantContext::for_test(tenant, None), notifier.handle(work)).await.unwrap();
+        let read = std::mem::take(&mut *hook.read.lock().unwrap());
+        read
+    };
+    assert_eq!(routed(ALPHA).await, in_alpha());
+    // The event of a tenant with none of the memos.
+    assert_eq!(routed(BETA).await, [([false; 4], Some(vec!["beta.write".to_owned()])), ([false; 4], None)]);
+    no_setting_is_left(&fixture.db).await;
+    fixture.db.drop().await;
 }
