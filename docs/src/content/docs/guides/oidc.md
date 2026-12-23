@@ -497,9 +497,9 @@ way.
 The sign-in routes work in a project that keeps the default auth provider
 and [the built-in users and sessions](/superschematic/guides/users-and-sessions/).
 Leave `auth_provider` unset: `[extension.oidc]` and the `OIDC_*` variables do
-not configure these routes, and the options in your entrypoint do. A server
-that a [stack](/superschematic/guides/stacks/) generates has no place to
-mount them, so write the entrypoint yourself.
+not configure these routes, and the options in your entrypoint do. In a server
+that a [stack](/superschematic/guides/stacks/) generates, two manual routes
+of the API [hand their requests to these](#mount-them-in-a-typescript-server).
 
 These routes are tested against an issuer the tests play. They have not been
 run against Google, Okta or Entra.
