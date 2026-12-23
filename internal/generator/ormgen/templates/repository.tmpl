@@ -7955,7 +7955,27 @@ func (r *{{ $repo.Name }}) RunDeadline(ctx context.Context, deadline types.{{ $r
 		return nil, fmt.Errorf("orm: the payload of {{ $repo.TypeName }}'s deadline %s.%s: %w", {{ .UseID }}, {{ .Name }}, err)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (*rules.DeadlineRun, error) {
+		{{- if and $repo.KeepsDeleted $repo.HistoryActorCol }}
+		// The deadline that purges a deleted row deletes it and those it took
+		// along for good (#1360), whose history tombstones record who did.
+		host := rulesHost(tx)
+		purges, err := host.Purges({{ printf "%q" $repo.TypeName }}, {{ .UseID }}, {{ .Name }})
+		if err != nil {
+			return nil, err
+		}
+		if purges {
+			if _, err := tx.Exec(ctx, historyActorCTE+"SELECT _history_actor FROM history_actor", historyActor(ctx)); err != nil {
+				return nil, fmt.Errorf("failed to set the history actor: %w", err)
+			}
+		}
+		run, err := rules.RunDeadline(ctx, host, {{ printf "%q" $repo.TypeName }}, rules.Deadline{Key: {{ .RowKey }}, UseID: {{ .UseID }}, Name: {{ .Name }}, At: {{ .At }}, Payload: payload}, behaviorCaller(ctx), claim, r.operationOptions(ctx))
+		if err == nil && purges {
+			err = clearHistoryActor(ctx, tx)
+		}
+		return run, err
+		{{- else }}
 		return rules.RunDeadline(ctx, rulesHost(tx), {{ printf "%q" $repo.TypeName }}, rules.Deadline{Key: {{ .RowKey }}, UseID: {{ .UseID }}, Name: {{ .Name }}, At: {{ .At }}, Payload: payload}, behaviorCaller(ctx), claim, r.operationOptions(ctx))
+		{{- end }}
 	})
 }
 {{- end }}
@@ -8820,11 +8840,54 @@ func (r *{{ .Name }}) behaviorRestore(ctx context.Context, id {{ .PrimaryKeyType
 }
 
 // restoreThroughCore runs a restore of the deleted row whose key is id
-// through the behaviors' core, in the repository's transaction, with the
-// preconditions WithPreconditions names. The core guards a delete and has
-// no restore to guard yet, so it restores no row (D103).
-func (r *{{ .Name }}) restoreThroughCore(_ context.Context, _ {{ .PrimaryKeyType }}, _ *{{ .TypeName }}Update, _ *int64) (*types.{{ .TypeName }}, error) {
-	return nil, fmt.Errorf("orm: {{ .TypeName }} composes behaviors, whose core guards its delete and has no restore to guard (D103): its repository restores no row")
+// through the behaviors' core, in the repository's transaction{{ if .Preconditions }}, with the
+// preconditions WithPreconditions names{{ end }} (#1360): the row and those its
+// behaviors bring back with it live again, deletedAt{{ if .HasDeletedBy }} and deletedBy{{ end }} cleared on
+// each, and update's fields set on the row alone. One that sets no field
+// leaves the row as its delete found it. The core reads the deleted row, so
+// a live row's key is ErrNotFound.
+func (r *{{ .Name }}) restoreThroughCore(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update, expectedVersion *int64) (*types.{{ .TypeName }}, error) {
+	if update == nil {
+		update = &{{ .TypeName }}Update{}
+	}
+	{{- if .GenericJSONListFields }}
+	if err := refuseNull{{ .TypeName }}UpdateGenericJSONElements(update); err != nil {
+		return nil, fmt.Errorf("restore {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
+	{{- if .RichTextFields }}
+	if err := refuse{{ .TypeName }}UpdateDocuments(update); err != nil {
+		return nil, fmt.Errorf("restore {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
+	{{- if .HasCoreIDLists }}
+	if len(r.coreListOps(update)) > 0 {
+		return nil, fmt.Errorf("Restore does not support Add/Remove list operations; use UpdateOne once the {{ .TypeName }} is restored")
+	}
+	{{- end }}
+	{{- if .EncryptedFields }}
+	// Each encrypted field the restore sets, sealed for the row (D85).
+	{{- if .UseSealedValues }}
+	sealedVals, err := r.sealUpdateValues(id, update)
+	if err != nil {
+		return nil, fmt.Errorf("restore {{ .TypeName }}: %w", err)
+	}
+	{{- else }}
+	update, err := r.sealUpdate(id, update)
+	if err != nil {
+		return nil, fmt.Errorf("restore {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
+	{{- end }}
+	columns, err := r.updateColumns(ctx, update{{ if .UseSealedValues }}, sealedVals{{ end }})
+	if err != nil {
+		return nil, err
+	}
+	{{- template "restoredColumns" . }}
+	if err := rules.RunRestore(ctx, rulesHost(r.tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, r.corePatch(update), behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns{{ template "nowColumns" . }}{{ template "restoreClears" . }}{{ if .Preconditions }}, Preconditions: behaviorPreconditions(ctx){{ end }}, ExpectedVersion: expectedVersion}); err != nil {
+		return nil, behaviorNotFound(err, {{ printf "%q" .TypeName }}, id)
+	}
+	return r.GetOne(ctx, id, nil)
 }
 {{- end }}
 
@@ -9142,6 +9205,22 @@ func (r *{{ .Name }}) upsertUpdate(input *types.{{ .TypeName }}, fields {{ .Type
 {{- end }}
 
 {{- /* nowColumns is the field of a write's rules.ExecuteOptions that names the columns the core's update of the row sets to the database's clock: updated_at, which its insert's default stamped from that clock too. */ -}}
+{{ define "restoreClears" }}{{ if .HasDeletedBy }}, RestoreClears: []string{ {{- printf "%q" (.FieldColumn "deletedBy") -}} }{{ end }}{{ end }}
+
+{{- /*
+restoredColumns drops the stamp of who updated the row from a core
+restore's columns when it sets no other (#1360): such a restore leaves the
+row as its delete found it.
+*/ -}}
+{{ define "restoredColumns" }}
+	{{- if .HasField "updatedBy" }}
+	// One that sets no other column leaves who updated the row.
+	if _, stamped := columns[{{ printf "%q" (.FieldColumn "updatedBy") }}]; stamped && len(columns) == 1 {
+		columns = nil
+	}
+	{{- end }}
+{{- end }}
+
 {{ define "nowColumns" }}{{ if .HasField "updatedAt" }}, NowColumns: []string{ {{- printf "%q" (.FieldColumn "updatedAt") -}} }{{ end }}{{ end }}
 
 {{- /*

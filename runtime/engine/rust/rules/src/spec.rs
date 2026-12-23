@@ -133,6 +133,11 @@ pub struct FieldSpec {
     /// gives none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<Value>,
+    /// Whether a copy of a row leaves the field out (#1360): the key, a
+    /// field a write stamps, one of the audience's, a unique one, one the
+    /// database computes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub uncopied: bool,
 }
 
 /// A to-one relation an own field holds the key of, as the core's spec
@@ -160,7 +165,14 @@ impl FieldSpec {
             date_time: false,
             relation: None,
             schema: None,
+            uncopied: false,
         }
+    }
+
+    /// The field, left out of a copy of its row (#1360).
+    pub fn uncopied(mut self) -> Self {
+        self.uncopied = true;
+        self
     }
 
     /// The field with its JSON Schema (D73).

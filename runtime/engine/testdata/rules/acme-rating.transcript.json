@@ -40,6 +40,7 @@
     "ExternalAction",
     "Formulas",
     "Ordered",
+    "Tree",
     "acme.Rating"
   ],
   "declarations": [

@@ -576,8 +576,14 @@ type FieldSpec struct {
 	Relation *RelationSpec `json:"relation,omitempty"`
 	// Schema is the field's JSON Schema, given for a field a Derived use
 	// of the table derives: the output a deriver asks for (D73,
-	// DerivedOutput); absent for any other field.
+	// DerivedOutput), for one a Collaborative use names, and for a RichText
+	// field of a table that composes Tree, whose copy rewrites the
+	// document's references (#1360); absent for any other field.
 	Schema json.RawMessage `json:"schema,omitempty"`
+	// Uncopied marks a field a copy of a row leaves out (#1360), so the new
+	// row takes its own: given on a table that composes Tree
+	// (uncopiedFields), false on any other.
+	Uncopied bool `json:"uncopied,omitempty"`
 }
 
 // RelationSpec is a to-one relation an own field holds the key of, as the
@@ -971,7 +977,9 @@ func attachUpdatedAt(schema *ir.Schema, layout *Layout, tables []sqlutil.TableMo
 // whose refund asks the origin's row and settles it. Blueprint's children
 // are created, not updated, and their updatedAt column's default stamps
 // them.
-var calledOnBehaviors = []string{"Lease", "Derived", "Budget", "Payments"}
+// Tree (#1360) is there too: a delete, a restore and a purge write the rows
+// below their row, a delete's deletedWith among them.
+var calledOnBehaviors = []string{"Lease", "Derived", "Budget", "Payments", "Tree"}
 
 // supplyContract is the contract whose implementers Holds calls on the
 // supply row an item names (holdFor, commitFor, releaseFor, D70): Stock,
@@ -1175,6 +1183,7 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel, reg
 	for _, c := range t.Audit {
 		t.Spec.Fields = append(t.Spec.Fields, FieldSpec{Name: c.Field, Type: c.Type, DateTime: c.Convert == ConvertEpochMillis})
 	}
+	treeSpec(schema, td, model, t)
 	armsDeadlines := false
 	for _, ref := range td.TableBehaviors() {
 		where := fmt.Sprintf("behaviorlayout: table %s: field %s", td.Name, ref.Field)

@@ -1,0 +1,1501 @@
+{
+ "name": "core-tree",
+ "description": "Tree on a type whose link parent points at the type itself, #1360: rows made under one another, in the order Ordered keeps within the parent; a move under a row below refused; a move beside a row of the new parent, one that names no place, last, and one that changes nothing, which writes nothing; the rows above and below a row, a page at a time and one level down; a copy with what is below and one to the top beside a row; a move under a row that is not there, beside a row of another parent and beside two rows; a delete that takes the rows below along; the bounds maxDepth and maxRows, and a type with no order and no label; and the define refusals. Cases written by hand in the recorded format, since no engine implements Tree. The types keep no deleted row, which this format has no word for: a restore, a purge and the trash are in rules-behaviors/tests/tree.rs. Each answer holds what the replayer compares: a record's id, data and behaviors, an operation's result, and a refusal whole, in the core's words.",
+ "source": "written by hand (#1360): runtime/engine/testdata/rules/scenarios/core-tree.json",
+ "shared": {},
+ "scenarios": [
+  {
+   "name": "Tree > rows under one another: a move under a row below is refused, one beside a row or last writes the place, and one that changes nothing writes nothing; the rows above and below; a copy and a delete take the rows below along",
+   "behaviors": [
+    "Links",
+    "Ordered",
+    "Tree"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "now": 1772323200000,
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ]
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Page",
+       "types": {
+        "Page": {
+         "name": "Page",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "size",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Links",
+           "config": {
+            "links": {
+             "parent": {
+              "schema": "Page"
+             }
+            }
+           }
+          },
+          {
+           "name": "Ordered",
+           "field": "rank",
+           "config": {
+            "within": "parent"
+           }
+          },
+          {
+           "name": "Tree",
+           "config": {
+            "parent": "parent",
+            "order": "rank",
+            "label": "title",
+            "maxDepth": 4
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Page",
+      "version": null,
+      "instanceType": "Page"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Page"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Page",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Page",
+      {
+       "title": "Handbook"
+      },
+      {
+       "id": "p1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p1",
+      "data": {
+       "title": "Handbook"
+      },
+      "behaviors": {
+       "Links": {},
+       "rank": {
+        "position": "V"
+       },
+       "Tree": {}
+      }
+     },
+     "now": 1772323200100
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Page",
+      {
+       "title": "Leave"
+      },
+      {
+       "id": "p2",
+       "behaviors": {
+        "Links": {
+         "parent": "p1"
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p2",
+      "data": {
+       "title": "Leave"
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "parent": {
+          "schema": "Page",
+          "id": "p1"
+         }
+        }
+       },
+       "rank": {
+        "position": "V"
+       },
+       "Tree": {}
+      }
+     },
+     "now": 1772323200200
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Page",
+      {
+       "title": "Travel"
+      },
+      {
+       "id": "p3",
+       "behaviors": {
+        "Links": {
+         "parent": "p1"
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p3",
+      "data": {
+       "title": "Travel"
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "parent": {
+          "schema": "Page",
+          "id": "p1"
+         }
+        }
+       },
+       "rank": {
+        "position": "V0001"
+       },
+       "Tree": {}
+      }
+     },
+     "now": 1772323200300
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Page",
+      {
+       "title": "Trains"
+      },
+      {
+       "id": "p4",
+       "behaviors": {
+        "Links": {
+         "parent": "p3"
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p4",
+      "data": {
+       "title": "Trains"
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "parent": {
+          "schema": "Page",
+          "id": "p3"
+         }
+        }
+       },
+       "rank": {
+        "position": "V"
+       },
+       "Tree": {}
+      }
+     },
+     "now": 1772323200400
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "moveTo",
+      {
+       "parent": "p4"
+      }
+     ],
+     "error": {
+      "class": "BehaviorVetoError",
+      "code": "vetoed",
+      "message": "behavior Tree vetoes update of Page p1: Page p4 is the row itself or below it: a row cannot be under itself",
+      "details": {
+       "behavior": "Tree",
+       "action": "update",
+       "reason": "Page p4 is the row itself or below it: a row cannot be under itself",
+       "vetoCode": "cycle"
+      }
+     },
+     "now": 1772323200500
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "moveTo",
+      {
+       "parent": "p1"
+      }
+     ],
+     "error": {
+      "class": "BehaviorVetoError",
+      "code": "vetoed",
+      "message": "behavior Tree vetoes update of Page p1: Page p1 is the row itself or below it: a row cannot be under itself",
+      "details": {
+       "behavior": "Tree",
+       "action": "update",
+       "reason": "Page p1 is the row itself or below it: a row cannot be under itself",
+       "vetoCode": "cycle"
+      }
+     },
+     "now": 1772323200600
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p4",
+      "moveTo",
+      {
+       "parent": "p1",
+       "before": "p3"
+      }
+     ],
+     "expect": {
+      "parent": "p1",
+      "position": "V0000V"
+     },
+     "now": 1772323200700
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p4"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p4",
+      "data": {
+       "title": "Trains"
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "parent": {
+          "schema": "Page",
+          "id": "p1"
+         }
+        }
+       },
+       "rank": {
+        "position": "V0000V"
+       },
+       "Tree": {}
+      }
+     },
+     "now": 1772323200800
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p4",
+      "moveTo",
+      {
+       "parent": "p1"
+      }
+     ],
+     "expect": {
+      "parent": "p1",
+      "position": "V0000V"
+     },
+     "now": 1772323200900
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p2",
+      "moveTo",
+      {
+       "parent": "p4"
+      }
+     ],
+     "expect": {
+      "parent": "p4",
+      "position": "V"
+     },
+     "now": 1772323201000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p2",
+      "ancestors",
+      {}
+     ],
+     "expect": {
+      "ancestors": [
+       {
+        "id": "p1",
+        "label": "Handbook"
+       },
+       {
+        "id": "p4",
+        "label": "Trains"
+       }
+      ]
+     },
+     "now": 1772323201100
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "subtree",
+      {
+       "limit": 2
+      }
+     ],
+     "expect": {
+      "rows": [
+       {
+        "id": "p3",
+        "depth": 1,
+        "parent": "p1",
+        "label": "Travel"
+       },
+       {
+        "id": "p4",
+        "depth": 1,
+        "parent": "p1",
+        "label": "Trains"
+       }
+      ],
+      "next": "1:p4"
+     },
+     "now": 1772323201200
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "subtree",
+      {
+       "limit": 2,
+       "after": "1:p4"
+      }
+     ],
+     "expect": {
+      "rows": [
+       {
+        "id": "p2",
+        "depth": 2,
+        "parent": "p4",
+        "label": "Leave"
+       }
+      ]
+     },
+     "now": 1772323201300
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "subtree",
+      {
+       "depth": 1
+      }
+     ],
+     "expect": {
+      "rows": [
+       {
+        "id": "p3",
+        "depth": 1,
+        "parent": "p1",
+        "label": "Travel"
+       },
+       {
+        "id": "p4",
+        "depth": 1,
+        "parent": "p1",
+        "label": "Trains"
+       }
+      ]
+     },
+     "now": 1772323201400
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p2",
+      "moveTo",
+      {
+       "parent": "nope"
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "not_found",
+      "message": "Page nope not found"
+     },
+     "now": 1772323201500
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p2",
+      "moveTo",
+      {
+       "parent": null,
+       "before": "p3"
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "invalid_argument",
+      "message": "moveBefore: Page p3 is of another parent: rows are ordered within one"
+     },
+     "now": 1772323201600
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p2",
+      "moveTo",
+      {
+       "parent": null,
+       "before": "p3",
+       "after": "p1"
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "invalid_argument",
+      "message": "moveTo: it takes before or after, not both"
+     },
+     "now": 1772323201700
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1",
+      "copy",
+      {
+       "deep": true
+      }
+     ],
+     "expect": {
+      "id": "6pX3wMfCuObGWn5ul8SBa7",
+      "copied": 4
+     },
+     "now": 1772323201800
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "6pX3wMfCuObGWn5ul8SBa7"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "6pX3wMfCuObGWn5ul8SBa7",
+      "data": {
+       "title": "Handbook"
+      },
+      "behaviors": {
+       "Links": {},
+       "rank": {
+        "position": "V0001"
+       },
+       "Tree": {}
+      }
+     },
+     "now": 1772323201900
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "6pX3wMfCuObGWn5ul8SBa7",
+      "subtree",
+      {}
+     ],
+     "expect": {
+      "rows": [
+       {
+        "id": "4CA6KU0QZ5eIra6eQGplIk",
+        "depth": 1,
+        "parent": "6pX3wMfCuObGWn5ul8SBa7",
+        "label": "Travel"
+       },
+       {
+        "id": "ajIwFhTTauptC0smwluFo",
+        "depth": 1,
+        "parent": "6pX3wMfCuObGWn5ul8SBa7",
+        "label": "Trains"
+       },
+       {
+        "id": "3CPXilvsmFTBhB2scVkACJ",
+        "depth": 2,
+        "parent": "ajIwFhTTauptC0smwluFo",
+        "label": "Leave"
+       }
+      ]
+     },
+     "now": 1772323202000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p2",
+      "copy",
+      {
+       "parent": null,
+       "before": "p1"
+      }
+     ],
+     "expect": {
+      "id": "1l89cuDfTnUMmdBdUencsp",
+      "copied": 1
+     },
+     "now": 1772323202100
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "1l89cuDfTnUMmdBdUencsp"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "1l89cuDfTnUMmdBdUencsp",
+      "data": {
+       "title": "Leave"
+      },
+      "behaviors": {
+       "Links": {},
+       "rank": {
+        "position": "F"
+       },
+       "Tree": {}
+      }
+     },
+     "now": 1772323202200
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p2",
+      "moveTo",
+      {
+       "parent": null,
+       "after": "p1"
+      }
+     ],
+     "expect": {
+      "parent": null,
+      "position": "V0000V"
+     },
+     "now": 1772323202300
+    },
+    {
+     "engine": "e1",
+     "call": "instances.delete",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1"
+     ],
+     "expect": true,
+     "now": 1772323202400
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p2"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "p2",
+      "data": {
+       "title": "Leave"
+      },
+      "behaviors": {
+       "Links": {},
+       "rank": {
+        "position": "V0000V"
+       },
+       "Tree": {}
+      }
+     },
+     "now": 1772323202500
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p1"
+     ],
+     "expect": null,
+     "now": 1772323202600
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p3"
+     ],
+     "expect": null,
+     "now": 1772323202700
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "p4"
+     ],
+     "expect": null,
+     "now": 1772323202800
+    }
+   ]
+  },
+  {
+   "name": "Tree > maxDepth holds a create and a move with what is below it, maxRows a delete and a copy; a type with no order and no label",
+   "behaviors": [
+    "Links",
+    "Tree"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "now": 1772323200000,
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ]
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Page",
+       "types": {
+        "Page": {
+         "name": "Page",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "size",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Links",
+           "config": {
+            "links": {
+             "parent": {
+              "schema": "Page"
+             }
+            }
+           }
+          },
+          {
+           "name": "Tree",
+           "config": {
+            "parent": "parent",
+            "maxDepth": 2,
+            "maxRows": 1
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Page",
+      "version": null,
+      "instanceType": "Page"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Page"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Page",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Page",
+      {
+       "title": "A"
+      },
+      {
+       "id": "a"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "a",
+      "data": {
+       "title": "A"
+      },
+      "behaviors": {
+       "Links": {},
+       "Tree": {}
+      }
+     },
+     "now": 1772323200100
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Page",
+      {
+       "title": "B"
+      },
+      {
+       "id": "b",
+       "behaviors": {
+        "Links": {
+         "parent": "a"
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "b",
+      "data": {
+       "title": "B"
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "parent": {
+          "schema": "Page",
+          "id": "a"
+         }
+        }
+       },
+       "Tree": {}
+      }
+     },
+     "now": 1772323200200
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Page",
+      {
+       "title": "C"
+      },
+      {
+       "id": "c",
+       "behaviors": {
+        "Links": {
+         "parent": "b"
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "BehaviorVetoError",
+      "code": "vetoed",
+      "message": "behavior Tree vetoes create of Page c: it would be more than 2 levels deep, the most a tree of Page has",
+      "details": {
+       "behavior": "Tree",
+       "action": "create",
+       "reason": "it would be more than 2 levels deep, the most a tree of Page has",
+       "vetoCode": "too_deep",
+       "vetoDetails": {
+        "maxDepth": 2
+       }
+      }
+     },
+     "now": 1772323200300
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Page",
+      {
+       "title": "C"
+      },
+      {
+       "id": "c"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "c",
+      "data": {
+       "title": "C"
+      },
+      "behaviors": {
+       "Links": {},
+       "Tree": {}
+      }
+     },
+     "now": 1772323200400
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Page",
+      {
+       "title": "D"
+      },
+      {
+       "id": "d",
+       "behaviors": {
+        "Links": {
+         "parent": "c"
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Page",
+      "id": "d",
+      "data": {
+       "title": "D"
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "parent": {
+          "schema": "Page",
+          "id": "c"
+         }
+        }
+       },
+       "Tree": {}
+      }
+     },
+     "now": 1772323200500
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "c",
+      "moveTo",
+      {
+       "parent": "a"
+      }
+     ],
+     "error": {
+      "class": "BehaviorVetoError",
+      "code": "vetoed",
+      "message": "behavior Tree vetoes update of Page c: it would be more than 2 levels deep, the most a tree of Page has",
+      "details": {
+       "behavior": "Tree",
+       "action": "update",
+       "reason": "it would be more than 2 levels deep, the most a tree of Page has",
+       "vetoCode": "too_deep",
+       "vetoDetails": {
+        "maxDepth": 2
+       }
+      }
+     },
+     "now": 1772323200600
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "d",
+      "moveTo",
+      {
+       "parent": "a"
+      }
+     ],
+     "expect": {
+      "parent": "a"
+     },
+     "now": 1772323200700
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "d",
+      "ancestors",
+      {}
+     ],
+     "expect": {
+      "ancestors": [
+       {
+        "id": "a"
+       }
+      ]
+     },
+     "now": 1772323200800
+    },
+    {
+     "engine": "e1",
+     "call": "instances.delete",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "a"
+     ],
+     "error": {
+      "class": "BehaviorVetoError",
+      "code": "vetoed",
+      "message": "behavior Tree vetoes delete of Page a: more than 1 rows are below it, the most one delete takes: delete a part of them first",
+      "details": {
+       "behavior": "Tree",
+       "action": "delete",
+       "reason": "more than 1 rows are below it, the most one delete takes: delete a part of them first",
+       "vetoCode": "too_many",
+       "vetoDetails": {
+        "maxRows": 1
+       }
+      }
+     },
+     "now": 1772323200900
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "a",
+      "copy",
+      {
+       "deep": true
+      }
+     ],
+     "error": {
+      "class": "BehaviorVetoError",
+      "code": "vetoed",
+      "message": "behavior Tree vetoes copy of Page a: the row and those below it are more than 1 rows, the most one copy makes",
+      "details": {
+       "behavior": "Tree",
+       "action": "copy",
+       "reason": "the row and those below it are more than 1 rows, the most one copy makes",
+       "vetoCode": "too_many",
+       "vetoDetails": {
+        "maxRows": 1
+       }
+      }
+     },
+     "now": 1772323201000
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "a",
+      "copy",
+      {
+       "before": "c"
+      }
+     ],
+     "error": {
+      "class": "EngineError",
+      "code": "invalid_argument",
+      "message": "copy: Page's Tree names no order, so its rows have no place among the rows of their parent"
+     },
+     "now": 1772323201100
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "d",
+      "copy",
+      {}
+     ],
+     "expect": {
+      "id": "6EHs3DTzln6RY8gINy38xO",
+      "copied": 1
+     },
+     "now": 1772323201200
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "b",
+      "moveTo",
+      {
+       "parent": null
+      }
+     ],
+     "expect": {
+      "parent": null
+     },
+     "now": 1772323201300
+    },
+    {
+     "engine": "e1",
+     "call": "instances.delete",
+     "principal": "alice",
+     "args": [
+      "Page",
+      "b"
+     ],
+     "expect": true,
+     "now": 1772323201400
+    }
+   ]
+  },
+  {
+   "name": "Tree > the define refusals",
+   "behaviors": [
+    "Links",
+    "Tree"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "now": 1772323200000,
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ]
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Page1",
+       "types": {
+        "Page1": {
+         "name": "Page1",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "size",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Tree",
+           "config": {
+            "parent": "above"
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Page1/behaviors/0/config: type Page1: behavior Tree config: parent above is no to-one relation of Page1 to itself, so its rows have no tree",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Page1/behaviors/0/config",
+         "message": "type Page1: behavior Tree config: parent above is no to-one relation of Page1 to itself, so its rows have no tree"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Page2",
+       "types": {
+        "Page2": {
+         "name": "Page2",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "size",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Tree",
+           "config": {
+            "parent": "title"
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Page2/behaviors/0/config: type Page2: behavior Tree config: parent title is no to-one relation of Page2 to itself, so its rows have no tree",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Page2/behaviors/0/config",
+         "message": "type Page2: behavior Tree config: parent title is no to-one relation of Page2 to itself, so its rows have no tree"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Page3",
+       "types": {
+        "Page3": {
+         "name": "Page3",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "size",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Tree",
+           "config": {
+            "parent": "parent",
+            "maxDepth": 0
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Page3/behaviors/0: must match \"then\" schema; /types/Page3/behaviors/0/config/maxDepth: must be >= 1",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Page3/behaviors/0",
+         "message": "must match \"then\" schema"
+        },
+        {
+         "path": "/types/Page3/behaviors/0/config/maxDepth",
+         "message": "must be >= 1"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Page4",
+       "types": {
+        "Page4": {
+         "name": "Page4",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "size",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Tree",
+           "config": {
+            "maxRows": 10
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Page4/behaviors/0: must match \"then\" schema; /types/Page4/behaviors/0/config: must have required property 'parent'",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Page4/behaviors/0",
+         "message": "must match \"then\" schema"
+        },
+        {
+         "path": "/types/Page4/behaviors/0/config",
+         "message": "must have required property 'parent'"
+        }
+       ]
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

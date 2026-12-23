@@ -71,6 +71,9 @@ rrule = "0.14.0"
 chrono = { version = "0.4.45", default-features = false }
 # Offline Ed25519 signing/verification tests for Approvals decision receipts (#925).
 superschematic-audit = { path = "../audit" }
+# The reference host, which keeps deleted rows and answers the walks Tree's
+# tests need (#1360). It depends on this crate, which a test's dependency may.
+superschematic-rules-testkit = { path = "../rules-testkit" }
 
 [lints]
 workspace = true

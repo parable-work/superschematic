@@ -10,7 +10,6 @@ import (
 	"errors"
 	"reflect"
 	"sort"
-	"strings"
 	"testing"
 
 	types "example.com/schemas/types/go/fixture-pt-routes-db"
@@ -196,19 +195,37 @@ func runPtRoutesCases(t *testing.T, ctx context.Context, db ptRoutesTables) {
 		}
 	})
 
-	t.Run("a table whose core guards its delete restores no row past it", func(t *testing.T) {
-		slip, err := db.slips.CreateOne(mine, &SlipCreate{Title: "One"})
+	t.Run("a table that composes behaviors restores its row through the core", func(t *testing.T) {
+		var gone []*types.Slip
+		for _, title := range []string{"One", "Two"} {
+			slip, err := db.slips.CreateOne(mine, &SlipCreate{Title: title})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.slips.Restore(mine, *slip.Id, nil); !errors.Is(err, ErrNotFound) {
+				t.Errorf("a live slip's restore: %v, want ErrNotFound", err)
+			}
+			if err := db.slips.DeleteOne(mine, *slip.Id); err != nil {
+				t.Fatal(err)
+			}
+			gone = append(gone, slip)
+		}
+		if _, err := db.slips.Restore(as(there, owner), *gone[0].Id, nil); !errors.Is(err, ErrNotFound) {
+			t.Errorf("another workspace's slip's restore: %v, want ErrNotFound", err)
+		}
+		back, err := db.slips.Restore(mine, *gone[0].Id, &SlipUpdate{Title: text("First")})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := db.slips.DeleteOne(mine, *slip.Id); err != nil {
-			t.Fatal(err)
+		if back.Title != "First" || !reflect.DeepEqual(back.Number, gone[0].Number) || back.DeletedAt != nil || back.DeletedBy != nil {
+			t.Errorf("the restored slip = %+v, was %+v", back, gone[0])
 		}
-		if _, err := db.slips.Restore(mine, *slip.Id, nil); err == nil || !strings.Contains(err.Error(), "composes behaviors") {
-			t.Errorf("a slip's restore: %v", err)
-		}
-		if rows, _, err := db.slips.FindMany(mine, nil, &SlipFindOptions{Fields: (SlipFields{}).All(), DeletedOnly: true}); err != nil || len(rows) != 1 {
+		rows, _, err := db.slips.FindMany(mine, nil, &SlipFindOptions{Fields: (SlipFields{}).All(), DeletedOnly: true})
+		if err != nil || len(rows) != 1 || rows[0].Title != "Two" {
 			t.Errorf("the deleted slips = %v, %v", rows, err)
+		}
+		if back, err = db.slips.Restore(mine, *gone[1].Id, nil); err != nil || back.Title != "Two" {
+			t.Errorf("a slip restored with no patch = %+v, %v", back, err)
 		}
 	})
 

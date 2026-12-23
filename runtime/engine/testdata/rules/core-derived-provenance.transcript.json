@@ -39,7 +39,8 @@
     "EffectiveDates",
     "ExternalAction",
     "Formulas",
-    "Ordered"
+    "Ordered",
+    "Tree"
   ],
   "scenarios": [
     {

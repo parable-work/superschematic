@@ -54,8 +54,8 @@ change set writes one.
 
 A row read as the caller (the request's asCaller: a row the command's
 caller names, a Comments ref block's) is answered when the host's caller
-may read the row (RulesHost.readFilter), and as a key no row holds when it
-may not.
+may read the row (RulesHost.readFilter), or with write may write it
+(RulesHost.writeFilter, #1360), and as a key no row holds when it may not.
 
 A row read of a version graph's member (the layout's members, #1037) is
 answered by entity key (readMember): a row with no fields when a ref that
@@ -64,6 +64,20 @@ live root which the host's caller reads (RulesHost.reaches), and none
 otherwise. So a Comments ref block names a member by the key every ref's
 row of it shares, and one that names nothing live, or a member of a root
 the caller may not read, is refused as a row that is not there.
+
+A soft-deletable table's deleted rows are the core's to read and write
+too (#1360). A row read, and a walk below a row, asks for the soft-deleted
+ones in place of the live with deleted; a walk above or below a row by an
+own field that holds the key of a row of the same type (readWalk) is one
+recursive statement, whose rows the caller's filter leaves out hide none
+beyond them. A delete, a restore (runRestore) and a purge write every row
+the change set names, those a use takes along with the command's own among
+them: each delete of the command's type takes the caller's soft-delete
+stamp, a restore clears it, and a purge deletes a soft-deleted row for
+good. A deadline that purges stays armed on the row a soft delete keeps,
+and a worker runs it on that row, so nothing here asks for a live row
+first; on a row that is live again, or gone, the core answers no change
+and the message is spent.
 
 A command may carry the caller's preconditions (D16, D104), each use's
 entry by its use id ({ Lease: { token: 3 } }), which the core checks
@@ -95,7 +109,8 @@ deletes them. A table whose behaviors arm deadlines keeps them in a queue
 of its database (the layout's deadlines), one live message per row, use
 and deadline, due when the deadline falls due: an arm deletes the key's
 messages, a dead one among them, and inserts the new arming, a clear
-deletes them, and a delete of the row deletes all of its messages. A worker claims
+deletes them, and a delete of the row deletes all of its messages but
+those its own change set arms. A worker claims
 a due message and runs the deadline through runDeadline, whose unit
 spends the claim right after the row's fenced write and before the change
 set's own deadline changes: a claim another command's arm or clear deleted
@@ -168,6 +183,8 @@ export interface CoreFieldSpec {
   readonly relation?: CoreRelationSpec;
   /** The field's JSON Schema, which the layout gives for a field Derived derives: the output a deriver asks for (D73). */
   readonly schema?: unknown;
+  /** Whether a copy of a row leaves the field out (Tree's copy, #1360). */
+  readonly uncopied?: boolean;
 }
 
 /** A to-one relation an own field holds the key of: superschematic_rules::RelationSpec. */
@@ -622,8 +639,8 @@ export interface RulesCore {
   run(spec: CoreTypeSpec, command: CoreCommand, answers?: CoreAnswers): CoreStep;
   /** The define check of each spec: null for one the core takes, its refusal for one it refuses. A host checks its layout's specs when it first runs a command. */
   check?(specs: readonly CoreTypeSpec[]): (CoreRefusal | null)[];
-  /** The registered behaviors' declarations, as much of each as the adapter reads: whether an operation writes beside its row (D77's primitive 1), or writes as an operation of the namespace (D77's primitive 3), either of which a read of its use's sub-tables under a fenced lock has no check of. */
-  declarations?(): readonly { readonly name: string; readonly operations?: readonly { readonly beside?: boolean; readonly writes?: boolean; readonly scope?: string }[] }[];
+  /** The registered behaviors' declarations, as much of each as the adapter reads: whether an operation writes beside its row (D77's primitive 1), or writes as an operation of the namespace (D77's primitive 3), either of which a read of its use's sub-tables under a fenced lock has no check of; and which of its deadlines purge a soft-deleted row (#1360). */
+  declarations?(): readonly { readonly name: string; readonly purges?: readonly string[]; readonly operations?: readonly { readonly beside?: boolean; readonly writes?: boolean; readonly scope?: string }[] }[];
   /** Hands the core the declaration files of declarative behaviors (D103's step 5), which it runs from then on: the adapter hands it a layout's declarations before it checks the layout's specs. */
   declare?(declarations: readonly object[]): readonly string[];
 }
@@ -1201,6 +1218,15 @@ export interface RulesHost {
    */
   readonly readFilter?: (type: string, args: unknown[], offset: number) => readonly string[];
   /**
+   * As readFilter, for a read of what the caller may write
+   * (`ReadRequest.write` beside `asCaller`, #1360): the rows a delete or a
+   * restore of the caller's reaches. A host that sets a readFilter and no
+   * writeFilter refuses such a read as internal, since it cannot tell a row
+   * the caller may read from one it may write; a host with neither answers
+   * every row.
+   */
+  readonly writeFilter?: (type: string, args: unknown[], offset: number) => readonly string[];
+  /**
    * False sends no wake after a command (wakeQueues), for a host whose
    * queues no worker drains. The generated repositories set none, on
    * Postgres, SQLite and D1 alike, since a worker drains a D1 database's
@@ -1286,16 +1312,25 @@ export interface ExecuteOptions {
    * The columns an update of the command's own row sets to the database's
    * clock (stampNow), beside its own columns: the updatedAt a repository
    * stamps, which then comes from the clock its insert's default read,
-   * whatever the host's says. Absent for none.
+   * whatever the host's says. A restore sets them when it writes an own
+   * field of the row. Absent for none.
    */
   readonly nowColumns?: readonly string[];
   /**
-   * The columns a delete of the command's own row sets in place of
+   * The columns a delete of a row of the command's type sets in place of
    * deleting it, by column, as the store binds them: a soft-deletable
-   * table's deletedAt and deletedBy, which the repository stamps. The
-   * update is fenced on the version as the delete would be.
+   * table's deletedAt and deletedBy, which the repository stamps. Every row
+   * the command deletes takes them, the ones its own row takes along too
+   * (#1360), so all of them hold one time. The update is fenced on the
+   * version as the delete would be.
    */
   readonly softDelete?: Readonly<Record<string, unknown>>;
+  /**
+   * The columns a restore clears beside the layout's deletedAt, unquoted
+   * (#1360): the deletedBy a repository's delete stamped, on every row the
+   * command restores. Absent for none.
+   */
+  readonly restoreClears?: readonly string[];
   /**
    * The caller's preconditions (D16, D104), each use's entry by its use id,
    * which every run of the command presents to the core beside the
@@ -1480,8 +1515,8 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
   const run = prepared(host, table, command, options.preconditions);
   refuseOwnedWrites(table, run);
   if (options.expectedVersion !== undefined) {
-    if (run.action.kind !== 'update' && run.action.kind !== 'delete') {
-      throw internal('expectedVersion check is only supported on update and delete commands');
+    if (run.action.kind !== 'update' && run.action.kind !== 'delete' && run.action.kind !== 'restore') {
+      throw internal('expectedVersion check is only supported on update, delete and restore commands');
     }
     if (table.version === '') {
       throw internal(`expectedVersion check requires a version column on ${type}`);
@@ -1627,8 +1662,9 @@ function isDatabaseConstraintError(error: unknown): boolean {
  * due_at holds (deadlineStatements); each event, on its table's event
  * queue, due when written (eventStatement); and each row it wrote, on its
  * table's change queue, whose trigger writes the message, due when
- * written. A row found gone is no write, and a deadline cleared arms
- * nothing. A table that keeps no such queue leaves none. The change
+ * written: every row a delete or a restore took along among them. A row
+ * found gone is no write, a purge is of a row whose delete was heard
+ * already (#1360), and a deadline cleared arms nothing. A table that keeps no such queue leaves none. The change
  * trigger writes no message for an update of no column it hears, so a
  * change may be named here that left none: a wake that finds nothing.
  */
@@ -1644,7 +1680,7 @@ export function queuedMessages(layout: RulesLayout, changes: CoreChangeSet): Que
     if (queue !== undefined) out.push({ queue: queue.table, name: queue.queue, kind: 'events' });
   }
   for (const row of changes.rows ?? []) {
-    if (row.kind === 'gone') continue;
+    if (row.kind === 'gone' || row.kind === 'purge') continue;
     const queue = layout.types[row.type]?.changes;
     if (queue !== undefined) out.push({ queue: queue.table, name: queue.queue, kind: 'changes' });
   }
@@ -1656,7 +1692,8 @@ export function queuedMessages(layout: RulesLayout, changes: CoreChangeSet): Que
  * worker (D145, D151): each event, on its table's event queue, due at
  * once; each deadline it armed, on its table's deadline queue, due at its
  * time; and each row it wrote, on its table's change queue, due at once,
- * whose trigger writes the message, each queue once. A worker in drain
+ * whose trigger writes the message, and on its search queue, a purge on
+ * the search queue alone (#1360), each queue once. A worker in drain
  * mode starts, and one whose platform drains at a Cron Trigger's firings
  * starts a run that waits for one due before the next firing, so an
  * urgent deadline, an event or a Reaction does not wait for its tick. The
@@ -1689,7 +1726,7 @@ function wakeQueues(host: RulesHost, changes: CoreChangeSet): void {
   for (const row of changes.rows ?? []) {
     if (row.kind === 'gone') continue;
     const table = host.layout.types[row.type];
-    wakeWritten(table?.changes?.queue);
+    if (row.kind !== 'purge') wakeWritten(table?.changes?.queue);
     wakeWritten(table?.searchQueue);
   }
   for (const write of changes.subRows ?? []) {
@@ -1702,13 +1739,17 @@ function wakeQueues(host: RulesHost, changes: CoreChangeSet): void {
 
 /**
  * Whether a deadline command's row or use is gone: the layout lists no
- * such use of the table, or the table holds no live row of the key. A
- * not_found the core gave while both are there is of something a rule
- * reached, which the run refuses rather than spends.
+ * such use of the table, or the table holds no live row of the key, nor,
+ * for a deadline that purges (#1360), a soft-deleted one. A not_found the
+ * core gave while both are there is of something a rule reached, which the
+ * run refuses rather than spends.
  */
 async function deadlineGone(host: RulesHost, table: RulesTable, deadline: Extract<CoreAction, { kind: 'deadline' }>): Promise<boolean> {
-  if (!table.uses.some(use => use.id === deadline.useId)) return true;
-  return (await readRow(host, table.type, deadline.key)) === null;
+  const use = table.uses.find(u => u.id === deadline.useId);
+  if (use === undefined) return true;
+  if ((await readRow(host, table.type, deadline.key)) !== null) return false;
+  const purges = host.core.declarations?.().find(known => known.name === use.behavior)?.purges ?? [];
+  return !purges.includes(deadline.name) || (await readRow(host, table.type, deadline.key, { deleted: true })) === null;
 }
 
 /** The deadline queue of a table, or an internal refusal for a table whose layout keeps none. */
@@ -1838,9 +1879,29 @@ export async function runUpdate(host: RulesHost, type: string, key: string, patc
   await execute(host, type, commandOf(host, caller, action), options);
 }
 
-/** Deletes a row through the core, its uses' guards run; options.softDelete stamps it deleted in place of deleting it, and options.preconditions are the caller's (D104). */
+/** Deletes a row through the core, with the rows its uses take along (#1360), their guards run; options.softDelete stamps each deleted in place of deleting it, and options.preconditions are the caller's (D104). */
 export async function runDelete(host: RulesHost, type: string, key: string, caller: CoreCaller, options?: ExecuteOptions): Promise<void> {
   await execute(host, type, commandOf(host, caller, { kind: 'delete', key }), options);
+}
+
+/** What a restore through the core takes beside its merge patch (#1360). */
+export interface RestoreOptions extends ExecuteOptions {
+  /** Own fields to set with it, a merge patch as an update's: the row's new parent, when its own is not live. Absent for none. */
+  readonly patch?: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * Restores a soft-deleted row through the core (#1360), with the rows its
+ * uses bring back along with it, their guards run: each has the layout's
+ * deletedAt and options.restoreClears cleared, and the command's own row
+ * takes options.patch. A key that holds no soft-deleted row, a live row's
+ * among them, is refused as not_found. options.preconditions are the
+ * caller's (D104).
+ */
+export async function runRestore(host: RulesHost, type: string, key: string, caller: CoreCaller, options: RestoreOptions = {}): Promise<void> {
+  const { patch, ...rest } = options;
+  const action: CoreAction = patch !== undefined && Object.keys(patch).length > 0 ? { kind: 'restore', key, patch } : { kind: 'restore', key };
+  await execute(host, type, commandOf(host, caller, action), rest);
 }
 
 /** A row's owned fields, by use id and then declared name, as the core gives them. */
@@ -1876,21 +1937,50 @@ export async function prepareCreate(host: RulesHost, type: string, own: Readonly
   return write.owned ?? {};
 }
 
+/** Which rows a read of the core's keeps to: those the host's caller may read (asCaller), or with write may write, and with deleted the soft-deleted ones in place of the live (#1360). */
+export interface RowReach {
+  readonly asCaller?: boolean;
+  readonly write?: boolean;
+  readonly deleted?: boolean;
+}
+
+/**
+ * The conditions that keep a read to the rows the host's caller may read,
+ * or with write may write (#1360), their binds appended to values; none for
+ * a read the core makes for itself, and for a host with no filter. A read
+ * to write that names no caller is a defect, and one of a host that filters
+ * its reads and not its writes is refused, since answering it by the read
+ * filter would let a delete take rows its caller may only read.
+ */
+function callerConditions(host: RulesHost, type: string, values: unknown[], reach: RowReach): readonly string[] {
+  if (reach.asCaller !== true) {
+    if (reach.write === true) throw internal(`a read of ${type} to write names no caller to write as (#1360)`);
+    return [];
+  }
+  if (reach.write !== true) return host.readFilter?.(type, values, values.length) ?? [];
+  if (host.writeFilter !== undefined) return host.writeFilter(type, values, values.length);
+  if (host.readFilter !== undefined) throw internal(`the host filters what its caller reads of ${type} and gives no writeFilter for what it writes (#1360)`);
+  return [];
+}
+
 /**
  * Reads a row of a type by its key as the core reads it: its own fields, the audit fields the layout names among them (D104), and its owned fields, each column with no value absent, and its version; null when the table has no such row, or none that is live.
  *
  * With asCaller (a row read's `asCaller`, e.g., a Comments ref block's row)
  * the row is one the host's caller may read: the host's readFilter keeps
  * the read to it, and a row it does not keep is null, as a key no row
- * holds is. A host with no readFilter reads every row.
+ * holds is. A host with no readFilter reads every row. With write beside
+ * it, the row is one the caller may write (writeFilter, #1360). With
+ * deleted, the row is a soft-deleted one in place of a live one, and null
+ * for a table that keeps none.
  */
-export async function readRow(host: RulesHost, type: string, key: string, asCaller = false): Promise<CoreRow | null> {
+export async function readRow(host: RulesHost, type: string, key: string, only: RowReach | boolean = false): Promise<CoreRow | null> {
   const table = tableOf(host.layout, type);
+  const reach: RowReach = typeof only === 'boolean' ? { asCaller: only } : only;
+  if (reach.deleted === true && table.live === undefined) return null;
   const values: unknown[] = [keyValue(table, key)];
-  let where = `${quote(table.key.column)} = ${placeholder(host.store.dialect, 1)}${live(table)}`;
-  if (asCaller && host.readFilter !== undefined) {
-    for (const condition of host.readFilter(table.type, values, values.length)) where += ` AND (${condition})`;
-  }
+  let where = `${quote(table.key.column)} = ${placeholder(host.store.dialect, 1)}${reach.deleted === true ? softDeleted(table) : live(table)}`;
+  for (const condition of callerConditions(host, table.type, values, reach)) where += ` AND (${condition})`;
   const text = `SELECT ${rowList(table)} FROM ${quote(table.table)} WHERE ${where}`;
   const rows = await host.store.query(text, values);
   const row = rows[0];
@@ -1971,17 +2061,13 @@ function versionMoves(table: RulesTable): string[] {
  * column itself.
  */
 function fenceMoves(fences: readonly RulesFence[] | undefined, assigned: ReadonlySet<string>, hasSets: boolean): string[] {
-  if (fences === undefined || fences.length === 0 || !hasSets) return [];
-  const bumps: string[] = [];
-  for (const fence of fences) {
-    if (assigned.has(fence.column)) continue;
-    const covers = fence.covers ?? [];
-    if (covers.length === 0 || covers.some(col => assigned.has(col))) {
-      const q = quote(fence.column);
-      bumps.push(`${q} = ${q} + 1`);
-    }
-  }
-  return bumps;
+  return fencesMoved(fences, assigned, hasSets).map(column => `${quote(column)} = ${quote(column)} + 1`);
+}
+
+/** The columns of the fences a write moves, as fenceMoves sets them. */
+function fencesMoved(fences: readonly RulesFence[] | undefined, assigned: ReadonlySet<string>, hasSets: boolean): string[] {
+  if (fences === undefined || !hasSets) return [];
+  return fences.filter(fence => !assigned.has(fence.column) && ((fence.covers ?? []).length === 0 || fence.covers!.some(column => assigned.has(column)))).map(fence => fence.column);
 }
 
 /** The condition a write holds a row's version to, bound by bind; none for a table the layout holds read-only (D152). */
@@ -2253,15 +2339,129 @@ async function rowsHolding(host: RulesHost, table: RulesTable, column: RulesColu
     values.push(keyValue(table, after));
     where += ` AND ${quote(table.key.column)} > ${placeholder(dialect, 2)}`;
   }
-  if (asCaller && host.readFilter !== undefined) {
-    const extra = host.readFilter(table.type, values, values.length);
-    for (const condition of extra) {
-      where += ` AND (${condition})`;
-    }
-  }
+  for (const condition of callerConditions(host, table.type, values, { asCaller })) where += ` AND (${condition})`;
   const text = `SELECT ${quote(table.key.column)} AS k, ${rowList(table)} FROM ${quote(table.table)} WHERE ${where} ORDER BY ${quote(table.key.column)} LIMIT ${limit + 1}`;
   const found = await host.store.query(text, values);
   return { rows: found.slice(0, limit).map(row => ({ key: wireKeyOf(table, row.k), row: rowFrom(table, row, dialect) })), more: found.length > limit };
+}
+
+/** A read of the rows above or below a row (#1360), as the core asks it. */
+export type CoreWalkRequest = Extract<CoreReadRequest, { kind: 'above' | 'below' }>;
+
+/**
+ * Reads the rows above or below a row by an own field that holds the key
+ * of a row of the same type (ReadRequest::Above and Below, #1360), nearest
+ * first, each with its depth, as walkStatement's one recursive statement
+ * finds them. A type the layout lacks has none, and so do a key its key
+ * column cannot hold and a walk of the deleted rows of a table that keeps
+ * none; a field that is no own column of the type refuses the command as
+ * internal.
+ */
+export async function readWalk(host: RulesHost, request: CoreWalkRequest): Promise<CoreLinkedRows> {
+  const none: CoreLinkedRows = { rows: [], more: false };
+  const table = host.layout.types[request.type];
+  if (table === undefined) return none;
+  const statement = walkStatement(host, table, request, rowList(table));
+  if (statement === undefined) return none;
+  const found = await host.store.query(statement.text, statement.values);
+  const limit = request.kind === 'below' ? request.limit : found.length;
+  return {
+    rows: found.slice(0, limit).map(row => ({ key: wireKeyOf(table, row.k), row: rowFrom(table, row, host.store.dialect), depth: Number(row.d) })),
+    more: found.length > limit,
+  };
+}
+
+/**
+ * The one statement of a walk (#1360), its rows selected as k (the key), d
+ * (the depth) and list: a recursive walk of keys, which ends at depth
+ * levels, joined to the rows it reached. The caller's filters and the
+ * cursor keep the join and never the walk, so a row a filter leaves out
+ * hides none above or below it. The table is joined under its own name,
+ * which the filters qualify their columns with, and every reference to it
+ * sits in a FROM or a JOIN a tenant's store scopes.
+ *
+ * A walk below never meets a cycle twice: each row names one row above it,
+ * so a walk down reaches a row again only through the row it began at,
+ * which it leaves out. A walk above a cycle runs to its depth, and the core
+ * tells it by the key it meets again.
+ *
+ * Undefined for a walk no row can answer.
+ */
+function walkStatement(host: RulesHost, table: RulesTable, request: CoreWalkRequest, list: string): { readonly text: string; readonly values: unknown[] } | undefined {
+  const dialect = host.store.dialect;
+  const column = table.own.find(c => c.field === request.field);
+  if (column === undefined) throw internal(`${table.type} has no own field ${request.field} in the behaviors' layout`);
+  const counts: readonly unknown[] = request.kind === 'below' ? [request.depth, request.limit, request.after?.depth ?? 0] : [request.depth];
+  if (counts.some(count => !Number.isSafeInteger(count) || (count as number) < 0)) {
+    throw internal(`a walk ${request.kind} a row of ${table.type} asks for ${counts.map(count => JSON.stringify(count)).join(', ')}, which are no whole numbers`);
+  }
+  if (request.depth === 0 || (UUID_TYPES.has(table.key.type) && uuidValue(request.key) === undefined)) return undefined;
+  const deleted = request.kind === 'below' && request.deleted === true;
+  if (deleted && table.live === undefined) return undefined;
+  const values: unknown[] = [];
+  const bind = (value: unknown): string => {
+    values.push(value);
+    return placeholder(dialect, values.length);
+  };
+  const name = quote(table.table);
+  const key = quote(table.key.column);
+  const field = quote(column.column);
+  const state = (of: string): string => (table.live === undefined ? '' : ` AND ${of}.${quote(table.live.column)} IS ${deleted ? 'NOT ' : ''}NULL`);
+  let walk: string;
+  if (request.kind === 'above') {
+    walk =
+      `SELECT s.${field}, 1 FROM ${name} AS s WHERE s.${key} = ${bind(keyValue(table, request.key))} AND s.${field} IS NOT NULL` +
+      ` UNION ALL SELECT c.${field}, w."_walk_depth" + 1 FROM "_walk" AS w JOIN ${name} AS c ON c.${key} = w."_walk_key"${state('c')} WHERE w."_walk_depth" < ${request.depth} AND c.${field} IS NOT NULL`;
+  } else {
+    const parent = bind(toColumn(request.key, column, table, dialect));
+    const start = bind(keyValue(table, request.key));
+    walk =
+      `SELECT s.${key}, 1 FROM ${name} AS s WHERE s.${field} = ${parent} AND s.${key} <> ${start}${state('s')}` +
+      ` UNION ALL SELECT c.${key}, w."_walk_depth" + 1 FROM "_walk" AS w JOIN ${name} AS c ON c.${field} = w."_walk_key" AND c.${key} <> ${start}${state('c')} WHERE w."_walk_depth" < ${request.depth}`;
+  }
+  const conditions: string[] = [];
+  if (request.kind === 'below' && request.after !== undefined) {
+    const { depth } = request.after;
+    conditions.push(`(w."_walk_depth" > ${depth} OR (w."_walk_depth" = ${depth} AND ${name}.${key} > ${bind(keyValue(table, request.after.key))}))`);
+  }
+  for (const condition of callerConditions(host, table.type, values, request)) conditions.push(`(${condition})`);
+  const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
+  const limit = request.kind === 'below' ? ` LIMIT ${request.limit + 1}` : '';
+  return {
+    text:
+      `WITH RECURSIVE "_walk"("_walk_key", "_walk_depth") AS (${walk})` +
+      ` SELECT ${name}.${key} AS k, w."_walk_depth" AS d, ${list} FROM "_walk" AS w JOIN ${name} ON ${name}.${key} = w."_walk_key"${state(name)}${where} ORDER BY w."_walk_depth", ${name}.${key}${limit}`,
+    values,
+  };
+}
+
+/**
+ * The check of a walk made under a lock on a store that holds none
+ * (#1360): the walk made again answers as many rows, the row that said
+ * more follow among them, and each row it read at the version it read it
+ * at. One statement for the whole page, the keys and versions one bound
+ * JSON value, so a thousand rows stay under D1's hundred.
+ */
+function walkFence(host: RulesHost, table: RulesTable, request: CoreWalkRequest, page: CoreLinkedRows): RulesStatement[] {
+  if (table.version === '' && page.rows.length > 0) {
+    throw internal(`a read under a lock of rows of ${table.table}, which has no version column, cannot be checked when the command writes: nothing in a row says it moved since (D103)`);
+  }
+  const statement = walkStatement(host, table, request, `${table.version === '' ? '0' : `${quote(table.table)}.${quote(table.version)}`} AS v`);
+  if (statement === undefined) return [];
+  const values = [...statement.values];
+  const bind = (value: unknown): string => {
+    values.push(value);
+    return placeholder(host.store.dialect, values.length);
+  };
+  const held = bind(JSON.stringify(page.rows.map(({ key, row }) => [String(keyValue(table, key)), row.version])));
+  const known = `(CAST(p.k AS TEXT), p.v) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(${held}))`;
+  return [
+    {
+      text: `(SELECT COUNT(*) = ${bind(page.rows.length + (page.more ? 1 : 0))} AND COALESCE(SUM(${known}), 0) = ${bind(page.rows.length)} FROM (${statement.text}) AS p)`,
+      values,
+      check: true,
+    },
+  ];
 }
 
 /** The layouts checkLayout found well formed. */
@@ -2377,7 +2577,7 @@ function keyOfCommand(command: CoreCommand): string | null {
 }
 
 /**
- * Refuses a create or an update whose own fields name a field a behavior
+ * Refuses a create, an update or a restore whose own fields name a field a behavior
  * owns under its field's IR name (statusEnteredAt), as the core refuses
  * one that names a field anchor's own field (rule owned): only the
  * behavior's operations change it. The anchor field itself is left to the
@@ -2385,7 +2585,7 @@ function keyOfCommand(command: CoreCommand): string | null {
  */
 function refuseOwnedWrites(table: RulesTable, command: CoreCommand): void {
   const action = command.action;
-  const own = action.kind === 'create' ? action.own : action.kind === 'update' ? action.patch : undefined;
+  const own = action.kind === 'create' ? action.own : action.kind === 'update' || action.kind === 'restore' ? action.patch : undefined;
   const listOps = action.kind === 'update' ? action.listOps : undefined;
   if (own === undefined && listOps === undefined) return;
   const ownFields = new Set(table.own.map(column => column.field));
@@ -2421,6 +2621,9 @@ async function settle(
 ): Promise<{ changes: CoreChangeSet; reads: readonly CoreAnswered[]; captures: ReadonlyMap<CoreAnswered, RawSubRowsCapture> }> {
   const reads: CoreAnswered[] = [];
   const captures = new Map<CoreAnswered, RawSubRowsCapture>();
+  // Where each request's answer is in reads, by its JSON: a delete that
+  // takes a thousand rows along asks for some of each (#1360).
+  const known = new Map<string, number>();
   const locks: string[] = [];
   const commandKey = keyOfCommand(command);
   for (let round = 0; round < MAX_ROUNDS; round++) {
@@ -2449,9 +2652,9 @@ async function settle(
         const answered: CoreAnswered = { request, answer, held: locks.length };
         if (capture !== undefined) captures.set(answered, capture);
         const same = JSON.stringify(request);
-        const at = reads.findIndex(known => JSON.stringify(known.request) === same);
-        if (at >= 0) reads[at] = answered;
-        else reads.push(answered);
+        const at = known.get(same);
+        if (at !== undefined) reads[at] = answered;
+        else known.set(same, reads.push(answered) - 1);
       }
       continue;
     }
@@ -2553,9 +2756,10 @@ function imageOf(table: RulesTable, dialect: RulesDialect, image: unknown, what:
 async function answerOf(host: RulesHost, request: CoreReadRequest, ownType?: string, ownKey?: string | null): Promise<{ readonly answer: CoreAnswer; readonly capture?: RawSubRowsCapture }> {
   switch (request.kind) {
     case 'row': {
-      if (request.write === true || request.deleted === true) throw internal(`the adapter answers no read of this kind: ${JSON.stringify(request)}`);
-      const row = host.layout.types[request.type] === undefined ? null : await readRow(host, request.type, request.key, request.asCaller === true);
-      if (row !== null || host.layout.members?.[request.type] === undefined || (request.type === ownType && request.key === ownKey)) return { answer: { row } };
+      const row = host.layout.types[request.type] === undefined ? null : await readRow(host, request.type, request.key, request);
+      // A member of a version graph is read by its entity key alone, and
+      // none is soft-deleted or written as the caller (#1360).
+      if (row !== null || request.write === true || request.deleted === true || host.layout.members?.[request.type] === undefined || (request.type === ownType && request.key === ownKey)) return { answer: { row } };
       const member = await readMember(host, request.type, request.key);
       return member === null ? { answer: { row } } : { answer: { row: member }, capture: { kind: 'member' } };
     }
@@ -2596,6 +2800,9 @@ async function answerOf(host: RulesHost, request: CoreReadRequest, ownType?: str
     }
     case 'neighbor':
       return { answer: { linked: await readNeighbor(host, request.type, request.useId, request.field, request.equal, request.value, request.side, request.except) } };
+    case 'above':
+    case 'below':
+      return { answer: { linked: await readWalk(host, request) } };
     case 'sharedRow':
       return { answer: { sharedRow: await readSharedRow(host, request.type, request.useId, request.table, request.key) } };
     case 'composing':
@@ -2837,7 +3044,8 @@ export async function readQueuedEvents(host: RulesHost, type: string): Promise<Q
  * still absent, a table read to have rows still has them or still none,
  * each multi-row page read (linked, holding, rows) still holds the exact
  * page read with each returned row at its version and no phantom inserts
- * before its end, and each sub-table read of a behavior that writes beside
+ * before its end, a walk above or below a row still answers the same rows
+ * at the same versions (walkFence, #1360), and each sub-table read of a behavior that writes beside
  * its rows still holds the exact sub-rows and values read. A read of a
  * type the layout lacks, of a spec, or of the types that compose a
  * behavior, answers from the layout and needs none, as a read of
@@ -2849,6 +3057,15 @@ function fencesOf(host: RulesHost, reads: readonly CoreAnswered[], captures?: Re
   if (host.store.locks !== 'fenced') return [];
   const dialect = host.store.dialect;
   const fences: RulesStatement[] = [];
+  // The rows read under a lock, whose versions the checks below hold: one
+  // a row read asked for, and each a walk answered (#1360).
+  const rowId = (type: string, key: string) => `${type}\u0000${key}`;
+  const heldRows = new Set<string>();
+  for (const { request, answer, held } of reads) {
+    if ((held ?? 0) === 0) continue;
+    if (request.kind === 'row') heldRows.add(rowId(request.type, request.key));
+    else if ((request.kind === 'above' || request.kind === 'below') && 'linked' in answer) for (const { key } of answer.linked.rows) heldRows.add(rowId(request.type, key));
+  }
   for (const entry of reads) {
     const { request, answer, held } = entry;
     if ((held ?? 0) === 0 || request.kind === 'spec' || request.kind === 'composing' || request.kind === 'permissions') continue;
@@ -2872,7 +3089,9 @@ function fencesOf(host: RulesHost, reads: readonly CoreAnswered[], captures?: Re
       // A table the layout holds read-only (D152) has no version column: its row is held by its key.
       const versioned = row !== null && table.version !== '';
       const at = versioned ? ` AND ${quote(table.version)} = ${placeholder(dialect, 2)}` : '';
-      const found = `SELECT 1 FROM ${quote(table.table)} WHERE ${quote(table.key.column)} = ${placeholder(dialect, 1)}${at}${live(table)}`;
+      // A table with no soft delete holds no deleted row, whatever is written.
+      if (request.deleted === true && table.live === undefined) continue;
+      const found = `SELECT 1 FROM ${quote(table.table)} WHERE ${quote(table.key.column)} = ${placeholder(dialect, 1)}${at}${request.deleted === true ? softDeleted(table) : live(table)}`;
       fences.push({ text: `${row === null ? 'NOT ' : ''}EXISTS (${found})`, values: versioned ? [keyValue(table, request.key), row.version] : [keyValue(table, request.key)], check: true });
     } else if (request.kind === 'hasRows' && 'hasRows' in answer) {
       const any = `SELECT 1 FROM ${quote(table.table)}${table.live ? ` WHERE ${quote(table.live.column)} IS NULL` : ''}`;
@@ -2888,8 +3107,7 @@ function fencesOf(host: RulesHost, reads: readonly CoreAnswered[], captures?: Re
         // moves its version, so the check of the row's own read under the
         // lock holds them too (Stock's records, Calendar's bookings, D103's
         // step 4).
-        const rowHeld = reads.some(read => (read.held ?? 0) > 0 && read.request.kind === 'row' && read.request.type === request.type && read.request.key === request.key);
-        if (!rowHeld) throw internal(`a read under a lock of sub-table rows of ${request.type} ${request.key} is held to its row's version, and the run read no row of it under the lock (D103)`);
+        if (!heldRows.has(rowId(request.type, request.key))) throw internal(`a read under a lock of sub-table rows of ${request.type} ${request.key} is held to its row's version, and the run read no row of it under the lock (D103)`);
       }
     } else if (request.kind === 'count' && 'count' in answer) {
       // A count under a lock (#587) is held to the number it read: the
@@ -2898,6 +3116,8 @@ function fencesOf(host: RulesHost, reads: readonly CoreAnswered[], captures?: Re
       // row's version.
       const { text, values } = countStatement(dialect, table, request.key, request.useId, request.table, request.where);
       fences.push({ text: `(${text}) = ${placeholder(dialect, values.length + 1)}`, values: [...values, answer.count], check: true });
+    } else if ((request.kind === 'above' || request.kind === 'below') && 'linked' in answer) {
+      fences.push(...walkFence(host, table, request, answer.linked));
     } else if (request.kind === 'linked' && 'linked' in answer) {
       const column = table.own.find(c => c.field === request.field);
       if (column === undefined) throw internal(`${request.type} has no own field ${request.field} in the behaviors' layout`);
@@ -3213,6 +3433,85 @@ function live(table: RulesTable): string {
   return table.live ? ` AND ${quote(table.live.column)} IS NULL` : '';
 }
 
+/** The condition a fenced statement or a read adds for a soft-deleted row (#1360): the row's deletedAt is set. A table with no soft delete holds none. */
+function softDeleted(table: RulesTable): string {
+  if (table.live === undefined) throw internal(`${table.type} has no soft delete in the behaviors' layout, and a change set writes a deleted row of it`);
+  return ` AND ${quote(table.live.column)} IS NOT NULL`;
+}
+
+/** One column a held write sets: to a value it binds, or to an SQL expression. */
+type HeldSet = { readonly column: string; readonly value: unknown } | { readonly column: string; readonly sql: string };
+
+/**
+ * A write of rows of one table held to their versions and to being live or
+ * soft-deleted: a delete for good when sets is absent. Rows that are
+ * written alike share a statement (heldStatements).
+ */
+interface HeldWrite {
+  readonly table: RulesTable;
+  readonly sets?: readonly HeldSet[];
+  readonly deleted: boolean;
+  readonly rows: { readonly key: unknown; readonly version: number }[];
+}
+
+/** Whether two held writes write their rows alike, so one statement may write both's. */
+function writtenAlike(a: HeldWrite, b: HeldWrite): boolean {
+  if (a.table !== b.table || a.deleted !== b.deleted || a.sets?.length !== b.sets?.length) return false;
+  return (a.sets ?? []).every((set, i) => {
+    const other = b.sets![i]!;
+    if (set.column !== other.column) return false;
+    if ('sql' in set || 'sql' in other) return 'sql' in set && 'sql' in other && set.sql === other.sql;
+    return Object.is(set.value, other.value) || (set.value instanceof Date && other.value instanceof Date && set.value.getTime() === other.value.getTime());
+  });
+}
+
+/** The bound values a statement leaves for what a store adds to it: the tenant a tenant's store holds each statement to (./rules-tenant). */
+const STORE_BOUND_VALUES = 2;
+
+/**
+ * The statements of a held write (#1360), each expected to change every row
+ * it names: a delete that takes a thousand rows along is a few statements
+ * and not a thousand, of at most the bound values D1 takes. A delete for
+ * good on SQLite is one statement a row: SQLite applies a foreign key's
+ * action as it deletes each row, in an order of its own, so a statement
+ * that deletes a row and the row above it is refused by RESTRICT and
+ * miscounted under CASCADE, where the change set's order, deepest first,
+ * meets neither.
+ */
+function heldStatements(dialect: RulesDialect, write: HeldWrite): RulesStatement[] {
+  const { table, sets } = write;
+  const bound = (sets ?? []).filter(set => 'value' in set).length;
+  const each = table.version === '' ? 1 : 2;
+  const chunk = sets === undefined && dialect === 'sqlite' ? 1 : Math.max(1, Math.floor((SQLITE_BOUND_VALUES - STORE_BOUND_VALUES - bound) / each));
+  const statements: RulesStatement[] = [];
+  for (let at = 0; at < write.rows.length; at += chunk) {
+    const rows = write.rows.slice(at, at + chunk);
+    const values: unknown[] = [];
+    const bind = (value: unknown): string => {
+      values.push(value);
+      return placeholder(dialect, values.length);
+    };
+    const set = (sets ?? []).map(one => `${quote(one.column)} = ${'sql' in one ? one.sql : bind(one.value)}`).join(', ');
+    const held = rows.map(row => `${quote(table.key.column)} = ${bind(row.key)}${versionHeld(table, () => bind(row.version))}`);
+    const where = `${held.length === 1 ? held[0]! : `(${held.map(row => `(${row})`).join(' OR ')})`}${write.deleted ? softDeleted(table) : live(table)}`;
+    statements.push({ text: sets === undefined ? `DELETE FROM ${quote(table.table)} WHERE ${where}` : `UPDATE ${quote(table.table)} SET ${set} WHERE ${where}`, values, expect: rows.length });
+  }
+  return statements;
+}
+
+/** Deletes of every row of a table whose column holds one of keys, and each column of also its value: as few statements as D1's bound values allow (#1360). */
+function deletesAmong(dialect: RulesDialect, table: string, column: string, keys: readonly unknown[], also: readonly (readonly [string, unknown])[] = []): RulesStatement[] {
+  const chunk = SQLITE_BOUND_VALUES - STORE_BOUND_VALUES - also.length;
+  const statements: RulesStatement[] = [];
+  for (let at = 0; at < keys.length; at += chunk) {
+    const some = keys.slice(at, at + chunk);
+    const among = some.length === 1 ? `= ${placeholder(dialect, 1)}` : `IN (${some.map((_, i) => placeholder(dialect, i + 1)).join(', ')})`;
+    const more = also.map(([name], i) => ` AND ${quote(name)} = ${placeholder(dialect, some.length + i + 1)}`).join('');
+    statements.push({ text: `DELETE FROM ${quote(table)} WHERE ${quote(column)} ${among}${more}`, values: [...some, ...also.map(([, value]) => value)] });
+  }
+  return statements;
+}
+
 /**
  * The statements of a change set's unit, in the order D103 gives it:
  *
@@ -3225,10 +3524,14 @@ function live(table: RulesTable): string {
  *     key, own fields and owned columns, an update's set of the patch's own
  *     columns, its owned columns and the next version where the row is live
  *     and at the version expected, a delete where the row is live and at
- *     the version expected (a soft delete's set of options.softDelete for
- *     the command's own row), each fenced to change one row, and a gone
- *     row's deletes of its deadlines' messages and its sub-table rows,
- *     each unless a row of the key is back, with no fence. The command's
+ *     the version expected (for a row of the command's type a soft delete's
+ *     set of options.softDelete and the owned fields that land with it), a
+ *     restore's set and a purge's delete where the row is soft-deleted and
+ *     at the version expected (#1360), each fenced to change the rows it
+ *     names, rows written alike together (heldStatements), and a gone
+ *     row's deletes of its deadlines' messages, but those a soft-deleted
+ *     row keeps, and its sub-table rows, each unless a row of the key is
+ *     back, with no fence. The command's
  *     own row binds its own columns from options.ownColumns when the caller
  *     encoded them, and an update of it sets options.nowColumns to the
  *     database's clock; an update of another row's columns sets its
@@ -3241,13 +3544,15 @@ function live(table: RulesTable): string {
  *  4. each event a behavior emits (D104), in the change set's order, a
  *     message of its row's table's event queue with the command's time, a
  *     deleted row's among them (eventStatement);
- *  5. each deadline change, a deleted row's left out: an arm deletes the
- *     key's messages, whatever their state, and inserts the new arming, due
- *     at its time, and a clear deletes them;
- *  6. for each row deleted, the messages of its deadlines, and on a hard
- *     delete the rows of its uses' sub-tables, which SQLite holds to no
- *     foreign key unless its connection turned them on. Its event messages
- *     stay.
+ *  5. for each row deleted, the messages of its deadlines, and on a hard
+ *     delete and a purge the rows of its uses' sub-tables, which SQLite
+ *     holds to no foreign key unless its connection turned them on. Its
+ *     event messages stay;
+ *  6. each deadline change, after them, so the deadline that purges a
+ *     soft-deleted row stays armed (#1360): an arm deletes the key's
+ *     messages, whatever their state, and inserts the new arming, due at
+ *     its time, and a clear deletes them. A row deleted for good takes
+ *     none, and a soft-deleted one arms alone.
  *
  * A create of a key the table holds is refused as conflict; an event of a
  * row whose table keeps no event queue, and a kind of write the adapter
@@ -3257,8 +3562,22 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
   const dialect = host.store.dialect;
   const commandKey = keyOfCommand(command);
   const statements: RulesStatement[] = [];
-  /** The rows the change set deletes, by type and key, and whether each delete is soft. */
+  /** The rows the change set deletes, purges among them, by type and key, and whether each delete is soft. */
   const deleted = new Map<string, { readonly table: RulesTable; readonly key: string; readonly soft: boolean }>();
+  /** The held write the last row write made or joined, whose statements come when a row is written otherwise. */
+  let pending: HeldWrite | undefined;
+  const flush = (): void => {
+    if (pending !== undefined) statements.push(...heldStatements(dialect, pending));
+    pending = undefined;
+  };
+  const hold = (write: HeldWrite): void => {
+    if (pending !== undefined && writtenAlike(pending, write)) {
+      pending.rows.push(...write.rows);
+      return;
+    }
+    flush();
+    pending = write;
+  };
   const rowId = (rowType: string, key: string) => `${rowType}\u0000${key}`;
   // A shared table's rows first (D103's step 4): a concurrent writer that
   // moved one, or inserted it first, moves the unit here, before a row write
@@ -3277,6 +3596,7 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
       return placeholder(dialect, values.length);
     };
     const mine = write.type === type && write.key === commandKey;
+    if (write.kind === 'create' || write.kind === 'update' || write.kind === 'gone') flush();
     switch (write.kind) {
       case 'create': {
         if (write.key === null || write.key === undefined) throw internal(`a create of ${write.type} reached the adapter without a key`);
@@ -3314,35 +3634,59 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
         break;
       }
       case 'delete': {
-        if (Object.keys(write.owned ?? {}).length > 0) throw internal(`the adapter takes no row write of this kind: ${JSON.stringify(write)}`);
-        const soft = mine ? options.softDelete : undefined;
+        // Every row of the command's type takes the stamp, the rows its own
+        // takes along too, so one delete is one time (#1360).
+        const soft = write.type === type ? options.softDelete : undefined;
         deleted.set(rowId(write.type, write.key), { table, key: write.key, soft: soft !== undefined });
-        if (soft !== undefined) {
-          const entries = Object.entries(soft);
-          const assignedCols = new Set(entries.map(([column]) => column));
-          const sets = entries.map(([column, value]) => `${quote(column)} = ${bind(value)}`);
-          sets.push(...versionMoves(table));
-          sets.push(...fenceMoves(table.fences, assignedCols, sets.length > 0));
-          const where = `${quote(table.key.column)} = ${bind(keyValue(table, write.key))}${versionHeld(table, () => bind(write.expectedVersion))}${live(table)}`;
-          statements.push({ text: `UPDATE ${quote(table.table)} SET ${sets.join(', ')} WHERE ${where}`, values, expect: 1 });
+        const rows = [{ key: keyValue(table, write.key), version: write.expectedVersion }];
+        if (soft === undefined) {
+          hold({ table, deleted: false, rows });
           break;
         }
-        const where = `${quote(table.key.column)} = ${bind(keyValue(table, write.key))}${versionHeld(table, () => bind(write.expectedVersion))}${live(table)}`;
-        statements.push({ text: `DELETE FROM ${quote(table.table)} WHERE ${where}`, values, expect: 1 });
+        const assigned = [...Object.entries(soft), ...ownedColumns(table, dialect, write.owned)];
+        hold({ table, sets: heldSets(table, assigned.map(([column, value]) => ({ column, value }))), deleted: false, rows });
         break;
       }
+      case 'restore': {
+        // A restore clears the stamp and sets what lands with it (#1360).
+        const own = ownColumns(table, dialect, write.own, mine ? restoredOwn(table, command, write.own, options.ownColumns) : undefined);
+        const sets: HeldSet[] = [...own, ...ownedColumns(table, dialect, write.owned)].map(([column, value]) => ({ column, value }));
+        for (const column of [table.live?.column, ...(write.type === type ? (options.restoreClears ?? []) : [])]) if (column !== undefined) sets.push({ column, sql: 'NULL' });
+        // Only a restore that writes an own field moves updatedAt: any other
+        // leaves the row as its delete found it, as a repository's does.
+        if (own.length > 0) {
+          const stamps = mine ? (options.nowColumns ?? []) : table.updatedAt !== undefined ? [table.updatedAt] : [];
+          for (const column of stamps) if (!sets.some(set => set.column === column)) sets.push({ column, sql: stampNow(dialect) });
+        }
+        hold({ table, sets: heldSets(table, sets), deleted: true, rows: [{ key: keyValue(table, write.key), version: write.expectedVersion }] });
+        break;
+      }
+      case 'purge':
+        deleted.set(rowId(write.type, write.key), { table, key: write.key, soft: false });
+        hold({ table, deleted: true, rows: [{ key: keyValue(table, write.key), version: write.expectedVersion }] });
+        break;
       case 'gone': {
-        if ((write.keeps ?? []).length > 0) throw internal(`the adapter takes no row write of this kind: ${JSON.stringify(write)}`);
         // No write of a row a change command found gone: its deadlines'
-        // messages go unless a live row of the key is back, and its
-        // sub-table rows unless any row of the key is (a soft delete keeps
-        // them, as one through the core does).
+        // messages go unless a live row of the key is back, but those a
+        // soft-deleted row of it keeps, which purge it (#1360), and its
+        // sub-table rows unless any row of the key is there (a soft delete
+        // keeps them, as one through the core does).
         const key = keyValue(table, write.key);
         const p1 = placeholder(dialect, 1);
         if (table.deadlines !== undefined) {
+          const { use, name } = table.deadlines;
+          const values: unknown[] = [key];
+          let kept = '';
+          if (table.live !== undefined && (write.keeps ?? []).length > 0) {
+            const each = write.keeps!.map(ref => {
+              values.push(ref.useId, ref.name);
+              return `(${quote(use)} = ${placeholder(dialect, values.length - 1)} AND ${quote(name)} = ${placeholder(dialect, values.length)})`;
+            });
+            kept = ` AND NOT (EXISTS (SELECT 1 FROM ${quote(table.table)} WHERE ${quote(table.key.column)} = ${p1}${softDeleted(table)}) AND (${each.join(' OR ')}))`;
+          }
           statements.push({
-            text: `DELETE FROM ${quote(table.deadlines.table)} WHERE ${quote(table.deadlines.rowKey)} = ${p1} AND NOT EXISTS (SELECT 1 FROM ${quote(table.table)} WHERE ${quote(table.key.column)} = ${p1}${live(table)})`,
-            values: [key],
+            text: `DELETE FROM ${quote(table.deadlines.table)} WHERE ${quote(table.deadlines.rowKey)} = ${p1} AND NOT EXISTS (SELECT 1 FROM ${quote(table.table)} WHERE ${quote(table.key.column)} = ${p1}${live(table)})${kept}`,
+            values,
           });
         }
         for (const sub of table.uses.flatMap(use => use.tables ?? [])) {
@@ -3357,6 +3701,7 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
         throw internal(`the adapter takes no row write of this kind: ${JSON.stringify(write)}`);
     }
   }
+  flush();
   if (spend !== undefined) statements.push(spend);
   /** The key of a row a change set names: the command's own for the row a create without an id makes, which the adapter gave one. */
   const keyOfRow = (row: CoreRowRef): string => {
@@ -3386,23 +3731,68 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
     }
     statements.push(eventStatement(table, table.events, dialect, key, event, command.now, eventIds[n]));
   }
+  // The rows deleted, by table, so a thousand of them go in a few statements.
+  const gone = new Map<RulesTable, { keys: unknown[]; hard: unknown[] }>();
+  for (const { table, key, soft } of deleted.values()) {
+    let of = gone.get(table);
+    if (of === undefined) gone.set(table, (of = { keys: [], hard: [] }));
+    of.keys.push(keyValue(table, key));
+    if (!soft) of.hard.push(keyValue(table, key));
+  }
+  for (const [table, { keys, hard }] of gone) {
+    if (table.deadlines !== undefined) statements.push(...deletesAmong(dialect, table.deadlines.table, table.deadlines.rowKey, keys));
+    for (const sub of table.uses.flatMap(use => use.tables ?? [])) statements.push(...deletesAmong(dialect, sub.table, sub.row, hard));
+  }
+  // Clears of one deadline that follow one another, which a restore writes
+  // for every row it brings back, go together.
+  let clears: { readonly table: RulesTable; readonly useId: string; readonly name: string; readonly keys: unknown[] } | undefined;
+  const flushClears = (): void => {
+    if (clears === undefined) return;
+    const q = deadlinesOf(clears.table);
+    statements.push(...deletesAmong(dialect, q.table, q.rowKey, clears.keys, [[q.use, clears.useId], [q.name, clears.name]]));
+    clears = undefined;
+  };
   for (const change of changes.deadlines ?? []) {
     const key = keyOfRow(change.row);
-    if (deleted.has(rowId(change.row.type, key))) continue;
-    statements.push(...deadlineStatements(tableOf(host.layout, change.row.type), dialect, key, change));
-  }
-  for (const { table, key, soft } of deleted.values()) {
-    if (table.deadlines !== undefined) {
-      statements.push({ text: `DELETE FROM ${quote(table.deadlines.table)} WHERE ${quote(table.deadlines.rowKey)} = ${placeholder(dialect, 1)}`, values: [keyValue(table, key)] });
-    }
-    if (soft) continue;
-    for (const use of table.uses) {
-      for (const sub of use.tables ?? []) {
-        statements.push({ text: `DELETE FROM ${quote(sub.table)} WHERE ${quote(sub.row)} = ${placeholder(dialect, 1)}`, values: [keyValue(table, key)] });
+    const row = deleted.get(rowId(change.row.type, key));
+    if (row !== undefined && (!row.soft || change.kind !== 'arm')) continue;
+    const table = tableOf(host.layout, change.row.type);
+    if (change.kind === 'clear') {
+      deadlinesOf(table);
+      if (clears === undefined || clears.table !== table || clears.useId !== change.useId || clears.name !== change.name) {
+        flushClears();
+        clears = { table, useId: change.useId, name: change.name, keys: [] };
       }
+      clears.keys.push(keyValue(table, key));
+      continue;
     }
+    flushClears();
+    statements.push(...deadlineStatements(table, dialect, key, change));
   }
+  flushClears();
   return statements;
+}
+
+/** The sets of a held write with the version and the fences they move, as an update's. */
+function heldSets(table: RulesTable, sets: readonly HeldSet[]): HeldSet[] {
+  const out = [...sets];
+  if (table.version !== '') out.push({ column: table.version, sql: `${quote(table.version)} + 1` });
+  const assigned = new Set(sets.map(set => set.column));
+  for (const fence of fencesMoved(table.fences, assigned, out.length > 0)) out.push({ column: fence, sql: `${quote(fence)} + 1` });
+  return out;
+}
+
+/**
+ * The caller's encoded columns of a restore, less those whose field a
+ * behavior set otherwise (#1360): the patch a use lands on the row it
+ * restores wins over the caller's own (a parent that is not live, set to
+ * none), where an update's caller has no such rival.
+ */
+function restoredOwn(table: RulesTable, command: CoreCommand, own: Readonly<Record<string, unknown>>, encoded: Readonly<Record<string, unknown>> | undefined): Readonly<Record<string, unknown>> | undefined {
+  if (encoded === undefined || command.action.kind !== 'restore') return encoded;
+  const asked = command.action.patch ?? {};
+  const lost = new Set(table.own.filter(column => column.field in own && (!(column.field in asked) || canonicalJson(own[column.field] ?? null) !== canonicalJson(asked[column.field] ?? null))).map(column => column.column));
+  return Object.fromEntries(Object.entries(encoded).filter(([column]) => !lost.has(column)));
 }
 
 /**

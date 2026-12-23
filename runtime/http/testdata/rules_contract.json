@@ -32,7 +32,8 @@
         },
         "schema": {
           "type": "string"
-        }
+        },
+        "uncopied": true
       }
     ],
     "CoreRelationSpec": [
@@ -69,7 +70,8 @@
             },
             "schema": {
               "type": "string"
-            }
+            },
+            "uncopied": true
           }
         ],
         "validatedBy": [
@@ -132,7 +134,8 @@
               },
               "schema": {
                 "type": "string"
-              }
+              },
+              "uncopied": true
             }
           ],
           "validatedBy": [
@@ -620,7 +623,8 @@
               },
               "schema": {
                 "type": "string"
-              }
+              },
+              "uncopied": true
             }
           ],
           "validatedBy": [
@@ -713,7 +717,8 @@
                 },
                 "schema": {
                   "type": "string"
-                }
+                },
+                "uncopied": true
               }
             ],
             "validatedBy": [

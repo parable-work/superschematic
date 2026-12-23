@@ -61,6 +61,7 @@ fn field_spec() -> FieldSpec {
         date_time: true,
         relation: Some(relation_spec()),
         schema: Some(json!({"type": "string"})),
+        uncopied: true,
     }
 }
 

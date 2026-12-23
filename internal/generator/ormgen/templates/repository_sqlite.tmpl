@@ -4223,11 +4223,47 @@ func (r *{{ $repo }}) behaviorRestore(ctx context.Context, id {{ .PrimaryKeyType
 }
 
 // restoreThroughCore runs a restore of the deleted row whose key is id
-// through the behaviors' core, in the repository's transaction, with the
-// preconditions WithPreconditions names. The core guards a delete and has
-// no restore to guard yet, so it restores no row (D103).
-func (r *{{ $repo }}) restoreThroughCore(_ context.Context, _ {{ .PrimaryKeyType }}, _ *{{ .TypeName }}Update, _ *int64) (*types.{{ .TypeName }}, error) {
-	return nil, fmt.Errorf("orm: {{ .TypeName }} composes behaviors, whose core guards its delete and has no restore to guard (D103): its repository restores no row")
+// through the behaviors' core, in the repository's transaction, as the
+// Postgres repository's does (#1360).
+func (r *{{ $repo }}) restoreThroughCore(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update, expectedVersion *int64) (*types.{{ .TypeName }}, error) {
+	if update == nil {
+		update = &{{ .TypeName }}Update{}
+	}
+	pg := r.pg()
+	{{- if .HasCoreIDLists }}
+	if len(pg.coreListOps(update)) > 0 {
+		return nil, fmt.Errorf("Restore does not support Add/Remove list operations; use UpdateOne once the {{ .TypeName }} is restored")
+	}
+	{{- end }}
+	{{- if .UseSealedValues }}
+	// Each encrypted field the restore sets, sealed for the row (D85, #661).
+	sealedVals, err := seal{{ .TypeName }}UpdateValues(r.keyring(), id, update)
+	if err != nil {
+		return nil, fmt.Errorf("restore {{ .TypeName }}: %w", err)
+	}
+	{{- else if .EncryptedFields }}
+	update, err := r.sealUpdate(id, update)
+	if err != nil {
+		return nil, fmt.Errorf("restore {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
+	columns, err := pg.updateColumns(ctx, update{{ if .UseSealedValues }}, sealedVals{{ end }})
+	if err != nil {
+		return nil, err
+	}
+	{{- if .HasField "updatedBy" }}
+	// One that sets no other column leaves who updated the row.
+	if _, stamped := columns[{{ printf "%q" (.FieldColumn "updatedBy") }}]; stamped && len(columns) == 1 {
+		columns = nil
+	}
+	{{- end }}
+	if columns, err = {{ $v }}.coreColumns(columns); err != nil {
+		return nil, err
+	}
+	if err := rules.RunRestore(ctx, sqliteRulesHost(r.tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, pg.corePatch(update), behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns{{ if .HasField "updatedAt" }}, NowColumns: []string{ {{- printf "%q" (.FieldColumn "updatedAt") -}} }{{ end }}{{ if .HasDeletedBy }}, RestoreClears: []string{ {{- printf "%q" (.FieldColumn "deletedBy") -}} }{{ end }}{{ if .Preconditions }}, Preconditions: behaviorPreconditions(ctx){{ end }}, ExpectedVersion: expectedVersion}); err != nil {
+		return nil, sqliteBehaviorError(err, {{ printf "%q" .TypeName }}, id)
+	}
+	return r.GetOne(ctx, id, nil)
 }
 {{- end }}
 {{- if not .NoUpsert }}

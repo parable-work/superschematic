@@ -47,10 +47,16 @@ fn canonical_subject(subject: &str) -> String {
     subject.to_owned()
 }
 
+/// Whether a page reads the last deleted row first (#1360): a page of deleted
+/// rows that names no sort.
+fn last_deleted_first(options: &PageOptions) -> bool {
+    options.deleted_only && options.sorts.is_empty() && options.sort.is_none()
+}
+
 /// The sorts a page reads by, each a field and whether it descends: the
 /// options' terms, or their one sort, or the key; and none for a page that
-/// names no sort of a table with an order of its own (#1316), which reads
-/// by [`Table::table_order`].
+/// names no sort and reads by an order of its own, which is that of a table
+/// with a [`Table::table_order`] (#1316) and of deleted rows (#1360).
 fn page_sorts<'a>(table: &'a Table, options: &'a PageOptions) -> Vec<(&'a str, bool)> {
     if !options.sorts.is_empty() {
         return options
@@ -61,7 +67,9 @@ fn page_sorts<'a>(table: &'a Table, options: &'a PageOptions) -> Vec<(&'a str, b
     }
     match options.sort.as_deref() {
         Some(field) => vec![(field, options.desc)],
-        None if table.table_order.is_empty() => vec![(table.key.as_str(), options.desc)],
+        None if table.table_order.is_empty() && !options.deleted_only => {
+            vec![(table.key.as_str(), options.desc)]
+        }
         None => Vec::new(),
     }
 }
@@ -163,6 +171,16 @@ struct NullsPageArgs<'a> {
     order: &'a str,
     direction: &'a str,
     page_limit: u64,
+}
+
+/// One term of a page's order: the term qualified by the table, as the
+/// order and the keyset write it, and the field a sort names it by.
+struct ResolvedTerm<'a> {
+    sql: &'a str,
+    name: &'a str,
+    desc: bool,
+    nulls: bool,
+    page_key: String,
 }
 
 pub(crate) struct PagePlan {
@@ -1923,6 +1941,49 @@ impl<'a> Plan<'a> {
         Ok((count, Statement { sql, args }))
     }
 
+    /// The terms the order of a page that names no sort starts with, before
+    /// the key, which the keyset appends.
+    fn unsorted_order(&self, options: &PageOptions) -> Result<Vec<ResolvedTerm<'a>>, Error> {
+        let table = self.table;
+        // A page of deleted rows reads the last deleted first (#1360). Every
+        // row it reads holds a deletedAt, so the order needs no place for
+        // nulls.
+        if last_deleted_first(options) {
+            self.deleted_condition("deleted_only")?;
+            let deleted_at = self.audit_column("deletedAt")?;
+            return Ok(vec![ResolvedTerm {
+                sql: &deleted_at.qualified,
+                name: &deleted_at.name,
+                desc: true,
+                nulls: false,
+                page_key: fill(&self.definition.clauses.page_key, &[&deleted_at.column])?,
+            }]);
+        }
+        // The rows of a table that composes Ordered read in the order a
+        // person set (#1316), where any other table's read by the key.
+        Ok(table
+            .table_order
+            .iter()
+            .map(|term| ResolvedTerm {
+                sql: &term.sql,
+                name: "",
+                desc: options.desc,
+                nulls: term.nulls,
+                page_key: term.page_key.clone(),
+            })
+            .collect())
+    }
+
+    /// The condition that keeps a page to the live rows, or to the deleted
+    /// ones (#1360).
+    fn page_rows(&self, options: &PageOptions) -> Result<Option<String>, Error> {
+        if options.deleted_only {
+            return Ok(Some(self.deleted_condition("deleted_only")?.to_owned()));
+        }
+        let live = self.table.soft_delete && !options.include_deleted;
+        Ok(live.then(|| self.table.statements.live_condition.clone()))
+    }
+
     pub(crate) fn find_page(
         &self,
         filter: Option<&Values>,
@@ -1935,52 +1996,13 @@ impl<'a> Plan<'a> {
             .unwrap_or(self.definition.default_limit);
         let s = &table.statements;
         let c = &self.definition.clauses;
-        struct ResolvedTerm<'a> {
-            /// The term qualified by the table, as the order and the
-            /// keyset write it, and the field a sort names it by.
-            sql: &'a str,
-            name: &'a str,
-            desc: bool,
-            nulls: bool,
-            page_key: String,
-        }
-        // A page of deleted rows that names no sort reads the last deleted
-        // first (#1360). Every row it reads holds a deletedAt, so the order
-        // needs no place for nulls.
-        let by_deleted_at =
-            options.deleted_only && options.sorts.is_empty() && options.sort.is_none();
-        let raw_sorts = if by_deleted_at {
-            Vec::new()
+        let by_deleted_at = last_deleted_first(options);
+        let raw_sorts = page_sorts(table, options);
+        let mut resolved = if raw_sorts.is_empty() {
+            self.unsorted_order(options)?
         } else {
-            page_sorts(table, options)
+            Vec::new()
         };
-        // A page that names no sort reads the rows of a table that composes
-        // Ordered in the order a person set (#1316), where any other
-        // table's reads them by the key: the table's order, then the key,
-        // which the keyset below appends.
-        let mut resolved: Vec<ResolvedTerm<'_>> = table
-            .table_order
-            .iter()
-            .filter(|_| raw_sorts.is_empty() && !by_deleted_at)
-            .map(|term| ResolvedTerm {
-                sql: &term.sql,
-                name: "",
-                desc: options.desc,
-                nulls: term.nulls,
-                page_key: term.page_key.clone(),
-            })
-            .collect();
-        if by_deleted_at {
-            self.deleted_condition("deleted_only")?;
-            let deleted_at = self.audit_column("deletedAt")?;
-            resolved.push(ResolvedTerm {
-                sql: &deleted_at.qualified,
-                name: &deleted_at.name,
-                desc: true,
-                nulls: false,
-                page_key: fill(&c.page_key, &[&deleted_at.column])?,
-            });
-        }
         let mut key_index = None;
         for (i, (field, desc)) in raw_sorts.into_iter().enumerate() {
             let column = table
@@ -2029,11 +2051,7 @@ impl<'a> Plan<'a> {
         let first_is_key = key_index == Some(0);
         let mut args = Vec::new();
         let mut conditions = self.conditions(table, filter, &mut args)?;
-        if options.deleted_only {
-            conditions.push(self.deleted_condition("deleted_only")?.to_owned());
-        } else if table.soft_delete && !options.include_deleted {
-            conditions.push(s.live_condition.clone());
-        }
+        conditions.extend(self.page_rows(options)?);
         let (comparison, direction) = if primary.desc {
             ("<", "DESC")
         } else {

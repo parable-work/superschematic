@@ -1453,6 +1453,8 @@ soft-deletable:
 - `FindMany` and `FindOne` leave deleted rows out unless the options set
   `IncludeDeleted`.
 - Unique indexes cover live rows only, as above.
+- On a table that composes [Tree](/superschematic/guides/tree/#delete-and-restore)
+  a delete takes the rows below along, and a restore brings them back.
 
 <Snippet file="testdata/generated/orm/shop-db/interfaces.go" symbol="ReviewRepositoryInterface" />
 
@@ -1463,30 +1465,62 @@ a job or a worker the user it names.
 A read that includes deleted rows tells them from the live ones by a
 filter on `deletedAt`, which takes what any time that may be null takes
 (`DeletedAt` in Go, `deleted_at` in Rust). In TypeScript, the rows in the
-bin are:
+bin deleted this week are:
 
 ```ts
-const { rows } = await orm.review.findMany({ deletedAt: { isNull: false } }, { includeDeleted: true });
+const { rows } = await orm.review.findMany({ deletedAt: { gte: monday } }, { includeDeleted: true });
 ```
 
-`isNull: true` keeps the live rows, and `gte`, `lt` and `between` the rows
-deleted in a range of time. Without `includeDeleted` a read holds live
-rows alone, whatever the filter keeps, so a filter for deleted rows finds
-none. `deletedBy` takes no filter.
+`isNull: true` keeps the live rows, `isNull: false` the deleted ones, and
+`gte`, `lt` and `between` the rows deleted in a range of time. Without
+`includeDeleted` a read holds live rows alone, whatever the filter keeps,
+so a filter for deleted rows finds none. `deletedBy` takes no filter.
 
-The TypeScript repository of a soft-deletable table restores a row:
+### List the deleted rows
 
-```ts
-await orm.review.restore(id);
-```
+`deletedOnly` reads the deleted rows alone, the last deleted first unless
+the read names an order (#1360):
 
-`restore(id)` clears the row's `deletedAt` and `deletedBy`, so every read
-holds it again, and resolves to nothing: `getOne(id)` reads the row. It
-changes no other column, `updatedAt` and `updatedBy` among them, and
-advances each [fence](#fences) a soft delete advances. It is held to
-what `deleteOne` is:
+| Language | A page of the bin |
+| --- | --- |
+| TypeScript | `orm.review.findPage(undefined, { deletedOnly: true, limit: 20 })` |
+| Go | `reviews.FindPage(ctx, nil, &orm.ReviewPageOptions{DeletedOnly: true, Limit: 20})` |
+| Rust | `orm.review()?.find_page(None, &PageOptions { deleted_only: true, limit: Some(20), ..Default::default() })` |
 
-- it needs an acting user, and throws `NoUserError` without one;
+`findOne`, `findMany` with its `total`, and `findPage` take it, in the
+three languages and on both databases. It wins over `includeDeleted`, and
+the filter, the caller's reach and the tenant hold as on any read. The
+page after a row that was restored since is refused as a cursor that names
+no row: ask for the first page again. In Go only the options of a
+soft-deletable table have the field. In TypeScript and Rust the option on
+a table without `deletedAt` is an error.
+
+### Restore a row
+
+The repositories of a soft-deletable table bring a deleted row back:
+
+| Language | A restore | At a version, on a table with `_version` |
+| --- | --- | --- |
+| TypeScript | `restore(id, patch?)` | `restore(id, patch, { expectedVersion })` |
+| Go | `Restore(ctx, id, patch)`, `patch` a `*ReviewUpdate` or nil | `RestoreIfVersion(ctx, id, version, patch)` |
+| Rust | `restore(&id, &patch, &options)`, `patch` a `ReviewUpdate` whose default sets nothing | `options.expected_version` |
+
+It clears the row's `deletedAt` and `deletedBy`, so every read holds it
+again, and answers the row. It advances each [fence](#fences) a soft
+delete advances.
+
+The patch sets fields of the row in the same statement, for a row that
+cannot come back as it was: its name was taken, or its parent is gone. It
+is held to what an update of those fields is, so a move under a parent the
+caller may not write is refused, and the row stays deleted. Without a
+patch no other column changes, `updatedAt` and `updatedBy` among them.
+With one, both are stamped. A patch takes no `add` or `remove` of a list
+of ids.
+
+A restore is held to what `deleteOne` is:
+
+- it needs an acting user, and fails without one, `NoUserError` in
+  TypeScript;
 - on a table with [per-record access](/superschematic/guides/api-routes/#per-record-access),
   the row must be one the caller may write, read among the deleted rows;
   any other is `NotFoundError`, as a row that is not there is;
@@ -1496,10 +1530,13 @@ A key that holds no deleted row is `NotFoundError`, a live row's among
 them, as `deleteOne` of a row already deleted is. A unique index covers
 live rows only, so a restore of a row whose key another live row took in
 the meantime fails with the database's unique violation, and the row stays
-deleted. A table that composes behaviors deletes through the behaviors'
-core, whose guards a restore would not run, so its repository throws for
-`restore`. The Go and Rust repositories have no restore yet; there, clear
-the two columns with a statement of your own.
+deleted: restore it with a patch that frees the key. A table that composes
+behaviors deletes through the behaviors' core, whose guards a restore
+would not run, so its repository refuses a restore.
+
+An API serves both without code of yours: a list with
+`@tableOperation({ deleted: true })`, and a `POST` whose path ends in
+`/restore` ([A trash](/superschematic/guides/api-routes/#a-trash)).
 
 ## Who wrote a row
 
@@ -3620,6 +3657,7 @@ or a bundle of them, Reservation, Barrier, Mailbox or Assignment
 ([Bundles: behaviors with their wiring preset](#bundles-behaviors-with-their-wiring-preset)),
 or Moderation ([Moderation](/superschematic/guides/moderation/)), or
 Collaborative ([Collaborative editing](/superschematic/guides/collaborative/), #697),
+or Tree ([Keep rows in a tree](/superschematic/guides/tree/)),
 stays a table: the behavior's fields are its
 columns, its sub-tables, its deadline queue, its change queue and its
 event queue are tables beside it, and its operations change them through

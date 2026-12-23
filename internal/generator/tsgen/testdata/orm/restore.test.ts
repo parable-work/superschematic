@@ -81,15 +81,19 @@ async function restores(as: As, stamp: StampDeleted): Promise<void> {
   await mine.folder.restore((first.next as Row).id);
   await expect(mine.folder.findPage(null, { deletedOnly: true, limit: 2, after: first.next! })).rejects.toBeInstanceOf(PageKeyError);
 
-  // A table that keeps no deleted rows lists none, and one whose core guards
-  // its delete is refused a restore past the core.
+  // A table that keeps no deleted rows lists none, and one that composes
+  // behaviors restores its row through the core.
   await expect(mine.label.findMany(null, { deletedOnly: true } as never)).rejects.toThrow('orm: Label keeps no deleted rows of its own');
   const slip = (await mine.slip.createOne({ title: 'One' } as never)) as Row;
-  await expect(mine.slip.restore(slip.id as never)).rejects.toThrow('composes behaviors');
-  await mine.slip.deleteOne(slip.id as never);
+  const other = (await mine.slip.createOne({ title: 'Two' } as never)) as Row;
+  await expect(mine.slip.restore(slip.id as never)).rejects.toBeInstanceOf(NotFoundError);
+  for (const { id } of [slip, other]) await mine.slip.deleteOne(id as never);
   await expect(as(alice).inTenant(beta).slip.restore(slip.id as never)).rejects.toBeInstanceOf(NotFoundError);
-  await expect(mine.slip.restore(slip.id as never)).rejects.toThrow('composes behaviors');
-  expect((await mine.slip.findMany(null, { deletedOnly: true })).rows).toHaveLength(1);
+  await expect(as().inTenant(alpha).slip.restore(slip.id as never)).rejects.toBeInstanceOf(NoUserError);
+  const filed = (await mine.slip.restore(slip.id as never, { title: 'First' } as never)) as Row;
+  expect([filed.title, filed.number, filed.deletedAt ?? null, filed.deletedBy ?? null]).toEqual(['First', slip.number, null, null]);
+  expect(names((await mine.slip.findMany(null, { deletedOnly: true })).rows.map(row => ({ name: (row as Row).title })))).toEqual(['Two']);
+  expect(((await mine.slip.restore(other.id as never)) as Row).title).toBe('Two');
 }
 
 /** Who reads a deleted row and may not write it is refused the level, and who does not see it finds none. */

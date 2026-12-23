@@ -2494,11 +2494,23 @@ func (r *NoteRepository) behaviorRestore(ctx context.Context, id types.IdentityU
 }
 
 // restoreThroughCore runs a restore of the deleted row whose key is id
-// through the behaviors' core, in the repository's transaction, with the
-// preconditions WithPreconditions names. The core guards a delete and has
-// no restore to guard yet, so it restores no row (D103).
-func (r *NoteRepository) restoreThroughCore(_ context.Context, _ types.IdentityUUID, _ *NoteUpdate, _ *int64) (*types.Note, error) {
-	return nil, fmt.Errorf("orm: Note composes behaviors, whose core guards its delete and has no restore to guard (D103): its repository restores no row")
+// through the behaviors' core, in the repository's transaction (#1360): the row and those its
+// behaviors bring back with it live again, deletedAt cleared on
+// each, and update's fields set on the row alone. One that sets no field
+// leaves the row as its delete found it. The core reads the deleted row, so
+// a live row's key is ErrNotFound.
+func (r *NoteRepository) restoreThroughCore(ctx context.Context, id types.IdentityUUID, update *NoteUpdate, expectedVersion *int64) (*types.Note, error) {
+	if update == nil {
+		update = &NoteUpdate{}
+	}
+	columns, err := r.updateColumns(ctx, update)
+	if err != nil {
+		return nil, err
+	}
+	if err := rules.RunRestore(ctx, rulesHost(r.tx), "Note", id.String(), r.corePatch(update), behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, ExpectedVersion: expectedVersion}); err != nil {
+		return nil, behaviorNotFound(err, "Note", id)
+	}
+	return r.GetOne(ctx, id, nil)
 }
 
 // DeleteMany soft deletes multiple Note records matching the filter

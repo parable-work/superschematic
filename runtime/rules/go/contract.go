@@ -93,6 +93,8 @@ type FieldSpec struct {
 	// behavior hands a model: the output a deriver asks for a field Derived
 	// derives (D73); nil for none.
 	Schema json.RawMessage `json:"schema,omitempty"`
+	// Uncopied is true for a field a copy of a row leaves out (#1360).
+	Uncopied bool `json:"uncopied,omitempty"`
 }
 
 // RelationSpec is a to-one relation an own field holds the key of, as the
@@ -1216,11 +1218,6 @@ type DeadlineRef struct {
 type RowRef struct {
 	Type string  `json:"type"`
 	Key  *string `json:"key"`
-}
-
-// is reports whether ref names the row of a type by its key.
-func (ref RowRef) is(typeName, key string) bool {
-	return ref.Type == typeName && ref.Key != nil && *ref.Key == key
 }
 
 // SubRowChangeKind is what a SubRowChange does. The list is open: a kind

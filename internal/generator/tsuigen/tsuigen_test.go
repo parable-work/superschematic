@@ -504,3 +504,44 @@ func TestTheUserModelsOperationsAreTheIdentityModel(t *testing.T) {
 		t.Errorf("an API without the user model's routes has an identity model: %v", f.pkg.Identity)
 	}
 }
+
+// TestPtRoutesAResourceTakesNoDeletedRows: a list of a table's deleted rows
+// and a restore of one (#1360) are operation models alone, noted: the
+// items a resource lists, shows and acts on are live, and its list is the
+// live rows' whichever the schema declares first.
+func TestPtRoutesAResourceTakesNoDeletedRows(t *testing.T) {
+	f := fixture{service: "fixture-pt-routes-api", database: "fixture-pt-routes-db"}.load(t, func(schema *ir.Schema) {
+		set, _ := operationNamed(t, schema, "listDeletedFolders")
+		slices.SortStableFunc(set.Operations, func(a, b *ir.FieldDef) int {
+			first := func(op *ir.FieldDef) int {
+				if op.Name == "listDeletedFolders" {
+					return 0
+				}
+				return 1
+			}
+			return first(a) - first(b)
+		})
+	})
+	i := slices.IndexFunc(f.pkg.Resources, func(r *Resource) bool { return r.Table == "Folder" })
+	if i < 0 {
+		t.Fatal("no resource Folder")
+	}
+	r := f.pkg.Resources[i]
+	if r.List == nil || r.List.Operation != "foldersListFoldersOperation" {
+		t.Errorf("the resource's list is %+v, want foldersListFoldersOperation", r.List)
+	}
+	if len(r.Parents) != 0 {
+		t.Errorf("the resource's parents are %q, those of its deleted rows' operations", r.Parents)
+	}
+	for _, a := range r.Actions {
+		if strings.Contains(a.Operation, "Restore") {
+			t.Errorf("the resource has the action %+v, on an item it does not show", a)
+		}
+	}
+	for _, name := range []string{"listDeletedFolders", "restoreFolder"} {
+		note := "the resource Folder shows its live rows: folders." + name + ", over its deleted ones, is an operation model alone"
+		if !slices.Contains(f.notes, note) {
+			t.Errorf("notes %q lack %q", f.notes, note)
+		}
+	}
+}

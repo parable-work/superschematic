@@ -69,8 +69,8 @@ Its entry points:
   read them (`runtime/http/testdata/filter_parity.json`). A field or an
   operator the spec does not name, and a value its type refuses, are a 400
   at `filter[field]`.
-  `tableRead`, `tableList`, `tableCreate`, `tableUpdate` and `tableDelete`
-  (`src/table-routes.ts`) are the handlers of a generated router's table
+  `tableRead`, `tableList`, `tableCreate`, `tableUpdate`, `tableDelete` and
+  `tableRestore` (`src/table-routes.ts`) are the handlers of a generated router's table
   operations (D106), the routes of an API's operations marked
   `@tableOperation`, which have no implementation method. Each takes the
   repositories (`RouterOptions.orm`), the operation's `TableOperation`
@@ -85,8 +85,11 @@ Its entry points:
   create sets the body's members and each parent; an update the members
   the body sets, null clearing a column that may be null, and writes
   nothing for a body that sets none; a delete goes through `deleteOne`
-  and answers the view as it was. A response holds the view's members
-  alone. An error is mapped once the transaction has rolled back, with
+  and answers the view as it was; a restore finds the deleted row, 404
+  for a live one, and brings it back through `restore`, with the members
+  its body sets when it takes one, and a list whose operation says
+  `deleted` pages through the deleted rows, the last deleted first
+  (#1360). A response holds the view's members alone. An error is mapped once the transaction has rolled back, with
   none of a statement's or the driver's words: no live row is 404
   `not_found`, a unique key another row holds (23505) and a delete of a
   row another still references (23503) 409 `conflict`, a
@@ -247,7 +250,10 @@ Its entry points:
   images mapped by the layout and converted as a row read converts each
   column, a worker's claim of the message spent in the unit after the row
   writes (`claim lost` when it is no longer held), a gone row's deadline
-  messages and, deleted for good, its sub-table rows deleted. The adapter
+  messages and, deleted for good, its sub-table rows deleted. `runRestore`
+  brings a soft-deleted row back, with a patch of its own fields and the
+  rows its behaviors bring back with it (#1360), and a delete stamps every
+  row it takes. The adapter
   answers the core's `linked` read (a type's rows whose own field holds a
   key, a page at a time, in key order) and its `holding` read (a type's
   rows whose use's owned field holds a value, `readHolding`, by the
@@ -260,7 +266,12 @@ Its entry points:
   (#1316, `readNeighbor`: the one live row whose use's string field holds
   the nearest value before or after a value, by the column's bytes, among
   the rows `equal` keeps and no key of `except`, one read on that column's
-  index), refused under a lock on SQLite and D1; its `composing` read (D77's
+  index), refused under a lock on SQLite and D1; its `above` and `below`
+  walks (#1360, `readWalk`: the rows above or below a row by an own field
+  that holds a parent's key, one recursive query each, over live or
+  soft-deleted rows), a walk under a lock on SQLite and D1 checked again in
+  the unit; its reads of what the caller may write, by the host's
+  `writeFilter` beside its `readFilter`; its `composing` read (D77's
   primitive 3) from the layout, the types that compose a behavior in name
   order, none left out since a table's API authorizes; `runTableOperation` runs
   an operation of a table as a whole (D104), a command without a row,
@@ -927,7 +938,7 @@ send the same SQL. A repository reads and writes rows through the codec;
 `updatedBy` and `deletedBy` record, and a write that needs one throws
 `NoUserError` without it; `withBehaviorCaller({ subject, permissions })`
 runs the behaviors' commands of the repositories and their transactions
-(a create, an update and a delete through the core, and an operation, a
+(a create, an update, a delete and a restore through the core, and an operation, a
 deadline or a change given no `options.caller`) as that caller, the
 subject and the permissions the behaviors' configs name, such as
 Constants' and StateRules' permission on an update (D104), while the acting
@@ -941,7 +952,8 @@ definition's `importPermission`, the DB service's
 nobody, the acting user grants nothing, and a create that gives times and
 may not throws `ImportForbiddenError` and writes nothing;
 `updateOne(id, update, { preconditions })`,
-`deleteOne(id, { preconditions })` and an operation's `{ preconditions }`
+`deleteOne(id, { preconditions })`, `restore(id, patch, { preconditions })`
+and an operation's `{ preconditions }`
 present the caller's preconditions to the core (D16, D104), each use's
 entry by its use id, typed per table by the generated orm.ts
 (`<Type>Preconditions`), such as a lease's fencing token, and a table that

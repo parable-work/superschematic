@@ -988,6 +988,39 @@ export interface RecurrenceOn<T> {
  */
 export type Recurrence<T, C extends RecurrenceOn<T>> = NonNullable<unknown>;
 
+/** Tree's config on a table (#1360). */
+export interface TreeOn<T> {
+  /**
+   * The to-one relation of the table to itself that holds a row's parent. It
+   * is Nullable: a row at the top has none. It stays while the table has
+   * rows.
+   */
+  readonly parent: RelationNameOf<T>;
+  /** The table's Ordered field, whose within is the parent: moveTo and copy take a place in it. */
+  readonly order?: FieldOf<T>;
+  /** An own text field that ancestors and subtree answer beside each row's id. */
+  readonly label?: FieldOf<T>;
+  /** How many levels the tree may have, the top one counted, from 1 to 256; 64 when absent. */
+  readonly maxDepth?: number;
+  /** The most rows one delete takes along, one copy makes and one purge deletes at a time, from 1 to 5000; 1000 when absent. */
+  readonly maxRows?: number;
+  /** Deletes a row in the trash for good, with every deleted row below it, this many days after its delete, from 1 to 3650. The table has deletedAt. A deleted row stays when absent. */
+  readonly trash?: { readonly purgeAfterDays: number };
+}
+
+/**
+ * A table's rows as a tree (#1360), by a to-one relation of the table to
+ * itself: `export abstract class Page implements Tree<Page, { parent:
+ * "parent"; order: "rank" }>`. The type stays a table. No write puts a row
+ * under itself or under a row below it, a delete takes the rows below along,
+ * and on a table with deletedAt a restore brings back what its delete took.
+ * Tree keeps deletedWith as an owned column: on a deleted row, the key of the
+ * row whose delete took it. Its operations are tree.moveTo, tree.ancestors,
+ * tree.subtree and tree.copy. Like Timers, it resolves to the empty object
+ * type; the first type argument is the table itself.
+ */
+export type Tree<T, C extends TreeOn<T>> = NonNullable<unknown>;
+
 /** A Pool member's availability (D104): open, near its limit, or out. */
 export type PoolAvailability = "open" | "near" | "out";
 

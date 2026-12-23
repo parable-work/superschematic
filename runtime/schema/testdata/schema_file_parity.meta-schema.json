@@ -5099,6 +5099,74 @@
           "if": {
             "properties": {
               "name": {
+                "const": "Tree"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "additionalProperties": false,
+                "properties": {
+                  "label": {
+                    "description": "An own text field that ancestors and subtree answer beside each row's id.",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+                    "type": "string"
+                  },
+                  "maxDepth": {
+                    "description": "How many levels the tree may have, the top one counted; 64 when absent.",
+                    "maximum": 256,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "maxRows": {
+                    "description": "The most rows one delete may take along and one copy may make, and how many one purge deletes at a time; 1000 when absent.",
+                    "maximum": 5000,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "order": {
+                    "description": "The table's Ordered field, whose within is the parent: the order of the rows under one parent. moveTo and copy take a place in it.",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+                    "type": "string"
+                  },
+                  "parent": {
+                    "description": "The to-one relation of the table to itself that holds a row's parent. A row whose parent holds none is at the top. It stays while the table has rows.",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+                    "type": "string"
+                  },
+                  "trash": {
+                    "additionalProperties": false,
+                    "description": "Deletes a row in the trash for good, with every deleted row below it, this long after its delete. The table keeps deleted rows (deletedAt). A deleted row stays until it is restored when absent.",
+                    "properties": {
+                      "purgeAfterDays": {
+                        "description": "How many days a deleted row stays in the trash.",
+                        "maximum": 3650,
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "purgeAfterDays"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "parent"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "config"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
                 "const": "Waitlist"
               }
             }
@@ -5433,6 +5501,7 @@
             "StateRules",
             "Stock",
             "Timers",
+            "Tree",
             "Waitlist",
             "Workflow",
             "acme.Audited",

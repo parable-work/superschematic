@@ -125,8 +125,9 @@ Seats, Reconcile, Schedules, Pool, Rollups, Dependencies, Numbering,
 Revisions, Comments, Derived and Provenance, commerce's Stock, Holds,
 Calendar and Payments
 ([Selling and booking](/superschematic/guides/commerce/)), Blueprint,
-[Formulas](/superschematic/guides/formulas/) and
-[Ordered](/superschematic/guides/ordered/).
+[Formulas](/superschematic/guides/formulas/),
+[Ordered](/superschematic/guides/ordered/) and
+[Tree](/superschematic/guides/tree/).
 `examples/engine-notes` and `examples/engine-jobs` run on development mode
 alone. `test/notes.dev.test.ts` serves the notes schema with
 `@superschematic/rules-handler` over a SQLite file, and
