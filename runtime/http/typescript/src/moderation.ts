@@ -5,7 +5,7 @@ import { decodeCursor, encodeCursor, refusedCursor, type Page, type PageRequest 
 import { heldQuery, ormDialect, ormTenantScope } from './orm.js';
 import { HttpProblem, badRequest, conflict, forbidden, internal, notFound, unauthorized } from './problem.js';
 import { NoTenantError } from './tenancy.js';
-import { uuidToDb, uuidValue } from './uuid.js';
+import { base62UUID, hyphenateUUID, isHyphenatedUUID, uuidToDb, uuidValue } from './uuid.js';
 
 /*
 Composable moderation runtime (#931):
@@ -168,6 +168,19 @@ export function restrictionSubjects(principal: Principal): string[] {
   return out;
 }
 
+/**
+ * The texts a restriction may name subject by. A row holds a UUID author
+ * hyphenated, which `act` writes as it reads it, and a subject holds the same
+ * UUID in base62. So a subject is looked for as it is, and a UUID in its
+ * other form too. A text that is only shaped as base62 keeps its spelling:
+ * `007` and `7` are two subjects.
+ */
+function storedForms(subject: string): string[] {
+  const id = uuidValue(subject);
+  if (id === undefined) return [subject];
+  return [...new Set([subject, hyphenateUUID(id), ...(isHyphenatedUUID(subject) ? [base62UUID(id)] : [])])];
+}
+
 /** Options for `moderationAuthenticator`. */
 export interface ModerationAuthenticatorOptions {
   /** Inner authenticator establishing the request's principal. */
@@ -301,20 +314,21 @@ export function ormRestrictionReader(
   const dialect = explicitDialect ?? ormDialect(orm);
   return async (subjects, scopeId, now) => {
     if (subjects.length === 0) return null;
+    const principals = [...new Set(subjects.flatMap(storedForms))];
     const nowIso = now.toISOString();
     const nowMs = now.getTime();
     const table = quoteIdent(tableName);
 
     let rows: Record<string, unknown>[];
     if (dialect === 'sqlite') {
-      const placeholders = subjects.map(() => '?').join(', ');
+      const placeholders = principals.map(() => '?').join(', ');
       const sql = `SELECT id, scope_id, principal_id, kind, sanitized_reason, starts_at, expires_at, revoked_at FROM ${table} WHERE principal_id IN (${placeholders}) AND revoked_at IS NULL AND (scope_id = '' OR scope_id = ?)`;
-      const params: unknown[] = [...subjects, scopeId];
+      const params: unknown[] = [...principals, scopeId];
       const result = await heldQuery(orm, sql + andTenant(orm, tableName, dialect, params), params);
       rows = result.rows;
     } else {
       const sql = `SELECT id, scope_id, principal_id, kind, sanitized_reason, starts_at, expires_at, revoked_at FROM ${table} WHERE principal_id = ANY($1::text[]) AND revoked_at IS NULL AND starts_at <= $2::timestamptz AND (expires_at IS NULL OR expires_at > $2::timestamptz) AND (scope_id = '' OR scope_id = $3)`;
-      const params: unknown[] = [subjects, nowIso, scopeId];
+      const params: unknown[] = [principals, nowIso, scopeId];
       const result = await heldQuery(orm, sql + andTenant(orm, tableName, dialect, params), params);
       rows = result.rows;
     }
@@ -448,7 +462,7 @@ export interface HierarchyCheckInput {
  */
 export function checkRestrictionHierarchy(input: HierarchyCheckInput): void {
   const { actor, targetPrincipalId, targetPermissions, moderatorPermission, ownerPermission } = input;
-  if (actor.subject === targetPrincipalId) {
+  if (storedForms(actor.subject).includes(targetPrincipalId)) {
     throw cannotRestrictPeerOrOwnerProblem('A moderator cannot restrict themselves');
   }
   const targetIsOwner =
@@ -870,10 +884,11 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
       let activeRestrictionKind: string | undefined;
       let activeRestrictionExpiresAt: string | undefined;
       if (g.targetAuthorId) {
-        const histParams: unknown[] = [g.targetAuthorId, scopeId];
+        const authors = storedForms(g.targetAuthorId);
+        const histParams: unknown[] = [...authors, scopeId];
         const hist = await heldQuery(
           orm,
-          `SELECT id, kind, expires_at, revoked_at, starts_at FROM ${quoteIdent(restrictionsTable)} WHERE principal_id = ${ph(1)} AND (scope_id = '' OR scope_id = ${ph(2)})${andTenant(orm, restrictionsTable, dialect, histParams)}`,
+          `SELECT id, kind, expires_at, revoked_at, starts_at FROM ${quoteIdent(restrictionsTable)} WHERE principal_id IN (${authors.map((_, i) => ph(i + 1)).join(', ')}) AND (scope_id = '' OR scope_id = ${ph(authors.length + 1)})${andTenant(orm, restrictionsTable, dialect, histParams)}`,
           histParams
         );
         priorRestrictionsCount = hist.rows.length;

@@ -29,6 +29,7 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/memorystore"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 )
 
 // Application error codes matching the TypeScript and Rust runtimes (#931).
@@ -107,6 +108,28 @@ func RestrictionSubjects(caller session.Caller) []string {
 	}
 	if caller.ActingFor != nil && caller.ActingFor.Subject != "" && caller.ActingFor.Subject != caller.Subject {
 		out = append(out, caller.ActingFor.Subject)
+	}
+	return out
+}
+
+// storedForms are the texts a restriction may name subjects by. A row holds a
+// UUID author hyphenated, which Act writes as it reads it, and a subject
+// holds the same UUID in base62. So a subject is looked for as it is, and a
+// UUID in its other form too. A text that is only shaped as base62 keeps its
+// spelling: 007 and 7 are two subjects.
+func storedForms(subjects ...string) []string {
+	var out []string
+	add := func(form string) {
+		if form != "" && !slices.Contains(out, form) {
+			out = append(out, form)
+		}
+	}
+	for _, subject := range subjects {
+		add(subject)
+		add(rowrefs.UUIDToDB(subject))
+		if len(subject) == 36 {
+			add(rowrefs.UUIDFromDB(subject))
+		}
 	}
 	return out
 }
@@ -261,7 +284,7 @@ func (e *ProblemError) Error() string {
 // a moderator cannot restrict themselves, an owner, or a peer moderator unless
 // the actor holds explicit ownerPermission (and target is not an owner).
 func CheckRestrictionHierarchy(actorID string, actorPerms []string, targetID string, targetPerms []string, moderatorPerm, ownerPerm string) error {
-	if actorID == targetID {
+	if slices.Contains(storedForms(actorID), targetID) {
 		return &ProblemError{
 			Status:  http.StatusForbidden,
 			Code:    CodeCannotRestrictPeerOrOwner,
@@ -353,7 +376,7 @@ func (r *pgxRestrictionReader) ActiveRestriction(ctx context.Context, subjects [
 		 LIMIT 1`,
 		quoteIdent(r.table),
 	)
-	rows, err := r.db.Query(ctx, q, subjects, scopeID, nowIso)
+	rows, err := r.db.Query(ctx, q, storedForms(subjects...), scopeID, nowIso)
 	if err != nil {
 		return nil, err
 	}
@@ -396,9 +419,10 @@ func (r *SQLRestrictionReader) ActiveRestriction(ctx context.Context, subjects [
 	if len(subjects) == 0 || r.DB == nil {
 		return nil, nil
 	}
-	placeholders := make([]string, len(subjects))
-	args := make([]any, 0, len(subjects)+1)
-	for i, s := range subjects {
+	principals := storedForms(subjects...)
+	placeholders := make([]string, len(principals))
+	args := make([]any, 0, len(principals)+1)
+	for i, s := range principals {
 		if r.Postgres {
 			placeholders[i] = fmt.Sprintf("$%d", i+1)
 		} else {
@@ -408,7 +432,7 @@ func (r *SQLRestrictionReader) ActiveRestriction(ctx context.Context, subjects [
 	}
 	scopePlaceholder := "?"
 	if r.Postgres {
-		scopePlaceholder = fmt.Sprintf("$%d", len(subjects)+1)
+		scopePlaceholder = fmt.Sprintf("$%d", len(principals)+1)
 	}
 	args = append(args, scopeID)
 
@@ -732,8 +756,15 @@ func (s *Service) Queue(ctx context.Context, actorPerms []string, scopeID, targe
 		}
 		sort.Strings(g.item.Reasons)
 		if g.item.TargetAuthorID != "" {
-			cntQ := fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE principal_id = %s AND (scope_id = '' OR scope_id = %s)`, quoteIdent(s.opts.RestrictionsTable), s.ph(1), s.ph(2))
-			_ = s.opts.DB.QueryRowContext(ctx, cntQ, g.item.TargetAuthorID, scopeID).Scan(&g.item.AuthorHistory.PriorRestrictionsCount)
+			var authors []string
+			var cntArgs []any
+			for i, form := range storedForms(g.item.TargetAuthorID) {
+				authors = append(authors, s.ph(i+1))
+				cntArgs = append(cntArgs, form)
+			}
+			cntArgs = append(cntArgs, scopeID)
+			cntQ := fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE principal_id IN (%s) AND (scope_id = '' OR scope_id = %s)`, quoteIdent(s.opts.RestrictionsTable), strings.Join(authors, ", "), s.ph(len(cntArgs)))
+			_ = s.opts.DB.QueryRowContext(ctx, cntQ, cntArgs...).Scan(&g.item.AuthorHistory.PriorRestrictionsCount)
 			if active, _ := s.reader.ActiveRestriction(ctx, []string{g.item.TargetAuthorID}, scopeID, now); active != nil {
 				g.item.AuthorHistory.ActiveRestrictionKind = active.Kind
 				if active.ExpiresAt != nil {

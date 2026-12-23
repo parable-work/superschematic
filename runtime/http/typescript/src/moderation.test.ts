@@ -692,4 +692,61 @@ describe('moderation runtime and auth seam (#931)', () => {
     expect(modRead.body).toBe('bad content');
     expect(modRead.tombstone).toBeUndefined();
   });
+
+  it('holds an author whose field is a UUID, which a row holds hyphenated and a subject in base62', async () => {
+    const hyphenated = '0f8b6c4e-1b2a-4c3d-9e8f-123456789abc';
+    const base62 = 'TKbHsHDO6x9RCjbs5c2u4';
+    const db = initModerationDb();
+    const orm = makeSqliteModerationOrm(db);
+    const now = () => new Date('2026-06-01T12:00:00.000Z');
+    const mod = createModeration({ orm, dialect: 'sqlite', now });
+    db.query('INSERT INTO post (id, body, created_by) VALUES (?, ?, ?)').run('post-1', 'hello world', hyphenated);
+
+    const write = async (principal: Principal) => {
+      const authenticate = moderationAuthenticator({ inner: async () => principal, orm, dialect: 'sqlite', now });
+      const ctx = { method: 'POST', path: '/api/posts' } as never;
+      return Promise.resolve(authenticate(ctx)).then(
+        () => 'ok',
+        (err: HttpProblem) => err.code
+      );
+    };
+    const user = (subject: string): Principal => ({ subject, permissions: [] });
+    const agentFor = (subject: string): Principal => ({ subject: 'agent-1', kind: 'agent', actingFor: { kind: 'user', subject }, permissions: [] });
+    const restrict = (principal: string) =>
+      db
+        .query(`INSERT INTO moderation_restriction (id, principal_id, kind, sanitized_reason, issued_by, starts_at) VALUES (?, ?, 'ban', 'Before', 'mod-1', '2026-05-01T00:00:00.000Z')`)
+        .run(crypto.randomUUID(), principal);
+    const moderator: Principal = { subject: 'mod-1', permissions: ['moderation.act'] };
+
+    for (const [action, code] of [
+      ['timeout', ModerationErrorCode.ACCOUNT_TIMED_OUT],
+      ['ban', ModerationErrorCode.ACCOUNT_BANNED],
+    ] as const) {
+      db.exec('DELETE FROM moderation_restriction');
+      await mod.act(moderator, { targetType: 'Post', targetId: 'post-1', action, durationSeconds: 60, sanitizedReason: 'Spam' });
+      for (const subject of [base62, hyphenated, hyphenated.toUpperCase()]) {
+        expect(await write(user(subject))).toBe(code);
+        expect(await write(agentFor(subject))).toBe(code);
+      }
+      expect(await write(user('1JwchoUsfFfo9IGmolouwH'))).toBe('ok');
+    }
+
+    // A restriction written by the subject's own form holds too, and the queue's history of the author counts both.
+    db.exec('DELETE FROM moderation_restriction');
+    restrict(base62);
+    for (const subject of [base62, hyphenated]) expect(await write(user(subject))).toBe(ModerationErrorCode.ACCOUNT_BANNED);
+    restrict(hyphenated);
+    await mod.report(user('reporter'), { targetType: 'Post', targetId: 'post-1', reason: 'spam' });
+    expect((await mod.queue(moderator))[0]?.authorHistory).toEqual({ priorRestrictionsCount: 2, activeRestrictionKind: 'ban' });
+
+    // A moderator cannot restrict themselves, whose subject is base62.
+    await expect(
+      mod.act({ subject: base62, permissions: ['moderation.act'] }, { targetType: 'Post', targetId: 'post-1', action: 'ban', sanitizedReason: 'Spam' })
+    ).rejects.toMatchObject({ code: ModerationErrorCode.CANNOT_RESTRICT_PEER_OR_OWNER });
+
+    // Two subjects that are no UUIDs stay two, though base62 reads them as one number.
+    restrict('7');
+    expect(await write(user('7'))).toBe(ModerationErrorCode.ACCOUNT_BANNED);
+    expect(await write(user('007'))).toBe('ok');
+  });
 });

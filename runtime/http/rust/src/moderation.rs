@@ -29,6 +29,7 @@ use serde_json::{json, Map, Value};
 use crate::auth::{covers, Authenticator, Principal};
 use crate::civil;
 use crate::memorystore::{self, MemoryStore, Ref, Subscription};
+use crate::uuid62::{parse_uuid, uuid_to_base62};
 use crate::ApiError;
 
 /// Canonical error codes raised by moderation enforcement and actions.
@@ -145,6 +146,31 @@ pub fn restriction_subjects(principal: &Principal) -> Vec<String> {
     if let Some(acting_for) = &principal.acting_for {
         if !acting_for.subject.is_empty() && !out.iter().any(|s| s == &acting_for.subject) {
             out.push(acting_for.subject.clone());
+        }
+    }
+    out
+}
+
+/// The texts a restriction may name `subjects` by. A row holds a UUID author
+/// hyphenated, which `act` writes as it reads it, and a subject holds the
+/// same UUID in base62. So a subject is looked for as it is, and a UUID in
+/// its other form too. A text that is only shaped as base62 keeps its
+/// spelling: `007` and `7` are two subjects.
+fn stored_forms<S: AsRef<str>>(subjects: &[S]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |form: String| {
+        if !out.contains(&form) {
+            out.push(form);
+        }
+    };
+    for subject in subjects {
+        let subject = subject.as_ref();
+        add(subject.to_owned());
+        if let Some(id) = parse_uuid(subject) {
+            add(id.hyphenated().to_string());
+            if subject.len() == 36 {
+                add(uuid_to_base62(id));
+            }
         }
     }
     out
@@ -321,7 +347,10 @@ pub fn check_restriction_hierarchy(
     moderator_permission: &str,
     owner_permission: Option<&str>,
 ) -> Result<(), ApiError> {
-    if actor_id == target_principal_id {
+    if stored_forms(&[actor_id])
+        .iter()
+        .any(|form| form == target_principal_id)
+    {
         return Err(cannot_restrict_peer_or_owner(
             "Cannot restrict your own account",
         ));
@@ -815,9 +844,9 @@ pub mod sqlite {
     use super::{
         aggregate_queue_rows, check_restriction_hierarchy, duplicate_report,
         emit_post_commit_effects, extract_author_id, format_rfc3339, has_permission, quote_ident,
-        validate_action_input, ActInput, ActResult, ActiveRestriction, BestEffortErrorFn, ClockFn,
-        ModerationNotifier, PermissionsOfFn, QueuePage, QueueQuery, ReadTargetFn, ReportInput,
-        ReportReceipt, RestrictionKind, RestrictionReader, TargetConfig,
+        stored_forms, validate_action_input, ActInput, ActResult, ActiveRestriction,
+        BestEffortErrorFn, ClockFn, ModerationNotifier, PermissionsOfFn, QueuePage, QueueQuery,
+        ReadTargetFn, ReportInput, ReportReceipt, RestrictionKind, RestrictionReader, TargetConfig,
     };
     use crate::auth::Principal;
     use crate::memorystore::MemoryStore;
@@ -867,7 +896,8 @@ pub mod sqlite {
                 return Ok(None);
             }
             let now_iso = format_rfc3339(now);
-            let placeholders = vec!["?"; subjects.len()].join(", ");
+            let principals = stored_forms(subjects);
+            let placeholders = vec!["?"; principals.len()].join(", ");
             let sql = format!(
                 "SELECT id, principal_id, kind, sanitized_reason, starts_at, expires_at \
                  FROM {} \
@@ -880,8 +910,7 @@ pub mod sqlite {
                  LIMIT 1",
                 quote_ident(&self.restrictions_table),
             );
-            let mut bind: Vec<SqlValue> =
-                subjects.iter().map(|s| SqlValue::Text(s.clone())).collect();
+            let mut bind: Vec<SqlValue> = principals.into_iter().map(SqlValue::Text).collect();
             bind.push(SqlValue::Text(scope_id.to_owned()));
             bind.push(SqlValue::Text(now_iso.clone()));
             bind.push(SqlValue::Text(now_iso));
@@ -947,7 +976,7 @@ pub mod sqlite {
             if subjects.is_empty() {
                 return Ok(None);
             }
-            let subjects = subjects.to_vec();
+            let principals = stored_forms(subjects);
             let scope_id = scope_id.to_owned();
             let table = self.restrictions_table.clone();
             let now_iso = format_rfc3339(now);
@@ -956,7 +985,7 @@ pub mod sqlite {
                 .database()
                 .read_async(
                     move |conn| -> Result<Option<ActiveRestriction>, crate::orm::Error> {
-                        let placeholders = vec!["?"; subjects.len()].join(", ");
+                        let placeholders = vec!["?"; principals.len()].join(", ");
                         let sql = format!(
                         "SELECT id, principal_id, kind, sanitized_reason, starts_at, expires_at \
                          FROM {} \
@@ -970,7 +999,7 @@ pub mod sqlite {
                         quote_ident(&table),
                     );
                         let mut bind: Vec<SqlValue> =
-                            subjects.into_iter().map(SqlValue::Text).collect();
+                            principals.into_iter().map(SqlValue::Text).collect();
                         bind.push(SqlValue::Text(scope_id));
                         bind.push(SqlValue::Text(now_iso.clone()));
                         bind.push(SqlValue::Text(now_iso));
@@ -1461,7 +1490,8 @@ pub mod postgres {
     use deadpool_postgres::Pool;
 
     use super::{
-        format_rfc3339, quote_ident, ActiveRestriction, RestrictionKind, RestrictionReader,
+        format_rfc3339, quote_ident, stored_forms, ActiveRestriction, RestrictionKind,
+        RestrictionReader,
     };
     use crate::ApiError;
 
@@ -1513,15 +1543,15 @@ pub mod postgres {
                  WHERE principal_id::text = ANY($1) \
                    AND (scope_id = $2 OR scope_id = '') \
                    AND revoked_at IS NULL \
-                   AND starts_at <= $3::timestamptz \
-                   AND (expires_at IS NULL OR expires_at > $3::timestamptz) \
+                   AND starts_at <= $3::text::timestamptz \
+                   AND (expires_at IS NULL OR expires_at > $3::text::timestamptz) \
                  ORDER BY CASE WHEN kind::text = 'ban' THEN 0 ELSE 1 END, starts_at DESC \
                  LIMIT 1",
                 quote_ident(&self.restrictions_table)
             );
-            let subject_vec: Vec<String> = subjects.to_vec();
+            let principals = stored_forms(subjects);
             let row = client
-                .query_opt(&sql, &[&subject_vec, &scope_id, &now_iso])
+                .query_opt(&sql, &[&principals, &scope_id, &now_iso])
                 .await
                 .map_err(|err| ApiError::internal(format!("read active restriction: {err}")))?;
             let Some(row) = row else {
