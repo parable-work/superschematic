@@ -1140,7 +1140,7 @@ own row alone. A purge deletes a soft-deleted row held to its version. Writes
 of one kind that set the same columns to the same values go in one statement
 that names each row's key and version and is held to their number, as many
 rows to a statement as leave it under D1's 100 bound values, so a thousand
-rows are deleted in about twenty statements; on SQLite and D1 a hard delete
+rows are stamped in about twenty statements; on SQLite and D1 a hard delete
 and a purge take one statement each, since a foreign key's cascade is not in
 the number of rows changed there. A D1 batch counts as one query and may run
 30 seconds, which is what bounds a delete on D1, not a number of statements.
