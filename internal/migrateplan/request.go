@@ -278,7 +278,7 @@ func Answer(req *Request, env Env) (*Response, error) {
 		response.Refused = append(response.Refused, hazard.ID)
 	}
 	if req.Layout {
-		if response.Layout, err = Layout(schema, env); err != nil {
+		if response.Layout, err = Layout(schema, req.Dialect, env); err != nil {
 			return nil, err
 		}
 	}

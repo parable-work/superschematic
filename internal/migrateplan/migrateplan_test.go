@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -817,4 +819,63 @@ func TestDefaultRowRulePermissionInPlan(t *testing.T) {
 		}
 	}
 	assert.True(t, foundOverride, "expected view/order_row_rule with overridden permission")
+}
+
+// TestAnswerLayoutCarriesAQueuedAudience: the layout of a table whose
+// audience a queue passes down holds the queue's statements and the
+// statement that resolves a batch of its rows, each in the request's
+// dialect alone, as the generated worker runs them (#1325); one of a
+// schema with no such feature holds none.
+func TestAnswerLayoutCarriesAQueuedAudience(t *testing.T) {
+	const folders = `{
+		"name": "shop-db", "kind": "DB",
+		"scalars": {"Identity.UUID": {"name": "Identity.UUID", "languagePrimitive": "string", "typeMappings": {"sql": "UUID"}}},
+		"types": {
+			"Resolving": {"name": "Resolving", "role": "EmbeddedStruct", "queue": {}, "fields": []},
+			"Folder": {"name": "Folder", "role": "DBTable", "audience": {"owner": "owner"}, "fields": [
+				{"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
+				{"name": "owner", "typeRef": {"name": "Identity.UUID"}, "required": true}
+			]},
+			"Page": {"name": "Page", "role": "DBTable", "audience": {"owner": "owner", "inheritFrom": "folder", "queue": "Resolving"}, "fields": [
+				{"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
+				{"name": "owner", "typeRef": {"name": "Identity.UUID"}, "required": true},
+				{"name": "folder", "typeRef": {"name": "Folder"}, "relation": {"type": "Folder"}}
+			]}
+		}
+	}`
+	for dialect, want := range map[string]struct{ clock, bound string }{
+		"postgres": {"now()", "$1"},
+		"sqlite":   {"strftime(", "?1"},
+	} {
+		t.Run(dialect, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{"version": 1, "dialect": dialect, "from": nil, "layout": true, "documents": []json.RawMessage{json.RawMessage(folders)}})
+			require.NoError(t, err)
+			response, err := answer(t, string(body))
+			require.NoError(t, err)
+			var layout struct {
+				Types    map[string]json.RawMessage `json:"types"`
+				Features struct {
+					Queues map[string]struct {
+						Table            string            `json:"table"`
+						Statements       map[string]string `json:"statements"`
+						SQLiteStatements json.RawMessage   `json:"sqliteStatements"`
+					} `json:"queues"`
+					Audiences map[string]struct{ Queue, Resolve string } `json:"audiences"`
+				} `json:"features"`
+			}
+			require.NoError(t, json.Unmarshal(response.Layout, &layout))
+			assert.ElementsMatch(t, []string{"Folder", "Page"}, slices.Collect(maps.Keys(layout.Types)))
+			queue := layout.Features.Queues["Resolving"]
+			assert.Equal(t, "resolving_queue", queue.Table)
+			assert.Contains(t, queue.Statements["claim"], want.clock)
+			assert.Nil(t, queue.SQLiteStatements)
+			require.Len(t, layout.Features.Audiences, 1)
+			assert.Equal(t, "Resolving", layout.Features.Audiences["Page"].Queue)
+			assert.Contains(t, layout.Features.Audiences["Page"].Resolve, want.bound)
+		})
+	}
+
+	response, err := answer(t, strings.TrimSuffix(request("null", orderDocument), "}")+`, "layout": true}`)
+	require.NoError(t, err)
+	assert.NotContains(t, string(response.Layout), `"features"`)
 }

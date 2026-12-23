@@ -289,7 +289,7 @@ impl Runtime {
         };
         self.committed(published.wrote, &published.signals);
         if self.drain == crate::Drain::AfterEachRequest {
-            self.run_due_in(&ns)?;
+            self.after_request(&ns)?;
         }
         published.response
     }

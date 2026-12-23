@@ -2964,8 +2964,9 @@ The rows that inherit follow their parents'.
 
 [Runtime mode](/superschematic/guides/runtime-mode/#rows-only-some-callers-see)
 holds a type's rows to its audience and levels by the same rule, on
-Postgres and SQLite. Its host passes the caller's teams, and a table whose
-audience names a `queue` is refused there. Development mode takes no type
+Postgres and SQLite. Its host passes the caller's teams, and its
+[background](/superschematic/guides/runtime-mode/#the-background) passes
+an audience down where it names a `queue`. Development mode takes no type
 with an audience.
 
 #### On SQLite and D1

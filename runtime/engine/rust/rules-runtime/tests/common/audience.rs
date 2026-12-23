@@ -18,7 +18,7 @@ use superschematic_rules_handler::values::base62;
 use superschematic_rules_handler::{
     serve, Context, Declarations, Handler, Reading, Request, Store,
 };
-use superschematic_rules_runtime::{hub, Binaries, Publish, Runtime, Served};
+use superschematic_rules_runtime::{hub, Binaries, Drain, Publish, Runtime, Served};
 
 use super::{document, key, run, scalars, Clock, Open};
 
@@ -1293,36 +1293,99 @@ pub fn publishes_resolve_every_row(open: Open<'_>, binaries: &Binaries) {
     assert!(row.get("audience").is_none(), "{row}");
 }
 
-/// A publish whose documents hold a table whose audience a queue resolves
-/// is refused whole, and so is its plan: nothing would run the queue's
-/// worker. Nothing is applied, so the database then takes another publish
-/// from empty.
-pub fn a_queued_audience_is_refused(open: Open<'_>, binaries: &Binaries) {
-    let mut runtime = host(open, binaries, &Clock::now());
-    let queued = fixture(binaries, "fixture-audience-queue-db/src/folders.schema.ts");
-    for refusal in [
-        runtime
-            .plan(&Publish::of(vec![queued.clone()]))
-            .expect_err("a plan"),
-        runtime
-            .publish(&Publish::of(vec![queued]))
-            .expect_err("a publish"),
-    ] {
-        assert_eq!(refusal.code, Code::InvalidSchema, "{refusal:?}");
-        assert!(
-            refusal
-                .message
-                .contains("which runtime mode does not serve"),
-            "{refusal:?}"
-        );
+/// An audience a queue passes down is resolved by the background, as a
+/// build's worker resolves it: until it has run, a page keeps the audience
+/// it had, for a reader who gains it and for one who loses it, in a read of
+/// one row and in a list's and an aggregate's query alike. Any server of
+/// the environment may run it, and the queue's class is no type.
+pub fn a_queue_passes_an_audience_down(open: Open<'_>, binaries: &Binaries) {
+    let clock = Clock::now();
+    let mut runtime = host(open, binaries, &clock).with_drain(Drain::WhenAsked);
+    let folders = fixture(binaries, "fixture-audience-queue-db/src/folders.schema.ts");
+    let published = runtime
+        .publish(&Publish::of(vec![folders.clone()]))
+        .expect("the folders publish");
+    assert_eq!(published["versions"], json!({"Folder": 1, "Page": 1}));
+    let person = |n: u128| Caller::new(uuid(n), Vec::<String>::new());
+    let (owner, reader) = (person(1), person(2));
+    let now = "2026-01-02T03:04:05.000Z";
+    let folder = create(
+        "Folder",
+        json!({"name": "f", "owner": of(&owner), "audience": "private", "createdAt": now}),
+    );
+    let folder = text(&does(&mut runtime, &owner, folder)["id"]);
+    // More pages than one statement resolves.
+    const PAGES: usize = 503;
+    let mut page = String::new();
+    for n in 0..PAGES {
+        let data = json!({"title": format!("p{n:03}"), "folderId": folder, "createdAt": now});
+        page = text(&does(&mut runtime, &owner, create("Page", data))["id"]);
     }
-    let first = runtime
-        .publish(&Publish::of(vec![notes(
-            Some(json!({"owner": "owner"})),
-            None,
-        )]))
-        .expect("the table without a queue");
-    assert_eq!(first["from"], "", "the refused publish applied nothing");
+    let own = json!({"title": "own", "folderId": folder, "audience": "private", "createdAt": now});
+    does(&mut runtime, &owner, create("Page", own));
+
+    let count = |runtime: &mut Runtime, caller: &Caller| {
+        does(
+            runtime,
+            caller,
+            json!({"kind": "aggregate", "type": "Page", "measures": [{"name": "n", "op": "count"}]}),
+        )["groups"][0]["measures"]["n"]
+            .clone()
+    };
+    let share = |audience: &str| update("Folder", &folder, json!({"audience": audience}));
+    assert_eq!(count(&mut runtime, &owner), PAGES + 1);
+    unseen(&mut runtime, &reader, &page, &get("Page", &page));
+
+    // The reader gains the folder at once and its pages when the
+    // background has run, here on another server of the environment.
+    does(&mut runtime, &owner, share("everyone"));
+    does(&mut runtime, &reader, get("Folder", &folder));
+    unseen(&mut runtime, &reader, &page, &get("Page", &page));
+    assert_eq!(count(&mut runtime, &reader), 0);
+    host(open, binaries, &clock)
+        .run_due()
+        .expect("another server's background");
+    does(&mut runtime, &reader, get("Page", &page));
+    assert_eq!(count(&mut runtime, &reader), PAGES);
+
+    // It loses them the same way.
+    does(&mut runtime, &owner, share("private"));
+    unseen(&mut runtime, &reader, &folder, &get("Folder", &folder));
+    does(&mut runtime, &reader, get("Page", &page));
+    runtime.run_due().expect("the background runs");
+    unseen(&mut runtime, &reader, &page, &get("Page", &page));
+    assert_eq!(count(&mut runtime, &reader), 0);
+    assert_eq!(count(&mut runtime, &owner), PAGES + 1);
+
+    // A host that drains after each request leaves no window behind an
+    // answer.
+    let mut runtime = host(open, binaries, &clock);
+    does(&mut runtime, &owner, share("everyone"));
+    assert_eq!(count(&mut runtime, &reader), PAGES);
+
+    // The queue's messages are no rows of a type.
+    let listed = json!({"kind": "list", "type": "AudienceResolving"});
+    assert_eq!(refused(&mut runtime, &owner, listed).code, Code::NotFound);
+
+    // A publish that takes the queue off, with a message still on it,
+    // resolves every row in its own steps, and leaves nothing to run.
+    let mut runtime = host(open, binaries, &clock).with_drain(Drain::WhenAsked);
+    does(&mut runtime, &owner, share("private"));
+    let mut inline = folders;
+    let types = inline["types"].as_object_mut().expect("types");
+    types.remove("AudienceResolving");
+    types["Page"]["audience"]
+        .as_object_mut()
+        .expect("an audience")
+        .remove("queue");
+    let mut publish = Publish::of(vec![inline]);
+    let plan = runtime.plan(&publish).expect("a plan");
+    for hazard in plan["hazards"].as_array().expect("hazards") {
+        publish = publish.allow(text(&hazard["id"]));
+    }
+    runtime.publish(&publish).expect("a publish");
+    runtime.run_due().expect("the background runs");
+    assert_eq!(count(&mut runtime, &reader), 0);
 }
 
 /// A development store's rows move under the audience the published

@@ -349,6 +349,17 @@ database resolves each row's audience, through its parents where it
 inherits. A publish that gives a table with rows an audience, or changes
 one, resolves every row in the plan's own steps, as a migration does.
 
+An audience that names a
+[`queue`](/superschematic/guides/api-routes/#a-parent-with-very-many-children)
+is passed down after the parent's write, as a compiled server's worker
+passes it down: the [background](#the-background) takes the queue's
+messages and resolves each parent's rows 500 at a time, each batch a
+transaction. Until it has run, a page keeps the audience it had. A folder
+made private shows its pages to whom it showed them, and one made public
+hides them, in a read of one row, a list and a count alike. A host that
+drains after each request, the default, closes that window before it
+answers the write.
+
 - **Reads.** A get, a lookup, a list, an aggregate, a filter through a
   relation and the values a behavior computes answer the rows the caller
   may read. A list, a lookup and an aggregate are held in their query, so
@@ -418,12 +429,6 @@ One that names another principal gives the row away.
 
 ### What is refused
 
-- A table whose audience names a
-  [`queue`](/superschematic/reference/decorators/) is refused at the
-  publish and at its plan, naming the table (`invalid_schema`, class
-  `PlanError`): the worker that passes the audience down is generated
-  code. Leave `queue` out, and a parent's change resolves its children in
-  its own transaction.
 - [Development mode](/superschematic/guides/development-mode/) takes no
   type with an audience: it keeps rows in JSON columns, where no trigger
   resolves one. Add the decorator when you publish to runtime mode. A
@@ -550,8 +555,32 @@ from, and `superschematic-migrate record` still prints it.
 
 A behavior's queues are the build's too. A table whose writes its
 behaviors hear has a change trigger, which writes each write to its
-change queue. The host runs the change queue and the deadlines due after
-each request, or when you call `run_due` with `Drain::WhenAsked`.
+change queue.
+
+### The background
+
+The host runs the background after each request, or when you call
+`run_due` with `Drain::WhenAsked`. It runs the change queue and the
+deadlines due, and then what a build's generated workers run (#1325):
+
+| Queue | What its messages do |
+|-------|----------------------|
+| an `@audience`'s `queue` | resolve the rows below a parent whose audience changed |
+
+It takes these messages with a compiled worker's own statements, by the
+database's clock. A message whose work fails is tried again after the
+queue's backoff, and is dead once its retries are spent, so the queue's
+arguments mean what they mean in a build. Several servers share a queue,
+and any of them may take a message.
+
+A request is answered once its background has run, which takes at most
+five rounds of these queues, 20 messages of each a round. What is left
+waits for the next request or for `run_due`, which runs until nothing is
+due. The changes and the deadlines due run again between two pieces of
+this work, each batch of 500 rows among them, so a long one holds up
+neither. Where one parent has very many rows, drain when asked and call
+`run_due` from a loop of your own: a message that has started is
+finished.
 
 ## Moving between modes
 
@@ -636,8 +665,7 @@ generated routes.
   The Go library (`runtime/rules-handler/go`) serves development mode's
   host loop and store alone so far; runtime mode in Go and the Python
   library are later steps.
-- An audience whose `queue` passes it down, `@searchable`, `@references`
-  and `@attachments`
+- `@searchable`, `@references` and `@attachments`
   ([#1325](https://github.com/parable-work/superschematic/issues/1325)).
 - A move of rows into a database that holds rows, or of a behavior's
   state; a row of a cycle of relations, which is refused; and rows a

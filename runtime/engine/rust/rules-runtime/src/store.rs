@@ -140,6 +140,8 @@ struct State {
     recorded: String,
     /// The record's versions, as its column holds them.
     versions: String,
+    /// When the record was written, as its column holds it.
+    published: String,
     model_hash: Option<String>,
     plan_hash: Option<String>,
 }
@@ -305,7 +307,7 @@ impl RuntimeStore {
             return Ok(None);
         }
         let rows = self.db.query(
-            &format!("SELECT service, model_hash, versions FROM {RECORD_TABLE} ORDER BY service"),
+            &format!("SELECT service, model_hash, versions, published_at FROM {RECORD_TABLE} ORDER BY service"),
             &[],
         )?;
         let Some(row) = rows.into_iter().next() else {
@@ -317,10 +319,12 @@ impl RuntimeStore {
         let service = text(&row, "service").unwrap_or_default();
         let recorded = text(&row, "model_hash").unwrap_or_default();
         let versions = text(&row, "versions").unwrap_or_default();
+        let published = text(&row, "published_at").unwrap_or_default();
         let mut state = State {
             service,
             recorded,
             versions,
+            published,
             model_hash: None,
             plan_hash: None,
         };
@@ -371,26 +375,36 @@ impl RuntimeStore {
             ));
         }
         // A publish that changes only what a behavior is configured with
-        // moves no model (#1320): the record's versions say it happened.
+        // moves no model (#1320): the record's versions say it happened. One
+        // that records another layout of the same types, as a publish by a
+        // newer compiler does, says so by when it was written.
         let versions = serde_json::from_str::<BTreeMap<String, i64>>(&state.versions).ok();
         if self.types.model_hash == at
             && !at.is_empty()
             && versions.is_none_or(|versions| versions == self.types.versions)
+            && state.published == self.types.published
         {
             return Ok(());
         }
         let record = self
             .read_record()?
             .ok_or_else(|| internal("the runtime record went while it was read"))?;
-        self.types = Arc::new(record::serve(
+        let mut types = record::serve(
             &record,
             &self.core,
             &self.declarations,
             self.sources(),
-        )?);
+        )?;
+        types.published = state.published;
+        self.types = Arc::new(types);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         self.warm_jit();
         Ok(())
+    }
+
+    /// The types the store serves, as it last read them.
+    pub(crate) fn types(&self) -> Arc<Types> {
+        Arc::clone(&self.types)
     }
 
     /// Refreshes the cached types from the database's published record when

@@ -191,9 +191,9 @@ scenario!(
     common::audience::publishes_resolve_every_row
 );
 scenario!(
-    an_audience_a_queue_resolves_is_refused,
+    an_audience_a_queue_passes_down_is_resolved_in_the_background,
     "audience_queue",
-    common::audience::a_queued_audience_is_refused
+    common::audience::a_queue_passes_an_audience_down
 );
 scenario!(
     a_list_answers_in_sql_as_development_mode_does_from_every_row,

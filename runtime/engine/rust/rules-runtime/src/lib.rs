@@ -59,11 +59,14 @@
 //! # Ok::<(), superschematic_rules::Refusal>(())
 //! ```
 
+mod background;
 mod conn;
 mod db;
+mod features;
 pub mod http;
 pub mod hub;
 mod query;
+mod queues;
 mod recalculate;
 mod record;
 mod replay;
@@ -89,6 +92,7 @@ use superschematic_rules_handler::{
     Store,
 };
 
+use crate::background::Pass;
 use crate::conn::{run_binary, Conn, SqliteConn};
 use crate::db::Db;
 pub use crate::http::Served;
@@ -214,6 +218,10 @@ pub enum Drain {
     AfterEachRequest,
     WhenAsked,
 }
+
+/// How many rounds of the features' steps run after a request: a request
+/// waits for its own work and not for a long backfill's.
+const AFTER_REQUEST: usize = 5;
 
 /// A plan, read and checked, with what a publish of it refuses.
 struct Checked {
@@ -669,7 +677,8 @@ impl Runtime {
     }
 
     /// Runs the change queue and the deadlines due across the primary and all
-    /// mounted namespaces by the host's clock, as its runner.
+    /// mounted namespaces by the host's clock, as its runner, then the queues
+    /// of the tables' features ([`Runtime::run_due_in`]).
     pub fn run_due(&mut self) -> Result<Vec<RanDue>, Refusal> {
         let mut names = vec![self.primary_namespace.clone()];
         names.extend(self.namespaces.keys().cloned());
@@ -682,8 +691,31 @@ impl Runtime {
 
     /// Runs the change queue and the deadlines due in `namespace` by the
     /// host's clock, as its runner, after a page of the rows a publish left
-    /// to compute again, on a host with a formula evaluator (#1314).
+    /// to compute again, on a host with a formula evaluator (#1314), and
+    /// then what a build's generated workers run (#1325), by the database's
+    /// clock: an audience a queue passes down.
+    ///
+    /// The changes and the deadlines run again between two pieces of the
+    /// rest, so a long one holds up neither.
     pub fn run_due_in(&mut self, namespace: &str) -> Result<Vec<RanDue>, Refusal> {
+        self.background(namespace, None)
+    }
+
+    /// What runs after a request: a page of the rows a publish left to
+    /// compute again, the changes and the deadlines due, and a few rounds
+    /// of the features' steps. What is left waits for the next request, or
+    /// for [`Runtime::run_due`].
+    fn after_request(&mut self, namespace: &str) -> Result<Vec<RanDue>, Refusal> {
+        self.background(namespace, Some(AFTER_REQUEST))
+    }
+
+    /// [`Runtime::run_due_in`], with as many rounds of the features' steps
+    /// as `rounds` says, all of them for `None`.
+    fn background(
+        &mut self,
+        namespace: &str,
+        rounds: Option<usize>,
+    ) -> Result<Vec<RanDue>, Refusal> {
         self.recalculate_pass(namespace);
         let core = self.core.clone();
         let declarations = self.declarations.clone();
@@ -710,14 +742,30 @@ impl Runtime {
                 uuid::Uuid::new_v4().as_u128(),
             )
         };
-        let now = (self.clock)();
-        let Some(store) = self.store_for_mut(namespace, false)? else {
+        let ns = self.effective_namespace(namespace).to_owned();
+        if self.store_for_mut(&ns, false)?.is_none() {
             return Ok(Vec::new());
+        }
+        let clock = &self.clock;
+        let store = if ns == self.primary_namespace {
+            &mut self.store
+        } else {
+            self.namespaces
+                .get_mut(&ns)
+                .ok_or_else(|| values::internal("namespace store missing"))?
         };
-        let ran = run_due(&handler, store, now, &runner, &mut fresh)?;
+        let mut ran = run_due(&handler, store, clock(), &runner, &mut fresh)?;
+        let features = store.run_features(&mut Pass {
+            rounds,
+            between: &mut |store| {
+                ran.extend(run_due(&handler, store, clock(), &runner, &mut fresh)?);
+                Ok(())
+            },
+        });
         for one in &ran {
             self.committed(one.wrote, &one.signals);
         }
+        features?;
         Ok(ran)
     }
 
@@ -1130,6 +1178,10 @@ impl Runtime {
             None => record::Sources::Refused,
         };
         record::serve(&record, &core, &declarations, sources)?;
+        // The messages of a queued audience are of the tables as they are,
+        // and a plan may rename a table or drop its queue, so they run
+        // first.
+        store.pass_audiences_down()?;
         // A plan with no step from the model the database is at migrates
         // nothing (#1320): what changed is what a behavior is configured
         // with, a formula's function or its revision say. A server that
