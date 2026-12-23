@@ -2,10 +2,10 @@ import { covers, unwrapPrincipal, type Authenticator, type Principal } from './a
 import type { MemoryStore, Ref, Subscription } from './memorystore.js';
 import type { RequestContext } from './operation.js';
 import { decodeCursor, encodeCursor, refusedCursor, type Page, type PageRequest } from './page.js';
-import { heldQuery, ormDialect, ormTenantScope } from './orm.js';
+import { NotFoundError, heldQuery, ormDialect, ormTenantScope } from './orm.js';
 import { HttpProblem, badRequest, conflict, forbidden, internal, notFound, unauthorized } from './problem.js';
 import { NoTenantError } from './tenancy.js';
-import { base62UUID, hyphenateUUID, isHyphenatedUUID, uuidToDb, uuidValue } from './uuid.js';
+import { base62UUID, hyphenateUUID, isHyphenatedUUID, uuidFromDb, uuidToDb, uuidValue } from './uuid.js';
 
 /*
 Composable moderation runtime (#931):
@@ -207,7 +207,7 @@ interface ModerationTableDef {
   readonly key?: string;
   readonly tenantScoped?: boolean;
   readonly tenantColumn?: string;
-  readonly columns?: readonly { readonly field: string; readonly column: string }[];
+  readonly columns?: readonly { readonly name?: string; readonly field: string; readonly column: string; readonly key?: boolean; readonly uuid?: boolean }[];
   readonly moderationConfig?: {
     readonly reasons: readonly string[];
     readonly moderatorPermission: string;
@@ -240,9 +240,9 @@ function findModerationTable(orm: object, part: 'reports' | 'restrictions' | 'au
 function findTableByType(orm: object, typeName: string): { table: string; def: ModerationTableDef; repo: Record<string, unknown> } | undefined {
   for (const [prop, value] of Object.entries(orm)) {
     if (typeof value !== 'object' || value === null) continue;
-    const def = (value as { def?: ModerationTableDef & { type?: string } }).def;
+    const def = (value as { def?: ModerationTableDef & { type?: string; name?: string } }).def;
     if (!def?.table) continue;
-    if (def.type === typeName || prop.toLowerCase() === typeName.toLowerCase()) {
+    if (def.type === typeName || def.name === typeName || prop.toLowerCase() === typeName.toLowerCase()) {
       return { table: def.table, def, repo: value as Record<string, unknown> };
     }
   }
@@ -704,6 +704,26 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
     await heldQuery(db, `INSERT INTO ${quoteIdent(table)} (${columns.join(', ')}) VALUES (${values.map((_, i) => ph(i + 1)).join(', ')})`, values);
   };
 
+  /** Whether a target's key is a UUID, as its table's definition says; a table keyed by a text may hold a key only shaped as one. */
+  const keyedByUUID = (targetType: string): boolean =>
+    findTableByType(orm, targetType)?.def.columns?.some(column => column.key && column.uuid) ?? false;
+
+  /** The key targetId names, as the target's column holds it: a UUID hyphenated. Undefined for a text no row of the target may have as its key. */
+  const targetKey = (targetType: string, targetId: string): string | undefined => {
+    if (!keyedByUUID(targetType)) return targetId;
+    return uuidValue(targetId) === undefined ? undefined : uuidToDb(targetId);
+  };
+
+  /** The author a target's row names, as its column holds it: a repository's row holds a UUID in base62. */
+  const authorOf = (targetCfg: ModerationTargetConfig, row: Record<string, unknown>): string | null => {
+    const authorCol = targetCfg.authorColumn ?? camelToSnake(targetCfg.authorField);
+    const raw = row[targetCfg.authorField] ?? row[authorCol] ?? null;
+    if (raw === null) return null;
+    const author = String(raw);
+    const held = findTableByType(orm, targetCfg.table)?.def.columns?.some(column => column.uuid && (column.name === targetCfg.authorField || column.column === authorCol));
+    return held && uuidValue(author) !== undefined ? uuidToDb(author) : author;
+  };
+
   const readTargetRow = async (
     as: Principal,
     targetType: string,
@@ -713,21 +733,31 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
     if (enforceVisibility && options.readTarget) {
       return options.readTarget(as, targetType, targetId);
     }
+    const key = targetKey(targetType, targetId);
+    if (key === undefined) return null;
     const targetCfg = targets.get(targetType);
     const found = findTableByType(orm, targetType);
     if (enforceVisibility && found?.repo) {
       const scopedOrm = (orm as OrmShape).as ? (orm as OrmShape).as!(as) : (orm as OrmShape);
       const scopedFound = findTableByType(scopedOrm, targetType);
-      const findById = scopedFound?.repo?.findById as ((id: unknown) => Promise<Record<string, unknown> | null>) | undefined;
-      if (typeof findById === 'function') {
-        const keyVal = uuidValue(targetId) !== undefined ? uuidToDb(targetId) : targetId;
-        return await findById(keyVal);
+      const repo = scopedFound?.repo as
+        | { findById?(id: unknown): Promise<Record<string, unknown> | null>; getOne?(id: unknown): Promise<Record<string, unknown>> }
+        | undefined;
+      if (typeof repo?.findById === 'function') return await repo.findById(key);
+      // A generated repository refuses a row its caller may not see as one that is not there.
+      if (typeof repo?.getOne === 'function') {
+        try {
+          return await repo.getOne(key);
+        } catch (err) {
+          if (err instanceof NotFoundError) return null;
+          throw err;
+        }
       }
     }
     const sqlTable = targetCfg?.sqlTable ?? found?.table;
     if (!sqlTable) return null;
     const keyCol = targetCfg?.keyColumn ?? found?.def.key ?? 'id';
-    const params: unknown[] = [targetId];
+    const params: unknown[] = [key];
     const { rows } = await heldQuery(
       orm,
       `SELECT * FROM ${quoteIdent(sqlTable)} WHERE ${quoteIdent(keyCol)} = ${ph(1)}${andTenant(orm, sqlTable, dialect, params)} LIMIT 1`,
@@ -774,9 +804,7 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
       throw notFound(`${input.targetType} ${input.targetId} not found`);
     }
 
-    const authorCol = targetCfg.authorColumn ?? camelToSnake(targetCfg.authorField);
-    const authorRaw = row[targetCfg.authorField] ?? row[authorCol] ?? null;
-    const targetAuthorId = authorRaw !== null && authorRaw !== undefined ? String(authorRaw) : null;
+    const targetAuthorId = authorOf(targetCfg, row);
     const scopeId = scopeOfPrincipal(as, input.scopeId);
     const reportId = randomUuid();
     const nowIso = now().toISOString();
@@ -823,7 +851,7 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
     where += andTenant(orm, reportsTable, dialect, params);
     const { rows } = await heldQuery(
       orm,
-      `SELECT id, target_type, target_id, target_author_id, reporter_id, reason, note, created_at FROM ${quoteIdent(reportsTable)} WHERE ${where} ORDER BY created_at DESC`,
+      `SELECT id, target_type, target_id, target_author_id, reporter_id, reason, note, created_at FROM ${quoteIdent(reportsTable)} WHERE ${where} ORDER BY created_at DESC, id DESC`,
       params
     );
 
@@ -948,24 +976,20 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
 
     // Load target row (system view, moderator has authority).
     const targetRow = await readTargetRow(as, input.targetType, input.targetId, false);
-    const authorCol = targetCfg.authorColumn ?? camelToSnake(targetCfg.authorField);
-    let targetAuthorId: string | null = null;
-    if (targetRow) {
-      const raw = targetRow[targetCfg.authorField] ?? targetRow[authorCol] ?? null;
-      if (raw !== null && raw !== undefined) targetAuthorId = String(raw);
-    }
+    let targetAuthorId = targetRow ? authorOf(targetCfg, targetRow) : null;
 
     // Pre-check hierarchy guardrail before mutating anything.
     const dbSys = (orm as OrmShape).asSystem();
-    const reportParams: unknown[] = [scopeId, input.targetType, input.targetId, 'open'];
+    // A report holds the target's id as its reporter gave it, in either form of a UUID.
+    const targetIds = keyedByUUID(input.targetType) ? storedForms(input.targetId) : [input.targetId];
+    const reportParams: unknown[] = [scopeId, input.targetType, 'open', ...targetIds];
     const openReportsRes = await heldQuery(
       orm,
-      `SELECT id, reporter_id, target_author_id FROM ${quoteIdent(reportsTable)} WHERE scope_id = ${ph(1)} AND target_type = ${ph(2)} AND target_id = ${ph(3)} AND status = ${ph(4)}${andTenant(orm, reportsTable, dialect, reportParams)}`,
+      `SELECT id, reporter_id, target_author_id FROM ${quoteIdent(reportsTable)} WHERE scope_id = ${ph(1)} AND target_type = ${ph(2)} AND status = ${ph(3)} AND target_id IN (${targetIds.map((_, i) => ph(i + 4)).join(', ')})${andTenant(orm, reportsTable, dialect, reportParams)}`,
       reportParams
     );
-    const selectedReports = input.reportIds && input.reportIds.length > 0
-      ? openReportsRes.rows.filter(r => input.reportIds!.includes(String(r.id)))
-      : openReportsRes.rows;
+    const reportIds = new Set(input.reportIds?.flatMap(storedForms));
+    const selectedReports = reportIds.size > 0 ? openReportsRes.rows.filter(r => reportIds.has(String(r.id))) : openReportsRes.rows;
 
     if (!targetAuthorId) {
       for (const r of selectedReports) {
@@ -999,12 +1023,15 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
 
     const runAtomic = async (tx: OrmShape): Promise<void> => {
       if (input.action === 'remove') {
-        const keyCol = targetCfg.keyColumn ?? 'id';
-        const params: unknown[] = [nowIso, input.sanitizedReason, as.subject, input.targetId];
-        await tx.query(
-          `UPDATE ${quoteIdent(targetCfg.sqlTable)} SET moderation_removed_at = ${ph(1)}, moderation_tombstone_reason = ${ph(2)}, moderation_removed_by = ${ph(3)} WHERE ${quoteIdent(keyCol)} = ${ph(4)}${andTenant(orm, targetCfg.sqlTable, dialect, params)}`,
-          params
-        );
+        const key = targetKey(input.targetType, input.targetId);
+        if (key !== undefined) {
+          const keyCol = targetCfg.keyColumn ?? 'id';
+          const params: unknown[] = [nowIso, input.sanitizedReason, as.subject, key];
+          await tx.query(
+            `UPDATE ${quoteIdent(targetCfg.sqlTable)} SET moderation_removed_at = ${ph(1)}, moderation_tombstone_reason = ${ph(2)}, moderation_removed_by = ${ph(3)} WHERE ${quoteIdent(keyCol)} = ${ph(4)}${andTenant(orm, targetCfg.sqlTable, dialect, params)}`,
+            params
+          );
+        }
       } else if (input.action === 'timeout' || input.action === 'ban') {
         restrictionId = randomUuid();
         if (input.action === 'timeout') {
@@ -1024,26 +1051,17 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
         });
       } else if (input.action === 'escalate') {
         escalationId = randomUuid();
-        const payload = {
-          reportIds: resolvedReportIds,
-          scopeId,
-          targetType: input.targetType,
-          targetId: input.targetId,
-          targetSnapshot: targetRow ?? {},
-          escalatedBy: as.subject,
-          reason: input.sanitizedReason,
-          internalNote: input.internalNote ?? null,
-        };
-        const payloadJson = JSON.stringify(payload);
-        // @queue tables use standard queue columns (id, payload, status, run_at, attempts, max_attempts, created_at)
+        // A message of the queue, a column per field: the queue's own columns take their defaults, so it is due at once.
         await insertRow(tx, escalationsTable!, {
           id: escalationId,
-          payload: payloadJson,
-          status: 'ready',
-          run_at: nowIso,
-          attempts: 0,
-          max_attempts: 5,
-          created_at: nowIso,
+          report_ids: JSON.stringify(resolvedReportIds),
+          scope_id: scopeId,
+          target_type: input.targetType,
+          target_id: input.targetId,
+          target_snapshot: JSON.stringify(targetRow ?? {}),
+          escalated_by: as.subject,
+          reason: input.sanitizedReason,
+          internal_note: input.internalNote ?? null,
         });
       }
 
@@ -1160,8 +1178,13 @@ interface ModerationCursor {
   readonly offset: number;
 }
 
+/** The id of a row the service made, in base62, as the API's types declare it. */
+const wireId = (id: string): string => (isHyphenatedUUID(id) ? uuidFromDb(id) : id);
+
 /**
- * Executes a generated `@moderationOperations` route through `ModerationService`.
+ * Executes a generated `@moderationOperations` route through
+ * `ModerationService`. The ids of reports, decisions, restrictions and
+ * escalations are Identity.UUIDs, so the route answers them in base62.
  */
 export async function moderationOperation(
   service: ModerationService,
@@ -1177,12 +1200,13 @@ export async function moderationOperation(
     case 'report': {
       const targetId = String(request.path[op.keyField] ?? request.path.id ?? '');
       const body = (request.input ?? {}) as { reason?: string; note?: string };
-      return service.report(as, {
+      const receipt = await service.report(as, {
         targetType: op.table,
         targetId,
         reason: String(body.reason ?? ''),
         ...(body.note !== undefined ? { note: body.note } : {}),
       });
+      return { ...receipt, reportId: wireId(receipt.reportId) } satisfies ReportReceipt;
     }
     case 'moderationQueue': {
       if (!page) throw internal('moderationQueue requires pagination');
@@ -1199,7 +1223,7 @@ export async function moderationOperation(
         limit: page.limit + 1,
         offset,
       });
-      const items = rows.slice(0, page.limit);
+      const items = rows.slice(0, page.limit).map(item => ({ ...item, reports: item.reports.map(held => ({ ...held, id: wireId(held.id) })) }));
       return {
         items,
         next: rows.length > page.limit ? encodeCursor({ offset: offset + page.limit } satisfies ModerationCursor) : null,
@@ -1207,7 +1231,14 @@ export async function moderationOperation(
     }
     case 'moderationAct': {
       const body = (request.input ?? {}) as ModerationActInput;
-      return service.act(as, body);
+      const decision = await service.act(as, body);
+      return {
+        ...decision,
+        decisionId: wireId(decision.decisionId),
+        resolvedReportIds: decision.resolvedReportIds.map(wireId),
+        ...(decision.restrictionId !== undefined ? { restrictionId: wireId(decision.restrictionId) } : {}),
+        ...(decision.escalationId !== undefined ? { escalationId: wireId(decision.escalationId) } : {}),
+      } satisfies ModerationActResult;
     }
   }
   throw internal(`Unknown moderation operation ${String(op.operation)}`);

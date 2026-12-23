@@ -44,9 +44,10 @@ fn open_moderation_db() -> Arc<Mutex<Connection>> {
             scope_id TEXT NOT NULL DEFAULT '',
             target_type TEXT NOT NULL,
             target_id TEXT NOT NULL,
+            target_author_id TEXT,
             reporter_id TEXT NOT NULL,
             reason TEXT NOT NULL,
-            details TEXT,
+            note TEXT,
             status TEXT NOT NULL DEFAULT 'open',
             created_at TEXT NOT NULL,
             resolved_at TEXT,
@@ -82,9 +83,16 @@ fn open_moderation_db() -> Arc<Mutex<Connection>> {
         );
         CREATE TABLE platform_escalation_queue (
             id TEXT PRIMARY KEY,
-            payload TEXT NOT NULL,
-            status TEXT NOT NULL,
-            created_at TEXT NOT NULL
+            report_ids TEXT NOT NULL,
+            scope_id TEXT NOT NULL DEFAULT '',
+            target_type TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            target_snapshot TEXT NOT NULL,
+            escalated_by TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            internal_note TEXT,
+            state TEXT NOT NULL DEFAULT 'ready',
+            attempts INTEGER NOT NULL DEFAULT 0
         );
         INSERT INTO post (id, body, created_by, private_to) VALUES ('post-1', 'bad text', 'user-bad', NULL);
         INSERT INTO post (id, body, created_by, private_to) VALUES ('post-priv', 'secret', 'user-bad', 'user-other');
@@ -271,7 +279,7 @@ async fn moderation_auth_seam_guardrails_mcp_and_tombstones() {
                 target_type: "Post".to_owned(),
                 target_id: "post-priv".to_owned(),
                 reason: "spam".to_owned(),
-                details: None,
+                note: None,
             },
         )
         .await
@@ -286,7 +294,7 @@ async fn moderation_auth_seam_guardrails_mcp_and_tombstones() {
                 target_type: "Post".to_owned(),
                 target_id: "post-1".to_owned(),
                 reason: "spam".to_owned(),
-                details: Some("repeated links".to_owned()),
+                note: Some("repeated links".to_owned()),
             },
         )
         .await
@@ -301,7 +309,7 @@ async fn moderation_auth_seam_guardrails_mcp_and_tombstones() {
                 target_type: "Post".to_owned(),
                 target_id: "post-1".to_owned(),
                 reason: "harassment".to_owned(),
-                details: None,
+                note: None,
             },
         )
         .await
@@ -320,7 +328,13 @@ async fn moderation_auth_seam_guardrails_mcp_and_tombstones() {
         .await
         .expect("queue succeeds");
     assert_eq!(queue.items.len(), 1);
-    assert_eq!(queue.items[0].open_count, 1);
+    assert_eq!(queue.items[0].report_count, 1);
+    assert_eq!(
+        queue.items[0].reports[0].note.as_deref(),
+        Some("repeated links")
+    );
+    assert_eq!(queue.items[0].target_author_id.as_deref(), Some("user-bad"));
+    assert_eq!(queue.next, None);
 
     // 2. Peer/owner hierarchy guardrails -> 403 cannot_restrict_peer_or_owner.
     for target_id in ["post-mod", "post-owner"] {
@@ -378,17 +392,20 @@ async fn moderation_auth_seam_guardrails_mcp_and_tombstones() {
         .await
         .expect("escalate succeeds");
     let esc_id = esc.escalation_id.expect("escalation_id present");
-    let esc_payload: String = conn
+    let (snapshot, reports, state): (String, String, String) = conn
         .lock()
         .unwrap()
         .query_row(
-            "SELECT payload FROM platform_escalation_queue WHERE id = ?1",
+            "SELECT target_snapshot, report_ids, state FROM platform_escalation_queue WHERE id = ?1",
             [&esc_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .expect("escalation row persisted");
-    let parsed_esc: Value = serde_json::from_str(&esc_payload).unwrap();
-    assert_eq!(parsed_esc["targetSnapshot"]["body"], json!("bad text"));
+    let snapshot: Value = serde_json::from_str(&snapshot).unwrap();
+    assert_eq!(snapshot["body"], json!("bad text"));
+    let reports: Value = serde_json::from_str(&reports).unwrap();
+    assert_eq!(reports, json!([receipt.report_id]));
+    assert_eq!(state, "ready");
 
     // 4. Timeout user-bad (60s) -> reads 200, writes 403 account_timed_out (including agent acting_for and MCP!).
     svc.act(
