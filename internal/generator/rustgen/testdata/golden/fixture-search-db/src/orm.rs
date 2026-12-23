@@ -12778,7 +12778,9 @@ pub const POSTGRES: &str = r#"{
         "softDeleteIfVersion": "UPDATE note SET deleted_at = $1 WHERE id = $2 AND _version = $3 AND deleted_at IS NULL",
         "delete": "DELETE FROM note WHERE id = $1",
         "deleteIfVersion": "DELETE FROM note WHERE id = $1 AND _version = $2",
-        "version": "SELECT _version FROM note WHERE id = $1 AND deleted_at IS NULL"
+        "version": "SELECT _version FROM note WHERE id = $1 AND deleted_at IS NULL",
+        "deleted": " AND deleted_at IS NOT NULL",
+        "deletedCondition": "note.deleted_at IS NOT NULL"
       },
       "softDelete": true,
       "uniqueKeys": {
@@ -17027,7 +17029,9 @@ pub const SQLITE: &str = r#"{
         "softDeleteIfVersion": "UPDATE note SET deleted_at = ?1 WHERE id = ?2 AND _version = ?3 AND deleted_at IS NULL",
         "delete": "DELETE FROM note WHERE id = ?1",
         "deleteIfVersion": "DELETE FROM note WHERE id = ?1 AND _version = ?2",
-        "version": "SELECT _version FROM note WHERE id = ?1 AND deleted_at IS NULL"
+        "version": "SELECT _version FROM note WHERE id = ?1 AND deleted_at IS NULL",
+        "deleted": " AND deleted_at IS NOT NULL",
+        "deletedCondition": "note.deleted_at IS NOT NULL"
       },
       "softDelete": true,
       "uniqueKeys": {

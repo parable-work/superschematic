@@ -165,7 +165,7 @@ impl<C: Client> Runner<'_, C> {
         if !self.plan.kept(self.table) {
             return Ok(());
         }
-        self.reached(key, write.into()).await
+        self.reached(key, write.into(), false).await
     }
 
     /// [`Self::require_reach`] before a write whose statements name the
@@ -184,15 +184,22 @@ impl<C: Client> Runner<'_, C> {
         if !self.plan.kept(self.table) && !self.table.tenant_scoped {
             return Ok(());
         }
-        self.reached(key, write.into()).await
+        self.reached(key, write.into(), false).await
     }
 
     /// Reads the live row whose key is `key` as [`Plan::reach`] finds it,
     /// in the active tenant and within the caller's reach, and is not
     /// found when there is none, or on a table with levels the refusal of
-    /// the level the caller lacks on a row it reads.
-    async fn reached(&self, key: &Value, need: AudienceNeed) -> Result<(), Error> {
-        if self.finds(self.table, &self.plan.reach(key, need)?).await? {
+    /// the level the caller lacks on a row it reads. `include_deleted`
+    /// reads a deleted row too, which a restore writes (#1360).
+    async fn reached(
+        &self,
+        key: &Value,
+        need: AudienceNeed,
+        include_deleted: bool,
+    ) -> Result<(), Error> {
+        let read = self.plan.reach(key, need, include_deleted)?;
+        if self.finds(self.table, &read).await? {
             return Ok(());
         }
         let level = self
@@ -206,7 +213,7 @@ impl<C: Client> Runner<'_, C> {
             Some(level)
                 if level != AudienceLevel::Read
                     && self
-                        .finds(self.table, &self.plan.reach(key, false)?)
+                        .finds(self.table, &self.plan.reach(key, false, include_deleted)?)
                         .await? =>
             {
                 Err(lacks_level(&self.table.name, key, level))
@@ -299,6 +306,17 @@ impl<C: Client> Runner<'_, C> {
     /// value it holds changes nothing, so a client that writes back a row
     /// it read is held to neither.
     pub(crate) async fn require_change(&self, key: &Value, change: &Values) -> Result<(), Error> {
+        self.require_change_of(key, change, false).await
+    }
+
+    /// [`Self::require_change`], with `include_deleted` of a deleted row
+    /// too, which a restore changes (#1360).
+    async fn require_change_of(
+        &self,
+        key: &Value,
+        change: &Values,
+        include_deleted: bool,
+    ) -> Result<(), Error> {
         let Some(audience) = self
             .table
             .audience
@@ -312,9 +330,13 @@ impl<C: Client> Runner<'_, C> {
                 .get(&parent.member)
                 .is_some_and(|value| !value.is_null());
             if moved {
-                let read = self
-                    .plan
-                    .holds_values(key, change, &[&parent.member], None)?;
+                let read = self.plan.holds_values(
+                    key,
+                    change,
+                    &[&parent.member],
+                    None,
+                    include_deleted,
+                )?;
                 if !self.finds(self.table, &read).await? {
                     self.require_parents(std::slice::from_ref(change)).await?;
                 }
@@ -327,9 +349,9 @@ impl<C: Client> Runner<'_, C> {
         if shared.is_empty() || self.shares_any(sharing) {
             return Ok(());
         }
-        let read = self
-            .plan
-            .holds_values(key, change, &shared, Some(&sharing.owner))?;
+        let read =
+            self.plan
+                .holds_values(key, change, &shared, Some(&sharing.owner), include_deleted)?;
         if self.finds(self.table, &read).await? {
             return Ok(());
         }
@@ -1767,6 +1789,68 @@ impl<C: Client> Runner<'_, C> {
                 Ok(())
             }
         }
+    }
+
+    /// Restores the deleted row whose key is `key` (#1042, #1360) and
+    /// answers it: held to what [`Self::delete_one`] is, the row read among
+    /// the deleted ones, and `patch`, the own fields it sets in the same
+    /// statement, to what [`Self::update_one`] holds it to, a new parent
+    /// and a change of whom the row is shared with among it. A key that
+    /// holds no deleted row, a live row's among them, is not found.
+    pub(crate) async fn restore(
+        &self,
+        key: &Value,
+        patch: &Values,
+        options: &WriteOptions,
+    ) -> Result<Values, Error> {
+        self.plan.deleted_condition("restore")?;
+        if self.plan.kept(self.table)
+            || (self.table.behaviors.is_some() && self.table.tenant_scoped)
+        {
+            self.reached(key, AudienceNeed::Write, true).await?;
+        }
+        self.plan.require_user()?;
+        self.require_change_of(key, patch, true).await?;
+        if self.table.behaviors.is_some() {
+            return self.restore_through_core(key, patch, options).await;
+        }
+        self.plan.refuse_preconditions(options)?;
+        let restore = self.plan.restore_one(key, patch, options)?;
+        if let Some(row) = self.query(&restore).await?.into_iter().next() {
+            self.wake_search();
+            return Ok(row);
+        }
+        if options.expected_version.is_some() {
+            let read = self.plan.deleted_version_of(key)?;
+            if self.scalar(&read).await?.is_some() {
+                return Err(Error::VersionConflict(format!(
+                    "{} {} conflicts with a concurrent write",
+                    self.table.name,
+                    text_of(key)
+                )));
+            }
+        }
+        Err(Error::NotFound(format!(
+            "{} {} not found among its deleted rows",
+            self.table.name,
+            text_of(key)
+        )))
+    }
+
+    /// [`Self::restore`] through the core, its caller held to the row, to
+    /// an acting user and to `patch`'s audience already (#1360). The core
+    /// has no restore to run yet, whose guards one past it would not ask
+    /// (D103), so it is refused.
+    async fn restore_through_core(
+        &self,
+        _key: &Value,
+        _patch: &Values,
+        _options: &WriteOptions,
+    ) -> Result<Values, Error> {
+        Err(super::invalid(format!(
+            "{} composes behaviors, whose core guards its delete and has no restore to guard (D103): its repository restores no row",
+            self.table.name
+        )))
     }
 
     /// Runs `operation` of the behavior under `member` on the row whose

@@ -381,6 +381,11 @@ pub struct Statements {
     pub upsert: String,
     pub soft_delete: String,
     pub soft_delete_if_version: String,
+    /// A soft-deletable table's: what keeps a statement that names a row by
+    /// its key to a deleted one, as `live` keeps it to a live one, and the
+    /// condition of a list of deleted rows (#1360).
+    pub deleted: String,
+    pub deleted_condition: String,
     pub delete: String,
     pub delete_if_version: String,
     pub version: String,
@@ -1513,6 +1518,11 @@ pub struct FindOptions {
     pub offset: Option<u32>,
     /// Reads soft-deleted rows too.
     pub include_deleted: bool,
+    /// Reads soft-deleted rows alone (#1360), the last deleted first unless
+    /// `order_by` orders them. On a table that composes `Tree` it leaves out
+    /// the rows another row's delete took along. [`Error::Invalid`] on a
+    /// table without `deletedAt`.
+    pub deleted_only: bool,
     /// Reads the rows without counting them first: `find_many`'s total is
     /// then `None` (D89).
     pub skip_count: bool,
@@ -1545,6 +1555,11 @@ pub struct PageOptions {
     pub limit: Option<u32>,
     /// Reads soft-deleted rows too.
     pub include_deleted: bool,
+    /// Reads soft-deleted rows alone (#1360), the last deleted first unless
+    /// a sort orders them, as [`FindOptions::deleted_only`] does. A page
+    /// after a key whose row was restored since is [`Error::PageKey`] in
+    /// that order, which the row has no place in.
+    pub deleted_only: bool,
 }
 
 /// A page of rows in `find_page`'s order, and the key of its last row when

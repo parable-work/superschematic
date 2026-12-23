@@ -660,6 +660,17 @@ where
         self.repository.delete_one(&wire(key)?, options)
     }
 
+    /// Restores the deleted row whose key is `key`, setting `patch`'s
+    /// members in the same statement, and answers it (#1042, #1360): held to
+    /// what `delete_one` is, and the patch to what `update_one` holds it to.
+    /// [`Error::NotFound`] when the key holds no deleted row, a live row's
+    /// among them.
+    pub fn restore(&self, key: &Key, patch: &Update, options: &WriteOptions) -> Result<Row, Error> {
+        row(self
+            .repository
+            .restore(&wire(key)?, &values(patch)?, options)?)
+    }
+
     /// Removes the row whose key is `key`, deleted or not.
     pub fn hard_delete_one(&self, key: &Key) -> Result<(), Error> {
         self.repository.hard_delete_one(&wire(key)?)
@@ -894,6 +905,20 @@ impl Repository<'_> {
     /// soft-deletable table; [`Error::NotFound`] when there is none.
     pub fn delete_one(&self, key: &Value, options: &WriteOptions) -> Result<(), Error> {
         finish(self.runner().delete_one(key, options))
+    }
+
+    /// Restores the deleted row whose key is `key`, setting `patch`'s
+    /// members in the same statement, and answers it (#1042, #1360): held to
+    /// what `delete_one` is, and the patch to what `update_one` holds it to.
+    /// [`Error::NotFound`] when the key holds no deleted row, a live row's
+    /// among them.
+    pub fn restore(
+        &self,
+        key: &Value,
+        patch: &Values,
+        options: &WriteOptions,
+    ) -> Result<Values, Error> {
+        finish(self.runner().restore(key, patch, options))
     }
 
     /// Removes the row whose key is `key`, deleted or not, whatever the

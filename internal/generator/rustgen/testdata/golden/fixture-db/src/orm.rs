@@ -1380,7 +1380,9 @@ pub const POSTGRES: &str = r#"{
         "softDeleteIfVersion": "UPDATE tenant_user SET deleted_at = $1, deleted_by = $2 WHERE id = $3 AND _version = $4 AND deleted_at IS NULL",
         "delete": "DELETE FROM tenant_user USING history_actor WHERE id = $2",
         "deleteIfVersion": "DELETE FROM tenant_user USING history_actor WHERE id = $2 AND _version = $3",
-        "version": "SELECT _version FROM tenant_user WHERE id = $1 AND deleted_at IS NULL"
+        "version": "SELECT _version FROM tenant_user WHERE id = $1 AND deleted_at IS NULL",
+        "deleted": " AND deleted_at IS NOT NULL",
+        "deletedCondition": "tenant_user.deleted_at IS NOT NULL"
       },
       "softDelete": true,
       "historyActor": true,
