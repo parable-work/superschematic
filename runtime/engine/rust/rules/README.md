@@ -189,6 +189,14 @@ with a fallback arm.
   fields. A member that names a field anchor's field is refused, null
   included.
 - `Delete { key }`.
+- `Restore { key, patch }` (#1360): brings a soft-deleted row back, with a
+  merge patch of its own fields that lands with it. A key that names no
+  deleted row, a live one's among them, is `not_found` (`Page p1 is not a
+  deleted row`). Only a type whose rows a soft delete keeps has any.
+
+  ```json
+  {"kind": "restore", "key": "p1", "patch": {"parentId": null}}
+  ```
 - `Operation { key, use_id, operation, params }`: one use's declared
   operation. A writing operation whose declaration says it is beside the
   row (`"beside": true`, `OperationDecl::beside`, D77's primitive 1:
@@ -299,36 +307,59 @@ with a fallback arm.
 A `Command` carries `preconditions` beside its action (D16, D104): the
 caller's assertions of the row, each use's entry by its use id (an
 implements use's id is its behavior's name, so `{"Lease": {"token": 3}}`),
-written only when there are any. An update, a delete and an operation hold
-them to the type's uses before the row is read: an entry for a use the type
+written only when there are any. An update, a delete, a restore and an
+operation hold them to the type's uses before the row is read: an entry for a use the type
 lacks (`/Ghost: Job has no behavior use Ghost (its uses that take
 preconditions: Lease)`), for a use whose behavior's declaration takes none
 (`/Workflow: behavior Workflow takes no precondition`), and each issue a
 behavior's `check_precondition` finds, under its entry (`/Lease/token: must
 be >= 0`), refuse the command together as `PreconditionsError`, in the
 command's order. Any other action that carries them is refused so (`a create
-takes no preconditions: an update, a delete or an operation of a row
-presents them`). A guard asked about the command's own update, delete or
-operation reads its use's entry (`view.precondition()`), and so does one
+takes no preconditions: an update, a delete, a restore or an operation of a
+row presents them`). A guard asked about the command's own update, delete,
+restore or operation reads its use's entry (`view.precondition()`), and so does one
 asked about a call a behavior makes as the caller's own request
 (`cx.call_as_caller(..)`); one asked about a create, any other `call()` or
-a `call_on()` reads none, so a request a behavior's code makes for itself
+a `call_on()`, or about a row the command takes along (below), reads none,
+so a request a behavior's code makes for itself
 presents nothing.
 
 A command on a row reads it first (`ReadRequest::Row`); a key the type has
-none of is `not_found`. Then the uses compose in list order:
+none of is `not_found`. A restore reads the deleted row (`deleted: true`).
+Then the uses compose in list order:
 
 | Command | In order |
 |---------|----------|
 | create | the create parameters (an entry naming no use, an entry for a behavior that takes none, and each `check_create_params` of one that takes them, with its entry or `{}`), the own fields that name a field anchor's field and every `validate`, every `guard`, every `initialize`, every `after_change` |
 | update | the patch's members that name a field anchor's field and every `validate` (own fields before and after the patch), every `guard`, every `after_change` |
-| delete | every `guard`, every `after_change` |
+| delete | every `guard`, every `along`, every `guard` of each row taken along, every `after_change` of the row and then of each taken |
+| restore | the patch's members that name a field anchor's field and every `validate`, as an update's, every `guard`, every `along`, whose own `patch` is validated as well, every `guard` of each row taken along, every `after_change` of the row and then of each taken |
 | operation | the use's `check_params`, every `guard`, its handler; for a writing one, every `after_change` |
 | deadline | the use's `deadline` handler, every `after_change` |
+| deadline that purges | on a row still soft-deleted, every `along`, every `after_change` of the row and then of each row taken along (`Change::Purge`); on any other row nothing |
 | change | on a row that is there, every hearing use's `heard` (`Heard::Own`); then, for each own field that holds a to-one relation, the listening uses of its target type, each `heard` (`Heard::Linked`) on each row the relation holds the key of; after each, when it wrote its row, every `after_change` of that row (`Change::Heard`) |
 
 Validation issues from every use refuse together (`invalid_instance`); the
 first veto refuses (`vetoed`); the first refusal of any kind ends the run.
+
+A delete, a restore and a purge may take other rows of the command's type
+with them (#1360). Each use of the type is asked once, by its `along` hook,
+which rows: a page's subpages go with it, and come back with it. The rows it
+names are written in the command's change set, so all of it applies or none
+does. Each row taken runs as the command's own does, in a scope of its own:
+its uses' guards are asked the same request, and a veto of one refuses the
+whole command. The core does not name the row in the message; a behavior
+that wants it named puts its key in the veto's details. A purge asks no
+guard, since nobody asks for it. Two uses that name one row take it once.
+The rows come with the reads `along` made, so a thousand of them cost a few
+rounds more and not one each: what their guards read is asked in one round.
+
+A deadline that purges is one the declaration names (`Declaration::purges`).
+It falls due on a soft-deleted row, where every other deadline finds no row,
+and deletes the row for good with what `along` takes. On a live row, or one
+that is gone, it writes nothing, and the host spends it. A delete arms it in
+`after_change`: arming it is the one write a deleted row takes. A restore
+clears it on every row it brings back, before any `after_change` runs.
 
 A change command runs on the row as it is now; the images say what moved.
 It reads the row first: a row that is gone runs no hook of it and writes
@@ -356,12 +387,15 @@ more than the rules it sets off.
 
 ## The read exchange
 
-A `ReadRequest` names logical targets: `Row { type, key, as_caller }` (answered
+A `ReadRequest` names logical targets: `Row { type, key, as_caller, write,
+deleted }` (answered
 `Answer::Row(Option<Row>)`, a row's own fields, its owned fields by use id
 and field, and its version; with `as_caller`, a row the command's caller
 names, a Comments ref block's (#1037), the row only when the caller may
 read it by its table's `@audience` and grants, and none otherwise, as for a
-key no row holds), `HasRows { type }` (`Answer::HasRows(bool)`),
+key no row holds; with `write` beside it, only when the caller may write it,
+#1360; with `deleted`, a soft-deleted row and no live one, and none for a
+type whose rows no soft delete keeps), `HasRows { type }` (`Answer::HasRows(bool)`),
 `Spec { type }` (`Answer::Spec(Option<TypeSpec>)`, a type's live version,
 which a call on another type's row binds and a behavior that reads another
 type's config reads; the core never asks it of the command's own type) and
@@ -386,7 +420,19 @@ allTerminal). With `as_caller` (#1087), a caller-facing read, Rollups'
 `read_view`, the host keeps the rows to those the command's caller may read
 by the linked table's `@audience` and grants; without it, a guard's or a
 Reaction's read, every live row, so a rule's outcome never turns on who
-asks; and `Holding { type, use_id, field, value, after, limit }`
+asks; `Above { type, field, key, depth, as_caller }`
+(`Answer::Linked(LinkedRows)` too, #1360), the rows above a row by an own
+field that holds the key of a row of the same type (a page's `parentId`): the
+live row the row's field names, then the one that row's names, `depth` at
+most, nearest first, `more` always false; and `Below { type, field, key,
+depth, after, limit, as_caller, write, deleted }`, the rows below it: the
+live ones whose field holds its key, then those whose field holds one of
+theirs, `depth` levels at most, by level and then by key, after the `Cursor {
+depth, key }` `after` when given, `limit` at most; with `deleted`, the
+soft-deleted ones alone. Each row of a walk carries its `depth`, 1 for the
+nearest. The row a walk starts from may be live or deleted and is not
+answered. A walk passes through a row the caller may not read and leaves it
+out of the answer, and it ends on a cycle; and `Holding { type, use_id, field, value, after, limit }`
 (`Answer::Linked(LinkedRows)` too), the rows of a type whose use's owned
 field holds `value`, compared as the column holds it, converted as a
 command's value of the field is, in its key column's order, paged as a
@@ -447,6 +493,14 @@ none of the key or the run deleted it),
 `ctx.row_of_as_caller(type, key)?` (the same of a row the command's caller
 names: a row the run has not reached is the host's when the caller may
 read it, and `None` when it may not, as for a key no row holds),
+`ctx.row_of_to_write(type, key)?` (the host's row when the command's caller
+may write it, #1360, asked of a row the run has reached too),
+`ctx.row_deleted(type, key)?` (a soft-deleted row, as the host has it),
+`ctx.read_above(type, field, key, depth, as_caller)?` and
+`ctx.read_below(type, field, key, depth, limit, after, walk)?` (a walk's
+rows, `Walk::readable()`, `Walk::writable()`, `Walk::deleted()` or the
+default, every live row; `write` without `as_caller` is the behavior's
+defect), as the host has them, without the run's own writes,
 `ctx.read(&request)?` or `ctx.read_many(&requests)?` for several at once. With the answer in hand it returns it; without, it
 stops the run with the request (`Stop::Read`), which the run returns as its
 step. The run returns every read it asked for and was not given even when a
@@ -475,16 +529,27 @@ host keys and gives to every entry that names it so):
 - `rows`: every row the command writes, each held to its own version: the
   command's own row first, when it writes it, then each other row in the
   order the run reached it through `call_on`, `update_on` or `create_row`.
+  A delete's and a purge's rows taken along come before its own, the
+  farthest first, so no row is deleted before the ones that point at it; a
+  restore's come after its own, the nearest first (#1360).
   `RowWrite::Create { type, key, own, owned }`, `RowWrite::Update { type,
   key, expected_version, own, owned }` (`own` the command's patch, or the
   fields an operation's `update` or a hook's `update_on` wrote, empty for
   an operation, a deadline and a row reached by a call that wrote none; the
-  host moves the version on) or `RowWrite::Delete { type, key, expected_version }` (the
-  row's sub-table rows and deadlines go with it), or `RowWrite::Gone { type,
-  key }` (`{"kind": "gone", "type": "Task", "key": "t1"}`), a row a change
+  host moves the version on) or `RowWrite::Delete { type, key, expected_version, owned }` (the
+  row's sub-table rows and deadlines go with it; a soft delete keeps the
+  sub-table rows, writes `owned`, absent when empty, with its stamp, and
+  then writes the deadlines the change set arms on the row, the ones that
+  purge it), `RowWrite::Restore { type, key, expected_version, own, owned }`
+  (a soft-deleted row live again, its version moved on as an update's),
+  `RowWrite::Purge { type, key, expected_version }` (a soft-deleted row
+  deleted for good, its sub-table rows and deadlines with it), or
+  `RowWrite::Gone { type, key, keeps }` (`{"kind": "gone", "type": "Task", "key": "t1"}`), a row a change
   command found gone: no write of it, but its deadlines go, and its
   sub-table rows when no row of the key is left at all (a soft-deleted row
-  keeps them, as a soft delete through the core does); empty for a
+  keeps them, as a soft delete through the core does, and it keeps the
+  deadlines `keeps` names, each a `DeadlineRef { use_id, name }`: the ones
+  that purge it, absent when its type has none); empty for a
   read-only operation and the define and publish checks. `owned` maps use
   id to field to value; null clears a field.
 - `sub_rows`: `SubRowWrite { row, use_id, table, key, change }`, the change
@@ -514,8 +579,8 @@ host keys and gives to every entry that names it so):
 
 `RowWrite`, `SubRowChange` and `DeadlineChange` are open, so a host matches
 them with a fallback arm. `changes.row(type, key)` finds a row's write, and
-`changes.owned(use_id, field)` an owned field the first, the command's own,
-sets.
+`changes.owned(use_id, field)` an owned field the first of `rows` sets, which
+is the command's own but for a delete or a purge that takes rows along.
 
 ## Refusals
 
@@ -592,7 +657,9 @@ A behavior implements `Behavior`:
   whether a create gives it parameters, whether it arms deadlines, whether
   it hears its row's writes (a table that composes it gets a change queue,
   D103) and the fields it computes at a read, which no column holds and no
-  write carries (Timers' `deadlines`)
+  write carries (Timers' `deadlines`), and the deadlines that purge its
+  row once it is soft-deleted (`.purges(name)`, #1360, which declares that
+  it arms deadlines too)
   (`Declaration::new(..).value(..).field(..).sub_table(TableDecl::new(name,
   key, fields)).arms_deadlines().hears_changes().computed(name).operation(name,
   writes).veto(code).create_params().preconditions()`, the last for a
@@ -646,7 +713,8 @@ and the hooks it needs, each with a default:
 - `initialize(cx, params)`: the use's owned fields on a new row, from the
   config and its entry of the create's parameters (`{}` without one).
 - `guard(view, request)`: `Some(Veto)` refuses a `GuardRequest` (`Create`,
-  `Update`, `Delete`, or any use's `Operation`, a caller's or a call's,
+  `Update`, `Delete`, `Restore`, with the patch and the own fields the row
+  would have, asked on the deleted row, or any use's `Operation`, a caller's or a call's,
   `caller` naming the calling use, `caller_type` its type for a call from
   another row, `fired` a call a deadline's handler makes on its row,
   the request of the worker that runs the deadline, as the engine's runner
@@ -664,7 +732,19 @@ and the hooks it needs, each with a default:
   result. The default is a defect.
 - `deadline(cx, name, payload)`: a deadline the use armed. The default is a
   defect.
-- `after_change(cx, change)`: after a create, an update, a delete, a writing
+- `along(cx, what)` (#1360): the rows of the command's type a delete, a
+  restore or a purge of its row takes with it (`AlongOf`), each an `AlongRow`
+  the use read, with the use's own fields the write carries; and `set`, the
+  same for the command's own row, `patch`, own fields a restore writes on it
+  over the caller's, and `stays`, a purge's that takes the rows and leaves
+  its own row deleted for another turn, for which the use arms the deadline
+  again. It runs after the row's guards and may lock, read and arm. `set` on
+  a purge, `patch` on anything but a restore, `stays` on anything but a
+  purge, and the row itself among the rows are defects. Nothing by default.
+- `after_change(cx, change)`: after a create, an update, a delete, a restore
+  (`Change::Restore`, with the own fields as they were), a purge
+  (`Change::Purge`, whose hook writes nothing on the row, as a delete's), a
+  writing
   operation a caller called, or a deadline (`Change`); on another row, after
   a `create_row` of it, a writing operation of it a `call_on` called or an
   `update_on` of it, which is an update; and
