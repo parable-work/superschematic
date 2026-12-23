@@ -587,6 +587,14 @@ impl Live {
             .iter()
             .map(|(name, model)| (name.clone(), model.spec()))
             .collect();
+        let heard_by: Vec<Vec<String>> = self
+            .specs
+            .keys()
+            .map(|name| core.heard_by(name, self.specs.values()))
+            .collect();
+        for (spec, heard_by) in self.specs.values_mut().zip(heard_by) {
+            spec.heard_by = heard_by;
+        }
         self.hearing = bridge::hearing(core, &self.specs);
     }
 
@@ -2319,18 +2327,39 @@ impl<'a> Handler<'a> {
             key: id.to_owned(),
             change: change.clone(),
         };
-        let step = self.run_core(&live, model, action, &Map::new(), &context, reads, |_| {
-            Value::Null
-        })?;
+        let step = self.run_core(
+            &live,
+            model,
+            action,
+            &Map::new(),
+            &context,
+            reads,
+            |changed| changed.changes.result.clone(),
+        )?;
         Ok(match step {
             HandlerStep::Done(Done { response, mut unit }) => {
-                // A change refused is spent as a message gone dead, as the
-                // reference host takes it off.
-                if response.is_err() {
-                    unit.writes.clear();
+                match &response {
+                    // What the command left of a change that concerns more
+                    // rows than one command judges goes back on the queue,
+                    // behind the messages that wait there (#1315).
+                    Ok(result) => {
+                        if let Some(rest) = change.rest(result) {
+                            unit.writes.push(StoreWrite::Change {
+                                type_name: type_name.to_owned(),
+                                id: id.to_owned(),
+                                change: rest,
+                            });
+                        }
+                    }
+                    // A change refused is spent as a message gone dead, as
+                    // the reference host takes it off.
+                    Err(_) => unit.writes.clear(),
                 }
                 unit.writes.extend(dequeue);
-                HandlerStep::Done(Done { response, unit })
+                HandlerStep::Done(Done {
+                    response: response.map(|_| Value::Null),
+                    unit,
+                })
             }
             other => other,
         })

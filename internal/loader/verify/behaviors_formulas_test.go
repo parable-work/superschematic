@@ -195,7 +195,7 @@ func ordersDoc(fields map[string][]string, sets map[string]any, lineFields map[s
 	line := map[string]any{"name": "Line", "role": "DBTable", "fields": []any{
 		id, relation("order", "Order"),
 		taskField("kind", "string", nil), taskField("amount", "number", nil), taskField("quantity", "number", nil),
-		taskField("billable", "boolean", nil), taskField("size", "Size", nil), taskField("shipBy", "Temporal.Date", nil),
+		taskField("billable", "boolean", nil), taskField("size", "Size", nil), taskField("shipBy", "Temporal.Date", nil), taskField("extra", "Generic.JSON", nil),
 		taskField("token", "string", map[string]any{"secret": true}),
 		taskField("tags", "string", map[string]any{"typeRef": map[string]any{"name": "string", "isArray": true}}),
 	}}
@@ -209,6 +209,7 @@ func ordersDoc(fields map[string][]string, sets map[string]any, lineFields map[s
 		"scalars": map[string]any{
 			"Identity.UUID": map[string]any{"name": "Identity.UUID", "languagePrimitive": "string"},
 			"Temporal.Date": map[string]any{"name": "Temporal.Date", "languagePrimitive": "string"},
+			"Generic.JSON":  map[string]any{"name": "Generic.JSON", "languagePrimitive": "object"},
 		},
 		"enums": map[string]any{
 			"Size": map[string]any{"name": "Size", "values": []any{
@@ -349,15 +350,15 @@ func TestFormulasInputsBeyondTheRowRefusals(t *testing.T) {
 		{"a where of a list field", map[string][]string{"total": {"amounts"}},
 			map[string]any{"amounts": lineSet(map[string]any{"fold": "count", "where": map[string]any{"tags": map[string]any{"eq": "x"}}})}, nil,
 			"sets: amounts: Line has no field tags a set reads"},
-		{"a where of a date", map[string][]string{"total": {"amounts"}},
-			map[string]any{"amounts": lineSet(map[string]any{"fold": "count", "where": map[string]any{"shipBy": map[string]any{"lt": "2027-01-01"}}})}, nil,
-			"sets: amounts: where holds a string, a number or a boolean, and Line's shipBy holds a Temporal.Date"},
+		{"a where of any JSON value", map[string][]string{"total": {"amounts"}},
+			map[string]any{"amounts": lineSet(map[string]any{"fold": "count", "where": map[string]any{"extra": "x"}})}, nil,
+			"sets: amounts: where holds a string, a number, a boolean, a date or a date-time, and Line's extra holds any JSON value"},
 		{"an order of a boolean field", map[string][]string{"total": {"amounts"}},
 			map[string]any{"amounts": lineSet(map[string]any{"fold": "count", "where": map[string]any{"billable": map[string]any{"gt": 1}}})}, nil,
-			"sets: amounts: where's gt orders a number or a string field, and Line's billable holds a boolean"},
+			"sets: amounts: where's gt orders a number, a string, a date or a date-time field, and Line's billable holds a boolean"},
 		{"an order of an enum field", map[string][]string{"total": {"amounts"}},
 			map[string]any{"amounts": lineSet(map[string]any{"fold": "count", "where": map[string]any{"size": map[string]any{"lte": "small"}}})}, nil,
-			"sets: amounts: where's lte orders a number or a string field, and Line's size holds a Size"},
+			"sets: amounts: where's lte orders a number, a string, a date or a date-time field, and Line's size holds a Size"},
 		{"an order of a number against a string", map[string][]string{"total": {"amounts"}},
 			map[string]any{"amounts": lineSet(map[string]any{"fold": "count", "where": map[string]any{"amount": map[string]any{"gte": 1, "lt": "ten"}}})}, nil,
 			`sets: amounts: where's lt orders Line's amount, which holds a number, against "ten"`},

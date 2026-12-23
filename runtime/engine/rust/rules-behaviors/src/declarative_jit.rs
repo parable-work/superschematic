@@ -1202,6 +1202,7 @@ mod tests {
                     at: 3_000,
                     before: Some(before_img),
                     after: Some(after_img),
+                    resume: None,
                 },
             },
         );

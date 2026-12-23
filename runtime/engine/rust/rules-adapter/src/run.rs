@@ -318,6 +318,13 @@ pub(crate) async fn run_deadline_with<S: Store>(
 /// ([`ChangeRun::ClaimLost`]); a row that moved runs it again from fresh
 /// state. Without one, nothing is spent. A refusal comes back as
 /// [`Error::Refused`], nothing applied.
+///
+/// A change that concerns more rows than one command judges (a row many
+/// formulas look up, #1315) runs as several, each from where the one before
+/// left off. With a claim, this runs one: its unit puts the message back,
+/// ready and behind the ones that wait, with where it left off, and the
+/// claim that takes it goes on. Without one, this runs them all, and
+/// [`ChangeRun::Ran`] holds the last's outcome.
 pub(crate) async fn run_change<S: Store>(
     host: &Host<'_>,
     store: &S,
@@ -352,23 +359,31 @@ pub(crate) async fn run_change_with<S: Store>(
 ) -> Result<ChangeRun, Error> {
     let table = table_of(host.layout, type_name)?;
     let key = change_key(table, &change.key)?;
-    let action = Action::Change {
-        change: row_change(table, store.dialect(), &key, change)?,
-        key,
-    };
-    let command = command_of(host, caller, action);
+    let mut change = row_change(table, store.dialect(), &key, change)?;
     let spent = match claim {
         Some(claim) => Spent::Change(claim),
         None => Spent::Nothing,
     };
     let store = TenantStore::new(store, host);
-    match attempts(host, &store, type_name, command, options, spent).await? {
-        DeadlineRun::Ran(executed) => Ok(ChangeRun::Ran(executed)),
-        DeadlineRun::ClaimLost => Ok(ChangeRun::ClaimLost),
-        DeadlineRun::Gone(_) | DeadlineRun::Vetoed(_) => Err(internal(format!(
-            "a change of {type_name} ran nothing and was refused nothing"
-        ))
-        .into()),
+    loop {
+        let action = Action::Change {
+            key: key.clone(),
+            change: change.clone(),
+        };
+        let command = command_of(host, caller.clone(), action);
+        match attempts(host, &store, type_name, command, options, spent).await? {
+            DeadlineRun::Ran(executed) => match change.rest(&executed.result) {
+                Some(rest) if claim.is_none() => change = rest,
+                _ => return Ok(ChangeRun::Ran(executed)),
+            },
+            DeadlineRun::ClaimLost => return Ok(ChangeRun::ClaimLost),
+            DeadlineRun::Gone(_) | DeadlineRun::Vetoed(_) => {
+                return Err(internal(format!(
+                    "a change of {type_name} ran nothing and was refused nothing"
+                ))
+                .into())
+            }
+        }
     }
 }
 
@@ -409,7 +424,20 @@ fn row_change(
         at: change.at,
         before: row_image(table, dialect, &change.before)?,
         after: row_image(table, dialect, &change.after)?,
+        resume: resume_of(&change.after)
+            .or_else(|| resume_of(&change.before))
+            .filter(|resume| !resume.is_null()),
     })
+}
+
+/// Where the command that ran a change message before left off, as
+/// [`rest_of`] wrote it in an image: a JSON object, or SQLite's text of one.
+/// `None` for a message none has run.
+fn resume_of(image: &Value) -> Option<Value> {
+    match image {
+        Value::String(text) => serde_json::from_str::<Value>(text).ok()?.get(REST).cloned(),
+        image => image.get(REST).cloned(),
+    }
 }
 
 /// One image of a change, `None` for none (null, or JSON text of null): a
@@ -625,6 +653,15 @@ async fn attempts_of<S: Store>(
             }
             Err(error) => return Err(busy(error)),
         };
+        // A change another command goes on with keeps its message, which
+        // goes back behind the ones that wait (#1315).
+        let spend = match (&run.action, claim) {
+            (Action::Change { change, .. }, Some(claim)) => match change.rest(&changes.result) {
+                Some(rest) => Some(rest_of(store.dialect(), table, claim, &rest)?),
+                None => spend,
+            },
+            _ => spend,
+        };
         let mut statements = fences_of(host, store, &answers, &captures)?;
         statements.extend(
             statements_of(host.layout, store, type_name, run, &changes, options, spend)
@@ -741,6 +778,47 @@ fn spend_claim(dialect: Dialect, table: &Table, claim: &Claim) -> Result<Stateme
         vec![
             Bind::Text(claim.id.clone()),
             Bind::Text(claim.token.clone()),
+        ],
+    ))
+}
+
+/// The member of a change message's images that says where the command that
+/// ran it before left off: no column has the name.
+const REST: &str = "$resume";
+
+/// The statement that puts back a claimed change message whose command left
+/// some of the rows it concerns (#1315), expecting one row: ready again and
+/// due now, behind the messages that wait, its attempts counted anew, its
+/// claim gone, and where the command left off in its images.
+fn rest_of(
+    dialect: Dialect,
+    table: &Table,
+    claim: &Claim,
+    rest: &RowChange,
+) -> Result<Statement, Error> {
+    let queue = changes_of(table)?;
+    let (before, after) = (quote(&queue.before), quote(&queue.after));
+    let now = match dialect {
+        Dialect::Postgres => "now()",
+        Dialect::Sqlite => "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+    };
+    let set = |image: &str| match dialect {
+        Dialect::Postgres => format!("jsonb_set({image}, '{{{REST}}}', $3::text::jsonb)"),
+        Dialect::Sqlite => format!("json_set({image}, '$.\"{REST}\"', json(?3))"),
+    };
+    let resume = rest.resume.as_ref().unwrap_or(&Value::Null);
+    Ok(Statement::write(
+        format!(
+            "UPDATE {} SET \"state\" = 'ready', \"attempts\" = 0, \"claim_token\" = NULL, \"claim_expires_at\" = NULL, \"due_at\" = {now}, \"updated_at\" = {now}, {before} = {}, {after} = {} WHERE {}",
+            quote(&queue.table),
+            set(&before),
+            set(&after),
+            claimed_where(dialect)
+        ),
+        vec![
+            Bind::Text(claim.id.clone()),
+            Bind::Text(claim.token.clone()),
+            Bind::Text(resume.to_string()),
         ],
     ))
 }

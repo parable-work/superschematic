@@ -336,6 +336,7 @@ impl Host {
             at,
             before,
             after,
+            resume: None,
         };
         changed(self.run(
             &runner(),

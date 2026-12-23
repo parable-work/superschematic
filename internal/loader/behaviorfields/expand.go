@@ -45,6 +45,7 @@
 package behaviorfields
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -106,6 +107,7 @@ func Expand(schema *ir.Schema, reg *registry.Registry) ([]string, error) {
 				return nil, err
 			}
 			expandOwnedIndexes(td, reg)
+			expandReadIndexes(schema, td)
 			if added, err = expandStorage(schema, td, reg); err != nil {
 				return nil, err
 			}
@@ -310,6 +312,70 @@ func expandOwnedIndexes(td *ir.TypeDef, reg *registry.Registry) {
 	}
 }
 
+// expandReadIndexes adds the indexes a use's reads of its own table need
+// (#1315), over each table's own fields and positions. For each Ordered
+// field in whose order it reads the row before (registry.RowOrders: a
+// Formulas' before) and that orders within a field, that field and the
+// position: the row before is then the index's neighbor, and a read of it
+// passes no row of another group. It is not unique, since a deleted row a
+// soft-deletable table keeps may hold a position a live one took since.
+// For each lookup (registry.LookupKeys: a Formulas' lookups), the fields it
+// takes its key from: a write of the row looked up reads the rows that hold
+// its key. An index already present that starts with the same columns is
+// kept, so Expand may run again on its own output.
+func expandReadIndexes(schema *ir.Schema, td *ir.TypeDef) {
+	add := func(keys []string) {
+		if len(keys) == 0 || slices.ContainsFunc(td.Indexes, func(idx ir.IndexDef) bool {
+			return len(idx.Keys) >= len(keys) && slices.Equal(idx.Keys[:len(keys)], keys) && idx.Where == "" && idx.Expression == "" && idx.Method == "" && idx.Ops == ""
+		}) {
+			return
+		}
+		td.Indexes = append(td.Indexes, ir.IndexDef{Keys: keys, Origin: ir.OriginBehavior})
+	}
+	for _, use := range td.TableBehaviors() {
+		for _, field := range registry.RowOrders(use.Name, use.Config) {
+			add(orderKeys(schema, td, field))
+		}
+		for _, keys := range registry.LookupKeys(use.Name, use.Config) {
+			unindexed := slices.ContainsFunc(keys, func(key string) bool { return !indexable(schema, td, key) })
+			if fd := fieldNamed(td, keys[0]); unindexed || len(keys) == 1 && fd != nil && (fd.Key || fd.Unique) {
+				continue
+			}
+			add(keys)
+		}
+	}
+}
+
+// orderKeys are the fields an index of an Ordered field's groups names:
+// what its config's within names, and the position. Nil for a field that
+// carries no Ordered, and for one whose order is the whole table's, which
+// the position's own index has.
+func orderKeys(schema *ir.Schema, td *ir.TypeDef, field string) []string {
+	for _, use := range td.FieldBehaviors() {
+		var config struct {
+			Within string `json:"within"`
+		}
+		if use.Name != "Ordered" || use.Field != field || len(use.Config) == 0 || json.Unmarshal(use.Config, &config) != nil || config.Within == "" {
+			continue
+		}
+		position := behaviorlayout.OwnedFieldName(behaviorlayout.UseMember(use), "position", true)
+		if !indexable(schema, td, config.Within) || fieldNamed(td, position) == nil {
+			return nil
+		}
+		return []string{config.Within, position}
+	}
+	return nil
+}
+
+// indexable says whether an index's key may name the field: a field of td,
+// a to-one relation, or the own field that holds a relation's key. A field
+// that is none is a problem the verifier reports.
+func indexable(schema *ir.Schema, td *ir.TypeDef, name string) bool {
+	return fieldNamed(td, name) != nil || slices.ContainsFunc(behaviorlayout.SpecFields(schema, td), func(column behaviorlayout.Column) bool {
+		return column.Field == name
+	})
+}
+
 // expandStorage adds the sub-tables td's uses keep and, when its
 // behaviors arm deadlines, its deadline queue, each to schema's types, and
 // returns the scalars their fields name. A type already added for the same
@@ -371,9 +437,10 @@ func expandStorage(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry) ([
 }
 
 // HeardBy are, for each DB table of schema whose writes another table's
-// behaviors hear through a relation of it (registry.BehaviorListens: a
-// Reactions use's allTerminal and anyTerminal, a Formulas use's sets), the
-// tables that hear them,
+// behaviors hear, through a relation of it (registry.BehaviorListens: a
+// Reactions use's allTerminal and anyTerminal, a Formulas use's sets) or on
+// the rows they concern (registry.BehaviorHears: a Formulas use's lookups
+// and its before, which its own table hears), the tables that hear them,
 // sorted by name, each once (D103): Task's are [Project] when Project's
 // Reactions reads task.project. A use of a table that composes behaviors as
 // a table alone listens; a listen that names no table of schema is left
@@ -389,12 +456,12 @@ func HeardBy(schema *ir.Schema, reg *registry.Registry) map[string][]string {
 			continue
 		}
 		for _, use := range td.TableBehaviors() {
-			for _, listen := range reg.BehaviorListens(use.Name, use.Config) {
-				if heard := schema.Types[listen.Type]; heard == nil || heard.Role != ir.RoleDBTable {
+			for _, name := range heardTables(reg, td.Name, use) {
+				if heard := schema.Types[name]; heard == nil || heard.Role != ir.RoleDBTable {
 					continue
 				}
-				if !slices.Contains(out[listen.Type], td.Name) {
-					out[listen.Type] = append(out[listen.Type], td.Name)
+				if !slices.Contains(out[name], td.Name) {
+					out[name] = append(out[name], td.Name)
 				}
 			}
 		}
@@ -405,8 +472,19 @@ func HeardBy(schema *ir.Schema, reg *registry.Registry) map[string][]string {
 	return out
 }
 
+// heardTables are the tables whose writes a use of the table named table
+// hears beside its row's own, through a relation or on the rows they
+// concern.
+func heardTables(reg *registry.Registry, table string, use ir.BehaviorRef) []string {
+	var out []string
+	for _, listen := range reg.BehaviorListens(use.Name, use.Config) {
+		out = append(out, listen.Type)
+	}
+	return append(out, reg.BehaviorHears(table, use.Name, use.Config)...)
+}
+
 // Listeners are the uses of schema's tables that hear the writes of the
-// table heard through a relation of it, each as "<Table>'s <Behavior>" and
+// table heard through a relation of it or on the rows they concern, each as "<Table>'s <Behavior>" and
 // once, by table then by behavior: Task's are [Project's Reactions] when
 // Project's Reactions reads task.project, and Line's [Order's Formulas]
 // when a set of Order's Formulas reads line.order (#1315). What a problem
@@ -416,10 +494,8 @@ func Listeners(schema *ir.Schema, reg *registry.Registry, heard string) []string
 	for _, table := range HeardBy(schema, reg)[heard] {
 		var behaviors []string
 		for _, use := range schema.Types[table].TableBehaviors() {
-			for _, listen := range reg.BehaviorListens(use.Name, use.Config) {
-				if listen.Type == heard && !slices.Contains(behaviors, use.Name) {
-					behaviors = append(behaviors, use.Name)
-				}
+			if slices.Contains(heardTables(reg, table, use), heard) && !slices.Contains(behaviors, use.Name) {
+				behaviors = append(behaviors, use.Name)
 			}
 		}
 		sort.Strings(behaviors)
