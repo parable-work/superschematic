@@ -66,7 +66,8 @@ var cases = []struct {
 	{"a restore names a new parent, and one that is deleted is refused", nil, newParent},
 	{"a move takes null for the top, and needs a parent", nil, moves},
 	{"a tool's move takes null for the top, and needs a parent", nil, toolMoves},
-	{"a copy takes null for the top", func(t Table) bool { return !t.Levels }, copyToTop},
+	{"a copy takes null for the top", nil, copyToTop},
+	{"a copy reads its rows and belongs to who makes it", func(t Table) bool { return t.Levels }, copyOfRead},
 	{"a purge deletes at its time the row and all deleted below it", nil, purge},
 	{"a purge of a row restored meanwhile deletes nothing", nil, purgeOfRestored},
 	{"a restore and a purge at once leave the whole tree or none of it", nil, restoreAgainstPurge},
@@ -448,21 +449,144 @@ func toolMoves(t *testing.T, w *tree) {
 	}
 }
 
-// copyToTop holds the parameter's three states alone (#1360): what a copy
-// copies is not the scenario's yet.
+// copyToTop holds the parameter's three states (#1360), and a copy to the
+// rows it leaves as they are and the order it keeps.
 func copyToTop(t *testing.T, w *tree) {
 	root := w.create(t, "copy", "")
 	a := w.create(t, "copy a", root)
 	b := w.create(t, "copy b", "")
+	ab := w.create(t, "copy ab", a)
+	aa := w.create(t, "copy aa", a)
+	w.create(t, "copy ac", a)
+	w.create(t, "copy aaa", aa)
+	want(t, w.ask(t, "POST", w.op(aa, "tree/move-to"), body{"parent": a, "before": ab}), "200")
+	before := w.stored(t, "copy")
 	for _, c := range []struct {
 		sent   body
 		parent string
 	}{{body{}, root}, {body{"parent": nil}, ""}, {body{"parent": b}, b}} {
-		made := data[struct{ ID string }](t, w.ask(t, "POST", w.op(a, "tree/copy"), c.sent))
-		if parent := w.get(t, made.ID).parent(); parent != c.parent {
-			t.Errorf("a copy with %v is under %q, want %q", c.sent, parent, c.parent)
+		made := w.copy(t, w.ann, a, c.sent)
+		if parent := w.get(t, made.ID).parent(); parent != c.parent || made.Copied != 1 {
+			t.Errorf("a copy with %v is under %q, one of %d rows, want one row under %q", c.sent, parent, made.Copied, c.parent)
+		}
+		w.children(t, made.ID)
+		w.delete(t, made.ID)
+	}
+	made := w.copy(t, w.ann, root, body{"deep": true, "parent": nil})
+	if made.Copied != 6 {
+		t.Errorf("a deep copy made %d rows, want 6", made.Copied)
+	}
+	w.children(t, made.ID, "copy a")
+	under := w.list(t, w.ann, w.Plural+"?filter[parentId]="+made.ID)[0].ID
+	w.children(t, under, "copy aa", "copy ab", "copy ac")
+	var ids []string
+	for _, r := range w.subtree(t, made.ID) {
+		if r.Position == "" {
+			t.Errorf("the row %s below the copy has no position", r.Label)
+		}
+		ids = append(ids, r.ID)
+	}
+	// A copy writes nothing to what it copies: no field, stamp or version.
+	w.exec(t, fmt.Sprintf("DELETE FROM %s WHERE deleted_at IS NOT NULL AND title LIKE 'copy%%'", w.Name))
+	for _, id := range slices.Backward(append([]string{made.ID}, ids...)) {
+		w.exec(t, fmt.Sprintf("DELETE FROM %s WHERE id = '%s'", w.Name, uuid(id)))
+	}
+	if after := w.stored(t, "copy"); !slices.Equal(after, before) {
+		t.Errorf("the rows copied are %v, were %v", after, before)
+	}
+}
+
+// copyOfRead holds a copy to its caller on a table with levels (#1360): one
+// who may only read a row copies it and what they may read below it, under a
+// parent they may write, and the copies are theirs alone.
+func copyOfRead(t *testing.T, w *tree) {
+	read := body{"audience": "named", "audienceNamed": []string{base62(w.ben.id)}}
+	root := w.created(t, w.ann, "read", "", read)
+	w.created(t, w.ann, "read a", root, body{"audience": "inherit"})
+	hidden := w.created(t, w.ann, "read hidden", root, body{"audience": "private"})
+	w.created(t, w.ann, "read hidden child", hidden, read)
+	last := w.created(t, w.ann, "read b", root, read)
+	first := w.created(t, w.ann, "read c", root, body{"audience": "inherit"})
+	want(t, w.ask(t, "POST", w.op(first, "tree/move-to"), body{"parent": root, "before": last}), "200")
+	his := w.created(t, w.ben, "read his", "", nil)
+	before := w.stored(t, "read")
+
+	ben := func(id, operation string, sent body) answer {
+		return w.asks(t, request{on: 1, as: w.ben, method: "POST", path: w.op(id, operation), body: sent})
+	}
+	want(t, ben(root, "tree/move-to", body{"parent": his}), "403 forbidden")
+	want(t, ben(hidden, "tree/copy", body{"parent": nil}), "404 not_found")
+	want(t, ben(last, "tree/copy", body{}), "409 out_of_reach")
+	want(t, ben(last, "tree/copy", body{"parent": root}), "409 out_of_reach")
+	want(t, ben(root, "tree/copy", body{"parent": hidden}), "404 not_found")
+	if after := w.stored(t, "read"); !slices.Equal(after, before) {
+		t.Errorf("refused copies left %v, want %v", after, before)
+	}
+
+	// What is below a row he may not read is left out with it.
+	made := w.copy(t, w.ben, root, body{"deep": true, "parent": his})
+	if made.Copied != 4 {
+		t.Errorf("a copy of what ben reads made %d rows, want 4", made.Copied)
+	}
+	under := func(as *caller, id string) []row {
+		return w.list(t, as, w.Plural+"?filter[parentId]="+id)
+	}
+	if got := titles(under(w.ben, made.ID)); !slices.Equal(got, []string{"read a", "read c", "read b"}) {
+		t.Errorf("the rows under the copy are %v, want them in their order", got)
+	}
+	ids := []string{made.ID}
+	for _, r := range under(w.ben, made.ID) {
+		ids = append(ids, r.ID)
+	}
+	for _, id := range ids {
+		want(t, w.ask(t, "GET", w.Plural+"/"+id, nil), "404 not_found")
+		stamps := w.read(t, fmt.Sprintf("SELECT CAST(created_by AS TEXT) || ' ' || CAST(updated_by AS TEXT) FROM %s WHERE id = '%s'", w.Name, uuid(id)))
+		if by := w.ben.id + " " + w.ben.id; !slices.Equal(stamps, []string{by}) {
+			t.Errorf("a copied row was made and changed by %v, want %s", stamps, by)
 		}
 	}
+	// He writes the copy, and the rows copied are as they were.
+	want(t, w.asks(t, request{as: w.ben, method: "PATCH", path: w.Plural + "/" + made.ID, body: body{"title": "his copy"}}), "200")
+	for _, id := range slices.Backward(ids) {
+		w.exec(t, fmt.Sprintf("DELETE FROM %s WHERE id = '%s'", w.Name, uuid(id)))
+	}
+	if after := w.stored(t, "read"); !slices.Equal(after, before) {
+		t.Errorf("the rows copied are %v, were %v", after, before)
+	}
+}
+
+type copied struct {
+	ID     string
+	Copied int
+}
+
+func (w *tree) copy(t testing.TB, as *caller, id string, sent body) copied {
+	t.Helper()
+	return data[copied](t, w.asks(t, request{as: as, method: "POST", path: w.op(id, "tree/copy"), body: sent}))
+}
+
+// below is a row of what subtree answers.
+type below struct {
+	ID, Label, Position string
+}
+
+func (w *tree) subtree(t testing.TB, id string) []below {
+	t.Helper()
+	return data[struct{ Rows []below }](t, w.ask(t, "POST", w.op(id, "tree/subtree"), body{})).Rows
+}
+
+// stored is the case's rows as the database holds them, their versions and
+// stamps with them.
+func (w *tree) stored(t testing.TB, prefix string) []string {
+	t.Helper()
+	columns := []string{"id", "parent_id", "title", "rank", "_version", "created_at", "deleted_at"}
+	if w.Levels {
+		columns = append(columns, "created_by", "updated_at", "updated_by", "audience")
+	}
+	for i, column := range columns {
+		columns[i] = "COALESCE(CAST(" + column + " AS TEXT), '')"
+	}
+	return w.read(t, fmt.Sprintf("SELECT %s FROM %s WHERE title LIKE '%s%%' ORDER BY id", strings.Join(columns, " || '|' || "), w.Name, prefix))
 }
 
 func purge(t *testing.T, w *tree) {

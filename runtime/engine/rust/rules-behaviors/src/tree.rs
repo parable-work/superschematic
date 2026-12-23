@@ -58,7 +58,12 @@
 //!
 //! `copy` makes new rows through the table's own create, so every use
 //! initializes each afresh and every guard is asked. The key, what a write
-//! stamps, the audience and unique fields are left out ([`FieldSpec::uncopied`]).
+//! stamps, the audience and unique fields are left out
+//! ([`superschematic_rules::FieldSpec::uncopied`]), and an own field that
+//! names the row's owner holds the caller
+//! ([`superschematic_rules::FieldSpec::owner`]). It only reads the rows it
+//! copies: it writes beside its row, and new rows alone
+//! ([`superschematic_rules::OperationDecl::creates`]).
 //! In a document (a RichText field) a reference to a row of the copied part
 //! names its copy, and comment marks go, since their threads stay behind. A
 //! row its caller may not read is left out with everything below it.
@@ -734,6 +739,13 @@ fn subtree(cx: &Cx<'_, TreeConfig>, params: &Value) -> Hook<Value> {
         .map(|(row, parent)| {
             let mut out = listed(config, row);
             out["depth"] = json!(depth_of(row));
+            let position = config
+                .order
+                .as_ref()
+                .and_then(|order| row.row.owned(order, ordered::POSITION));
+            if let Some(position) = position.filter(|position| !position.is_null()) {
+                out["position"] = position.clone();
+            }
             if let Some(parent) = parent.as_deref().filter(|parent| readable[*parent]) {
                 out["parent"] = json!(parent);
             }
@@ -1022,6 +1034,9 @@ struct Copies<'k> {
     type_name: &'k str,
     parent_field: &'k str,
     left_out: BTreeSet<&'k str>,
+    // The own field that names the row's owner, and who makes the copy.
+    owner: Option<&'k str>,
+    caller: &'k str,
     documents: Vec<(&'k str, Spec)>,
     keys: &'k HashMap<&'k str, String>,
 }
@@ -1041,6 +1056,12 @@ impl<'k> Copies<'k> {
                 .filter(|field| field.uncopied)
                 .map(|field| field.name.as_str())
                 .collect(),
+            owner: spec
+                .fields
+                .iter()
+                .find(|field| field.owner)
+                .map(|field| field.name.as_str()),
+            caller: &cx.caller().subject,
             documents: spec
                 .fields
                 .iter()
@@ -1066,6 +1087,14 @@ impl<'k> Copies<'k> {
                     .iter_mut()
                     .for_each(|block| self.block(block, spec));
                 *value = richtext::value_of(&doc);
+            }
+        }
+        // The copy belongs to who makes it. A caller with no subject leaves
+        // the field out, as its create of a row would.
+        if let Some(owner) = self.owner {
+            out.remove(owner);
+            if !self.caller.is_empty() {
+                out.insert(owner.to_owned(), Value::from(self.caller));
             }
         }
         match parent {

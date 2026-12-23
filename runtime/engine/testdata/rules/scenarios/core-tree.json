@@ -452,13 +452,15 @@
         "id": "p3",
         "depth": 1,
         "parent": "p1",
-        "label": "Travel"
+        "label": "Travel",
+        "position": "V0001"
        },
        {
         "id": "p4",
         "depth": 1,
         "parent": "p1",
-        "label": "Trains"
+        "label": "Trains",
+        "position": "V0000V"
        }
       ],
       "next": "1:p4"
@@ -484,7 +486,8 @@
         "id": "p2",
         "depth": 2,
         "parent": "p4",
-        "label": "Leave"
+        "label": "Leave",
+        "position": "V"
        }
       ]
      },
@@ -508,13 +511,15 @@
         "id": "p3",
         "depth": 1,
         "parent": "p1",
-        "label": "Travel"
+        "label": "Travel",
+        "position": "V0001"
        },
        {
         "id": "p4",
         "depth": 1,
         "parent": "p1",
-        "label": "Trains"
+        "label": "Trains",
+        "position": "V0000V"
        }
       ]
      },
@@ -639,19 +644,22 @@
         "id": "4CA6KU0QZ5eIra6eQGplIk",
         "depth": 1,
         "parent": "6pX3wMfCuObGWn5ul8SBa7",
-        "label": "Travel"
+        "label": "Travel",
+        "position": "V0001"
        },
        {
         "id": "ajIwFhTTauptC0smwluFo",
         "depth": 1,
         "parent": "6pX3wMfCuObGWn5ul8SBa7",
-        "label": "Trains"
+        "label": "Trains",
+        "position": "V"
        },
        {
         "id": "3CPXilvsmFTBhB2scVkACJ",
         "depth": 2,
         "parent": "ajIwFhTTauptC0smwluFo",
-        "label": "Leave"
+        "label": "Leave",
+        "position": "V"
        }
       ]
      },

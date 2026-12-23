@@ -354,6 +354,12 @@ impl TableDecl {
 /// another principal holds on it stops no reply (Comments). A behavior
 /// whose writes beside a row must hold to each other fences them itself,
 /// as Comments does through a shared row of its own.
+///
+/// One whose declaration also says `"creates": true` ([`OperationDecl::creates`],
+/// #1360) makes rows through [`crate::Cx::create_row`] and may go on to call
+/// the operations of the rows it made. Each is created as a caller's create
+/// is: every guard of its type is asked, and its hooks write what they write
+/// for any create. Every other row the operation itself only reads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OperationDecl {
@@ -367,6 +373,11 @@ pub struct OperationDecl {
     /// use's sub-tables and shared tables alone.
     #[serde(default, skip_serializing_if = "is_false")]
     pub beside: bool,
+    /// True for a writing operation beside its row that makes new rows
+    /// (#1360), as Tree's copy does: it only reads its own row, and writes
+    /// that row's state no more than any other operation beside it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub creates: bool,
     /// True for an operation of the namespace as a whole (a declaration's
     /// scope `namespace`, D77's primitive 3), which
     /// [`crate::Action::NamespaceOperation`] runs: on no type, over every
@@ -478,6 +489,7 @@ impl Declaration {
             writes,
             table: false,
             beside: false,
+            creates: false,
             namespace: false,
         });
         self
@@ -491,6 +503,21 @@ impl Declaration {
             writes: true,
             table: false,
             beside: true,
+            creates: false,
+            namespace: false,
+        });
+        self
+    }
+
+    /// The declaration with an operation beside its row that makes new rows
+    /// ([`OperationDecl::creates`], #1360).
+    pub fn creating_operation(mut self, name: impl Into<String>) -> Self {
+        self.operations.push(OperationDecl {
+            name: name.into(),
+            writes: true,
+            table: false,
+            beside: true,
+            creates: true,
             namespace: false,
         });
         self
@@ -504,6 +531,7 @@ impl Declaration {
             writes,
             table: false,
             beside: false,
+            creates: false,
             namespace: true,
         });
         self
@@ -549,6 +577,7 @@ impl Declaration {
             writes,
             table: true,
             beside: false,
+            creates: false,
             namespace: false,
         });
         self
@@ -1631,6 +1660,7 @@ mod tests {
                 writes: false,
                 table: true,
                 beside: false,
+                creates: false,
                 namespace: false,
             })
         );

@@ -141,7 +141,8 @@ func TestNamespaceOperationsAndAsksReadAreListed(t *testing.T) {
 	closed := `"paramsSchema": {"type": "object", "additionalProperties": false}, "resultSchema": true`
 	chat := json.RawMessage(`{"name": "Chatter", "operations": [
 		{"name": "inbox", "description": "The caller's mentions.", "scope": "namespace", ` + closed + `},
-		{"name": "markRead", "writes": true, "beside": true, "log": false, "asks": "read", ` + closed + `}
+		{"name": "markRead", "writes": true, "beside": true, "log": false, "asks": "read", ` + closed + `},
+		{"name": "print", "writes": true, "beside": true, "creates": true, ` + closed + `}
 	]}`)
 	if err := reg.RegisterBehavior(registry.BehaviorSpec{Declaration: chat}); err != nil {
 		t.Fatal(err)
@@ -152,7 +153,8 @@ func TestNamespaceOperationsAndAsksReadAreListed(t *testing.T) {
 	catalog := render(t, Behaviors, reg)
 	want := "\nOperations:\n\n" +
 		"- `inbox` (reads, across the namespace's schemas, called by the behavior's name): The caller's mentions.\n" +
-		"- `markRead` (writes, on an instance, beside the instance, no event, asks read)\n"
+		"- `markRead` (writes, on an instance, beside the instance, no event, asks read)\n" +
+		"- `print` (writes, on an instance, beside the instance, creates rows)\n"
 	if !strings.Contains(catalog, want) {
 		t.Errorf("Chatter's entry lacks its operations:\n%s", catalog[strings.Index(catalog, "## `Chatter`"):])
 	}

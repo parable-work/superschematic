@@ -320,14 +320,18 @@ type BehaviorOperation struct {
 	// guard, and appends an operation event of no sequence. A behavior
 	// that declares one declares every field volatile.
 	Beside bool `json:"beside,omitempty"`
+	// Creates is true for a beside operation that makes new rows (#1360),
+	// each as a caller's create makes one, and writes nothing of a row that
+	// was there, the one it runs on among them: Tree's copy.
+	Creates bool `json:"creates,omitempty"`
 	// Log, false, says a beside operation appends no event at all, for a
 	// write only its writer reads back. Absent, it appends one.
 	Log *bool `json:"log,omitempty"`
 	// Asks, "read", says the access policy is asked read for the operation
 	// though it writes (D77): a beside operation with "log": false that
-	// writes only its caller's own state, a read marker or a follow, which a
-	// caller who may only read the instance may call. Empty, a writing
-	// operation asks write.
+	// writes only its caller's own state, a read marker, a follow or a copy
+	// of the row, which a caller who may only read the instance may call.
+	// Empty, a writing operation asks write.
 	Asks string `json:"asks,omitempty"`
 	// Level is the level of a table's @audience an operation on a row needs
 	// when the table lists levels (#1324): read, comment for one that adds
@@ -1112,9 +1116,14 @@ func checkLevel(decl BehaviorDeclaration, op BehaviorOperation) error {
 
 // checkBesideOperation holds a beside operation to its rule (D77): it
 // writes, on an instance, and its behavior's fields are all volatile, since
-// no event records their moves; only a beside operation appends no event.
+// no event records their moves; only a beside operation appends no event,
+// and only one creates rows (#1360). One that creates rows moves no field of
+// a row that was there, so it asks nothing of its behavior's fields.
 func checkBesideOperation(decl BehaviorDeclaration, op BehaviorOperation) error {
 	if !op.Beside {
+		if op.Creates {
+			return fmt.Errorf("registry: behavior %s operation %s sets \"creates\" and is not beside the instance: an operation that writes its row may create others without saying so", decl.Name, op.Name)
+		}
 		if !op.Logged() {
 			return fmt.Errorf("registry: behavior %s operation %s sets \"log\": false and is not beside the instance: only a beside operation appends no event", decl.Name, op.Name)
 		}
@@ -1125,6 +1134,9 @@ func checkBesideOperation(decl BehaviorDeclaration, op BehaviorOperation) error 
 	}
 	if op.Scope == OperationScopeSchema {
 		return fmt.Errorf("registry: behavior %s operation %s is beside the instance and has scope %q: a beside operation runs on an instance", decl.Name, op.Name, OperationScopeSchema)
+	}
+	if op.Creates {
+		return nil
 	}
 	for _, field := range decl.Fields {
 		if !field.Volatile {

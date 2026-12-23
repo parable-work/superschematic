@@ -5808,6 +5808,108 @@ fn an_operation_beside_its_row_writes_its_own_tables_alone() {
     );
 }
 
+// Press: prints of the row (#1360), each a new row its `print` makes and then
+// counts up through the row's Counter; the other operations each ask, beside
+// the print, for a write no operation that creates rows makes.
+struct Press;
+
+impl Behavior for Press {
+    type Config = ();
+
+    fn declaration(&self) -> Declaration {
+        Declaration::new("Press")
+            .field("printed")
+            .creating_operation("print")
+            .creating_operation("stamp")
+            .creating_operation("patch")
+            .creating_operation("patchOther")
+            .creating_operation("count")
+            .creating_operation("countOther")
+            .beside_operation("quiet")
+    }
+
+    fn parse_config(&self, _raw: &Value, _target: &ConfigTarget<'_>) -> Result<(), ConfigError> {
+        Ok(())
+    }
+
+    fn operation(&self, cx: &Cx<'_, ()>, name: &str, _params: &Value) -> Hook<Value> {
+        cx.create_row("Order", "p1", &cx.own(), &Map::new())?;
+        let one = json!({"by": 1});
+        match name {
+            "print" => {
+                cx.call_on("Order", "p1", "Counter", "add", &one)?;
+                cx.update_on("Order", "p1", &json!({"title": "Print"}))?;
+            }
+            "stamp" => cx.set("printed", true)?,
+            "patch" => {
+                cx.update(&json!({"title": "Pressed"}))?;
+            }
+            "patchOther" => {
+                cx.update_on("Order", "o2", &json!({"title": "Pressed"}))?;
+            }
+            "count" => {
+                cx.call("Counter", "add", &one)?;
+            }
+            "countOther" => {
+                cx.call_on("Order", "o2", "Counter", "add", &one)?;
+            }
+            _ => {}
+        }
+        Ok(Value::Null)
+    }
+}
+
+/// An operation beside its row whose declaration says it creates rows
+/// (#1360) writes the rows it makes, each through its own create and calls,
+/// and not the row it runs on, nor another that was there; and one that does
+/// not say so creates none.
+#[test]
+fn an_operation_that_creates_rows_writes_no_row_that_was_there() {
+    let core = core().with(Press);
+    let spec = TypeSpec::new("Order")
+        .with(UseSpec::on_type("Counter", json!({"max": 9})))
+        .with(UseSpec::on_type("Freeze", json!({})))
+        .with(UseSpec::on_type("Press", json!({})));
+    let order = |title: &str, frozen: bool| {
+        row(
+            json!({"title": title, "frozen": frozen}),
+            json!({"Counter": {"count": 4}}),
+            7,
+        )
+    };
+    let mut memory = Memory::default()
+        .with("Order", "o1", order("Desk", false))
+        .with("Order", "o2", order("Lamp", false));
+    let mut run = |operation: &str| {
+        let call = command(alice(), invoke("o1", "Press", operation, json!({})));
+        core.drive(&spec, &call, &mut memory)
+    };
+    let changes = changed(run("print"));
+    assert_eq!(
+        serde_json::to_value(&changes.rows).unwrap(),
+        json!([{"kind": "create", "type": "Order", "key": "p1", "own": {"title": "Print", "frozen": false}, "owned": {"Counter": {"count": 1, "changedAt": NOW}}}])
+    );
+    for (operation, made) in [
+        ("patch", "update()"),
+        ("patchOther", "update_on(Order o2)"),
+        ("count", "call(Counter.add)"),
+        ("countOther", "Counter.add of Order o2"),
+    ] {
+        let refusal = refused(run(operation));
+        assert_eq!(refusal.code, Code::BehaviorError, "{operation}");
+        assert_eq!(
+            refusal.message,
+            format!("behavior Press: an operation beside its row that creates rows writes no other: {made}"),
+        );
+    }
+    for (operation, made) in [("stamp", "set(printed)"), ("quiet", "set(count)")] {
+        assert_eq!(
+            refused(run(operation)).message,
+            format!("behavior Press: operation {operation} writes beside its row, its use's own tables alone, and made {made}"),
+        );
+    }
+}
+
 // ---- signals ----
 
 /// A signal an operation sends (D77's primitive 2) joins the change set,

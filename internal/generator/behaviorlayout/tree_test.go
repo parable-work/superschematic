@@ -24,11 +24,14 @@ func TestPtTreeLayout(t *testing.T) {
 	if page == nil || folder == nil {
 		t.Fatalf("the layout has no Page or no Folder: %+v", layout.Types)
 	}
-	var uncopied []string
+	var uncopied, owners, asks []string
 	body := ""
 	for _, field := range page.Spec.Fields {
 		if field.Uncopied {
 			uncopied = append(uncopied, field.Name)
+		}
+		if field.Owner {
+			owners = append(owners, field.Name)
 		}
 		if field.Name == "body" {
 			body = string(field.Schema)
@@ -37,6 +40,19 @@ func TestPtTreeLayout(t *testing.T) {
 	slices.Sort(uncopied)
 	if want := []string{"agentAccess", "audience", "audienceNamed", "effectiveAgents", "effectiveAudience", "note", "number", "slug"}; !slices.Equal(uncopied, want) {
 		t.Errorf("a copy of a page leaves out %q, want %q", uncopied, want)
+	}
+	if want := []string{"owner"}; !slices.Equal(owners, want) {
+		t.Errorf("a copy of a page holds its caller in %q, want %q", owners, want)
+	}
+	for _, use := range page.Uses {
+		for _, op := range use.Operations {
+			if op.Asks != "" {
+				asks = append(asks, use.ID+"."+op.Name+":"+op.Asks)
+			}
+		}
+	}
+	if want := []string{"Tree.copy:read"}; !slices.Equal(asks, want) {
+		t.Errorf("the operations of a page that write and only read their row: %q, want %q", asks, want)
 	}
 	if !strings.Contains(body, `"x-rich-text"`) || !strings.Contains(body, "PageCard") {
 		t.Errorf("body's schema = %s, want the document's", body)
@@ -60,7 +76,7 @@ func TestPtTreeUncopiedOfNoTree(t *testing.T) {
 	layout := layoutOfFixture(t, orderedFixture, "fixture-ordered-db")
 	for name, table := range layout.Types {
 		for _, field := range table.Spec.Fields {
-			if field.Uncopied || field.Schema != nil {
+			if field.Uncopied || field.Owner || field.Schema != nil {
 				t.Errorf("%s.%s is marked for a copy, and %s composes no Tree", name, field.Name, name)
 			}
 		}

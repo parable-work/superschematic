@@ -2075,6 +2075,81 @@ mod tests {
         assert_eq!(reads(&statements).len(), 1);
     }
 
+    /// The rows an operation makes (Tree's copy, #1360) are held to the
+    /// caller's grants as a create's are, and its row is asked as the
+    /// definition's reads say.
+    #[test]
+    fn an_operation_that_makes_a_row_no_grant_reaches_is_refused() {
+        struct Copies;
+        impl Rules for Copies {
+            fn create(&self, _: &Connection, _: CoreCreate<'_>) -> Result<String, Error> {
+                unreachable!()
+            }
+            fn update(&self, _: &Connection, _: CoreUpdate<'_>) -> Result<(), Error> {
+                unreachable!()
+            }
+            fn delete(&self, _: &Connection, _: CoreDelete<'_>) -> Result<(), Error> {
+                unreachable!()
+            }
+            fn operation(&self, on: &Connection, made: CoreOperation<'_>) -> Result<Value, Error> {
+                let id = made.params["id"].as_str().expect("the id").to_owned();
+                on.execute(
+                    "INSERT INTO memo (id, title) VALUES (?1, 'copy')",
+                    [id.as_str()],
+                )
+                .map_err(|err| failure("insert", &err))?;
+                made.created.lock().unwrap().push(id);
+                Ok(Value::Null)
+            }
+        }
+        let mut memo: Value = serde_json::from_str(MEMO).expect("the definition");
+        memo["tables"][0]["behaviors"] = serde_json::json!({"reads": {"tree": ["copy"]}});
+        let definition = Definition::parse(&memo.to_string()).expect("the definition");
+        let connection = Connection::open_in_memory().expect("open");
+        connection
+            .execute_batch(
+                "CREATE TABLE memo (id TEXT PRIMARY KEY, title TEXT NOT NULL);
+                 INSERT INTO memo VALUES ('m1', 'one'), ('m9', 'nine')",
+            )
+            .expect("create the table");
+        let grant = |target: &str| crate::auth::GrantReach {
+            id: format!("g-{target}"),
+            target_type: "Memo".to_owned(),
+            target_id: target.to_owned(),
+            reaches: Default::default(),
+        };
+        let rules = Copies;
+        let orm = Repositories::new(&connection, &definition)
+            .expect("the repositories")
+            .with_rules(&rules)
+            .with_session(Session {
+                access: Some(AccessCaller {
+                    subject: Some("party".to_owned()),
+                    grants: Some(vec![grant("m1"), grant("m2")]),
+                    ..AccessCaller::default()
+                }),
+                ..Session::default()
+            });
+        let memos = orm.table("Memo").expect("the table");
+        let copy = |of: &str, to: &str| {
+            memos.operation(
+                "tree",
+                "copy",
+                &Value::from(of),
+                &serde_json::json!({"id": to}),
+                &WriteOptions::default(),
+            )
+        };
+        copy("m1", "m2").expect("a grant reaches the copy");
+        let refused = copy("m1", "m3");
+        assert!(
+            matches!(&refused, Err(Error::AccessRefused { message, needs: None }) if message == "Memo: the row is not one the caller's grants reach"),
+            "{refused:?}"
+        );
+        let hidden = copy("m9", "m2");
+        assert!(matches!(&hidden, Err(Error::NotFound(_))), "{hidden:?}");
+    }
+
     #[test]
     fn a_constraint_names_its_columns() {
         assert_eq!(

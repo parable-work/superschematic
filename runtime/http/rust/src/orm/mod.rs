@@ -69,7 +69,7 @@ pub mod triage_routes;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use serde::de::DeserializeOwned;
@@ -982,8 +982,10 @@ pub struct Behaviors {
     /// insert would leave unwritten, so the table has no upserts.
     #[serde(default)]
     pub no_upsert: bool,
-    /// The operations on a row that write nothing, by the member they sit
-    /// under (`comments`: `listMessages`), as the core declares them: a
+    /// The operations on a row that ask only to read it, by the member they
+    /// sit under, as the core declares them: those that write nothing
+    /// (`comments`: `listMessages`) and those that write beside the row and
+    /// ask to read it (`markRead`, Tree's `copy`, #1360). A
     /// caller who sees the row may run one of them, and every other
     /// operation needs a caller who may write it (D156).
     #[serde(default)]
@@ -2422,6 +2424,12 @@ pub struct CoreOperation<'a> {
     /// The stamps the operation's write of the row binds, by unquoted
     /// column: `updated_by` when the repositories act as a user.
     pub columns: CoreColumns,
+    /// The stamps of a row of the table the operation makes (#1360), by
+    /// unquoted column: those of `columns`, and `created_by`.
+    pub created_columns: CoreColumns,
+    /// Takes the keys, in their wire form, of the rows of the table the
+    /// operation made.
+    pub created: Arc<Mutex<Vec<String>>>,
     /// The unquoted columns the operation's write of the row sets to the
     /// database's clock: `updated_at`.
     pub now: Vec<String>,
@@ -2431,6 +2439,20 @@ pub struct CoreOperation<'a> {
     pub caller: Caller,
     /// The repository session (active tenant, system bypass, access caller).
     pub session: &'a Session<'a>,
+}
+
+impl CoreOperation<'_> {
+    /// Of `created`, [`Self::created_columns`] as a dialect's `core_columns`
+    /// gives them, the stamps of the operation's own row: those of
+    /// [`Self::columns`].
+    pub fn own_columns(&self, created: &Values) -> Values {
+        let mine = |column: &str| self.columns.iter().any(|(name, _)| name == column);
+        created
+            .iter()
+            .filter(|(column, _)| mine(column))
+            .map(|(column, value)| (column.clone(), value.clone()))
+            .collect()
+    }
 }
 
 /// An operation of one of a table's behaviors on the table as a whole

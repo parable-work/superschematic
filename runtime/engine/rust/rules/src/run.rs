@@ -389,6 +389,9 @@ pub(crate) struct Run<'a> {
     /// How many keys each use has made, by type, use and label.
     keys: RefCell<BTreeMap<(String, String, String), u64>>,
     depth: Cell<usize>,
+    // Whether the command is an operation beside its row that makes new
+    // ones (OperationDecl::creates, #1360).
+    creates: Cell<bool>,
     /// Set once the command's own operation said it writes nothing.
     pub unchanged: Cell<bool>,
     /// The places of the rows the command took along, nearest first (#1360).
@@ -554,6 +557,7 @@ impl<'a> Run<'a> {
             missing: RefCell::new(Missing::default()),
             keys: RefCell::new(BTreeMap::new()),
             depth: Cell::new(0),
+            creates: Cell::new(false),
             unchanged: Cell::new(false),
             taken: RefCell::new(Vec::new()),
         }
@@ -1361,6 +1365,7 @@ impl<'a> Run<'a> {
         patch: &Map<String, Value>,
         attribution: &Map<String, Value>,
     ) -> Hook<bool> {
+        self.creates_alone(frame, index, "update()")?;
         let (before, after) = self.validate_own(frame, index, patch)?;
         if after == before {
             return Ok(false);
@@ -1597,6 +1602,39 @@ impl<'a> Run<'a> {
         result
     }
 
+    // creates_alone refuses, as a defect, a write the handler of an operation
+    // that only makes rows (OperationDecl::creates, #1360) asks of a row that
+    // was there. The command's own operation is the first level of the calls,
+    // so what a create of a row goes on to write, deeper, is the create's.
+    fn creates_alone(&self, from: Frame<'_>, index: usize, what: &str) -> Hook<()> {
+        if self.creates.get() && self.depth.get() == 1 {
+            return Err(self.defect_of(
+                from,
+                index,
+                format!("an operation beside its row that creates rows writes no other: {what}"),
+            ));
+        }
+        Ok(())
+    }
+
+    // creates_alone_on is creates_alone for a write of a row by its type and
+    // key, which one the run created may take.
+    fn creates_alone_on(
+        &self,
+        from: Frame<'_>,
+        index: usize,
+        (type_name, key): (&str, &str),
+        what: &str,
+    ) -> Hook<()> {
+        let created = self
+            .find_row(type_name, key)
+            .is_some_and(|row| self.rows.borrow()[row].write == Write::Create);
+        if created {
+            return Ok(());
+        }
+        self.creates_alone(from, index, what)
+    }
+
     // nested runs a call one level deeper, refusing one past the limit.
     fn nested<T>(
         &self,
@@ -1647,6 +1685,9 @@ impl<'a> Run<'a> {
                 from_index,
                 format!("a read-only operation cannot call {use_id}.{operation}, which writes"),
             ));
+        }
+        if declared.writes && !declared.beside {
+            self.creates_alone(from, from_index, &format!("call({use_id}.{operation})"))?;
         }
         let caller = from.uses[from_index].spec.id();
         self.undoing(|| {
@@ -1712,6 +1753,14 @@ impl<'a> Run<'a> {
                             "a read-only operation cannot call {use_id}.{operation} of {type_name} {key}, which writes"
                         ),
                     ));
+                }
+                if declared.writes && !declared.beside {
+                    self.creates_alone_on(
+                        from,
+                        from_index,
+                        (type_name, key),
+                        &format!("{use_id}.{operation} of {type_name} {key}"),
+                    )?;
                 }
                 let calling = Calling {
                     caller: Some(caller),
@@ -1837,6 +1886,7 @@ impl<'a> Run<'a> {
             ));
         }
         self.unchanged_write(from, from_index, &what)?;
+        self.creates_alone_on(from, from_index, (type_name, key), &what)?;
         let update = |frame: Frame<'_>| -> Hook<bool> {
             let before = {
                 let rows = self.rows.borrow();
@@ -2771,9 +2821,11 @@ impl<'a> Run<'a> {
         self.check_preconditions()?;
         self.load(key)?;
         let (index, declared) = self.find_operation(self.top, use_id, operation)?;
+        self.creates.set(declared.beside && declared.creates);
         let invoked = self.invoke(self.top, index, declared, params, Calling::default(), true)?;
         // One beside the row writes its use's tables alone: no row, and no
-        // after-change hook (D77's primitive 1).
+        // after-change hook (D77's primitive 1). One that creates rows
+        // writes those too (#1360).
         if declared.beside {
             self.beside_writes(self.top, index, &declared.name)?;
             return Ok(self.changes(invoked.result));
@@ -2801,10 +2853,20 @@ impl<'a> Run<'a> {
 
     // beside_writes holds an operation beside its row to what it may write:
     // sub-table rows of its row and shared-table rows, never a row's own or
-    // owned fields, another row, an event or a deadline, each a defect.
+    // owned fields, another row, an event or a deadline, each a defect. Of one
+    // that creates rows (OperationDecl::creates, #1360) this holds what its
+    // own use wrote of the row itself: creates_alone has held each write it
+    // asked of a row that was there, and what the rows it made wrote, of this
+    // row too, is theirs.
     fn beside_writes(&self, frame: Frame<'_>, index: usize, operation: &str) -> Hook<()> {
         let own = frame.row_ref();
-        let found = {
+        let found = if self.creates.get() {
+            self.rows.borrow()[frame.row]
+                .set
+                .get(frame.uses[index].spec.id())
+                .and_then(|fields| fields.keys().next())
+                .map(|field| format!("set({field})"))
+        } else {
             let rows = self.rows.borrow();
             let pending = self.pending.borrow();
             rows.iter()

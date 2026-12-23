@@ -215,6 +215,18 @@ type ExecuteOptions struct {
 	// columns sorted by name. Nil: the change set's own fields, converted
 	// by the layout.
 	OwnColumns map[string]any
+	// CreatedColumns are the columns a create's insert binds in a row of the
+	// command's type other than the command's own, by column, as the store
+	// binds them: the createdBy and updatedBy a repository stamps, on the
+	// rows an operation makes (Tree's copy, #1360). The change set's own
+	// fields stand beside them. Nil for none.
+	CreatedColumns map[string]any
+	// Created, when set, is asked about the rows of the command's type an
+	// applied command made beside its own (Tree's copy, #1360), by their
+	// keys as the store binds them: a repository holds them to what its
+	// caller may create. Its error is Execute's, and the caller's
+	// transaction rolls back with it. Not called for none.
+	Created func(ctx context.Context, keys []any) error
 	// NowColumns are the columns an update of the command's own row sets
 	// to the database's clock (stampNow), after its own columns: the
 	// updatedAt a repository stamps, which then comes from the clock its
@@ -423,6 +435,17 @@ func executeWithSpend(ctx context.Context, host Host, typeName string, command C
 					}
 				}
 			}
+			if opts.Created != nil {
+				keys, err := createdBeside(host.Layout, typeName, run, changes)
+				if err != nil {
+					return nil, err
+				}
+				if len(keys) > 0 {
+					if err := opts.Created(ctx, keys); err != nil {
+						return nil, err
+					}
+				}
+			}
 			wakeQueues(host, changes, run.Now)
 			if host.Signals != nil && len(changes.Signals) > 0 {
 				host.Signals(changes.Signals)
@@ -449,6 +472,28 @@ func executeWithSpend(ctx context.Context, host Host, typeName string, command C
 		}
 	}
 	return nil, BusyRefusal(typeName, run, MaxAttempts)
+}
+
+// createdBeside are the keys, as the store binds them, of the rows of
+// typeName the change set creates other than the command's own.
+func createdBeside(layout *Layout, typeName string, command Command, changes *ChangeSet) ([]any, error) {
+	own := keyOfCommand(command)
+	var keys []any
+	for _, write := range changes.Rows {
+		if write.Kind != RowCreate || write.Type != typeName || write.Key == nil || *write.Key == own {
+			continue
+		}
+		table, err := layout.table(write.Type)
+		if err != nil {
+			return nil, err
+		}
+		key, err := keyValue(table, *write.Key)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
 }
 
 // wakeQueues tells the host's Wake of what a unit that applied left a
@@ -1932,7 +1977,9 @@ func live(table *Table) string {
 // binds its own columns from opts.OwnColumns when the caller encoded them,
 // and an update of it sets opts.NowColumns to the database's clock; an
 // update of another row's columns sets its table's UpdatedAt to that clock
-// (#818). A create of a key the table holds is refused as conflict; an event
+// (#818). A create of another row of the command's type binds
+// opts.CreatedColumns, the stamps of its creator (#1360). A create of a key
+// the table holds is refused as conflict; an event
 // of a row whose table keeps no event queue, and a kind of write the adapter
 // does not know, refuse the command as internal.
 func statementsOf(ctx context.Context, host Host, typeName string, command Command, changes *ChangeSet, opts *ExecuteOptions, spend Statement) ([]Statement, error) {
@@ -2003,6 +2050,8 @@ func statementsOf(ctx context.Context, host Host, typeName string, command Comma
 		var encoded map[string]any
 		if mine {
 			encoded = opts.OwnColumns
+		} else if write.Kind == RowCreate && write.Type == typeName {
+			encoded = opts.CreatedColumns
 		}
 		switch write.Kind {
 		case RowDelete, RowRestore, RowPurge:

@@ -36,6 +36,8 @@ export interface FieldSpec {
   readonly schema?: unknown;
   /** Whether a copy of a row leaves the field out (Tree's copy, #1360). */
   readonly uncopied?: boolean;
+  /** Whether the field names the row's owner, of its own and not a stamp (@audience's owner): in a copy of a row it holds the command's caller (#1360). */
+  readonly owner?: boolean;
 }
 
 /** A to-one relation an own field holds the key of (superschematic_rules::RelationSpec): the relation field's name and the type it points at. */
@@ -545,6 +547,8 @@ export interface DeclaredOperation {
   readonly scope?: 'instance' | 'schema' | 'namespace';
   /** True for a writing operation of a row that writes beside it (D77's primitive 1, Comments'): its use's sub-tables and shared tables alone, so the row's version stays and no other use's guard is asked. */
   readonly beside?: boolean;
+  /** True for one beside its row that makes new rows (#1360, Tree's copy) and writes nothing of a row that was there. */
+  readonly creates?: boolean;
   readonly [member: string]: unknown;
 }
 

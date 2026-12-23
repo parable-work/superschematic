@@ -112,12 +112,21 @@ how many levels to read, `limit`, 100 when absent and 1000 at most, and
 `after`, the `next` of the page before:
 
 ```json
-{ "rows": [{ "id": "3Kd…", "parent": "8Qm…", "depth": 1, "label": "Leave" }], "next": "…" }
+{ "rows": [{ "id": "3Kd…", "parent": "8Qm…", "depth": 1, "label": "Leave", "position": "V" }], "next": "…" }
 ```
 
 Both answer only the rows the caller may read. `ancestors` does not say
 that it left one out. In `subtree`, a row whose own parent the caller
 may not read has no `parent`.
+
+With `order`, each row of `subtree` has its `position`, unless it holds
+none. The rows come by depth and then by key, so sort the children of each
+parent by position to draw them. Compare positions as plain text, by code
+unit and not by locale, and put rows with no position last.
+
+To draw one level, ask for `depth: 2`: a child that is the `parent` of a
+row of depth 2 has children of its own. Read every page first, since the
+rows of depth 2 come after all of depth 1.
 
 ## Delete and restore
 
@@ -188,14 +197,20 @@ database refuses the copy as it refuses any second value. A required
 In a [RichText](/superschematic/guides/rich-text/) field, a link to a
 row of the copied part, a mention of one and a block that holds one
 point at the copy. References to other rows stay. Comment marks go,
-since their threads stay with the original. A file a block shows still
-belongs to the original row.
+since their threads stay with the original.
 
-Every other field is copied, an own field that names the row's owner
-among them. Set it after the copy when the copy is someone else's.
+A file a block shows is not copied: it still belongs to the original row.
+The copy's block shows nothing to a reader who may not read the original,
+and to anyone once the original is deleted for good.
 
-`copy` is an operation of the row it copies. The caller must be able to
-write that row, and its version moves.
+The copy belongs to the caller. When `@audience` names a field of the
+table as its `owner`, that field holds the caller in every new row. A
+caller with no id leaves it out, as a create that names no owner does.
+
+The caller needs to read the row and nothing more. Copying writes nothing
+to it: its version, `updatedAt` and `updatedBy` stay. The caller must be
+able to write the row the copy goes under, so a copy of a page in a
+folder you may only read needs a `parent`, or `null` for the top.
 
 ## Change the config
 

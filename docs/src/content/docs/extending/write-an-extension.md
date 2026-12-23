@@ -1285,8 +1285,8 @@ Each part of the class is one member of the declaration:
   `RowKey` types a field that holds the key of a row of the table.
 - An abstract method is an operation. Its parameter's type is its
   `paramsSchema`, its return type its `resultSchema`, and its JSDoc's
-  tags say the rest: `@writes`, `@scope schema`, `@beside`, `@log false`,
-  `@asks read`, `@level <level>`, `@invocation <value>`,
+  tags say the rest: `@writes`, `@scope schema`, `@beside`, `@creates`,
+  `@log false`, `@asks read`, `@level <level>`, `@invocation <value>`,
   `@checks <paths>` and `@returns <description>`. A method tagged `@event` is an event, one
   tagged `@signal <access>` a signal. The methods `create` and
   `precondition` are the create's parameters and a caller's precondition.

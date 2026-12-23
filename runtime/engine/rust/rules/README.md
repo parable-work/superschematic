@@ -97,7 +97,8 @@ Derived hashes and holds a value to (D73). A field a copy of a row leaves
 out says so (`uncopied`, `FieldSpec::uncopied`, #1360), which the layout
 sets on a table that composes Tree: a field a write stamps, one of the
 audience's, a unique one, one a Formulas use computes, one encrypted at
-rest.
+rest. An own field that names the row's owner says so too (`owner`,
+`FieldSpec::owner`), so that a copy belongs to who makes it.
 
 An operation's handler writes its row's own fields with `Cx::update`, a
 merge patch held to an update's validation and to every use's guard, or
@@ -217,7 +218,13 @@ with a fallback arm.
   takes no precondition but its own use's: another use's entry
   is refused (`operation post of behavior Comments is beside the instance
   (D77) and asks only its own behavior's guard, so it takes no
-  precondition for behavior Lease`). A host applies such a change set as
+  precondition for behavior Lease`). One whose declaration also says it
+  creates rows (`"creates": true`, `OperationDecl::creates`, #1360: Tree's
+  `copy`) writes new rows too, each through `create_row` as a caller's
+  create runs, and may call the operations of those it made; a write its
+  handler asks of a row that was there, its own among them, is a defect
+  (`an operation beside its row that creates rows writes no other`), and
+  what a create's own hooks write is the create's. A host applies such a change set as
   any other; a behavior that holds its writes beside a row apart fences
   them through a shared row of its own.
 - `TableOperation { use_id, operation, params }` (D104): one use's

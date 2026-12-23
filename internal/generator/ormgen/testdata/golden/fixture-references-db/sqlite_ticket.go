@@ -1153,7 +1153,7 @@ func (o ticketSQLiteCommentsOperations) MarkRead(ctx context.Context, id types.I
 	if key, err := ticketSQLite.keyArg(id); err != nil {
 		var none *TicketCommentsMarkReadResult
 		return none, err
-	} else if err := o.r.requireReach(ctx, key, true); err != nil {
+	} else if err := o.r.requireReach(ctx, key, false); err != nil {
 		var none *TicketCommentsMarkReadResult
 		return none, behaviorOutOfReach(err, "Ticket", id.String(), id)
 	}
@@ -1187,7 +1187,7 @@ func (o ticketSQLiteCommentsOperations) Follow(ctx context.Context, id types.Ide
 	if key, err := ticketSQLite.keyArg(id); err != nil {
 		var none *TicketCommentsFollowResult
 		return none, err
-	} else if err := o.r.requireReach(ctx, key, true); err != nil {
+	} else if err := o.r.requireReach(ctx, key, false); err != nil {
 		var none *TicketCommentsFollowResult
 		return none, behaviorOutOfReach(err, "Ticket", id.String(), id)
 	}

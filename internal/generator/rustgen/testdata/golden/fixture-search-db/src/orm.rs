@@ -14433,6 +14433,8 @@ pub const POSTGRES: &str = r#"{
         "noUpsert": true,
         "reads": {
           "comments": [
+            "markRead",
+            "follow",
             "listMessages",
             "getMessage",
             "listEdits",
@@ -18684,6 +18686,8 @@ pub const SQLITE: &str = r#"{
         "noUpsert": true,
         "reads": {
           "comments": [
+            "markRead",
+            "follow",
             "listMessages",
             "getMessage",
             "listEdits",

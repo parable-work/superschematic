@@ -608,11 +608,13 @@ export const fixtureCommentsDbRules: RulesLayout = {
             },
             {
               "name": "markRead",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             },
             {
               "name": "follow",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             },
             {
               "name": "listMessages",
@@ -1205,11 +1207,13 @@ export const fixtureCommentsDbRules: RulesLayout = {
             },
             {
               "name": "markRead",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             },
             {
               "name": "follow",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             },
             {
               "name": "listMessages",

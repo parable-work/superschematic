@@ -34,10 +34,16 @@ var (
 // Workspace's.
 func ptRoutesSchema(t *testing.T) (*registry.Registry, *ir.Schema) {
 	t.Helper()
+	return workspacesSchema(t, ptRoutesFixture)
+}
+
+// workspacesSchema is the fixture with each of its tables a Workspace's.
+func workspacesSchema(t *testing.T, fixture string) (*registry.Registry, *ir.Schema) {
+	t.Helper()
 	reg := registry.New(naming.Default())
-	schema, err := loader.LoadService(filepath.Join(fixturesDir, ptRoutesFixture), loader.WithRegistry(reg))
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, fixture), loader.WithRegistry(reg))
 	if err != nil {
-		t.Fatalf("load %s: %v", ptRoutesFixture, err)
+		t.Fatalf("load %s: %v", fixture, err)
 	}
 	schema.Types["Workspace"] = &ir.TypeDef{
 		Name:   "Workspace",

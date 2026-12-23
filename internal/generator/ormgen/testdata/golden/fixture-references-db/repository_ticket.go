@@ -753,11 +753,10 @@ func (o ticketCommentsOperations) Reopen(ctx context.Context, id types.IdentityU
 
 // MarkRead runs comments's markRead on the row id names, in a transaction,
 // and returns its result. It returns ErrNotFound when no live row holds id,
-// or the row is one the operation's caller may not write (D156), as
-// UpdateOne's is, and any other refusal of the core's as the *rules.Refusal
-// it is.
+// or the row is one the operation's caller does not see (D156), as GetOne's
+// is, and any other refusal of the core's as the *rules.Refusal it is.
 func (o ticketCommentsOperations) MarkRead(ctx context.Context, id types.IdentityUUID, params TicketCommentsMarkReadParams) (*TicketCommentsMarkReadResult, error) {
-	if err := o.r.requireReach(ctx, id.ToUUID(), true); err != nil {
+	if err := o.r.requireReach(ctx, id.ToUUID(), false); err != nil {
 		var none *TicketCommentsMarkReadResult
 		return none, behaviorOutOfReach(err, "Ticket", id.String(), id)
 	}
@@ -777,10 +776,10 @@ func (o ticketCommentsOperations) MarkRead(ctx context.Context, id types.Identit
 
 // Follow runs comments's follow on the row id names, in a transaction, and
 // returns its result. It returns ErrNotFound when no live row holds id, or
-// the row is one the operation's caller may not write (D156), as UpdateOne's
-// is, and any other refusal of the core's as the *rules.Refusal it is.
+// the row is one the operation's caller does not see (D156), as GetOne's is,
+// and any other refusal of the core's as the *rules.Refusal it is.
 func (o ticketCommentsOperations) Follow(ctx context.Context, id types.IdentityUUID, params TicketCommentsFollowParams) (*TicketCommentsFollowResult, error) {
-	if err := o.r.requireReach(ctx, id.ToUUID(), true); err != nil {
+	if err := o.r.requireReach(ctx, id.ToUUID(), false); err != nil {
 		var none *TicketCommentsFollowResult
 		return none, behaviorOutOfReach(err, "Ticket", id.String(), id)
 	}

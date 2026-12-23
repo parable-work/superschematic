@@ -537,6 +537,11 @@ type Operation struct {
 	// any other table, where Writes says what it needs, and for an operation
 	// of the table as a whole.
 	Level string `json:"level,omitempty"`
+	// Asks is "read", on a table with no levels, for an operation that writes
+	// and declares that its caller need only read the row
+	// (registry.BehaviorOperation.Asks): the adapters then ask no more, as a
+	// table with levels asks its level read (#1360). Empty for any other.
+	Asks string `json:"asks,omitempty"`
 }
 
 // OperationLevel is the level of td's @audience the operation op of its use
@@ -584,6 +589,10 @@ type FieldSpec struct {
 	// row takes its own: given on a table that composes Tree
 	// (uncopiedFields), false on any other.
 	Uncopied bool `json:"uncopied,omitempty"`
+	// Owner marks the own field @audience names as the row's owner, given as
+	// Uncopied is (#1360): a copy of a row belongs to who makes it. An owner
+	// a write stamps (createdBy) is uncopied, and stamped anew.
+	Owner bool `json:"owner,omitempty"`
 }
 
 // RelationSpec is a to-one relation an own field holds the key of, as the
@@ -1232,7 +1241,11 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel, reg
 			}
 			switch op.Scope {
 			case "", registry.OperationScopeInstance:
-				use.Operations = append(use.Operations, Operation{Name: op.Name, Writes: op.Writes, Level: OperationLevel(td, ref, op)})
+				operation := Operation{Name: op.Name, Writes: op.Writes, Level: OperationLevel(td, ref, op)}
+				if operation.Level == "" {
+					operation.Asks = op.Asks
+				}
+				use.Operations = append(use.Operations, operation)
 			case registry.OperationScopeSchema:
 				use.Operations = append(use.Operations, Operation{Name: op.Name, Writes: op.Writes, Table: true, AnswersRow: registry.TableOperationRow(ref.Name, op.Name)})
 			}

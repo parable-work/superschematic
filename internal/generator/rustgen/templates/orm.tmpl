@@ -912,9 +912,11 @@ pub mod postgres {
             Box::pin(async move {
                 let table = operation.table;
                 let transaction = orm::postgres::core_transaction(client, table)?;
-                let own_columns = orm::postgres::core_columns(client, table, &operation.columns).await?;
+                let created_columns = orm::postgres::core_columns(client, table, &operation.created_columns).await?;
                 let options = adapter::ExecuteOptions {
-                    own_columns: Some(own_columns),
+                    own_columns: Some(operation.own_columns(&created_columns)),
+                    created_columns,
+                    created: Some(operation.created),
                     now_columns: operation.now,
                     preconditions: operation.preconditions.cloned().unwrap_or_default(),
                     ..Default::default()
@@ -1636,8 +1638,11 @@ pub mod sqlite {
             operation: orm::CoreOperation<'_>,
         ) -> Result<orm::Value, orm::Error> {
             let table = operation.table;
+            let created_columns = orm::sqlite::core_columns(table, &operation.created_columns)?;
             let options = adapter::ExecuteOptions {
-                own_columns: Some(orm::sqlite::core_columns(table, &operation.columns)?),
+                own_columns: Some(operation.own_columns(&created_columns)),
+                created_columns,
+                created: Some(operation.created),
                 now_columns: operation.now,
                 preconditions: operation.preconditions.cloned().unwrap_or_default(),
                 ..Default::default()

@@ -633,6 +633,17 @@ async fn attempts_of<S: Store>(
                 .map_err(busy)?,
         );
         if store.apply(&statements).await.map_err(busy)? {
+            if let Some(created) = &options.created {
+                let own = run.action.key();
+                let made = changes.rows.iter().filter_map(|write| match write {
+                    RowWrite::Create { key, .. } if write.type_name() == type_name => {
+                        key.clone().filter(|key| Some(key.as_str()) != own)
+                    }
+                    _ => None,
+                });
+                let mut created = created.lock().unwrap_or_else(|held| held.into_inner());
+                created.extend(made);
+            }
             wake_queues(host, &changes, run.now);
             host.signal(&changes.signals);
             let result = changes.result.clone();
@@ -3474,7 +3485,11 @@ async fn statements_of<S: Store>(
             RowWrite::Create {
                 key, own, owned, ..
             } => {
-                let encoded = options.own_columns.as_ref().filter(|_| mine);
+                let encoded = if mine {
+                    options.own_columns.as_ref()
+                } else {
+                    Some(&options.created_columns).filter(|_| write.type_name() == type_name)
+                };
                 create_of(store, table, key.as_deref(), own, owned, encoded).await?
             }
             RowWrite::Update {

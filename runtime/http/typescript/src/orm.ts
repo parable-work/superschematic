@@ -27,7 +27,7 @@ import { columnKey, decodeRow, decodeValue, decodeVector, encodeParam, vectorDis
 import { queriesOf, type QueryDefinition, type QueryTenantScope } from './queries.js';
 import { HOLDS, SEAT, type SeatFilter } from './row-rule.js';
 import { FORMULAS_CALLER, type FormulaRunner, type FormulaSettling } from './rules-formulas.js';
-import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, tenantRulesStore, runChange, runCreate, runDeadline, runDelete, runRestore, runTableOperation, runUpdate, spendEvent, RulesRefusal, RulesVersionConflictError, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type PermissionsLookup, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
+import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, tenantRulesStore, runChange, runCreate, runDeadline, runDelete, runRestore, runTableOperation, runUpdate, spendEvent, RulesRefusal, RulesVersionConflictError, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type ExecuteOptions, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type PermissionsLookup, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
 import { parseArray } from './pgtext.js';
 import { formatDuration, parseDuration } from './queue-core.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
@@ -7061,6 +7061,25 @@ class TableRepository implements PlainRepository<Values> {
     return out;
   }
 
+  /**
+   * The audit columns of a row an operation makes (Tree's copy, #1360), as
+   * createOne stamps them: createdBy and updatedBy, when the ORM acts as a
+   * user. With none a required one is left out, which the database refuses.
+   */
+  private createdColumns(): Values {
+    const out: Values = {};
+    for (const field of ['createdBy', 'updatedBy'] as const) {
+      const column = this.audit(field);
+      if (column && this.user !== undefined) out[columnKey(column.column)] = this.encode(this.user, column, field);
+    }
+    return out;
+  }
+
+  /** What an operation, a deadline and a change stamp: the row they write, and each row of the table they make. */
+  private operationStamps(): Pick<ExecuteOptions, 'ownColumns' | 'nowColumns' | 'createdColumns'> {
+    return { ownColumns: this.operationColumns(), nowColumns: this.nowColumns(), createdColumns: this.createdColumns() };
+  }
+
   /** The columns the core's write of the row sets to the database's clock, as updateOne's statement stamps them: updatedAt. */
   private nowColumns(): string[] {
     const updatedAt = this.audit('updatedAt');
@@ -7309,7 +7328,13 @@ class TableRepository implements PlainRepository<Values> {
       const action = { kind: 'operation' as const, key: repo.wireKey(key), useId, operation, params: params ?? {} };
       const command = { caller, now: Date.now(), action };
       try {
-        return (await execute(host, repo.def.name, command, { ownColumns: repo.operationColumns(), nowColumns: repo.nowColumns(), preconditions: options.preconditions })).result;
+        const { changes, result } = await execute(host, repo.def.name, command, { ...repo.operationStamps(), preconditions: options.preconditions });
+        // A row the operation made (Tree's copy, #1360) is one the caller's
+        // grants reach, as a row createOne makes is, or nothing is written.
+        for (const row of changes.rows ?? []) {
+          if (row.kind === 'create' && row.type === repo.def.name && row.key !== action.key) await repo.requireCreatedReach({ [repo.def.key]: row.key });
+        }
+        return result;
       } catch (error) {
         throw repo.notFound(error, key);
       }
@@ -7405,7 +7430,7 @@ class TableRepository implements PlainRepository<Values> {
       // records the actor of, as it does a hard delete's.
       const purges = repo.recordsActor() && this.rules?.declarations?.().some(known => (known.purges ?? []).includes(due.name) && repo.behaviors?.uses.some(use => use.id === due.useId && use.behavior === known.name)) === true;
       if (purges) await run(repo.runner, `${repo.orm.historyActorCTE}SELECT _history_actor FROM history_actor`, [repo.actor()]);
-      const ran = await runDeadline(repo.rulesHost(), repo.def.name, due, options.caller ?? repo.caller(), { claim: options.claim, ownColumns: repo.operationColumns(), nowColumns: repo.nowColumns() });
+      const ran = await runDeadline(repo.rulesHost(), repo.def.name, due, options.caller ?? repo.caller(), { claim: options.claim, ...repo.operationStamps() });
       if (purges) await repo.clearActor();
       return ran;
     });
@@ -7422,7 +7447,7 @@ class TableRepository implements PlainRepository<Values> {
   async runChange(change: { readonly rowKey: unknown; readonly write: string; readonly at: number | string; readonly before?: unknown; readonly after?: unknown }, options: RunChangeOptions = {}): Promise<ChangeRun> {
     return this.atomically(async repo => {
       const message = { key: repo.wireKey(change.rowKey), write: change.write, at: change.at, before: change.before, after: change.after };
-      return runChange(repo.rulesHost(), repo.def.name, message, options.caller ?? repo.caller(), { claim: options.claim, ownColumns: repo.operationColumns(), nowColumns: repo.nowColumns() });
+      return runChange(repo.rulesHost(), repo.def.name, message, options.caller ?? repo.caller(), { claim: options.claim, ...repo.operationStamps() });
     });
   }
 
@@ -7601,7 +7626,7 @@ class TableRepository implements PlainRepository<Values> {
       for (const operation of use.operations) {
         operations[operation.name] = operation.table
           ? (params: unknown, options?: RulesTableCallOptions) => this.operateTable(use.id, operation.name, params, options)
-          : (key: unknown, params: unknown, options?: RulesCallOptions) => this.operate(use.id, operation.name, operation.level ?? operation.writes, key, params, options);
+          : (key: unknown, params: unknown, options?: RulesCallOptions) => this.operate(use.id, operation.name, operation.level ?? (operation.writes && operation.asks !== 'read'), key, params, options);
       }
       // The fields the core's read computes, read through the core as the
       // caller (#713, #812): a reader's own unread, a rollup's values.

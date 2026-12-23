@@ -50,7 +50,7 @@
 //     share its name with a field, as Timers' deadlines do;
 //   - an abstract method is an operation: its parameter's type is its
 //     paramsSchema, its return type its resultSchema, and the tags of its
-//     JSDoc say the rest (@writes, @scope, @beside, @log, @asks,
+//     JSDoc say the rest (@writes, @scope, @beside, @creates, @log, @asks,
 //     @level, @invocation, @checks, @returns); one tagged @event is an event, one
 //     tagged @signal a signal, and the methods create and precondition are
 //     the create's parameters and a caller's precondition;
