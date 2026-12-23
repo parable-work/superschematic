@@ -4223,9 +4223,9 @@ func (r *{{ $repo }}) behaviorRestore(ctx context.Context, id {{ .PrimaryKeyType
 }
 
 // restoreThroughCore runs a restore of the deleted row whose key is id
-// through the behaviors' core, in the repository's transaction, with the
-// preconditions WithPreconditions names. The core guards a delete and has
-// no restore to guard yet, so it restores no row (D103).
+// through the behaviors' core, in the repository's transaction, with what
+// its caller presents. The core guards a delete and has no restore to guard
+// yet, so it restores no row (D103).
 func (r *{{ $repo }}) restoreThroughCore(_ context.Context, _ {{ .PrimaryKeyType }}, _ *{{ .TypeName }}Update, _ *int64) (*types.{{ .TypeName }}, error) {
 	return nil, fmt.Errorf("orm: {{ .TypeName }} composes behaviors, whose core guards its delete and has no restore to guard (D103): its repository restores no row")
 }

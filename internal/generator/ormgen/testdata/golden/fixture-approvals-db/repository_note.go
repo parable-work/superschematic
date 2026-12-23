@@ -2494,9 +2494,9 @@ func (r *NoteRepository) behaviorRestore(ctx context.Context, id types.IdentityU
 }
 
 // restoreThroughCore runs a restore of the deleted row whose key is id
-// through the behaviors' core, in the repository's transaction, with the
-// preconditions WithPreconditions names. The core guards a delete and has
-// no restore to guard yet, so it restores no row (D103).
+// through the behaviors' core, in the repository's transaction, with what
+// its caller presents. The core guards a delete and has no restore to guard
+// yet, so it restores no row (D103).
 func (r *NoteRepository) restoreThroughCore(_ context.Context, _ types.IdentityUUID, _ *NoteUpdate, _ *int64) (*types.Note, error) {
 	return nil, fmt.Errorf("orm: Note composes behaviors, whose core guards its delete and has no restore to guard (D103): its repository restores no row")
 }
