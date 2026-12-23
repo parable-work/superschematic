@@ -25,7 +25,7 @@ import re
 from collections.abc import Mapping
 from types import MappingProxyType
 {{- end}}
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError as PydanticValidationError{{if .HasUnionFieldReads}}, field_validator{{end}}{{if or .HasVariants .HasVersionKeyDrops}}, model_validator{{end}}{{if .HasVersionedTypes}}, BeforeValidator{{end}}{{if anyKeptNullJSONFields .Types}}, SerializationInfo, SerializerFunctionWrapHandler, model_serializer{{end}}
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError as PydanticValidationError{{if .HasUnionFieldReads}}, field_validator{{end}}{{if or .HasVariants .HasVersionKeyDrops}}, model_validator{{end}}{{if .HasVersionedTypes}}, BeforeValidator{{end}}{{if anyKeptNullFields .Types}}, SerializationInfo, SerializerFunctionWrapHandler, model_serializer{{end}}
 
 {{if gt (len .Scalars) 0 -}}
 from .scalars import (
@@ -486,14 +486,14 @@ class {{.Name}}(BaseModel):
         return read_union_field("{{.Type}}", value, {{if .IsArrayOfArrays}}2{{else if .IsArray}}1{{else}}0{{end}}, {{if .IsMap}}True{{else}}False{{end}})
 {{- end}}
 {{- end}}
-{{- with keptNullJSONFields .}}
+{{- with keptNullFields .}}
 
     @model_serializer(mode="wrap")
     def _keep_json_nulls(self, handler: SerializerFunctionWrapHandler, info: SerializationInfo) -> Any:
         """
-        Write an optional Generic.JSON field set to None as JSON null.
+        Write an optional field whose null is a value, set to None, as JSON null.
 
-        Null is a value of such a field, apart from absent, so a dump that
+        Null is apart from absent in such a field, so a dump that
         leaves out None (exclude_none) still writes a field the model was
         given as None; one it was not given stays out.
         """

@@ -1534,7 +1534,8 @@ deleted: restore it with a patch that frees the key. A table that composes
 behaviors restores through the behaviors' core
 ([below](#restore-a-row-that-has-behaviors)): each behavior may refuse the
 restore, and [Tree](/superschematic/guides/tree/#delete-and-restore) brings
-back the rows its delete took along.
+back the rows its delete took along. The patch applies to the restored row
+alone.
 
 An API serves both without code of yours: a list with
 `@tableOperation({ deleted: true })`, and a `POST` whose path ends in
@@ -4378,7 +4379,7 @@ base62 is one holder whichever route acquired the lease (#588).
   the token. A write presents it as the `Lease` entry of its
   preconditions, `{ Lease: { token } }`: an API's request in its body
   ([A table's leases](/superschematic/guides/api-routes/#a-tables-leases-retries-presence-and-budgets)),
-  a repository's update or delete in its options:
+  a repository's update, delete or restore in its options:
 
   ```ts
   const { token } = await sdk.job.lease.acquire(id, {});

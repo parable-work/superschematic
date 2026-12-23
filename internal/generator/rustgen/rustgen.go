@@ -83,6 +83,11 @@ type FieldInfo struct {
 	// through JSONFieldAdapter and a null is None.
 	KeepsJSONNull bool
 
+	// KeepsNull is true for a parameter of a behavior operation whose null
+	// is a value apart from absent (ir.BehaviorOperation.Nulls, #1360): an
+	// Option<Option<T>>, None when absent and Some(None) for null.
+	KeepsNull bool
+
 	// IsVersion marks the _version metadata field of a versioned table. It
 	// is always written and reads as 0 when absent, as Go decodes it.
 	IsVersion bool
@@ -585,7 +590,9 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		scalarTypes[scalar.CanonicalName] = scalar.RustType
 	}
 	output.Types = convertTypes(objectTypes, defaultEnums, enumLookup, discriminators, scalarTypes)
-	output.Types = append(output.Types, convertTypes(inputTypes, defaultEnums, enumLookup, discriminators, scalarTypes)...)
+	inputs := convertTypes(inputTypes, defaultEnums, enumLookup, discriminators, scalarTypes)
+	keepNulls(inputs, schema.BehaviorNulls())
+	output.Types = append(output.Types, inputs...)
 	if err := annotateVariantTypes(output.Types, schema, opts.Dependencies); err != nil {
 		return nil, err
 	}
@@ -1017,6 +1024,19 @@ func validateRenderedUnionDiscriminatorDefaults(types []TypeInfo, unions []Union
 		}
 	}
 	return nil
+}
+
+// keepNulls makes each field nulls names, by its type's name and its own, an
+// Option<Option<T>> that tells null from absent (FieldInfo.KeepsNull).
+func keepNulls(types []TypeInfo, nulls map[string]map[string]bool) {
+	for i := range types {
+		for j := range types[i].Fields {
+			if field := &types[i].Fields[j]; nulls[types[i].Name][field.Name] && !field.Required && !field.KeepsJSONNull {
+				field.KeepsNull = true
+				field.RustType = "Option<" + field.RustType + ">"
+			}
+		}
+	}
 }
 
 // convertTypes converts codegen.TypeInfo to rustgen.TypeInfo. scalarTypes

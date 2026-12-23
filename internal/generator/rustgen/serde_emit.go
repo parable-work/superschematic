@@ -47,6 +47,8 @@ type serdeField struct {
 	DefaultKind     serdeDefaultKind
 	DefaultFn       string
 	DeserializeWith string
+	// KeepsNull reads a present null as Some(None) (FieldInfo.KeepsNull).
+	KeepsNull bool
 }
 
 type serdeStructSpec struct {
@@ -420,6 +422,8 @@ func writeFieldArm(b *strings.Builder, indent string, idx int, f serdeField) {
 		fmt.Fprintf(b, "%s    }\n", indent)
 		fmt.Fprintf(b, "%s}\n", indent)
 		fmt.Fprintf(b, "%sf_%d = Some(map.next_value_seed(Seed%d)?);\n", indent, idx, idx)
+	} else if f.KeepsNull {
+		fmt.Fprintf(b, "%sf_%d = Some(Some(map.next_value()?));\n", indent, idx)
 	} else {
 		fmt.Fprintf(b, "%sf_%d = Some(map.next_value()?);\n", indent, idx)
 	}
@@ -465,6 +469,7 @@ func fieldsToSerdeSpec(module *ModuleOutput, name string, fields []FieldInfo, de
 			DefaultKind:     defaultKind,
 			DefaultFn:       defaultFn,
 			DeserializeWith: deWith,
+			KeepsNull:       f.KeepsNull,
 		}
 	}
 	return serdeStructSpec{

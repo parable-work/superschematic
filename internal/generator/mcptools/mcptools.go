@@ -120,7 +120,11 @@ type Tool struct {
 	Meta        map[string]any  `json:"_meta"`
 	Operation   string          `json:"operation"`
 	Arguments   []ToolArgument  `json:"arguments"`
-	Confirm     bool            `json:"confirm,omitempty"`
+	// EmptyBody reports whether the route requires a body none of whose
+	// members is required, as Tree's subtree does: a call that gives none of
+	// them sends {}, not no body, which the route refuses (#1360).
+	EmptyBody bool `json:"emptyBody,omitempty"`
+	Confirm   bool `json:"confirm,omitempty"`
 	// Autonomy is the operation's @autonomy: its class and its mode when no
 	// policy row names it; nil for an operation that declares none, which
 	// an agent run's gate holds as an internal write.
@@ -282,6 +286,7 @@ func Build(generator, schema string, api *apigen.APIOutput, routeOf func(operati
 		if err != nil {
 			return nil, fmt.Errorf("%s: MCP tool %s of %s: %w", generator, tool.MCP.Handle, schema, err)
 		}
+		routed.EmptyBody = emptyBodyOf(api, tool.OperationID, routed.Arguments, parameters.Required)
 		routed.Autonomy = autonomyOf(api, tool.OperationID)
 		routed.Task = taskOf(api, tool.OperationID)
 		// A tool whose policy the build's policy confirms runs once the
@@ -318,6 +323,23 @@ func Build(generator, schema string, api *apigen.APIOutput, routeOf func(operati
 		info.Tools = append(info.Tools, routed)
 	}
 	return info, nil
+}
+
+// emptyBodyOf is Tool.EmptyBody of the operation whose OpenAPI operation id
+// is operationID, given its tool's arguments and which are required.
+func emptyBodyOf(api *apigen.APIOutput, operationID string, arguments []ToolArgument, required []string) bool {
+	inBody := false
+	for _, argument := range arguments {
+		if argument.In == "body" {
+			if slices.Contains(required, argument.Key) {
+				return false
+			}
+			inBody = true
+		}
+	}
+	return inBody && slices.ContainsFunc(api.Endpoints, func(ep apigen.EndpointInfo) bool {
+		return ep.HandlerName == operationID && ep.InputRequired
+	})
 }
 
 // autonomyOf is the @autonomy of the operation whose OpenAPI operation id

@@ -37,11 +37,22 @@ type Refusal struct {
 	Class   string          `json:"class"`
 	Message string          `json:"message"`
 	Details json.RawMessage `json:"details,omitempty"`
+
+	// ended is whether the database ended the command's transaction, for
+	// TransactionEnded.
+	ended bool
 }
 
 func (r *Refusal) Error() string {
 	return string(r.Code) + ": " + r.Message
 }
+
+// TransactionEnded reports whether the refusal is a busy one the database
+// made by ending the transaction, a deadlock or a serialization failure, so
+// a batch may run its transaction again (#1360). The refusal does not
+// unwrap to the driver's error: a server that maps a database's errors
+// before it looks for a refusal would answer that one in its place.
+func (r *Refusal) TransactionEnded() bool { return r.ended }
 
 // AsRefusal is the refusal in err's chain, if any.
 func AsRefusal(err error) (*Refusal, bool) {

@@ -210,3 +210,53 @@ func TestQueryReadsEachRowsValues(t *testing.T) {
 		}
 	})
 }
+
+// A deadlock Postgres ends is the busy class (#1360): a restore that takes
+// its rows one at a time and a purge that deletes them in one statement may
+// each hold a row the other waits for. The error keeps its SQLSTATE, which
+// a batch runs again for.
+func TestPtServersADeadlockIsBusy(t *testing.T) {
+	db := setup(t)
+	ctx := context.Background()
+	one := make(chan struct{})
+	two := make(chan struct{})
+	run := func(first, then string, mine, other chan struct{}) error {
+		return db.InTx(ctx, func(tx *rulestest.Tx) error {
+			store := postgres.NewStore(tx.Postgres())
+			_, err := store.Apply(ctx, []rules.Statement{update(first, 1)})
+			close(mine)
+			if err != nil {
+				return err
+			}
+			<-other
+			_, err = store.Apply(ctx, []rules.Statement{update(then, 2)})
+			return err
+		})
+	}
+	ended := make(chan error, 2)
+	go func() { ended <- run("a", "b", one, two) }()
+	go func() { ended <- run("b", "a", two, one) }()
+	first, second := <-ended, <-ended
+	if (first == nil) == (second == nil) {
+		t.Fatalf("the transactions ended with %v and %v, want one of them ended", first, second)
+	}
+	err := errors.Join(first, second)
+	var pgErr *pgconn.PgError
+	if !errors.Is(err, rules.ErrBusy) || !errors.As(err, &pgErr) || pgErr.Code != "40P01" {
+		t.Errorf("err = %v, want the deadlock, as busy", err)
+	}
+}
+
+// The errors that are busy, raised by the server with each SQLSTATE: the
+// Rust adapter's busy class, and no other.
+func TestPtServersTheBusyClass(t *testing.T) {
+	db := setup(t)
+	for code, busy := range map[string]bool{"40001": true, "40P01": true, "55P03": true, "57014": true, "23505": false, "42501": false, "XX000": false} {
+		withStore(t, db, func(ctx context.Context, store rules.Store, _ *recordingTx, _ *rulestest.Tx) {
+			_, err := store.Apply(ctx, []rules.Statement{{Text: `DO $$ BEGIN RAISE EXCEPTION 'raised' USING ERRCODE = '` + code + `'; END $$`, Expect: rules.AnyRows}})
+			if err == nil || errors.Is(err, rules.ErrBusy) != busy {
+				t.Errorf("%s: err = %v, busy = %t, want %t", code, err, errors.Is(err, rules.ErrBusy), busy)
+			}
+		})
+	}
+}

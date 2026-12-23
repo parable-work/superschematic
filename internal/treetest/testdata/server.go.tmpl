@@ -1,0 +1,143 @@
+// The generated Go API {{ .API }} as a server treetest drives (#1360),
+// compiled in the API's module. It serves /_sql, which runs raw SQL on the
+// database's own connection, and /_start, after which it serves the API and
+// runs its behavior workers. It prints the port it listens on.
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+{{- if not .SQLite }}
+	_ "github.com/jackc/pgx/v5/stdlib"
+{{- end }}
+	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/http/go/worker"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	"go.uber.org/zap"
+{{- if .SQLite }}
+	_ "modernc.org/sqlite"
+{{- end }}
+
+	api "example.com/schemas/api/{{ .API }}"
+	orm "example.com/schemas/orm/{{ .DB }}"
+)
+
+func must[T any](value T, err error) T {
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "server:", err)
+		os.Exit(1)
+	}
+	return value
+}
+
+// callers reads a request's caller from its Authorization header, a user as
+// <subject>~<permissions>.
+func callers(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, _ := session.BearerToken(r.Header)
+		who, held, _ := strings.Cut(token, "~")
+		ctx := session.ContextWithCaller(r.Context(), session.Caller{Subject: who, Kind: access.KindUser})
+		ctx = session.ContextWithRoles(ctx, []session.Role{{ "{{" }}Name: "test", Permissions: strings.FieldsFunc(held, func(c rune) bool { return c == ',' }){{ "}}" }})
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func start(ctx context.Context) (http.Handler, error) {
+{{- if .SQLite }}
+	raw, err := sql.Open("sqlite", orm.SQLiteDSN(os.Getenv("SQLITE_FILE")))
+	if err != nil {
+		return nil, err
+	}
+	db, err := orm.OpenSQLite(ctx, raw)
+{{- else }}
+	db, err := orm.Connect(ctx, os.Getenv("APP_DSN"))
+{{- end }}
+	if err != nil {
+		return nil, err
+	}
+	logger := must(zap.NewDevelopment(zap.IncreaseLevel(zap.WarnLevel)))
+	router := chi.NewRouter()
+	router.Use(callers)
+	if err := api.RegisterRoutes(router, api.Config{DB: db, Logger: logger}); err != nil {
+		return nil, err
+	}
+	var queues []worker.Queue
+{{- range .Workers }}
+	queues = append(queues, api.{{ . }}Queues(db, logger)...)
+{{- end }}
+	go func() {
+		must(0, worker.RunAll(ctx, queues, worker.Options{Concurrency: 2, Idle: 50 * time.Millisecond}))
+	}()
+	return router, nil
+}
+
+func main() {
+	ctx := context.Background()
+{{- if .SQLite }}
+	admin := must(sql.Open("sqlite", orm.SQLiteDSN(os.Getenv("SQLITE_FILE"))))
+{{- else }}
+	admin := must(sql.Open("pgx", os.Getenv("ADMIN_DSN")))
+{{- end }}
+	admin.SetMaxOpenConns(1)
+	var app atomic.Value
+	mux := http.NewServeMux()
+	fail := func(w http.ResponseWriter, err error) bool {
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+		return err != nil
+	}
+	mux.HandleFunc("/_sql", func(w http.ResponseWriter, r *http.Request) {
+		var asked struct {
+			SQL  string
+			Read bool
+		}
+		if fail(w, json.NewDecoder(r.Body).Decode(&asked)) {
+			return
+		}
+		found := []string{}
+		if !asked.Read {
+			if _, err := admin.ExecContext(ctx, asked.SQL); fail(w, err) {
+				return
+			}
+		} else {
+			rows, err := admin.QueryContext(ctx, asked.SQL)
+			if fail(w, err) {
+				return
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var text string
+				if fail(w, rows.Scan(&text)) {
+					return
+				}
+				found = append(found, text)
+			}
+			if fail(w, rows.Err()) {
+				return
+			}
+		}
+		_ = json.NewEncoder(w).Encode(found)
+	})
+	mux.HandleFunc("/_start", func(w http.ResponseWriter, _ *http.Request) {
+		handler, err := start(ctx)
+		if !fail(w, err) {
+			app.Store(handler)
+			_, _ = w.Write([]byte("[]"))
+		}
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { app.Load().(http.Handler).ServeHTTP(w, r) })
+	listener := must(net.Listen("tcp", "127.0.0.1:0"))
+	fmt.Printf("port %d\n", listener.Addr().(*net.TCPAddr).Port)
+	must(0, http.Serve(listener, mux))
+}
