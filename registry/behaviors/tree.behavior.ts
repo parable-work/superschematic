@@ -58,7 +58,7 @@ enum TreeVeto {
 }
 
 interface MoveParams {
-  /** The new parent, null for the top. */
+  /** The new parent, null for the top. Every move names it. */
   parent: JsonSchema<string, { minLength: 1; maxLength: 256 }> | null;
   /** The row to move before, of the new parent. It needs the config's order. */
   before?: RowId;

@@ -190,8 +190,11 @@ test('the sidebar lists the pages inside a page once it is opened', async () => 
   press('ArrowRight');
   press('ArrowDown');
   expect(focused()).toBe('Expenses');
+  // Only a page with pages inside can be opened.
+  expect(item('Holidays')!.getAttribute('aria-expanded')).toBe('false');
+  expect(item('Expenses')!.hasAttribute('aria-expanded')).toBe(false);
   press('ArrowRight');
-  await until('the page known to have none inside', () => !item('Expenses')!.hasAttribute('aria-expanded'));
+  expect(focused()).toBe('Expenses');
   press('Enter');
   expect(opened).toEqual([ids['Expenses']!]);
   press('h');

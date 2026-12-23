@@ -4268,7 +4268,15 @@ func (r *{{ $repo }}) restoreThroughCore(ctx context.Context, id {{ .PrimaryKeyT
 	if err := rules.RunRestore(ctx, sqliteRulesHost(r.tx), {{ printf "%q" .TypeName }}, {{ .WireKey "id" }}, pg.corePatch(update), behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns{{ if .HasField "updatedAt" }}, NowColumns: []string{ {{- printf "%q" (.FieldColumn "updatedAt") -}} }{{ end }}{{ if .HasDeletedBy }}, RestoreClears: []string{ {{- printf "%q" (.FieldColumn "deletedBy") -}} }{{ end }}{{ if .Preconditions }}, Preconditions: behaviorPreconditions(ctx){{ end }}, ExpectedVersion: expectedVersion}); err != nil {
 		return nil, sqliteBehaviorError(err, {{ printf "%q" .TypeName }}, id)
 	}
+	{{- if and .AudienceWrites .AudienceWrites.Parent }}
+	restored, err := r.GetOne(ctx, id, nil)
+	if err != nil {
+		return nil, restoredOutOfReach(err, {{ printf "%q" .TypeName }}, id, {{ printf "%q" .AudienceWrites.Parent.Member }})
+	}
+	return restored, nil
+	{{- else }}
 	return r.GetOne(ctx, id, nil)
+	{{- end }}
 }
 {{- end }}
 {{- if not .NoUpsert }}

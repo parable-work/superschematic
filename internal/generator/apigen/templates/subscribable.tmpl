@@ -150,7 +150,7 @@ func subscribable{{ .HandlerName }}Route(cfg Config) *subscribableRoute {
 {{- end }}
 {{- end }}
 {{- if .TableRequiresCaller }}
-		requireTableCaller,
+		func(next gohttp.Handler) gohttp.Handler { return requireTableCaller(next.ServeHTTP) },
 {{- end }}
 	}
 	return &subscribableRoute{

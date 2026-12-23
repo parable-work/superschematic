@@ -129,6 +129,9 @@ func checkFilter(schema *ir.Schema, in Input, paths *filterPaths, owner string, 
 			continue
 		}
 		kind, problem := FilterFieldKind(schema, itemSchema, in, item, declared)
+		if op.TableOperation != nil && op.TableOperation.Deleted && deletionField(item, declared) {
+			problem = "which says when or by whom a row was deleted; a list of deleted rows is sorted by when, and filters by neither"
+		}
 		if problem != "" {
 			r.errorf("", "%s: filter argument %s names %s.%s, %s", owner, name, item.Name, declared.Name, problem)
 			continue
@@ -159,6 +162,11 @@ func fillFilterField(r *Result, owner, name string, field *ir.FilterField, kind 
 	return true
 }
 
+// deletionField reports whether a view's field says that its row is deleted.
+func deletionField(item *ir.TypeDef, field *ir.FieldDef) bool {
+	return item.Source != nil && (field.Name == sqlutil.AuditDeletedAt || field.Name == sqlutil.AuditDeletedBy)
+}
+
 // FilterFieldKind is the kind of filter a field of item takes (D106), one
 // of ir.FilterKinds, or the reason it takes none, worded to follow "names
 // Item.field, ". The kind is the one both ORMs give a column of the
@@ -180,7 +188,7 @@ func FilterFieldKind(schema, itemSchema *ir.Schema, in Input, item *ir.TypeDef, 
 		return "", "which is @computed: a behavior computes it at each row's read, and no column holds it, so the table cannot filter by it; a filter of one page in memory would answer wrong across pages"
 	case item.Source != nil && field.Virtual:
 		return "", "which is @virtual: no column of " + item.Source.Target + " holds it, so the table cannot filter by it"
-	case item.Source != nil && (field.Name == sqlutil.AuditDeletedAt || field.Name == sqlutil.AuditDeletedBy):
+	case deletionField(item, field):
 		// Who created a row, who last wrote it and when are filtered by
 		// as any id and time are (D108, D110): the repositories keep their
 		// filters. A deleted row is left out of every read.

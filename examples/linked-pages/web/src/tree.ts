@@ -163,8 +163,7 @@ export class PageTree {
       item.setAttribute('aria-label', page.title);
       item.setAttribute('aria-level', String(level));
       if (page.id === this.current) item.setAttribute('aria-current', 'page');
-      // Whether a page has pages inside is known once it has been opened.
-      if (inside?.length !== 0) item.setAttribute('aria-expanded', String(inside !== undefined));
+      if (page.holds) item.setAttribute('aria-expanded', String(inside !== undefined));
 
       const row = document.createElement('div');
       row.className = 'row';
@@ -213,7 +212,7 @@ export class PageTree {
     if (!id) return;
     const { classList } = event.target as HTMLElement;
     if (classList.contains('add')) return this.add(id);
-    if (classList.contains('twisty')) return this.toggle(id);
+    if (classList.contains('twisty') && this.page(id)?.holds) return this.toggle(id);
     this.focused = id;
     this.options.onOpen(id);
   }
@@ -312,6 +311,7 @@ export class PageTree {
       case 'End':
         return go(shown.at(-1));
       case 'ArrowRight':
+        if (!this.page(id)?.holds) return undefined;
         return opened ? go(first) : () => this.toggle(id, true);
       case 'ArrowLeft':
         return first ? () => this.toggle(id, false) : go(this.position(id).parent);

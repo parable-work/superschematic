@@ -456,6 +456,12 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		r.errorf("", "%s: a restore brings back a row a delete kept, and %s has no deletedAt: a delete removes its rows, and none is left to restore", owner, result.source.Name)
 		return
 	}
+	if (kind == ir.TableOperationDelete || kind == ir.TableOperationRestore) && len(op.TableOperation.By) > 0 && result.model.SoftDelete && implementsTree(result.source) {
+		// The rule is asked of the row the route names; Tree's delete and
+		// restore write the rows below it too (#1360).
+		r.errorf("", "%s: by names who may %s the row of its key, and Tree's %s of a %s takes the rows below it, which the rule is not asked of; hold the rows with @audience, whose reach every row a tree's delete takes is held to, or leave by out", owner, kind, kind, result.source.Name)
+		return
+	}
 	if op.TableOperation.Deleted {
 		checkDeletedList(owner, kind, result, r)
 	}
@@ -676,6 +682,11 @@ func checkDeletedList(owner, kind string, result *tableView, r *Result) {
 	case result.source.ReleasedOf != "" || !result.model.SoftDelete:
 		r.errorf("", "%s: deleted lists the rows a delete kept, and %s has no deletedAt: a delete removes its rows; leave deleted out", owner, result.source.Name)
 	}
+}
+
+// implementsTree reports whether the table's rows are a Tree.
+func implementsTree(td *ir.TypeDef) bool {
+	return slices.ContainsFunc(td.ImplementsBehaviors(), func(use ir.BehaviorRef) bool { return use.Name == treeBehavior })
 }
 
 // checkMemberColumn holds a member-list add/remove @tableOperation's member

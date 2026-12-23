@@ -1854,7 +1854,9 @@ server fences it on `If-Match`, as an update.
 
 On a table that composes [Tree](/superschematic/guides/tree/#delete-and-restore)
 a restore also brings back the rows its delete took along. The body
-applies to the restored row alone, and the answer is that row.
+applies to the restored row alone, and the answer is that row. A batch
+restores the rows in the order of its ids, and a row whose parent is
+still deleted comes back at the top: put parents first.
 
 It takes a [`batch`](#a-batch-of-rows), at
 `POST /api/folders/batch-restore-folder`. Its MCP tool says it is not
@@ -2172,7 +2174,9 @@ The loader holds the rule to the table. It fails the load for a rule on a
 route that admits a request with no caller (`@publicRoute`, or no guard
 at all), for a member the table does not have, for one that holds no
 subject (a number, a time, `updatedBy`, a secret, a field a behavior
-owns), for a rule over a projection, for an `overridePermission` with no
+owns), for a rule over a projection, for a delete or a restore of a table
+that composes [Tree](/superschematic/guides/tree/#delete-and-restore) and
+keeps its deleted rows, since each writes the rows below too, for an `overridePermission` with no
 `by`, and for a create whose rule names the table's key or a relation its
 path sets.
 

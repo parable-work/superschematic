@@ -115,7 +115,7 @@ function leave(): void {
 /** The open page was deleted, by whoever did. */
 function gone(): void {
   leave();
-  say('This page was deleted. It is in the trash.');
+  say('This page was deleted, or is no longer yours to edit. A deleted page is in the trash.');
   void around();
 }
 

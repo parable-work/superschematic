@@ -76,6 +76,7 @@ var cases = []struct {
 	{"two moves at once never close a cycle", nil, cycles},
 	{"a create under a row that is being deleted is never left live", nil, createAgainstDelete},
 	{"a delete that would take a row its caller may not write takes none", func(t Table) bool { return t.Levels }, outOfReach},
+	{"a restore its caller would lose the row by is refused, and takes a parent", func(t Table) bool { return t.Levels }, lostByRestore},
 	{"another tenant's rows are not found and not touched", func(t Table) bool { return t.Tenant }, otherTenant},
 	{"the history holds each row a command took", func(t Table) bool { return t.Versioned }, history},
 	{"a thousand rows", func(t Table) bool { return !t.Tenant }, thousand},
@@ -632,7 +633,7 @@ func purgeOverLive(t *testing.T, w *tree) {
 	w.exec(t, fmt.Sprintf("UPDATE %s SET deleted_at = %s WHERE CAST(id AS TEXT) = '%s'", w.Name, w.ago(), uuid(around)))
 	w.delete(t, root)
 	w.fallDue(t, root)
-	until(t, "the purge", func() bool { return w.rows(t, "over") == "over live child live; over live live" })
+	until(t, "the purge", func() bool { return w.rows(t, "over") == "over live live; over live child live" })
 	if parent := w.get(t, live).parent(); parent != "" {
 		t.Errorf("the live row is under %q, want the top", parent)
 	}
@@ -807,6 +808,25 @@ func outOfReach(t *testing.T, w *tree) {
 	}
 }
 
+// lostByRestore: a page that inherits its audience from a parent still in
+// the trash would come back at the top, its owner's alone.
+func lostByRestore(t *testing.T, w *tree) {
+	shared := body{"audience": "named", "audienceEdit": []string{base62(w.ben.id)}}
+	root := w.created(t, w.ann, "lost", "", shared)
+	child := w.created(t, w.ann, "lost child", root, body{"audience": "inherit"})
+	home := w.created(t, w.ann, "lost home", "", shared)
+	w.delete(t, child)
+	w.delete(t, root)
+	ben := func(sent body) answer {
+		return w.asks(t, request{as: w.ben, method: "POST", path: w.Plural + "/" + child + "/restore", body: sent})
+	}
+	want(t, ben(body{}), "403 forbidden")
+	want(t, ben(body{"parentId": nil}), "403 forbidden")
+	w.hold(t, "lost", "lost deleted; lost child deleted; lost home live")
+	want(t, ben(body{"parentId": home}), "200")
+	w.children(t, home, "lost child")
+}
+
 func otherTenant(t *testing.T, w *tree) {
 	root := w.created(t, w.eve, "theirs", "", nil)
 	w.created(t, w.eve, "theirs a", root, nil)
@@ -872,7 +892,11 @@ func history(t *testing.T, w *tree) {
 	if !slices.Equal(got, want) {
 		t.Errorf("the history holds %q, want %q", got, want)
 	}
-	t.Logf("actors of the tombstones: %q; ann is %s", w.read(t, "SELECT DISTINCT COALESCE(data->>'deleted_by', '') FROM "+w.Name+"_history WHERE operation = 'DELETE' AND data->>'title' LIKE 'history%'"), w.ann.id)
+	// A tombstone of a purge keeps who deleted the row.
+	who := w.read(t, "SELECT DISTINCT COALESCE(data->>'deleted_by', '') FROM "+w.Name+"_history WHERE operation = 'DELETE' AND data->>'title' LIKE 'history%'")
+	if !slices.Equal(who, []string{w.ann.id}) {
+		t.Errorf("the tombstones name %q, want ann, %s", who, w.ann.id)
+	}
 }
 
 func thousand(t *testing.T, w *tree) {

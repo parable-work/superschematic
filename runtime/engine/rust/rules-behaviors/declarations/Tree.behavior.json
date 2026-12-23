@@ -84,7 +84,7 @@
             "type": "string"
           },
           "parent": {
-            "description": "The new parent, null for the top.",
+            "description": "The new parent, null for the top. Every move names it.",
             "maxLength": 256,
             "minLength": 1,
             "type": [

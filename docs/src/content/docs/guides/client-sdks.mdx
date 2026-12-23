@@ -434,7 +434,7 @@ An SDK leaves an unset `from` out of the body.
 A few parameters take null as a value of its own: `null` as the `parent`
 of [Tree](/superschematic/guides/tree/#move-a-row)'s `moveTo` is the top,
 and a `moveTo` with no `parent` is refused (#1360). Each SDK tells the two
-apart:
+apart in the input of a behavior's operation:
 
 | Language | Left out | Null |
 | --- | --- | --- |
@@ -442,6 +442,10 @@ apart:
 | TypeScript | `{}`, or `{ parent: undefined }` | `{ parent: null }` |
 | Python | `PageTreeMoveToInput()` | `PageTreeMoveToInput(parent=None)` |
 | Rust | `parent: None` | `parent: Some(None)`; a value is `Some(Some(id))` |
+
+The body of an update or a restore of a `@tableOperation` is not one of
+these. There the Go, Python and Rust SDKs leave a null out, so the field
+keeps its value. The TypeScript SDK sends it.
 
 A behavior the table implements, rather than one on a field, puts its
 operations under a member named for the behavior, in each language's case

@@ -113,7 +113,8 @@ discards the draft. The binding then shows the server's document.
 
 The sidebar lists the pages at the top, and the pages inside a page when a
 person opens it. Each is one list, filtered by `parentId`. It comes in the
-order people gave the pages, because `Page` has a `rank`:
+order people gave the pages, because `Page` has a `rank`. A second list, of
+the pages inside any of those, tells which of them get an arrow:
 
 <Snippet example="linked-pages" file="web/src/wiki.ts" from="/** The pages inside a page" to="return ancestors.map" />
 

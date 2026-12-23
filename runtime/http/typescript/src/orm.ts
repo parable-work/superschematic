@@ -7264,7 +7264,16 @@ class TableRepository implements PlainRepository<Values> {
       }
       throw error;
     }
-    return this.getOne(id);
+    const parent = this.def.audience?.parent;
+    if (parent === undefined) return this.getOne(id);
+    try {
+      return await this.getOne(id);
+    } catch (error) {
+      if (!(error instanceof NotFoundError)) throw error;
+      // The row inherited its audience from a parent it did not come back
+      // under, so its caller would lose it: the restore writes nothing.
+      throw Object.assign(new AccessRefusedError(`${this.def.name} ${String(id)}: restored without a live ${parent.column}, the caller could not read the row; name one`), { cause: error });
+    }
   }
 
   /** error as the repository throws it: the core's not_found of the row as NotFoundError, as the repository's own statements throw it. */

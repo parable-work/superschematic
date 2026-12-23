@@ -1860,6 +1860,23 @@ impl<C: Client> Runner<'_, C> {
                 }
                 other => self.core_miss(other, key),
             })?;
+        if let Some(parent) = self.table.audience.as_ref().and_then(|a| a.parent.as_ref()) {
+            // The row inherited its audience from a parent it did not come
+            // back under, so its caller would lose it: the restore writes
+            // nothing.
+            self.require_reach(key, false).await.map_err(|err| match err {
+                Error::NotFound(_) => Error::AccessRefused {
+                    message: format!(
+                        "{} {}: restored without a live {}, the caller could not read the row; name one",
+                        self.table.name,
+                        text_of(key),
+                        parent.member
+                    ),
+                    needs: None,
+                },
+                other => other,
+            })?;
+        }
         self.read_back(key).await
     }
 

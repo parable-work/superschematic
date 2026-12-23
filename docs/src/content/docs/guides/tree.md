@@ -95,6 +95,9 @@ is `{ parent, position }`.
 The caller must be able to write the new parent. A move among the rows
 of one parent asks only for the row.
 
+At the top, a row that inherits its audience is its owner's alone. Someone
+else who moves it there can no longer read it.
+
 An update that changes the parent field is a move too. It puts the row
 last.
 
@@ -142,6 +145,11 @@ A delete is refused when it would take a row the caller may not write,
 one the caller cannot even see among them. The refusal says that there
 is such a row and does not name it.
 
+A route's [row rule](/superschematic/guides/api-routes/#row-rules) is
+asked of the row the route names, not of the rows below it. So the load
+refuses `by` on a delete or a restore of a tree with `deletedAt`. Say who
+may write the rows with `@audience`.
+
 A restore of the row brings back what its delete took:
 
 - A page that was deleted before its parent was stays in the trash.
@@ -151,6 +159,9 @@ A restore of the row brings back what its delete took:
   below.
 - When the parent is not live, the row comes back at the top. Name a
   live parent in the restore to put it elsewhere.
+- A row that inherits its audience has only its owner's at the top. A
+  restore that would leave its caller unable to read the row is
+  `403 forbidden` and changes nothing. Name a live parent.
 - With `order`, the row keeps its position under its old parent
   ([Ordered](/superschematic/guides/ordered/#move-a-row)).
 

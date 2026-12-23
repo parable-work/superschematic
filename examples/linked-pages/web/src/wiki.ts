@@ -8,6 +8,8 @@ export interface TreePage {
   readonly id: string;
   readonly title: string;
   readonly parentId?: string | null;
+  /** Whether there are pages inside it. */
+  readonly holds?: boolean;
 }
 
 export interface DeletedPage {
@@ -46,12 +48,18 @@ export class Wiki {
 
   /** The pages inside a page, or those at the top, in the order people gave them. */
   async pagesIn(parent: string | null): Promise<TreePage[]> {
-    const pages = [];
+    const pages: TreePage[] = [];
     for await (const page of this.sdk.pages.listPagesAll({ where: { parentId: parent ?? { isNull: true } } })) {
       this.titles.set(page.id, page.title);
       pages.push(page);
     }
-    return pages;
+    // The pages one level further down say which of these have any.
+    const holding = new Set<string>();
+    for (let at = 0; at < pages.length; at += 50) {
+      const ids = pages.slice(at, at + 50).map(page => page.id);
+      for await (const page of this.sdk.pages.listPagesAll({ where: { parentId: { in: ids } } })) if (page.parentId) holding.add(page.parentId);
+    }
+    return pages.map(page => ({ ...page, holds: holding.has(page.id) }));
   }
 
   /** The pages a page is in, from the top down. */
