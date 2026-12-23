@@ -135,7 +135,7 @@ macro_rules! cases {
         // Its name was taken while it was deleted, so a restore gives
         // another in the same statement.
         delete!(&plans);
-        create!({"name": "Plans"});
+        let _ = create!({"name": "Plans"});
         if setup == "SQLite" {
             // A failed statement ends a transaction on Postgres.
             assert_eq!(said(&restore!(alice, &plans, {})), "failed", "{setup}: a name another row took");
@@ -177,7 +177,7 @@ macro_rules! cases {
         $run!($open!(alice).slip().unwrap().untyped().delete_one(&slip, &none)).expect("delete the slip");
         assert_eq!(said(&$run!($open!(beta).slip().unwrap().untyped().restore(&slip, &nothing, &none))), "not found", "{setup}");
         let refused = $run!($open!(alice).slip().unwrap().untyped().restore(&slip, &nothing, &none));
-        assert!(matches!(&refused, Err(Error::Invalid(message)) if message.contains("composes behaviors")), "{setup}: {refused:?}");
+        assert!(matches!(&refused, Err(Error::Definition(message)) if message.contains("composes behaviors")), "{setup}: {refused:?}");
 
         // Who reads a deleted row and may not write it is refused the
         // level, and who does not see it finds none.
