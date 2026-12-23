@@ -58,10 +58,12 @@
 //!
 //! `copy` makes new rows through the table's own create, so every use
 //! initializes each afresh and every guard is asked. The key, what a write
-//! stamps, the audience and unique fields are left out ([`superschematic_rules::FieldSpec::uncopied`]),
-//! and an own field that names the row's owner holds the caller
-//! ([`superschematic_rules::FieldSpec::owner`]). It only reads the rows it copies: it writes beside
-//! its row, and new rows alone ([`superschematic_rules::OperationDecl::creates`]).
+//! stamps, the audience and unique fields are left out
+//! ([`superschematic_rules::FieldSpec::uncopied`]), and an own field that
+//! names the row's owner holds the caller
+//! ([`superschematic_rules::FieldSpec::owner`]). It only reads the rows it
+//! copies: it writes beside its row, and new rows alone
+//! ([`superschematic_rules::OperationDecl::creates`]).
 //! In a document (a RichText field) a reference to a row of the copied part
 //! names its copy, and comment marks go, since their threads stay behind. A
 //! row its caller may not read is left out with everything below it.
