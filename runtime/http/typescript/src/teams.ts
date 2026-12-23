@@ -1,6 +1,6 @@
 import { derivePrincipal, type Authenticator, type Principal } from './auth.js';
 import type { RequestContext } from './operation.js';
-import { ormDialect } from './orm.js';
+import { heldQuery, ormDialect, ormTenantScope } from './orm.js';
 import { SingleflightCache } from './singleflight.js';
 import { uuidToDb, uuidValue } from './uuid.js';
 
@@ -27,7 +27,7 @@ audience is.
 
 /** The options of teamAuthenticator. */
 export interface TeamAuthenticatorOptions {
-  /** The generated ORM of a database with a @teamMembers table, which the teams are read through as the system actor. */
+  /** The generated ORM of a database with a @teamMembers table, which the teams are read through, in the request's tenant where the table is a tenant's. */
   readonly orm: object;
   /** The authenticator whose principal gets its teams; every request goes to it. */
   readonly inner: Authenticator;
@@ -47,11 +47,6 @@ interface TeamsDefinition {
   readonly teams?: string;
 }
 
-interface OrmShape {
-  asSystem(): OrmShape;
-  query(text: string, values: readonly unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
-}
-
 /** The statement of orm's @teamMembers table, or undefined for an ORM with none. */
 function teamsStatement(orm: object): string | undefined {
   for (const value of Object.values(orm)) {
@@ -69,17 +64,20 @@ export function hasTeamMembers(orm: object): boolean {
 /**
  * The teams ids are members of, directly or through another team, once
  * each, by their keys as the database writes them, read through orm's
- * @teamMembers table as the system actor (#735). An id that is no UUID
- * belongs to no team; a cycle in the membership ends the read.
+ * @teamMembers table whoever acts (#735). An id that is no UUID belongs to
+ * no team; a cycle in the membership ends the read.
+ *
+ * Row-level security holds the read to orm's tenant, bound or ambient.
+ * With none it shows no team, unless orm is the system's: a caller is
+ * authenticated here, so the read does not bypass the policies itself.
  */
 export async function teamsOf(orm: object, ids: readonly string[]): Promise<string[]> {
   const statement = teamsStatement(orm);
   if (statement === undefined) throw new TypeError('teamsOf: the ORM has no @teamMembers table');
   const starts = ids.filter(id => uuidValue(id) !== undefined).map(id => uuidToDb(id));
   if (starts.length === 0) return [];
-  const db = (orm as OrmShape).asSystem();
   const param = ormDialect(orm) === 'sqlite' ? JSON.stringify(starts) : starts;
-  const { rows } = await db.query(statement, [param]);
+  const { rows } = await heldQuery(orm, statement, [param]);
   return rows.map(row => uuidToDb(String(row.id)));
 }
 
@@ -104,7 +102,7 @@ export function teamAuthenticator(options: TeamAuthenticatorOptions): Authentica
     const ids = [principal.subject];
     if (principal.kind === 'agent' && principal.actingFor?.subject) ids.push(principal.actingFor.subject);
     const teams = cache
-      ? await cache.getOrLoad(ids.slice().sort().join(','), async loadCtx => {
+      ? await cache.getOrLoad([ormTenantScope(orm).tenant?.tenantId ?? '', ...ids.slice().sort()].join(','), async loadCtx => {
           loadCtx.markCheckout();
           return teamsOf(orm, ids);
         })

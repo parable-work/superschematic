@@ -201,10 +201,12 @@ mod pg {
         audience_conditions, AccessCaller, Audience, Bound, Definition, Dialect, Error,
         FindOptions, OrderBy, Values, ACCESS_GRANTS, ACCESS_ROLES,
     };
-    use super::super::pg::{bound, param, rank_index, scope_forms, RankInput, RankedIndex};
+    use super::super::pg::{
+        bound, index_as_system, param, rank_index, scope_forms, RankInput, RankedIndex,
+    };
     #[cfg(feature = "server")]
     use super::super::shared::query_pairs;
-    use super::super::shared::text_of;
+    use super::super::shared::{source_is_tenant_scoped, text_of};
     use super::super::{
         index_search, postgres_query, search_plan, search_sources_of, whole_for, Indexed,
         SearchIndexing, SearchOptions, SearchableDefinition, MAX_LIMIT, MAX_OFFSET,
@@ -412,6 +414,22 @@ mod pg {
         Ok(out)
     }
 
+    /// Every live grant, read as the system in a transaction of its own,
+    /// which row-level security needs to show a tenant's.
+    async fn live_grants<S: GenericClient + Sync>(
+        client: &mut S,
+        definition: &Definition,
+        context: &str,
+    ) -> Result<Vec<CopiedGrant>, Error> {
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|err| failure(context, &err))?;
+        let grants = grants_of(&Repositories::new(&tx, definition)?.as_system(), None).await?;
+        tx.commit().await.map_err(|err| failure(context, &err))?;
+        Ok(grants)
+    }
+
     fn grant_reach_entries(grant: &GrantReach) -> Vec<String> {
         let id = id_key(&grant.id);
         let mut out = vec![id.clone()];
@@ -496,10 +514,7 @@ mod pg {
         }
         let owned_grants = match grants {
             Some(live) => live.to_vec(),
-            None => {
-                let system = Repositories::new(&*client, definition)?.as_system();
-                grants_of(&system, None).await?
-            }
+            None => live_grants(client, definition, "index_environment_search").await?,
         };
         let failed = |err: &tokio_postgres::Error| failure("index_environment_search", err);
         let read_sql = format!(
@@ -518,8 +533,10 @@ mod pg {
              WHERE e.version < EXCLUDED.version"
         );
         let unique: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+        let tenant_scoped = source_is_tenant_scoped(definition, table, d);
         for key in unique {
             let tx = client.transaction().await.map_err(|err| failed(&err))?;
+            index_as_system(&tx, tenant_scoped).await?;
             tx.execute(
                 "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))",
                 &[&grants_lock(copy.database)],
@@ -824,10 +841,8 @@ mod pg {
         let env_def =
             resolve_index_definition(copy.index.definition, "reindex_environment_search")?;
         let batch = batch.unwrap_or(500).max(1);
-        let grants = {
-            let system = Repositories::new(&*client, definition)?.as_system();
-            grants_of(&system, None).await?
-        };
+        let failed = |err: &tokio_postgres::Error| failure("reindex_environment_search", err);
+        let grants = live_grants(client, definition, "reindex_environment_search").await?;
         let mut count: u64 = 0;
         let delete_sql = format!(
             "DELETE FROM {} WHERE database = $1 AND source_table = $2 AND (text_hash IS NULL OR NOT (source_key = ANY($3::text[])))",
@@ -837,6 +852,7 @@ mod pg {
             if tables.is_some_and(|wanted| !wanted.iter().any(|t| t == table)) {
                 continue;
             }
+            let tenant_scoped = source_is_tenant_scoped(definition, table, d);
             let mut kept: Vec<Value> = Vec::new();
             let mut after: Option<String> = None;
             loop {
@@ -859,7 +875,10 @@ mod pg {
                         ],
                     ),
                 };
-                let rows = query_rows(&*client, &sql, &args).await?;
+                let tx = client.transaction().await.map_err(|err| failed(&err))?;
+                index_as_system(&tx, tenant_scoped).await?;
+                let rows = query_rows(&tx, &sql, &args).await?;
+                tx.commit().await.map_err(|err| failed(&err))?;
                 let keys: Vec<String> = rows.iter().map(|row| text_of(&row[0])).collect();
                 let copied = copy_rows(
                     client,

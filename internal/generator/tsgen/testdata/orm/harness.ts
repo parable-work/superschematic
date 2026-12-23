@@ -18,14 +18,14 @@ export interface TestDatabase {
 
 let schemas = 0;
 
-/** A schema of its own, prefix and a counter, create.sql applied. */
-export async function database(prefix: string): Promise<TestDatabase> {
+/** A schema of its own, prefix and a counter, create.sql applied: the package's, or the one at createSQL. */
+export async function database(prefix: string, createSQL = new URL('./create.sql', import.meta.url)): Promise<TestDatabase> {
   const schema = `${prefix}_${process.pid}_${Date.now()}_${++schemas}`;
   const admin = new pg.Client({ connectionString: dsn });
   await admin.connect();
   await admin.query(`CREATE SCHEMA ${schema}`);
   const pool = new pg.Pool({ connectionString: dsn, options: `-c search_path=${schema},public`, max: 4 });
-  await pool.query(readFileSync(new URL('./create.sql', import.meta.url), 'utf8'));
+  await pool.query(readFileSync(createSQL, 'utf8'));
   return {
     schema,
     pool,
@@ -62,3 +62,31 @@ export function recording(pool: pg.Pool): { pool: OrmPool; statements: string[] 
 export const alice = 'TKbHsHDO6x9RCjbs5c2u4';
 export const aliceHyphenated = '0f8b6c4e-1b2a-4c3d-9e8f-123456789abc';
 export const bob = '1JwchoUsfFfo9IGmolouwH';
+
+/** A pool on a test database as a role row-level security holds: no superuser, and none that bypasses its policies. */
+export interface HeldDatabase {
+  readonly pool: pg.Pool;
+  /** Ends the pool and drops the role. */
+  drop(): Promise<void>;
+}
+
+/** A role of db's own that row-level security holds, granted its schema's tables and sequences, and a pool as it. */
+export async function heldBy(db: TestDatabase): Promise<HeldDatabase> {
+  const role = `${db.schema}_held`;
+  await db.pool.query(`CREATE ROLE ${role} LOGIN PASSWORD 'tenancy' NOSUPERUSER NOBYPASSRLS`);
+  await db.pool.query(`GRANT USAGE ON SCHEMA ${db.schema} TO ${role}`);
+  await db.pool.query(`GRANT ALL ON ALL TABLES IN SCHEMA ${db.schema} TO ${role}`);
+  await db.pool.query(`GRANT ALL ON ALL SEQUENCES IN SCHEMA ${db.schema} TO ${role}`);
+  const url = new URL(dsn);
+  url.username = role;
+  url.password = 'tenancy';
+  const pool = new pg.Pool({ connectionString: url.toString(), options: `-c search_path=${db.schema},public`, max: 4 });
+  return {
+    pool,
+    async drop() {
+      await pool.end();
+      await db.pool.query(`DROP OWNED BY ${role}`);
+      await db.pool.query(`DROP ROLE ${role}`);
+    },
+  };
+}

@@ -354,6 +354,11 @@ CREATE POLICY "project_tenant_isolation" ON "project"
   clears the setting automatically when the transaction commits or rolls back.
   A pooled connection returned to `pgxpool`, `pg`, `deadpool_postgres`, or
   Hyperdrive never leaks one tenant's setting into another request.
+- In TypeScript, `teamAuthenticator` and `moderationAuthenticator` read a
+  caller's teams and restrictions in the tenant the request resolved, which
+  the tenant middleware does before authentication. With no tenant resolved
+  they find none, and never bypass the policies: a caller is not held to
+  another tenant's restriction.
 
 ### Fail-closed ORM operations and explicit scoping
 

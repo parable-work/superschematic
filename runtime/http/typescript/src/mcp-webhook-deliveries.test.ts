@@ -349,16 +349,18 @@ for (const backend of backends) {
       // An ORM, or a transaction of one, with a @teamMembers table, whose
       // Ticket "open" anyone reads and "named" a member of the team alone,
       // as an audience that names the team admits it.
-      const ormNamed = (label: string) => ({
-        teamMembers: { def: { name: 'TeamMember', key: 'id', access: 'teamMembers', teams: 'SELECT team_id AS id FROM team_member WHERE member_id = ANY($1)' } },
-        asSystem: () => ({
-          query: async (_text: string, values: readonly unknown[]) => {
-            reads.push(label);
-            // SQLite's statement takes the ids as JSON text.
-            const ids = (typeof values[0] === 'string' ? JSON.parse(values[0]) : values[0]) as string[];
-            return { rows: [...membership].filter(([, held]) => ids.some(id => held.has(id))).map(([id]) => ({ id })) };
-          },
-        }),
+      const teamsStatement = 'SELECT team_id AS id FROM team_member WHERE member_id = ANY($1)';
+      const ormNamed = (label: string, run?: QueueQueryable['query']) => ({
+        teamMembers: { def: { name: 'TeamMember', key: 'id', access: 'teamMembers', teams: teamsStatement } },
+        query: async (text: string | Parameters<QueueQueryable['query']>[0], values: readonly unknown[] = []) => {
+          // publishIn's own statements, in a transaction.
+          if (typeof text !== 'string') return run!(text);
+          expect(text).toBe(teamsStatement);
+          reads.push(label);
+          // SQLite's statement takes the ids as JSON text.
+          const ids = (typeof values[0] === 'string' ? JSON.parse(values[0]) : values[0]) as string[];
+          return { rows: [...membership].filter(([, held]) => ids.some(id => held.has(id))).map(([id]) => ({ id })) };
+        },
         as: (principal: Principal) => ({
           tickets: {
             def: { name: 'Ticket', key: 'id' },
@@ -394,7 +396,8 @@ for (const backend of backends) {
       reads.length = 0;
       const sql = mcpSqlOf(db);
       const inTx = await sql.transaction(async tx => {
-        const orm = Object.assign(ormTxOver({ query: async config => ({ rows: (await tx.query(config.text.replace(/\$\d+/g, '?'), config.values as never)).rows }) }, tx.dialect), ormNamed('tx'));
+        const over = ormTxOver({ query: async config => ({ rows: (await tx.query(config.text.replace(/\$\d+/g, '?'), config.values as never)).rows }) }, tx.dialect);
+        const orm = Object.assign(over, ormNamed('tx', over.query.bind(over)));
         return store.publishIn(orm, 'ticket.changed', { id: 'named' }, { subjectTable: 'Ticket', subjectKey: 'named' });
       });
       expect(await sentFor(inTx.cursor)).toEqual(['member']);

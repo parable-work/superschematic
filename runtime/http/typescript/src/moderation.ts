@@ -2,8 +2,9 @@ import { covers, unwrapPrincipal, type Authenticator, type Principal } from './a
 import type { MemoryStore, Ref, Subscription } from './memorystore.js';
 import type { RequestContext } from './operation.js';
 import { decodeCursor, encodeCursor, refusedCursor, type Page, type PageRequest } from './page.js';
-import { ormDialect } from './orm.js';
+import { heldQuery, ormDialect, ormTenantScope } from './orm.js';
 import { HttpProblem, badRequest, conflict, forbidden, internal, notFound, unauthorized } from './problem.js';
+import { NoTenantError } from './tenancy.js';
 import { uuidToDb, uuidValue } from './uuid.js';
 
 /*
@@ -191,6 +192,8 @@ interface ModerationTableDef {
   readonly table: string;
   readonly moderation?: 'reports' | 'restrictions' | 'audit' | 'escalations';
   readonly key?: string;
+  readonly tenantScoped?: boolean;
+  readonly tenantColumn?: string;
   readonly columns?: readonly { readonly field: string; readonly column: string }[];
   readonly moderationConfig?: {
     readonly reasons: readonly string[];
@@ -237,6 +240,37 @@ function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 
+/** The tenant's column of a table of orm's, quoted, and the tenant orm is in, bound or ambient. */
+interface TableTenant {
+  readonly column: string;
+  readonly id: string | undefined;
+}
+
+/**
+ * The tenant a statement over a table, by its SQL name, keeps to (#923);
+ * undefined for a table that is no tenant's. A caller is authenticated
+ * here, so with no tenant resolved a statement never bypasses row-level
+ * security, which then shows it no row: a bypass would hold a caller to
+ * another tenant's restriction.
+ */
+function tenantOf(orm: object, table: string): TableTenant | undefined {
+  for (const value of Object.values(orm)) {
+    const def = (value as { def?: ModerationTableDef } | null | undefined)?.def;
+    if (def?.table !== table) continue;
+    if (!def.tenantScoped) return undefined;
+    return { column: quoteIdent(def.tenantColumn ?? 'tenant_id'), id: ormTenantScope(orm).tenant?.tenantId };
+  }
+  return undefined;
+}
+
+/** The condition that keeps a statement to its table's tenant, whose id it adds to params; none for a table that is no tenant's or with no tenant resolved. */
+function andTenant(orm: object, table: string, dialect: 'postgres' | 'sqlite', params: unknown[]): string {
+  const tenant = tenantOf(orm, table);
+  if (tenant?.id === undefined) return '';
+  params.push(tenant.id);
+  return ` AND ${tenant.column} = ${dialect === 'sqlite' ? '?' : `$${params.length}`}`;
+}
+
 function toIsoString(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (value instanceof Date) return value.toISOString();
@@ -267,7 +301,6 @@ export function ormRestrictionReader(
   const dialect = explicitDialect ?? ormDialect(orm);
   return async (subjects, scopeId, now) => {
     if (subjects.length === 0) return null;
-    const db = (orm as OrmShape).asSystem();
     const nowIso = now.toISOString();
     const nowMs = now.getTime();
     const table = quoteIdent(tableName);
@@ -276,11 +309,13 @@ export function ormRestrictionReader(
     if (dialect === 'sqlite') {
       const placeholders = subjects.map(() => '?').join(', ');
       const sql = `SELECT id, scope_id, principal_id, kind, sanitized_reason, starts_at, expires_at, revoked_at FROM ${table} WHERE principal_id IN (${placeholders}) AND revoked_at IS NULL AND (scope_id = '' OR scope_id = ?)`;
-      const result = await db.query(sql, [...subjects, scopeId]);
+      const params: unknown[] = [...subjects, scopeId];
+      const result = await heldQuery(orm, sql + andTenant(orm, tableName, dialect, params), params);
       rows = result.rows;
     } else {
       const sql = `SELECT id, scope_id, principal_id, kind, sanitized_reason, starts_at, expires_at, revoked_at FROM ${table} WHERE principal_id = ANY($1::text[]) AND revoked_at IS NULL AND starts_at <= $2::timestamptz AND (expires_at IS NULL OR expires_at > $2::timestamptz) AND (scope_id = '' OR scope_id = $3)`;
-      const result = await db.query(sql, [subjects, nowIso, scopeId]);
+      const params: unknown[] = [subjects, nowIso, scopeId];
+      const result = await heldQuery(orm, sql + andTenant(orm, tableName, dialect, params), params);
       rows = result.rows;
     }
 
@@ -642,6 +677,19 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
 
   const ph = (index: number): string => (dialect === 'sqlite' ? '?' : `$${index}`);
 
+  /** Inserts a row by its columns into a table, in the tenant orm is in where the table is a tenant's. */
+  const insertRow = async (db: object, table: string, row: Readonly<Record<string, unknown>>): Promise<void> => {
+    const columns = Object.keys(row);
+    const values = Object.values(row);
+    const tenant = tenantOf(orm, table);
+    if (tenant) {
+      if (tenant.id === undefined) throw new NoTenantError(`moderation: inserting into the tenant-scoped table ${table} requires an active TenantContext`);
+      columns.push(tenant.column);
+      values.push(tenant.id);
+    }
+    await heldQuery(db, `INSERT INTO ${quoteIdent(table)} (${columns.join(', ')}) VALUES (${values.map((_, i) => ph(i + 1)).join(', ')})`, values);
+  };
+
   const readTargetRow = async (
     as: Principal,
     targetType: string,
@@ -665,10 +713,11 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
     const sqlTable = targetCfg?.sqlTable ?? found?.table;
     if (!sqlTable) return null;
     const keyCol = targetCfg?.keyColumn ?? found?.def.key ?? 'id';
-    const db = (orm as OrmShape).asSystem();
-    const { rows } = await db.query(
-      `SELECT * FROM ${quoteIdent(sqlTable)} WHERE ${quoteIdent(keyCol)} = ${ph(1)} LIMIT 1`,
-      [targetId]
+    const params: unknown[] = [targetId];
+    const { rows } = await heldQuery(
+      orm,
+      `SELECT * FROM ${quoteIdent(sqlTable)} WHERE ${quoteIdent(keyCol)} = ${ph(1)}${andTenant(orm, sqlTable, dialect, params)} LIMIT 1`,
+      params
     );
     return rows[0] ?? null;
   };
@@ -718,23 +767,19 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
     const reportId = randomUuid();
     const nowIso = now().toISOString();
 
-    const db = (orm as OrmShape).asSystem();
     try {
-      await db.query(
-        `INSERT INTO ${quoteIdent(reportsTable)} (id, scope_id, target_type, target_id, target_author_id, reporter_id, reason, note, status, created_at) VALUES (${ph(1)}, ${ph(2)}, ${ph(3)}, ${ph(4)}, ${ph(5)}, ${ph(6)}, ${ph(7)}, ${ph(8)}, ${ph(9)}, ${ph(10)})`,
-        [
-          reportId,
-          scopeId,
-          input.targetType,
-          input.targetId,
-          targetAuthorId,
-          as.subject,
-          input.reason,
-          input.note ?? null,
-          'open',
-          nowIso,
-        ]
-      );
+      await insertRow(orm, reportsTable, {
+        id: reportId,
+        scope_id: scopeId,
+        target_type: input.targetType,
+        target_id: input.targetId,
+        target_author_id: targetAuthorId,
+        reporter_id: as.subject,
+        reason: input.reason,
+        note: input.note ?? null,
+        status: 'open',
+        created_at: nowIso,
+      });
     } catch (err) {
       if (isUniqueConstraintError(err)) {
         throw conflict('You already have an open report on this item', {
@@ -755,14 +800,15 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
       throw forbidden(`Insufficient permissions: requires ${reqPerm}`);
     }
     const scopeId = scopeOfPrincipal(as, opts.scopeId);
-    const db = (orm as OrmShape).asSystem();
     const params: unknown[] = [scopeId, 'open'];
     let where = `scope_id = ${ph(1)} AND status = ${ph(2)}`;
     if (opts.targetType) {
       params.push(opts.targetType);
       where += ` AND target_type = ${ph(params.length)}`;
     }
-    const { rows } = await db.query(
+    where += andTenant(orm, reportsTable, dialect, params);
+    const { rows } = await heldQuery(
+      orm,
       `SELECT id, target_type, target_id, target_author_id, reporter_id, reason, note, created_at FROM ${quoteIdent(reportsTable)} WHERE ${where} ORDER BY created_at DESC`,
       params
     );
@@ -824,9 +870,11 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
       let activeRestrictionKind: string | undefined;
       let activeRestrictionExpiresAt: string | undefined;
       if (g.targetAuthorId) {
-        const hist = await db.query(
-          `SELECT id, kind, expires_at, revoked_at, starts_at FROM ${quoteIdent(restrictionsTable)} WHERE principal_id = ${ph(1)} AND (scope_id = '' OR scope_id = ${ph(2)})`,
-          [g.targetAuthorId, scopeId]
+        const histParams: unknown[] = [g.targetAuthorId, scopeId];
+        const hist = await heldQuery(
+          orm,
+          `SELECT id, kind, expires_at, revoked_at, starts_at FROM ${quoteIdent(restrictionsTable)} WHERE principal_id = ${ph(1)} AND (scope_id = '' OR scope_id = ${ph(2)})${andTenant(orm, restrictionsTable, dialect, histParams)}`,
+          histParams
         );
         priorRestrictionsCount = hist.rows.length;
         const active = await reader([g.targetAuthorId], scopeId, nowDate);
@@ -894,9 +942,11 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
 
     // Pre-check hierarchy guardrail before mutating anything.
     const dbSys = (orm as OrmShape).asSystem();
-    const openReportsRes = await dbSys.query(
-      `SELECT id, reporter_id, target_author_id FROM ${quoteIdent(reportsTable)} WHERE scope_id = ${ph(1)} AND target_type = ${ph(2)} AND target_id = ${ph(3)} AND status = ${ph(4)}`,
-      [scopeId, input.targetType, input.targetId, 'open']
+    const reportParams: unknown[] = [scopeId, input.targetType, input.targetId, 'open'];
+    const openReportsRes = await heldQuery(
+      orm,
+      `SELECT id, reporter_id, target_author_id FROM ${quoteIdent(reportsTable)} WHERE scope_id = ${ph(1)} AND target_type = ${ph(2)} AND target_id = ${ph(3)} AND status = ${ph(4)}${andTenant(orm, reportsTable, dialect, reportParams)}`,
+      reportParams
     );
     const selectedReports = input.reportIds && input.reportIds.length > 0
       ? openReportsRes.rows.filter(r => input.reportIds!.includes(String(r.id)))
@@ -935,30 +985,28 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
     const runAtomic = async (tx: OrmShape): Promise<void> => {
       if (input.action === 'remove') {
         const keyCol = targetCfg.keyColumn ?? 'id';
+        const params: unknown[] = [nowIso, input.sanitizedReason, as.subject, input.targetId];
         await tx.query(
-          `UPDATE ${quoteIdent(targetCfg.sqlTable)} SET moderation_removed_at = ${ph(1)}, moderation_tombstone_reason = ${ph(2)}, moderation_removed_by = ${ph(3)} WHERE ${quoteIdent(keyCol)} = ${ph(4)}`,
-          [nowIso, input.sanitizedReason, as.subject, input.targetId]
+          `UPDATE ${quoteIdent(targetCfg.sqlTable)} SET moderation_removed_at = ${ph(1)}, moderation_tombstone_reason = ${ph(2)}, moderation_removed_by = ${ph(3)} WHERE ${quoteIdent(keyCol)} = ${ph(4)}${andTenant(orm, targetCfg.sqlTable, dialect, params)}`,
+          params
         );
       } else if (input.action === 'timeout' || input.action === 'ban') {
         restrictionId = randomUuid();
         if (input.action === 'timeout') {
           expiresAtIso = new Date(nowDate.getTime() + input.durationSeconds! * 1000).toISOString();
         }
-        await tx.query(
-          `INSERT INTO ${quoteIdent(restrictionsTable)} (id, scope_id, principal_id, kind, sanitized_reason, internal_note, issued_by, starts_at, expires_at, revoked_at) VALUES (${ph(1)}, ${ph(2)}, ${ph(3)}, ${ph(4)}, ${ph(5)}, ${ph(6)}, ${ph(7)}, ${ph(8)}, ${ph(9)}, ${ph(10)})`,
-          [
-            restrictionId,
-            scopeId,
-            targetAuthorId,
-            input.action,
-            input.sanitizedReason,
-            input.internalNote ?? null,
-            as.subject,
-            nowIso,
-            expiresAtIso ?? null,
-            null,
-          ]
-        );
+        await insertRow(tx, restrictionsTable, {
+          id: restrictionId,
+          scope_id: scopeId,
+          principal_id: targetAuthorId,
+          kind: input.action,
+          sanitized_reason: input.sanitizedReason,
+          internal_note: input.internalNote ?? null,
+          issued_by: as.subject,
+          starts_at: nowIso,
+          expires_at: expiresAtIso ?? null,
+          revoked_at: null,
+        });
       } else if (input.action === 'escalate') {
         escalationId = randomUuid();
         const payload = {
@@ -973,10 +1021,15 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
         };
         const payloadJson = JSON.stringify(payload);
         // @queue tables use standard queue columns (id, payload, status, run_at, attempts, max_attempts, created_at)
-        await tx.query(
-          `INSERT INTO ${quoteIdent(escalationsTable!)} (id, payload, status, run_at, attempts, max_attempts, created_at) VALUES (${ph(1)}, ${ph(2)}, ${ph(3)}, ${ph(4)}, ${ph(5)}, ${ph(6)}, ${ph(7)})`,
-          [escalationId, payloadJson, 'ready', nowIso, 0, 5, nowIso]
-        );
+        await insertRow(tx, escalationsTable!, {
+          id: escalationId,
+          payload: payloadJson,
+          status: 'ready',
+          run_at: nowIso,
+          attempts: 0,
+          max_attempts: 5,
+          created_at: nowIso,
+        });
       }
 
       // Mark open reports resolved/dismissed/escalated.
@@ -987,29 +1040,27 @@ export function createModeration(options: CreateModerationOptions): ModerationSe
             ? 'escalated'
             : 'resolved';
       for (const reportId of resolvedReportIds) {
+        const params: unknown[] = [nextStatus, nowIso, as.subject, reportId, 'open'];
         await tx.query(
-          `UPDATE ${quoteIdent(reportsTable)} SET status = ${ph(1)}, resolved_at = ${ph(2)}, resolved_by = ${ph(3)} WHERE id = ${ph(4)} AND status = ${ph(5)}`,
-          [nextStatus, nowIso, as.subject, reportId, 'open']
+          `UPDATE ${quoteIdent(reportsTable)} SET status = ${ph(1)}, resolved_at = ${ph(2)}, resolved_by = ${ph(3)} WHERE id = ${ph(4)} AND status = ${ph(5)}${andTenant(orm, reportsTable, dialect, params)}`,
+          params
         );
       }
 
       // Immutable audit log entry.
-      await tx.query(
-        `INSERT INTO ${quoteIdent(auditTable)} (id, scope_id, decision_kind, actor_id, target_type, target_id, restricted_principal_id, sanitized_reason, internal_reason, report_ids, enforced_at) VALUES (${ph(1)}, ${ph(2)}, ${ph(3)}, ${ph(4)}, ${ph(5)}, ${ph(6)}, ${ph(7)}, ${ph(8)}, ${ph(9)}, ${ph(10)}, ${ph(11)})`,
-        [
-          decisionId,
-          scopeId,
-          input.action,
-          as.subject,
-          input.targetType,
-          input.targetId,
-          input.action === 'timeout' || input.action === 'ban' ? targetAuthorId : null,
-          input.sanitizedReason,
-          input.internalNote ?? null,
-          JSON.stringify(resolvedReportIds),
-          nowIso,
-        ]
-      );
+      await insertRow(tx, auditTable, {
+        id: decisionId,
+        scope_id: scopeId,
+        decision_kind: input.action,
+        actor_id: as.subject,
+        target_type: input.targetType,
+        target_id: input.targetId,
+        restricted_principal_id: input.action === 'timeout' || input.action === 'ban' ? targetAuthorId : null,
+        sanitized_reason: input.sanitizedReason,
+        internal_reason: input.internalNote ?? null,
+        report_ids: JSON.stringify(resolvedReportIds),
+        enforced_at: nowIso,
+      });
     };
 
     if (typeof dbSys.transaction === 'function') {
