@@ -1382,8 +1382,9 @@ func answerOf(ctx context.Context, host Host, request ReadRequest) (Answer, *raw
 // still none, each multi-row page read (linked, holding, rows) still holds
 // the exact page read with each returned row at its version and no phantom
 // inserts before its end, a walk above or below a row still answers the
-// same rows at the same versions (walkFence, #1360), and each sub-table read
-// of a behavior that writes beside its rows still holds the exact sub-rows and values read. A
+// same rows at the same versions (walkFence, #1360), a neighbor read still
+// finds the same row at its version, or none (neighborFence, #1360), and each
+// sub-table read of a behavior that writes beside its rows still holds the exact sub-rows and values read. A
 // read of a type the layout lacks, or of a spec, answers from the layout
 // and needs none. Answers made before the latest lock are asked for again,
 // so a command that takes a lock decides on reads made under it alone.
@@ -1416,13 +1417,12 @@ func fencesOf(ctx context.Context, host Host, reads []Answered) ([]Statement, er
 			continue
 		}
 		switch {
-		case read.Request.Kind == ReadKindNeighbor:
-			// A neighbor read under a lock would need a check that no row
-			// came between the value and the row read. Nothing asks for one
-			// under a lock (Ordered holds its placements to the version of
-			// its group's ends row), so it is refused rather than left
-			// unchecked (#1316).
-			return nil, Internal("a neighbor read under a lock of rows of %s cannot be checked when the command writes on a store that holds no lock (D103)", table.Type)
+		case read.Request.Kind == ReadKindNeighbor && read.Answer.Linked != nil:
+			next, err := neighborFence(dialect, table, read.Request, read.Answer.Linked)
+			if err != nil {
+				return nil, err
+			}
+			fences = append(fences, next...)
 		case (read.Request.Kind == ReadKindAbove || read.Request.Kind == ReadKindBelow) && read.Answer.Linked != nil:
 			walked, err := walkFence(ctx, host, table, read.Request, read.Answer.Linked)
 			if err != nil {

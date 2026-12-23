@@ -3403,7 +3403,7 @@ fn neighbor(store: &MemoryStore, params: Value) -> Result<Value, Error> {
 /// bytes and then by key. The column is compared as it is, under the
 /// collation an Ordered position's column and its index are laid out with,
 /// so the index answers it. Under a lock on a store that fences its reads
-/// it is refused, since no check holds that no row came between.
+/// the unit makes it again, which holds that no row came between.
 #[test]
 fn a_neighbor_read_selects_the_one_row_past_a_value_in_its_columns_order() {
     let probe = r#"to_jsonb("id") AS k, to_jsonb("title") AS c0, to_jsonb("at") AS c1, to_jsonb("owner_id") AS c2, to_jsonb("done") AS c3, to_jsonb("data") AS c4, to_jsonb("toy_seen") AS c5, "_version" AS v FROM "probe""#;
@@ -3471,19 +3471,35 @@ fn a_neighbor_read_selects_the_one_row_past_a_value_in_its_columns_order() {
         )
     );
 
-    // Under a lock, on a store that fences its reads, it is refused.
+    // Under a lock, on a store that fences its reads, the unit makes it
+    // again (#1360): it finds none, or the same row at its version.
+    let next = r#"SELECT "id" AS k, "_version" AS v FROM "probe" WHERE "deleted_at" IS NULL AND "toy_seen" COLLATE BINARY > ?1 ORDER BY "toy_seen" COLLATE BINARY ASC, "id" LIMIT 1"#;
+    let locked = json!({"type": "Probe", "use": "Toy", "field": "seen", "value": "V", "side": "after", "lock": true});
+    let id = "00000000-0000-0000-0000-000000000002";
+    for (rows, text_of, values) in [
+        (Vec::new(), format!("NOT EXISTS ({next})"), vec![text("V")]),
+        (
+            vec![linked_row(2)],
+            format!("EXISTS (SELECT 1 FROM ({next}) AS n WHERE n.k = ?2 AND n.v = ?3)"),
+            vec![text("V"), text(id), Bind::Int(1)],
+        ),
+    ] {
+        let fenced = MemoryStore::new(Dialect::Sqlite, Some(draft_row_of_toy()))
+            .fenced()
+            .responding(r#"SELECT "id" AS k"#, rows);
+        neighbor(&fenced, locked.clone()).expect("read");
+        let checks: Vec<Statement> = fenced
+            .applied()
+            .into_iter()
+            .flatten()
+            .filter(|statement| statement.check && statement.text.contains("COLLATE"))
+            .collect();
+        assert_eq!(checks.len(), 1, "{checks:?}");
+        assert_eq!((&checks[0].text, &checks[0].values), (&text_of, &values));
+    }
     let fenced = MemoryStore::new(Dialect::Sqlite, Some(draft_row_of_toy()))
         .fenced()
         .responding(r#"SELECT "id" AS k"#, Vec::new());
-    assert_eq!(
-        refusal(neighbor(
-            &fenced,
-            json!({"type": "Probe", "use": "Toy", "field": "seen", "value": "V", "side": "after", "lock": true})
-        )),
-        Refusal::internal(
-            "rules: a neighbor read under a lock of rows of Probe cannot be checked when the command writes on a store that holds no lock (D103)"
-        )
-    );
     // With no lock it is read once and held by no check, as on any store.
     assert_eq!(
         neighbor(

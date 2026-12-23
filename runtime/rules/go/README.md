@@ -113,12 +113,12 @@ commands with.
   the live row whose use's string field holds the nearest value before or
   after a value, by the column's bytes, among the rows `equal` keeps and no
   key of `except`, in one read on that column's index; a field that is no
-  string column is `internal`, and so is the read under a lock on SQLite,
-  which has no check for it. On
+  string column is `internal`. On
   SQLite (fenced locks) the unit checks each read made under a lock before
   it writes (#893): a row still at the version read or still absent, a
   page of a `linked`, `holding` or `rows` read still the rows it was, each
-  at its version, with none inserted before its end, a `count` read
+  at its version, with none inserted before its end, a `neighbor` read
+  still the row it found at its version, or none (#1360), a `count` read
   still the number counted, and a `subRows` read
   held to its row's version, or, for a use that writes beside its rows
   (Comments'), to the exact sub-table rows and values read. A page of a

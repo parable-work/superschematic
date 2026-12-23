@@ -188,8 +188,8 @@ brief:
    `COLLATE BINARY` on SQLite), among the rows its `equal` keeps and no key
    of its `except`, `ORDER BY` that column and then the key, `LIMIT 1`, so
    the column's index answers it. A field that is no string column is
-   `internal`, and so is one made under a lock on SQLite, which has no
-   check for it. A row a
+   `internal`. One made under a lock on SQLite is made again in the unit,
+   which holds it to the same row at the same version, or to none (#1360). A row a
    change command found gone (`RowWrite::Gone`) is applied in the row
    writes' place with two `NOT EXISTS` deletes: its deadline messages
    unless a live row of the key exists, then its sub-table rows unless any
