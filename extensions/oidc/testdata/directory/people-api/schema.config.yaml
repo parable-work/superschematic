@@ -1,0 +1,13 @@
+# An API over people-db's user model whose callers the issuer signs in and
+# whose directory creates them: it serves me and the administration routes,
+# and its own routes write teams. The Rust test overrides its outputs.
+name: people-api
+kind: API
+public: true
+authDb: people-db
+dependencies:
+  - { name: people-db, kind: DB }
+outputs:
+  types:
+    typescript: { enabled: true }
+  api: { enabled: true, language: TYPESCRIPT }

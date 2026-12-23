@@ -10,6 +10,7 @@
 //! deletes a role's grants itself, so it does not rely on the cascade.
 
 mod client;
+mod directory;
 mod oauth;
 
 use std::sync::Arc;
@@ -59,6 +60,7 @@ pub struct SqlStore {
     login_rules: CompiledLoginRules,
     t: Names,
     oauth: Option<oauth::OAuthNames>,
+    directory: Option<directory::DirectoryNames>,
 }
 
 /// The quoted table and column names the statements use.
@@ -409,6 +411,7 @@ impl SqlStore {
             .oauth
             .as_ref()
             .map(oauth::OAuthNames::from_descriptor);
+        let directory = directory::DirectoryNames::from_descriptor(&descriptor);
         Ok(SqlStore {
             dialect: client.dialect(),
             client: Box::new(client),
@@ -426,6 +429,7 @@ impl SqlStore {
             scalars,
             t,
             oauth,
+            directory,
             descriptor,
         })
     }
@@ -2754,6 +2758,12 @@ impl Store for SqlStore {
             .map(|_| self as &dyn super::oauth_store::OAuthStore)
     }
 
+    fn directory(&self) -> Option<&dyn super::directory_store::DirectoryStore> {
+        self.directory
+            .as_ref()
+            .map(|_| self as &dyn super::directory_store::DirectoryStore)
+    }
+
     fn has_external_identities(&self) -> bool {
         self.descriptor.external_identity.is_some()
     }
@@ -2766,12 +2776,15 @@ impl Store for SqlStore {
             return Err(StoreError::NoExternalIdentities);
         }
         let t = &self.t;
+        let disabled = match &self.directory {
+            Some(d) => format!("COALESCE(x.{}, c.{})", d.removed_at, t.disabled),
+            None => format!("c.{}", t.disabled),
+        };
         let query = format!(
-            "SELECT x.{}, u.{}, u.{}, c.{}, c.{}, x.{} FROM {} x JOIN {} u ON u.{} = x.{} LEFT JOIN {} c ON c.{} = x.{} WHERE x.{} = ? AND x.{} = ?",
+            "SELECT x.{}, u.{}, u.{}, {disabled}, c.{}, x.{} FROM {} x JOIN {} u ON u.{} = x.{} LEFT JOIN {} c ON c.{} = x.{} WHERE x.{} = ? AND x.{} = ?",
             t.external_user,
             t.user_login,
             t.user_name,
-            t.disabled,
             t.pending,
             t.external_last_seen_at,
             t.external,

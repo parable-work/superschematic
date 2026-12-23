@@ -347,7 +347,9 @@ Its entry points:
   and `/me` routes as a Hono app; `OidcSessionCipher`, AES-256-GCM over
   WebCrypto; `extractOidcAccessToken`; and `createOidcSignIn`, which an
   identity service takes as `signIn` to keep the issuer's users in the
-  project's `User` table (#1323)
+  project's `User` table, and with `directory` to let the issuer's
+  directory alone create them, by `mountScimRoutes` and `syncDirectory` of
+  `@superschematic/http-runtime/identity` (#1323)
   ([OpenID Connect sign-in](https://parable-work.github.io/superschematic/guides/oidc/)).
 - `@superschematic/http-runtime/perceptions`, `PerceptionsClient`, a
   read-only client of a Perceptions API over `fetch`, with `list`,

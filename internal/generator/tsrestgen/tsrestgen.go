@@ -852,6 +852,27 @@ type IdentityInfo struct {
 	// needs the provider's sign-in, which its module exports as
 	// externalSignIn(env).
 	ExternalSignIn bool
+	// Directory is true when the issuer's directory creates those users
+	// (apigen.DirectoryUserProvider): the router then mounts the SCIM
+	// routes. DirectoryTeams is whether it keeps teams as well.
+	Directory      bool
+	DirectoryTeams bool
+}
+
+// DirectoryFile is the module of the API package that holds syncDirectory.
+const DirectoryFile = "directory.ts"
+
+// HasDirectorySync reports whether the package writes directory.ts: the
+// issuer's directory creates the users (#1323), and the database Deps
+// holds is the one they are in.
+func (o *APIOutput) HasDirectorySync() bool {
+	return o.Identity != nil && o.Identity.Directory && (o.DepsPool() || o.DepsSQLite()) && o.Deps.Database == o.Identity.AuthDB
+}
+
+// DirectoryPushDevices reports whether a user the directory disables has
+// push devices for syncDirectory to revoke.
+func (o *APIOutput) DirectoryPushDevices() bool {
+	return o.HasNotifier() && o.Deps.Notifier != nil && o.Deps.Notifier.PushDevices
 }
 
 // oauthLiteral renders cfg's oauth as the identity runtime's
@@ -1582,6 +1603,8 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			Registration:     registrationLiteral(apiOutput.Registration),
 			RoleReview:       roleReviewLiteral(apiOutput.RoleReview),
 			ExternalSignIn:   apigen.ExternalUsers(apiOutput.Provider),
+			Directory:        apigen.DirectoryUsers(apiOutput.Provider),
+			DirectoryTeams:   opts.AuthDB.TeamTable() != nil,
 		}
 		output.Identity.EmailConfirmation = apigen.IdentityEmailConfirmation(schema)
 		if cfg := apigen.IdentityOAuth(schema); cfg != nil {
@@ -3264,6 +3287,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 	}{
 		{output.HasProviders(), "providers.tmpl", ProvidersFile},
 		{output.HasRuntime(), "runtime.tmpl", RuntimeFile},
+		{output.HasDirectorySync(), "directory.tmpl", DirectoryFile},
 		{output.HasAudienceQueues(), "audience.tmpl", AudienceFile},
 		{output.HasFilterCopies(), "filters.tmpl", FiltersFile},
 	} {

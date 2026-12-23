@@ -15,6 +15,9 @@ export * from './providers';
 {{- if .HasRuntime }}
 export * from './runtime';
 {{- end }}
+{{- if .HasDirectorySync }}
+export * from './directory';
+{{- end }}
 {{- if .HasAudienceQueues }}
 export * from './audience';
 {{- end }}

@@ -1430,7 +1430,7 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 		return nil, err
 	}
 	added := versiongraph.Expand(schema)
-	added = append(added, identity.Expand(schema, identity.Options{ExternalUsers: reg.ExternalUsers()})...)
+	added = append(added, identity.Expand(schema, identity.Options{ExternalUsers: reg.ExternalUsers(), DirectoryUsers: reg.DirectoryUsers()})...)
 	tenancy.ExpandPostVerify(schema)
 	if err := erasure.BuildGraphs(schema); err != nil {
 		return nil, err

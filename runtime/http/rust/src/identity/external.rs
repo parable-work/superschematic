@@ -3,7 +3,9 @@
 //! ([`ExternalSignIn`], [`ExternalCaller`]); [`ExternalUsers`] finds their
 //! row in the `User` table by the issuer and the subject, creates it at
 //! their first sign-in, and keeps its login and name as the token has them.
-//! The caller's permissions are the token's. The row decides who they are,
+//! When the issuer's directory keeps the users
+//! ([`ExternalSignIn::directory`]), it alone creates them and writes their
+//! login and name, and a caller with no row is refused. The caller's permissions are the token's. The row decides who they are,
 //! and whether they may call at all: it is read on every request, so a user
 //! an administrator disables is refused at the next one, whatever their
 //! token or cookie says.
@@ -19,6 +21,7 @@ use serde_json::{Map, Value};
 
 use crate::ApiError;
 
+use super::directory::DirectorySettings;
 use super::errors::{forbidden, pending_approval, store_failure};
 use super::service::Clock;
 use super::store::{
@@ -62,6 +65,12 @@ pub trait ExternalSignIn: Send + Sync + 'static {
     /// Whether a first sign-in whose email address is a user's login
     /// already signs in as that user, when the issuer verified the address.
     fn link_by_email(&self) -> bool;
+    /// The issuer's directory, when it creates the users: a sign-in then
+    /// finds a row or is refused, and `link_by_email` is the directory's to
+    /// act on. `None` when a first sign-in creates its user.
+    fn directory(&self) -> Option<&DirectorySettings> {
+        None
+    }
     /// The caller a request's headers carry a credential of, `None` for a
     /// request with none. A credential that does not verify is 401.
     async fn authenticate(&self, headers: &HeaderMap) -> Result<Option<ExternalCaller>, ApiError>;
@@ -89,6 +98,7 @@ const FIRST_SIGN_IN_BAD_EMAIL: &str =
 const EMAIL_TAKEN: &str =
     "A user has the token's email address as their login already, and this sign-in is not linked to them";
 const CLIENT_TOKEN: &str = "The token is a client's own, and only a person signs in as a user";
+const NOT_IN_DIRECTORY: &str = "The issuer's directory has not added the user here";
 const DISABLED: &str = "The user is disabled";
 
 /// The address and the name a token would change its user's to.
@@ -133,6 +143,9 @@ impl Seen {
 pub struct ExternalUsers {
     store: Arc<dyn Store>,
     link_by_email: bool,
+    /// Whether the issuer's directory creates the users and writes their
+    /// login and name, and no sign-in does.
+    directory: bool,
     identity_trust: LoginIdentityTrust,
     clock: Clock,
     seen: Mutex<Seen>,
@@ -149,13 +162,14 @@ impl fmt::Debug for ExternalUsers {
 impl ExternalUsers {
     pub(crate) fn new(
         store: Arc<dyn Store>,
-        link_by_email: bool,
+        sign_in: &dyn ExternalSignIn,
         identity_trust: LoginIdentityTrust,
         clock: Clock,
     ) -> ExternalUsers {
         ExternalUsers {
             store,
-            link_by_email,
+            link_by_email: sign_in.link_by_email(),
+            directory: sign_in.directory().is_some(),
             identity_trust,
             clock,
             seen: Mutex::new(Seen::default()),
@@ -168,6 +182,8 @@ impl ExternalUsers {
     /// another user's login. A first sign-in without an address, one whose
     /// address is the login of a user it may not be linked to, a client's
     /// own token, and a user who is disabled or waits for approval are 403.
+    /// Under a directory, so is any caller with no row, and the row stays as
+    /// the directory wrote it.
     pub async fn resolve(&self, caller: &ExternalCaller) -> Result<ExternalUser, ApiError> {
         if caller.client {
             return Err(forbidden(CLIENT_TOKEN));
@@ -194,6 +210,13 @@ impl ExternalUsers {
                 .await
                 .map_err(store_failure)?;
         }
+        if self.directory {
+            return Ok(ExternalUser {
+                id: user.id,
+                login: user.login,
+                name: user.name,
+            });
+        }
         self.update(user, caller, now).await
     }
 
@@ -215,6 +238,9 @@ impl ExternalUsers {
         caller: &ExternalCaller,
         now: SystemTime,
     ) -> Result<ExternalUserRecord, ApiError> {
+        if self.directory {
+            return Err(forbidden(NOT_IN_DIRECTORY));
+        }
         let Some(email) = &caller.email else {
             return Err(forbidden(FIRST_SIGN_IN_WITHOUT_EMAIL));
         };

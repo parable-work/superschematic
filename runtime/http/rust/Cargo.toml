@@ -311,6 +311,14 @@ name = "identity_external"
 required-features = ["server", "identity-sqlite"]
 
 [[test]]
+name = "identity_scim"
+required-features = ["server", "identity-sqlite"]
+
+[[test]]
+name = "identity_directory"
+required-features = ["server", "identity-sqlite"]
+
+[[test]]
 name = "identity_email"
 required-features = ["server", "identity-sqlite"]
 

@@ -59,6 +59,8 @@ mod config;
 mod cookie;
 mod cross_origin;
 mod descriptor;
+mod directory;
+mod directory_store;
 mod errors;
 mod external;
 mod handlers;
@@ -71,6 +73,8 @@ mod oauth_store;
 mod password;
 mod permissions;
 mod scalars;
+mod scim;
+mod scim_axum;
 mod service;
 mod sql;
 mod store;
@@ -96,12 +100,24 @@ pub use config::{RateLimitsConfig, MAX_RATE_LIMIT_PER_MINUTE};
 pub use cross_origin::{check_cross_origin, request_host, CrossOriginRefusal};
 pub use descriptor::{
     ApiKeyColumns, ChannelIdentityColumns, CredentialColumns, Descriptor, DescriptorApiKey,
-    DescriptorChannelIdentity, DescriptorCredential, DescriptorExternalIdentity, DescriptorOAuth,
-    DescriptorRole, DescriptorRoleGrant, DescriptorRoleProposal, DescriptorSession,
-    DescriptorTenantMembers, DescriptorUser, ExternalIdentityColumns, JavaScriptPattern,
+    DescriptorChannelIdentity, DescriptorCredential, DescriptorDirectory, DescriptorDirectorySync,
+    DescriptorDirectoryTeam, DescriptorDirectoryTeamMember, DescriptorExternalIdentity,
+    DescriptorOAuth, DescriptorRole, DescriptorRoleGrant, DescriptorRoleProposal,
+    DescriptorSession, DescriptorTenantMembers, DescriptorUser, DirectorySyncColumns,
+    DirectoryTeamColumns, DirectoryTeamMemberColumns, ExternalIdentityColumns, JavaScriptPattern,
     LoginRules, OAuthClientColumns, OAuthCodeColumns, OAuthGrantColumns, OAuthTable,
     OAuthTokenColumns, RoleColumns, RoleGrantColumns, RoleProposalColumns, SessionColumns,
     TenancyDescriptor, TenantMembersColumns, UserColumns, DESCRIPTOR_VERSION,
+};
+pub use directory::{
+    sync_directory, DirectoryGroupEntry, DirectoryListing, DirectoryRefusal, DirectoryRefusalKind,
+    DirectorySettings, DirectorySyncError, DirectorySyncResult, DirectoryTeamsWritten,
+    DirectoryUserEntry, DirectoryUsersWritten, UserDirectory, DIRECTORY_SECRET_MIN_LENGTH,
+};
+pub use directory_store::{
+    DirectoryList, DirectoryMember, DirectoryMemberKind, DirectoryMembersChange, DirectoryPage,
+    DirectoryStore, DirectoryTeam, DirectoryTeamChange, DirectoryTeamFilter, DirectoryUser,
+    DirectoryUserChange, DirectoryUserFilter, DirectoryWrite, NewDirectoryTeam, NewDirectoryUser,
 };
 pub use errors::{
     CODE_CONFLICT, CODE_CROSS_ORIGIN, CODE_FORBIDDEN, CODE_INVALID_CREDENTIALS,
@@ -165,6 +181,12 @@ pub use permissions::{
     uncovered_user, valid_permission, Route,
 };
 pub use scalars::{parse_uuid, uuid_to_base62, Scalars};
+pub use scim::{
+    scim_error, ScimAnswer, ScimMethod, ScimRequest, ScimServer, SCIM_DEFAULT_COUNT,
+    SCIM_GROUP_SCHEMA, SCIM_MAX_COUNT, SCIM_PATH, SCIM_USER_SCHEMA,
+};
+#[cfg(feature = "server")]
+pub use scim_axum::mount_scim_routes;
 pub use service::{
     Capabilities, ChangePasswordInput, Clock, ConfirmEmailInput, CreateApiKeyInput,
     CreateUserInput, CreatedApiKey, CurrentUser, EmailConfirmation, EmailVerifier, ExternalToken,

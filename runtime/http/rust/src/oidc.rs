@@ -13,7 +13,9 @@ use crate::auth::{
     bearer_token, Authenticator, Credential, CredentialKind, Principal, PrincipalKind,
 };
 #[cfg(feature = "identity")]
-use crate::identity::{ExternalCaller, ExternalSignIn, ExternalSubject, ExternalUsers, Transport};
+use crate::identity::{
+    DirectorySettings, ExternalCaller, ExternalSignIn, ExternalSubject, ExternalUsers, Transport,
+};
 use crate::jws::{self, Jws, JwsAlgorithm, PublicKey};
 use crate::jwt::KeyFetcher;
 use crate::ApiError;
@@ -897,6 +899,7 @@ pub struct OidcSignIn {
     cipher: Option<OidcSessionCipher>,
     session_cookie_name: String,
     link_by_email: bool,
+    directory: Option<DirectorySettings>,
 }
 
 #[cfg(feature = "identity")]
@@ -911,6 +914,7 @@ impl OidcSignIn {
                 .transpose()?,
             session_cookie_name: config.session_cookie_name.clone(),
             link_by_email: false,
+            directory: None,
         })
     }
 
@@ -922,6 +926,16 @@ impl OidcSignIn {
         self.link_by_email = link_by_email;
         self
     }
+
+    /// Makes the issuer's directory the one creator of the project's users:
+    /// a sign-in with no row is refused. `secret` is the bearer secret of
+    /// the SCIM routes ([`crate::identity::ScimServer`]), without which, or
+    /// with one of spaces alone, there are none.
+    pub fn with_directory(mut self, secret: Option<String>) -> Result<Self, String> {
+        let secret = secret.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        self.directory = Some(DirectorySettings::new(self.verifier.issuer_url(), secret)?);
+        Ok(self)
+    }
 }
 
 #[cfg(feature = "identity")]
@@ -929,6 +943,10 @@ impl OidcSignIn {
 impl ExternalSignIn for OidcSignIn {
     fn link_by_email(&self) -> bool {
         self.link_by_email
+    }
+
+    fn directory(&self) -> Option<&DirectorySettings> {
+        self.directory.as_ref()
     }
 
     async fn authenticate(&self, headers: &HeaderMap) -> Result<Option<ExternalCaller>, ApiError> {

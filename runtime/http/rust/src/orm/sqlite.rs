@@ -1428,6 +1428,14 @@ pub fn failure(context: &str, err: &rusqlite::Error) -> Error {
                             message: clean,
                         });
                     }
+                    if let Some(table) = directory_guard_target(&message) {
+                        return Error::Constraint(Constraint {
+                            kind: ConstraintKind::Check,
+                            columns: Vec::new(),
+                            constraint: Some(format!("{table}_directory_guard")),
+                            message,
+                        });
+                    }
                 }
                 let kind = match code.extended_code {
                     rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
@@ -1470,6 +1478,18 @@ fn fenced_target(message: &str) -> Option<(&str, &str)> {
         return None;
     }
     Some((table, column))
+}
+
+/// Extracts the table from the abort message of a guard on the rows an
+/// issuer's directory keeps (`<table> is the directory's: ...`, #1323).
+fn directory_guard_target(message: &str) -> Option<&str> {
+    let before = message
+        .split_once(" is the directory's: only the directory sync writes the row")?
+        .0;
+    before
+        .rsplit([' ', '\t', '\n'])
+        .next()
+        .filter(|table| !table.is_empty())
 }
 
 const SQLITE_STATE_GUARD_SUFFIX: &str =
@@ -1788,6 +1808,14 @@ fn count_param_refs(sql: &str, param_num: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_directory_guards_abort_names_its_table() {
+        let message =
+            "team_member is the directory's: only the directory sync writes the row (code 1811)";
+        assert_eq!(directory_guard_target(message), Some("team_member"));
+        assert_eq!(directory_guard_target("team is kept"), None);
+    }
 
     #[test]
     fn a_timestamp_is_bound_to_the_millisecond() {

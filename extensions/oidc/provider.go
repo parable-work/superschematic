@@ -31,6 +31,7 @@ var (
 	_ registry.TypeScriptAuthProvider = Provider{}
 	_ registry.RustAuthProvider       = Provider{}
 	_ registry.ExternalUserProvider   = Provider{}
+	_ registry.DirectoryUserProvider  = Provider{}
 )
 
 // Name implements registry.AuthProvider.
@@ -54,8 +55,19 @@ func (p Provider) effectiveConfig() Config {
 }
 
 // ExternalUsers implements registry.ExternalUserProvider: with
-// users = "login" the issuer's sign-ins are rows of the core User table.
-func (p Provider) ExternalUsers() bool { return p.Config.Users == UsersLogin }
+// users = "login" or "directory" the issuer's sign-ins are rows of the core
+// User table.
+func (p Provider) ExternalUsers() bool {
+	return p.Config.Users == UsersLogin || p.Config.Users == UsersDirectory
+}
+
+// DirectoryUsers implements registry.DirectoryUserProvider: with
+// users = "directory" the issuer's directory creates those rows.
+func (p Provider) DirectoryUsers() bool { return p.Config.Users == UsersDirectory }
+
+// ScimSecretEnv is the environment variable of the secret the issuer
+// presents on the SCIM routes, which a server without it does not serve.
+const ScimSecretEnv = "OIDC_SCIM_SECRET"
 
 // Analyze implements registry.AuthProvider. The core user model is off
 // unless the provider signs users in over it (ExternalUsers): the
@@ -182,14 +194,28 @@ func (p Provider) TypeScriptFiles(output *registry.APIOutput) ([]registry.Render
 	if p.ExternalUsers() {
 		buf.WriteString("/**\n")
 		buf.WriteString(" * The sign-in the identity service authenticates with: a caller of the issuer's\n")
-		buf.WriteString(" * is a row of the User table, created at their first sign-in. identityService\n")
-		buf.WriteString(" * takes it as signIn.\n")
+		if p.DirectoryUsers() {
+			buf.WriteString(" * is a row of the User table, which the issuer's directory created: a sign-in\n")
+			fmt.Fprintf(&buf, " * that finds none is refused. The directory writes it by the SCIM routes, which\n * take the secret in %s and are off without one, or by syncDirectory.\n", ScimSecretEnv)
+			buf.WriteString(" * identityService takes it as signIn.\n")
+		} else {
+			buf.WriteString(" * is a row of the User table, created at their first sign-in. identityService\n")
+			buf.WriteString(" * takes it as signIn.\n")
+		}
 		buf.WriteString(" */\n")
 		buf.WriteString("export function externalSignIn(\n")
 		buf.WriteString("  env: Readonly<Record<string, string | undefined>> = {},\n")
 		buf.WriteString("  overrides: Partial<OidcVerifierOptions> = {},\n")
 		buf.WriteString("): OidcSignIn {\n")
-		buf.WriteString("  return createOidcSignIn({ ...oidcConfigFromEnv(env, overrides), linkByEmail: OIDC_CONFIG.linkByEmail });\n")
+		if p.DirectoryUsers() {
+			buf.WriteString("  return createOidcSignIn({\n")
+			buf.WriteString("    ...oidcConfigFromEnv(env, overrides),\n")
+			buf.WriteString("    linkByEmail: OIDC_CONFIG.linkByEmail,\n")
+			fmt.Fprintf(&buf, "    directory: { secret: env.%s?.trim() || undefined },\n", ScimSecretEnv)
+			buf.WriteString("  });\n")
+		} else {
+			buf.WriteString("  return createOidcSignIn({ ...oidcConfigFromEnv(env, overrides), linkByEmail: OIDC_CONFIG.linkByEmail });\n")
+		}
 		buf.WriteString("}\n\n")
 
 		buf.WriteString("/**\n")
@@ -289,12 +315,25 @@ func (p Provider) RustFiles(_ *registry.APIOutput) ([]registry.RenderedFile, []s
 		buf.WriteString("/// email address as their login.\n")
 		fmt.Fprintf(&buf, "pub const OIDC_LINK_BY_EMAIL: bool = %t;\n\n", cfg.LinkByEmail)
 		buf.WriteString("/// The sign-in the identity service authenticates with: a caller of the\n")
-		buf.WriteString("/// issuer's is a row of the `User` table, created at their first sign-in.\n")
+		if p.DirectoryUsers() {
+			buf.WriteString("/// issuer's is a row of the `User` table, which the issuer's directory\n")
+			buf.WriteString("/// created: a sign-in that finds none is refused. The directory writes it by\n")
+			fmt.Fprintf(&buf, "/// the SCIM routes, which take the secret in `%s` and are off without\n", ScimSecretEnv)
+			buf.WriteString("/// one, or by `identity::sync_directory`.\n")
+		} else {
+			buf.WriteString("/// issuer's is a row of the `User` table, created at their first sign-in.\n")
+		}
 		buf.WriteString("/// `identity::service` runs with it, over the environment's configuration.\n")
 		buf.WriteString("pub fn external_sign_in() -> Result<Arc<OidcSignIn>, String> {\n")
 		buf.WriteString("    let config = oidc_config_from_env();\n")
 		buf.WriteString("    let verifier = oidc_verifier(config.clone())?;\n")
-		buf.WriteString("    let sign_in = OidcSignIn::new(&config, verifier)?.with_link_by_email(OIDC_LINK_BY_EMAIL);\n")
+		if p.DirectoryUsers() {
+			buf.WriteString("    let sign_in = OidcSignIn::new(&config, verifier)?\n")
+			buf.WriteString("        .with_link_by_email(OIDC_LINK_BY_EMAIL)\n")
+			fmt.Fprintf(&buf, "        .with_directory(std::env::var(%q).ok())?;\n", ScimSecretEnv)
+		} else {
+			buf.WriteString("    let sign_in = OidcSignIn::new(&config, verifier)?.with_link_by_email(OIDC_LINK_BY_EMAIL);\n")
+		}
 		buf.WriteString("    Ok(Arc::new(sign_in))\n")
 		buf.WriteString("}\n\n")
 	} else {

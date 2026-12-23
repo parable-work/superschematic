@@ -987,6 +987,24 @@ type IdentityInfo struct {
 	// users in (#1323, apigen.ExternalUserProvider): the service then
 	// authenticates with auth_provider::external_sign_in alone.
 	ExternalSignIn bool
+	// Directory is true when the issuer's directory creates those users
+	// (apigen.DirectoryUserProvider): the router then merges the SCIM
+	// routes. DirectoryTeams is whether it keeps teams as well.
+	Directory      bool
+	DirectoryTeams bool
+}
+
+// HasDirectorySync reports whether src/identity.rs has sync_directory: the
+// issuer's directory creates the users (#1323), and the database Deps holds
+// is the one they are in.
+func (o *APIOutput) HasDirectorySync() bool {
+	return o.Identity != nil && o.Identity.Directory && o.Deps != nil && o.Deps.Database != "" && o.Deps.Database == o.Identity.AuthDB
+}
+
+// DirectoryPushDevices reports whether a user the directory disables has
+// push devices for sync_directory to revoke.
+func (o *APIOutput) DirectoryPushDevices() bool {
+	return o.HasDirectorySync() && o.Deps.Wiring.Notifier() && o.Deps.Wiring.PushDevices
 }
 
 // IdentityOAuthInfo is what src/identity.rs, src/router.rs, src/mcp.rs and
@@ -1444,6 +1462,8 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		}
 		if output.Identity != nil {
 			output.Identity.ExternalSignIn = apigen.ExternalUsers(api.Provider)
+			output.Identity.Directory = apigen.DirectoryUsers(api.Provider)
+			output.Identity.DirectoryTeams = opts.AuthDB.TeamTable() != nil
 		}
 	}
 	if rustProvider, ok := api.Provider.(apigen.RustAuthProvider); ok {

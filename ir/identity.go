@@ -193,6 +193,13 @@ const (
 	// provider signs users in over the user model (the oidc provider's
 	// users = "login").
 	IdentityExternalIdentityTable = "UserExternalIdentity"
+
+	// IdentityDirectorySyncTable holds a row only inside the transaction the
+	// directory sync writes teams in (#1323): the triggers that keep an
+	// app's write off the directory's teams let a write through while they
+	// see one. The loader adds it when the project's auth provider syncs
+	// users from a directory and the schema has a @team table.
+	IdentityDirectorySyncTable = "DirectorySync"
 )
 
 // The fields of the tables the loader adds. Every table's key is "id", an
@@ -352,6 +359,17 @@ const (
 	IdentityExternalIdentitySubjectField    = "subject"
 	IdentityExternalIdentityCreatedAtField  = "createdAt"
 	IdentityExternalIdentityLastSeenAtField = "lastSeenAt"
+
+	// The two fields UserExternalIdentity has beside those when the project
+	// syncs its users from the issuer's directory (#1323): deactivatedAt,
+	// nullable, when the directory said the user is not active, which
+	// equals the credential's disabledAt while the directory is who
+	// disabled them; removedAt, nullable, when the user left the directory.
+	IdentityExternalIdentityDeactivatedAtField = "deactivatedAt"
+	IdentityExternalIdentityRemovedAtField     = "removedAt"
+
+	// DirectorySync (#1323): id; startedAt.
+	IdentityDirectorySyncStartedAtField = "startedAt"
 )
 
 // The values of OAuthClient.kind and OAuthToken.kind (#695).
