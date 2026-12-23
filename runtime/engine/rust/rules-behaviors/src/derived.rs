@@ -534,7 +534,9 @@ impl Behavior for Derived {
         let subject = cx.caller().subject.clone();
         let (before, create): (&Map<String, Value>, bool) = match change {
             Change::Create => (&empty, true),
-            Change::Update { before, .. } => (before, false),
+            // A restore follows what its patch and its sources moved to
+            // while the row was deleted, as an update does (#1360).
+            Change::Update { before, .. } | Change::Restore { before } => (before, false),
             Change::Operation {
                 before: Some(before),
                 ..

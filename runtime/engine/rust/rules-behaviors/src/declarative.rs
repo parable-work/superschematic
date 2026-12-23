@@ -808,17 +808,17 @@ impl Guard {
                 .collect::<Result<_, _>>()?,
             _ => {
                 return Err(format!(
-                    "{at}.on names what it guards: create, update, delete, an operation of its own, or <use>.<operation>"
+                    "{at}.on names what it guards: create, update, delete, restore, an operation of its own, or <use>.<operation>"
                 ))
             }
         };
         for action in &on {
             let own = !action.contains('.');
-            let known = ["create", "update", "delete"].contains(&action.as_str())
+            let known = ["create", "update", "delete", "restore"].contains(&action.as_str())
                 || declared.declaration.find_operation(action).is_some();
             if own && !known {
                 return Err(format!(
-                    "{at}.on names {action}, which is neither create, update, delete nor an operation it declares"
+                    "{at}.on names {action}, which is neither create, update, delete, restore nor an operation it declares"
                 ));
             }
         }
@@ -855,6 +855,12 @@ impl Guard {
             GuardRequest::Create { .. } => action == "create",
             GuardRequest::Update { .. } => action == "update",
             GuardRequest::Delete => action == "delete",
+            // A restore is its own action, which a guard on delete says
+            // nothing of; one that patches the row is an update of it too
+            // (#1360).
+            GuardRequest::Restore { patch, .. } => {
+                action == "restore" || (action == "update" && !patch.is_empty())
+            }
             GuardRequest::Operation {
                 use_id: asked,
                 operation,

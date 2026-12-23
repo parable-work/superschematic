@@ -1175,6 +1175,13 @@ impl Behavior for Recurrence {
     // An update of the field that names the holiday calendar or of the
     // relation the relative anchor reads plans again.
     fn after_change(&self, cx: &Cx<'_, RecurrenceConfig>, change: &Change<'_>) -> Hook<()> {
+        // A soft delete dropped every deadline and kept the occurrences, so a
+        // restore plans as a late fire does (#1360): what passed while the
+        // row was deleted is caught up once, and each name is armed at its
+        // next.
+        if matches!(change, Change::Restore { .. }) {
+            return replan(cx);
+        }
         let Change::Update { patch, .. } = change else {
             return Ok(());
         };

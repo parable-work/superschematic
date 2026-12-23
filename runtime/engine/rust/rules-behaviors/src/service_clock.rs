@@ -171,7 +171,11 @@ impl Behavior for ServiceClock {
         match change {
             Change::Delete | Change::Purge => Ok(()),
             Change::Deadline { use_id, .. } if *use_id == cx.use_id() => Ok(()),
-            _ => reconcile(cx, cx.now(), None),
+            // A soft delete dropped the pending thresholds' deadlines and
+            // the clock ran on: what passed settles now, and the rest arm
+            // again (#1360).
+            Change::Restore { .. } => reconcile(cx, cx.now(), Arming::Restored),
+            _ => reconcile(cx, cx.now(), Arming::Kept),
         }
     }
 
@@ -189,11 +193,11 @@ impl Behavior for ServiceClock {
         if image != cx.get_of(status, workflow::STATUS).as_ref() {
             return Ok(());
         }
-        reconcile(cx, change.at.min(cx.now()), None)
+        reconcile(cx, change.at.min(cx.now()), Arming::Kept)
     }
 
     fn deadline(&self, cx: &Cx<'_, Self::Config>, name: &str, _payload: &Value) -> Hook<()> {
-        reconcile(cx, cx.now(), Some(name))
+        reconcile(cx, cx.now(), Arming::Delivered(name))
     }
 }
 
@@ -359,7 +363,18 @@ impl Cycle {
     }
 }
 
-fn reconcile(cx: &Cx<'_, ServiceClockConfig>, at: i64, delivered: Option<&str>) -> Hook<()> {
+// What the host still holds of the row's deadlines as it reconciles.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Arming<'a> {
+    /// Each pending threshold's.
+    Kept,
+    /// Each but the one delivered, which this command spends.
+    Delivered(&'a str),
+    /// None: a soft delete dropped them (#1360).
+    Restored,
+}
+
+fn reconcile(cx: &Cx<'_, ServiceClockConfig>, at: i64, arming: Arming<'_>) -> Hook<()> {
     let config = cx.config();
     let status = cx.get_of(&config.status, workflow::STATUS);
     let state = status
@@ -387,10 +402,11 @@ fn reconcile(cx: &Cx<'_, ServiceClockConfig>, at: i64, delivered: Option<&str>) 
         let now = cycle.pending(name);
         // A delivery spends its own arming. Restore a newer deadline if
         // a stale message arrives while the new cycle is still running.
-        if now != was || delivered == Some(name) {
+        let spent = arming == Arming::Delivered(name);
+        if now != was || spent || arming == Arming::Restored {
             if let Some(due) = now {
                 cx.arm(name, due, Value::Null)?;
-            } else if delivered != Some(name) {
+            } else if !spent {
                 cx.clear(name)?;
             }
         }

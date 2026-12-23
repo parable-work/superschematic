@@ -342,7 +342,9 @@ impl Constants {
         view: &View<'_, ConstantsConfig>,
         request: &GuardRequest<'_>,
     ) -> Hook<Option<Veto>> {
-        let GuardRequest::Update { after, .. } = request else {
+        // A restore's patch is an update of the row it brings back (#1360).
+        let (GuardRequest::Update { after, .. } | GuardRequest::Restore { after, .. }) = request
+        else {
             return Ok(None);
         };
         let config = view.config();

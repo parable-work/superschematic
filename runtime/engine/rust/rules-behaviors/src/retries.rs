@@ -976,7 +976,9 @@ impl Behavior for Retries {
     ) -> Hook<Option<Veto>> {
         let config = view.config();
         match request {
-            GuardRequest::Update { after, .. } => limits_guard(view, after),
+            GuardRequest::Update { after, .. } | GuardRequest::Restore { after, .. } => {
+                limits_guard(view, after)
+            }
             GuardRequest::Operation {
                 use_id,
                 behavior,
@@ -1075,12 +1077,21 @@ impl Behavior for Retries {
     // and the wait again at once (D104). With then, a write through the
     // core that moves the status into one of then's from once retryAt has
     // passed (the deadline having fallen due while the row was elsewhere,
-    // say) arms it again now.
+    // say) arms it again now. A restore arms the deadline the soft delete
+    // dropped at retryAt, which may have passed (#1360), and its patch
+    // changes keyField as an update does.
     fn after_change(&self, cx: &Cx<'_, RetriesConfig>, change: &Change<'_>) -> Hook<()> {
         if let Some(then) = &cx.config().then {
-            rearm(cx, then, change)?;
+            if matches!(change, Change::Restore { .. }) {
+                let state = state_of(cx);
+                if let (Some(retry_at), false) = (state.retry_at, state.exhausted) {
+                    cx.arm(RETRY, retry_at, Value::Null)?;
+                }
+            } else {
+                rearm(cx, then, change)?;
+            }
         }
-        let Change::Update { before, .. } = change else {
+        let (Change::Update { before, .. } | Change::Restore { before }) = change else {
             return Ok(());
         };
         let config = cx.config();

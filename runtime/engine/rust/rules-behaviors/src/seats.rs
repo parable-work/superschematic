@@ -529,7 +529,10 @@ impl Behavior for Seats {
         view: &View<'_, SeatsConfig>,
         request: &GuardRequest<'_>,
     ) -> Hook<Option<Veto>> {
-        if let GuardRequest::Update { patch, after, .. } = request {
+        // A restore's patch is an update of the row (#1360).
+        if let GuardRequest::Update { patch, after, .. } | GuardRequest::Restore { patch, after } =
+            request
+        {
             return update_guard(view, patch, after);
         }
         let (operation, params) = match (
@@ -643,15 +646,25 @@ impl Behavior for Seats {
     // field does not hold leave, down to max. The guard refused such an
     // update of a seat under refuse.
     fn after_change(&self, cx: &Cx<'_, SeatsConfig>, change: &Change<'_>) -> Hook<()> {
-        let Change::Update { patch, before } = change else {
-            return Ok(());
-        };
         let after = cx.own();
+        let (patch, before) = match change {
+            Change::Update { patch, before } => ((*patch).clone(), *before),
+            // What a restore's patch changed (#1360).
+            Change::Restore { before } => (
+                after
+                    .iter()
+                    .filter(|(field, value)| before.get(*field) != Some(*value))
+                    .map(|(field, value)| (field.clone(), value.clone()))
+                    .collect(),
+                *before,
+            ),
+            _ => return Ok(()),
+        };
         for seat in &cx.config().seats {
             let (Some(max), SeatsOnFull::Displace) = (seat.max, seat.on_full) else {
                 continue;
             };
-            let Some(subject) = field_seats(seat, patch, &after) else {
+            let Some(subject) = field_seats(seat, &patch, &after) else {
                 continue;
             };
             let rows = cx.sub_rows(OCCUPANTS)?;
