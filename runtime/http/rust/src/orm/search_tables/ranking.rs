@@ -12,8 +12,9 @@ use serde_json::Value;
 
 use super::shared::{quoted_of, text_of};
 use super::{
-    clean, hex_sha256, snippet_parts, SearchEmbeddings, SearchHit, SearchIndexing, SearchResult,
-    SearchableDefinition, SnippetPart, CLOSE, OPEN, RRF_K, RRF_WINDOW,
+    clean, hex_sha256, snippet_parts, whole, SearchEmbeddings, SearchHit, SearchIndexing,
+    SearchRequest, SearchResult, SearchableDefinition, SnippetPart, CLOSE, MAX_LIMIT, MAX_OFFSET,
+    OPEN, RRF_K, RRF_WINDOW,
 };
 use crate::orm::rowfeatures::Sql;
 use crate::orm::{Bound, Error, Marks};
@@ -147,6 +148,15 @@ pub struct RankedRow {
     pub matched: String,
     pub snippet: Vec<SnippetPart>,
     pub place: u64,
+}
+
+/// The page a search asks for, its limit and its offset, or the refusal of
+/// one a search does not answer.
+pub fn page_of(request: &SearchRequest) -> Result<(i64, i64), Error> {
+    Ok((
+        whole(request.limit, 20, 1, MAX_LIMIT, "limit")?,
+        whole(request.offset, 0, 0, MAX_OFFSET, "offset")?,
+    ))
 }
 
 /// A page of the ranking, how many rows match, and whether embeddings

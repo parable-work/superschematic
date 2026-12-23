@@ -45,13 +45,13 @@ use http::{Method, StatusCode};
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
-use super::ranking::{bound, rank_fts, write_index_row, FtsInput, SearchRows};
+use super::ranking::{bound, page_of, rank_fts, write_index_row, FtsInput, SearchRows};
 #[cfg(feature = "server")]
 use super::shared::request_of;
 use super::shared::{search_sources_of, source_is_tenant_scoped, text_of};
 use super::{
-    fts_query, search_plan, search_tool_request, whole, Indexed, SearchIndexing, SearchOptions,
-    SearchRequest, SearchResult, SearchableDefinition, MAX_LIMIT, MAX_OFFSET,
+    fts_query, search_plan, search_tool_request, Indexed, SearchIndexing, SearchOptions,
+    SearchRequest, SearchResult, SearchableDefinition,
 };
 #[cfg(feature = "server")]
 use crate::auth::Authenticator;
@@ -101,8 +101,7 @@ pub fn search_tables(
     request: &SearchRequest,
     options: &SearchOptions,
 ) -> Result<SearchResult, Error> {
-    let limit = whole(request.limit, 20, 1, MAX_LIMIT, "limit")?;
-    let offset = whole(request.offset, 0, 0, MAX_OFFSET, "offset")?;
+    let (limit, offset) = page_of(request)?;
     let plan = search_plan(&request.q);
     // A query with no term to hold matches nothing; a vector, which
     // would rank it, is refused below.

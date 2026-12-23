@@ -616,7 +616,7 @@ mod pg {
         Session,
     };
     use super::ranking::{
-        bound, param, rank_index, scope_forms, unit, write_index_row, IndexRow, RankInput,
+        bound, page_of, param, rank_index, scope_forms, unit, write_index_row, IndexRow, RankInput,
         RankedIndex, SearchRows,
     };
     #[cfg(feature = "server")]
@@ -654,8 +654,7 @@ mod pg {
         request: &SearchRequest,
         options: &SearchOptions,
     ) -> Result<SearchResult, Error> {
-        let limit = whole(request.limit, 20, 1, MAX_LIMIT, "limit")?;
-        let offset = whole(request.offset, 0, 0, MAX_OFFSET, "offset")?;
+        let (limit, offset) = page_of(request)?;
         let plan = search_plan(&request.q);
         // A query with no term to hold matches nothing, unless a vector
         // ranks it.
