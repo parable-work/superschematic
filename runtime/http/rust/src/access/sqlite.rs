@@ -29,6 +29,7 @@ use super::{
 use crate::auth::{bearer_token, Authenticator, Principal};
 use crate::orm::sqlite::{Repositories, Tables};
 use crate::orm::{Definition, Error, FindOptions, Values, ACCESS_LOG, ACCESS_ROLES};
+use crate::tenancy::{current_tenant, tenant_of, TenantContext};
 use crate::ApiError;
 
 /// Makes a grant (D156) and its token, which only the holder is given, as
@@ -56,7 +57,17 @@ pub fn revoke_grant(
     at: SystemTime,
 ) -> Result<(), Error> {
     let system = Repositories::new(connection, definition)?.as_system();
-    system.table(grants_of(definition)?)?.update_one(
+    revoke_grant_as(&system, id, at)
+}
+
+/// Revokes the grant through `system`, the system's repositories, in the
+/// tenant they are kept to.
+pub(crate) fn revoke_grant_as(
+    system: &Repositories<'_>,
+    id: &str,
+    at: SystemTime,
+) -> Result<(), Error> {
+    system.table(grants_of(system.definition())?)?.update_one(
         &Value::String(id.to_owned()),
         &revoked_at(at),
         &Default::default(),
@@ -74,20 +85,32 @@ pub fn grant_ended(
     grant: &Values,
     now: SystemTime,
 ) -> Result<Option<&'static str>, Error> {
+    let system = Repositories::new(connection, definition)?.as_system();
+    grant_ended_as(&system, grant, now)
+}
+
+/// Why `grant` is not active, its target counted through `system`, the
+/// system's repositories, in the tenant they are kept to: a tenant's target
+/// is gone to repositories in no tenant.
+pub(crate) fn grant_ended_as(
+    system: &Repositories<'_>,
+    grant: &Values,
+    now: SystemTime,
+) -> Result<Option<&'static str>, Error> {
     if let Some(ended) = ended_by_row(grant, now) {
         return Ok(Some(ended));
     }
     let Some(ends) = ends_by_state(grant) else {
         return Ok(None);
     };
-    let Ok(target) = definition.table(&ends.target_type) else {
+    let Ok(target) = system.definition().table(&ends.target_type) else {
         return Ok(Some("target gone"));
     };
-    let system = Repositories::new(connection, definition)?.as_system();
     let rows = system.table(&target.name)?;
-    if rows.count(Some(&target_filter(&target.key, &ends, false)))? == 0 {
-        return Ok(Some("target gone"));
-    }
+    match rows.count(Some(&target_filter(&target.key, &ends, false))) {
+        Ok(0) | Err(Error::NoTenant(_)) => return Ok(Some("target gone")),
+        counted => counted?,
+    };
     Ok((rows.count(Some(&target_filter(&target.key, &ends, true)))? > 0).then_some("target ended"))
 }
 
@@ -105,7 +128,7 @@ pub fn active_grants(
     let (wanted, options) = active_filter(filter, now);
     let mut active = Vec::new();
     for row in grants.find_many(Some(&wanted), &options)?.rows {
-        if grant_ended(connection, definition, &row, now)?.is_none() {
+        if grant_ended_as(&system, &row, now)?.is_none() {
             active.push(row);
         }
     }
@@ -121,25 +144,31 @@ pub fn authenticate_grant(
     token: &str,
     now: SystemTime,
 ) -> Result<Principal, ApiError> {
-    authenticate_grant_of(connection, definition, token, now, false)
+    let system = Repositories::new(connection, definition)?.as_system();
+    authenticate_grant_as(&system, token, now, false)
 }
 
-/// [`authenticate_grant`], taking an agent run's token too when `runs`:
-/// the agent dispatcher's (D158, #618), which narrows the run's
-/// permissions and paths and holds its calls to its autonomy.
-pub(crate) fn authenticate_grant_of(
-    connection: &Connection,
-    definition: &Definition,
+/// [`authenticate_grant`] through `system`, the system's repositories, in
+/// the tenant they are kept to, taking an agent run's token too when
+/// `runs`: the agent dispatcher's (D158, #618), which narrows the run's
+/// permissions and paths and holds its calls to its autonomy. A tenant's
+/// grant is unknown to repositories in no tenant.
+fn authenticate_grant_as(
+    system: &Repositories<'_>,
     token: &str,
     now: SystemTime,
     runs: bool,
 ) -> Result<Principal, ApiError> {
     let mut seam = crate::conformance::arm_seam("grant_check");
-    let system = Repositories::new(connection, definition)?.as_system();
-    let Some(grant) = system
+    let definition = system.definition();
+    let found = match system
         .table(grants_of(definition)?)?
-        .find_one(Some(&token_filter(token)), &FindOptions::default())?
-    else {
+        .find_one(Some(&token_filter(token)), &FindOptions::default())
+    {
+        Err(Error::NoTenant(_)) => None,
+        found => found?,
+    };
+    let Some(grant) = found else {
         seam.record(crate::conformance::TraceAction::GrantCheck {
             grant_id: crate::conformance::hash_label(token),
             holder_label: crate::conformance::ACTOR_KIND_ANONYMOUS.to_owned(),
@@ -173,7 +202,7 @@ pub(crate) fn authenticate_grant_of(
             return Err(err);
         }
     };
-    if let Some(ended) = grant_ended(connection, definition, &grant, now)? {
+    if let Some(ended) = grant_ended_as(system, &grant, now)? {
         seam.record(crate::conformance::TraceAction::GrantCheck {
             grant_id,
             holder_label,
@@ -204,7 +233,9 @@ pub(crate) fn authenticate_grant_of(
 /// Postgres `GrantAuthenticator`'s twin: a request whose Authorization is
 /// `Bearer grant_...` runs as the grant's holder, a party, with its role's
 /// permissions and the grant's reach, read on a reading connection of the
-/// file on every call; every other request is `inner`'s to establish.
+/// file on every call; every other request is `inner`'s to establish. Where
+/// the grants are a tenant's (#923), a token is its holder's in the
+/// request's tenant alone, and no one's with no tenant.
 pub struct GrantAuthenticator {
     tables: Tables,
     inner: Option<Arc<dyn Authenticator>>,
@@ -254,7 +285,11 @@ impl GrantAuthenticator {
         self
     }
 
-    async fn grant(&self, token: &str) -> Result<Principal, ApiError> {
+    async fn grant(
+        &self,
+        token: &str,
+        tenant: Option<TenantContext>,
+    ) -> Result<Principal, ApiError> {
         let definition = self.tables.definition()?;
         let now = self.now.as_ref().map_or_else(SystemTime::now, |now| now());
         let token = token.to_owned();
@@ -262,7 +297,8 @@ impl GrantAuthenticator {
         self.tables
             .database()
             .read_async(move |connection| {
-                authenticate_grant_of(connection, definition, &token, now, runs)
+                let system = Repositories::new(connection, definition)?.system_in(tenant.as_ref());
+                authenticate_grant_as(&system, &token, now, runs)
             })
             .await
     }
@@ -273,7 +309,8 @@ impl Authenticator for GrantAuthenticator {
     async fn authenticate(&self, request: &Parts) -> Result<Option<Principal>, ApiError> {
         match bearer_token(&request.headers) {
             Some(token) if token.starts_with(GRANT_TOKEN_PREFIX) => {
-                self.grant(token).await.map(Some)
+                let tenant = tenant_of(&request.extensions);
+                self.grant(token, tenant).await.map(Some)
             }
             _ => match &self.inner {
                 Some(inner) => inner.authenticate(request).await,
@@ -316,19 +353,29 @@ pub fn record_access(
     entry: &AccessLogEntry,
     at: SystemTime,
 ) -> Result<Values, Error> {
-    let log = definition
+    let system = Repositories::new(connection, definition)?.as_system();
+    record_access_as(&system, entry, at)
+}
+
+/// Records `entry` through `system`, the system's repositories, in the
+/// tenant they are kept to.
+fn record_access_as(
+    system: &Repositories<'_>,
+    entry: &AccessLogEntry,
+    at: SystemTime,
+) -> Result<Values, Error> {
+    let log = system
+        .definition()
         .access_table(ACCESS_LOG)
         .map(|table| table.name.clone())
         .ok_or_else(|| Error::Definition("the ORM has no @accessLog table (D156)".to_owned()))?;
-    Repositories::new(connection, definition)?
-        .as_system()
-        .table(&log)?
-        .create_one(&access_log_row(entry, at))
+    system.table(&log)?.create_one(&access_log_row(entry, at))
 }
 
 /// The access log over a SQLite database's `@accessLog` table (D156),
 /// written as the system actor, each entry in a write transaction of its
-/// own.
+/// own. Where it is a tenant's (#923), an entry is written in the task's
+/// tenant, which the tenant layer sets for a request.
 pub struct TableAccessLog {
     tables: Tables,
 }
@@ -348,10 +395,12 @@ pub fn access_log_of(tables: &Tables) -> Result<Option<TableAccessLog>, Error> {
 impl AccessLog for TableAccessLog {
     async fn record(&self, entry: AccessLogEntry) -> Result<(), ApiError> {
         let definition = self.tables.definition()?;
+        let tenant = current_tenant();
         self.tables
             .database()
             .write_async(move |connection| {
-                record_access(connection, definition, &entry, SystemTime::now())
+                let system = Repositories::new(connection, definition)?.system_in(tenant.as_ref());
+                record_access_as(&system, &entry, SystemTime::now())
                     .map(|_| ())
                     .map_err(ApiError::from)
             })

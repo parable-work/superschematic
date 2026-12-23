@@ -279,34 +279,102 @@ pub mod sqlite {
     //! statement's one parameter is a JSON array of the ids' text.
 
     use async_trait::async_trait;
-    use rusqlite::Connection;
+    use rusqlite::{params_from_iter, Connection};
 
     use super::{teams_statement, TeamReader};
     use crate::orm::sqlite::Tables;
-    use crate::orm::{Definition, Error};
+    use crate::orm::{Definition, Error, Table, ACCESS_TEAM_MEMBERS};
+    use crate::tenancy::{current_tenant, TenantContext};
     use crate::uuid62::parse_uuid;
     use crate::ApiError;
 
     /// The teams `ids` are members of, directly or through another team,
     /// once each, hyphenated, read through the definition's `@teamMembers`
-    /// table on `connection` (#735).
+    /// table on `connection` (#735). It reads every tenant's, where the
+    /// teams are a tenant's; [`teams_of_tenant`] reads one's.
     pub fn teams_of(
         connection: &Connection,
         definition: &Definition,
         ids: &[uuid::Uuid],
     ) -> Result<Vec<String>, Error> {
+        read_teams(connection, teams_statement(definition)?, None, ids)
+    }
+
+    /// The teams `ids` are members of in `tenant` (#923): each step of the
+    /// nesting reads the tenant's membership alone, which SQLite has no
+    /// row-level security to hold it to. Where the teams are no tenant's it
+    /// reads them all, and where they are, with no tenant, none.
+    pub fn teams_of_tenant(
+        connection: &Connection,
+        definition: &Definition,
+        tenant: Option<&TenantContext>,
+        ids: &[uuid::Uuid],
+    ) -> Result<Vec<String>, Error> {
+        let members = definition
+            .access_table(ACCESS_TEAM_MEMBERS)
+            .filter(|table| table.tenant_scoped);
+        match (members, tenant) {
+            (None, _) => teams_of(connection, definition, ids),
+            (Some(_), None) => Ok(Vec::new()),
+            (Some(members), Some(tenant)) => read_teams(
+                connection,
+                &tenant_statement(members)?,
+                Some(tenant.tenant_id()),
+                ids,
+            ),
+        }
+    }
+
+    /// The statement of the `@teamMembers` table `members` (sqlutil's
+    /// `SQLiteTeamsSQL`), both its arms kept to the tenant that is its
+    /// second parameter.
+    fn tenant_statement(members: &Table) -> Result<String, Error> {
+        let column = |field: &str| {
+            let mut columns = members.columns.iter();
+            columns
+                .find(|column| column.field == field)
+                .map(|column| column.column.as_str())
+                .ok_or_else(|| {
+                    Error::Definition(format!(
+                        "the @teamMembers table {} has no {field} column (#735)",
+                        members.name
+                    ))
+                })
+        };
+        let (team, member) = (column("team")?, column("member")?);
+        let table = &members.table;
+        let tenant = format!("\"{}\"", members.tenant_column_name().replace('"', "\"\""));
+        Ok(format!(
+            "WITH RECURSIVE teams(id) AS (\
+             SELECT m.{team} FROM {table} AS m \
+             WHERE m.{member} IN (SELECT value FROM json_each(?1)) AND m.{tenant} = ?2 \
+             UNION \
+             SELECT m.{team} FROM {table} AS m JOIN teams ON m.{member} = teams.id \
+             WHERE m.{tenant} = ?2\
+             ) SELECT id FROM teams"
+        ))
+    }
+
+    /// Runs `statement`, whose parameters are the ids and the tenant, if it
+    /// names one.
+    fn read_teams(
+        connection: &Connection,
+        statement: &str,
+        tenant: Option<&str>,
+        ids: &[uuid::Uuid],
+    ) -> Result<Vec<String>, Error> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let statement = teams_statement(definition)?;
         let starts: Vec<String> = ids.iter().map(|id| id.hyphenated().to_string()).collect();
-        let param =
+        let starts =
             serde_json::to_string(&starts).map_err(|err| Error::Database(err.to_string()))?;
+        let params = std::iter::once(starts.as_str()).chain(tenant);
         let fail =
             |err: rusqlite::Error| Error::Database(format!("read the caller's teams: {err}"));
         let mut prepared = connection.prepare(statement).map_err(fail)?;
         let rows = prepared
-            .query_map([param], |row| row.get::<_, String>(0))
+            .query_map(params_from_iter(params), |row| row.get::<_, String>(0))
             .map_err(fail)?;
         let mut teams = Vec::new();
         for row in rows {
@@ -318,7 +386,8 @@ pub mod sqlite {
 
     /// The teams of the SQLite file `tables` reaches, each call's read on a
     /// reading connection of the file: what [`super::TeamAuthenticator`]
-    /// takes on SQLite.
+    /// takes on SQLite. Where they are a tenant's, a call reads the
+    /// request's tenant's, and none with no tenant.
     pub struct SqliteTeams {
         tables: Tables,
     }
@@ -335,11 +404,22 @@ pub mod sqlite {
     #[async_trait]
     impl TeamReader for SqliteTeams {
         async fn teams(&self, ids: Vec<uuid::Uuid>) -> Result<Vec<String>, ApiError> {
+            self.teams_in(current_tenant().as_ref(), ids).await
+        }
+
+        async fn teams_in(
+            &self,
+            tenant: Option<&TenantContext>,
+            ids: Vec<uuid::Uuid>,
+        ) -> Result<Vec<String>, ApiError> {
             let definition = self.tables.definition()?;
+            let tenant = tenant.cloned();
             Ok(self
                 .tables
                 .database()
-                .read_async(move |connection| teams_of(connection, definition, &ids))
+                .read_async(move |connection| {
+                    teams_of_tenant(connection, definition, tenant.as_ref(), &ids)
+                })
                 .await?)
         }
     }
