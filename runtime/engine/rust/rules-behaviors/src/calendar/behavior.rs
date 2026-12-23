@@ -1514,7 +1514,8 @@ impl Behavior for Calendar {
                     .with_code(supply::HELD)
                 }))
             }
-            GuardRequest::Update { patch, after, .. } => {
+            // A restore's patch of the capacity is an update of it (#1360).
+            GuardRequest::Update { patch, after, .. } | GuardRequest::Restore { patch, after } => {
                 let Capacity::Field(field) = &view.config().capacity else {
                     return Ok(None);
                 };

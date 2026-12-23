@@ -10,9 +10,12 @@
 //! that names the relation is vetoed, and a create may name it; and a named
 //! state of another team is refused.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{FieldSpec, Row, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::core;
 use support::*;
@@ -427,4 +430,41 @@ fn named_is_held_to_the_types_relations_at_define() {
         "{issues:?}"
     );
     define(&core(), &issue(issue_flow())).expect("a named config defines");
+}
+
+/// Only transition sets a row's named state: a restore's patch does not
+/// (#1360), and a restore without one leaves the row where it was.
+#[test]
+fn a_restores_patch_does_not_set_the_named_state() {
+    let mut host = Soft::new(core(), [team_state(), issue(issue_flow())]);
+    let state = |category: &str| json!({"name": category, "teamId": "t1", "category": category, "position": 1});
+    for category in ["backlog", "todo"] {
+        host.create("TeamState", &starter(), 1, category, state(category))
+            .unwrap();
+    }
+    host.create(
+        "Issue",
+        &starter(),
+        1,
+        "i1",
+        json!({"title": "Fix it", "teamId": "t1"}),
+    )
+    .unwrap();
+    host.call(
+        "Issue",
+        &starter(),
+        2,
+        "i1",
+        "status.transition",
+        json!({"to": "todo"}),
+    )
+    .unwrap();
+    host.delete("Issue", &starter(), 3, "i1").unwrap();
+    let (code, _) =
+        soft::vetoed(host.restore("Issue", &starter(), 4, "i1", json!({"stateId": "backlog"})));
+    assert_eq!(code, "named_state_owned");
+    host.restore("Issue", &starter(), 4, "i1", json!({}))
+        .unwrap();
+    assert_eq!(host.row("Issue", "i1").own["stateId"], "todo");
+    assert_eq!(host.owned("Issue", "i1", "status", "enteredAt"), 2);
 }

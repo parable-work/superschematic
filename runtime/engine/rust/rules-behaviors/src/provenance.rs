@@ -355,7 +355,7 @@ impl Behavior for Provenance {
         let empty = Map::new();
         let (before, attribution, create) = match change {
             Change::Create => (&empty, None, true),
-            Change::Update { before, .. } => (*before, None, false),
+            Change::Update { before, .. } | Change::Restore { before } => (*before, None, false),
             Change::Operation { use_id, .. } if *use_id == cx.use_id() => return Ok(()),
             Change::Operation {
                 before: Some(before),

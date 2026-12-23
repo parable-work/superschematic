@@ -16,12 +16,15 @@
 //! declaration file's schemas; and Capacity's hasRoom, Budget's answer to
 //! the contract Pool asks of it (D104).
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 mod tables;
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+use soft::Soft;
 use superschematic_rules::{
     Action, Behavior, Caller, ConfigError, ConfigTarget, ContractQuery, Declaration, FieldSpec,
     GuardRequest, Hook, Outcome, SubRow, TableDecl, TypeSpec, UseSpec, Veto, View,
@@ -2066,4 +2069,128 @@ fn capacity_answers_room_by_every_meter() {
         room(&host, "Run", "r1", T0 + 2 * MINUTE),
         json!({"room": true})
     );
+}
+
+fn reserved(host: &Soft, type_name: &str, key: &str) -> i64 {
+    host.sub_rows(type_name, key, "Budget", "meters")
+        .first()
+        .and_then(|(_, values)| values["reserved"].as_i64())
+        .unwrap_or(0)
+}
+
+fn soft_chain() -> Soft {
+    let mut host = Soft::new(core(), [org(), workspace(), account(scoped())]);
+    let who = alice();
+    host.create("Org", &who, T0, "o1", json!({})).unwrap();
+    for key in ["w1", "w2"] {
+        host.create("Workspace", &who, T0, key, json!({"orgId": "o1"}))
+            .unwrap();
+    }
+    for key in ["a1", "a2", "a3"] {
+        host.create("Account", &who, T0, key, json!({"workspaceId": "w1"}))
+            .unwrap();
+    }
+    host
+}
+
+fn hold(host: &mut Soft, key: &str, amount: i64) -> soft::Ran {
+    let params = json!({"meter": "calls", "amount": amount});
+    host.call("Account", &alice(), T0, key, "Budget.reserve", params)
+}
+
+/// A delete gives a row's reservation back up the chain, and a restore
+/// reserves it again there (#1360), once; one that no longer fits is
+/// over_limit and changes nothing.
+#[test]
+fn a_restore_reserves_up_the_chain_again_or_is_over_limit() {
+    let mut host = soft_chain();
+    hold(&mut host, "a1", 8).unwrap();
+    host.delete("Account", &alice(), T0, "a1").unwrap();
+    assert_eq!(reserved(&host, "Workspace", "w1"), 0);
+    host.restore("Account", &alice(), T0, "a1", json!({}))
+        .unwrap();
+    for (type_name, key) in [("Account", "a1"), ("Workspace", "w1"), ("Org", "o1")] {
+        assert_eq!(reserved(&host, type_name, key), 8, "{key}");
+    }
+    host.call("Account", &alice(), T0, "a1", "Budget.settle", json!({}))
+        .unwrap();
+    assert_eq!(reserved(&host, "Org", "o1"), 0);
+
+    hold(&mut host, "a1", 8).unwrap();
+    host.delete("Account", &alice(), T0, "a1").unwrap();
+    hold(&mut host, "a2", 9).unwrap();
+    hold(&mut host, "a3", 9).unwrap();
+    let (code, details) = soft::vetoed(host.restore("Account", &alice(), T0, "a1", json!({})));
+    assert_eq!(code, "over_limit");
+    assert_eq!(details["scope"], json!({"schema": "Workspace", "id": "w1"}));
+    assert_eq!(reserved(&host, "Workspace", "w1"), 18);
+    assert_eq!(host.0.store().trash("Account"), ["a1"]);
+
+    // Under another scope it fits: the delete let go of the first.
+    let elsewhere = json!({"workspaceId": "w2"});
+    host.restore("Account", &alice(), T0, "a1", elsewhere)
+        .unwrap();
+    assert_eq!(reserved(&host, "Workspace", "w2"), 8);
+    assert_eq!(reserved(&host, "Workspace", "w1"), 18);
+    assert_eq!(reserved(&host, "Org", "o1"), 26);
+}
+
+/// A scope deleted and restored holds again what its rows still reserve of
+/// it, and no more (#1360): one that settled meanwhile, and one that was
+/// deleted, hold nothing there. A row inside is deleted while its scope is
+/// gone.
+#[test]
+fn a_restored_scope_holds_what_its_rows_still_reserve() {
+    let mut host = soft_chain();
+    hold(&mut host, "a1", 5).unwrap();
+    hold(&mut host, "a2", 7).unwrap();
+    host.delete("Workspace", &alice(), T0, "w1").unwrap();
+    assert_eq!(reserved(&host, "Org", "o1"), 0);
+    host.delete("Account", &alice(), T0, "a2").unwrap();
+    host.restore("Workspace", &alice(), T0, "w1", json!({}))
+        .unwrap();
+    assert_eq!(reserved(&host, "Workspace", "w1"), 5);
+    assert_eq!(reserved(&host, "Org", "o1"), 5);
+    host.restore("Account", &alice(), T0, "a2", json!({}))
+        .unwrap();
+    assert_eq!(reserved(&host, "Workspace", "w1"), 12);
+    assert_eq!(reserved(&host, "Org", "o1"), 12);
+    for key in ["a1", "a2"] {
+        host.call("Account", &alice(), T0, key, "Budget.settle", json!({}))
+            .unwrap();
+    }
+    assert_eq!(reserved(&host, "Org", "o1"), 0);
+}
+
+/// A reservation made under a lease ends with it, and a restore brings
+/// neither back (#1360); a patch of a limit needs what an update of it does.
+#[test]
+fn a_restore_brings_no_leased_reservation_back() {
+    let budget = json!({"meters": {"cpu": {"limit": 10}}});
+    let mut host = Soft::new(core(), [run_spec(budget)]);
+    host.create("Run", &alice(), T0, "r1", json!({"title": "Build"}))
+        .unwrap();
+    host.call("Run", &alice(), T0, "r1", "Lease.acquire", json!({}))
+        .unwrap();
+    host.call(
+        "Run",
+        &alice(),
+        T0,
+        "r1",
+        "Budget.reserve",
+        json!({"meter": "cpu", "amount": 6}),
+    )
+    .unwrap();
+    host.delete("Run", &alice(), T0, "r1").unwrap();
+    host.restore("Run", &alice(), T0 + 1, "r1", json!({}))
+        .unwrap();
+    assert_eq!(reserved(&host, "Run", "r1"), 0);
+
+    let capped = json!({"meters": {"cpu": {"limitField": "cap"}}});
+    let mut host = Soft::new(core(), [ledger(capped)]);
+    host.create("Ledger", &alice(), T0, "l1", json!({"cap": 5}))
+        .unwrap();
+    host.delete("Ledger", &alice(), T0, "l1").unwrap();
+    let (code, _) = soft::vetoed(host.restore("Ledger", &alice(), T0, "l1", json!({"cap": 9})));
+    assert_eq!(code, "not_configured");
 }

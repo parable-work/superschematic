@@ -490,7 +490,7 @@ impl Store {
             }
         }
         let after = self.row(type_name, key).map(StoredRow::image);
-        self.queue(type_name, key, at, before, after);
+        self.queue(type_name, key, at, before, after, false);
     }
 
     /// Sets fields a behavior owns on a row as a database writes them past
@@ -520,7 +520,7 @@ impl Store {
         set_owned(&mut row.owned, owned);
         row.version += 1;
         let after = row.image();
-        self.queue(type_name, key, at, Some(before), Some(after));
+        self.queue(type_name, key, at, Some(before), Some(after), false);
         true
     }
 
@@ -540,7 +540,7 @@ impl Store {
         };
         self.sub_rows
             .retain(|held, _| !(held.type_name == type_name && held.key == key));
-        self.queue(type_name, key, at, Some(row.image()), None);
+        self.queue(type_name, key, at, Some(row.image()), None, false);
         true
     }
 
@@ -571,7 +571,8 @@ impl Store {
 
     // queue writes a change of a row of a type whose writes are heard, as
     // its change trigger does: an insert with no row before, a delete with
-    // none after, and an update only when its own or owned fields moved.
+    // none after, and an update only when its own or owned fields moved, or
+    // the row was soft-deleted or restored (`marked`, #1360).
     fn queue(
         &mut self,
         type_name: &str,
@@ -579,6 +580,7 @@ impl Store {
         at: i64,
         before: Option<RowImage>,
         after: Option<RowImage>,
+        marked: bool,
     ) {
         if !self.hears(type_name) {
             return;
@@ -586,7 +588,7 @@ impl Store {
         let write = match (&before, &after) {
             (None, Some(_)) => WriteKind::Insert,
             (Some(_), None) => WriteKind::Delete,
-            (Some(before), Some(after)) if before != after => WriteKind::Update,
+            (Some(before), Some(after)) if marked || before != after => WriteKind::Update,
             _ => return,
         };
         self.changes.push(QueuedChange {
@@ -1251,12 +1253,16 @@ impl Store {
                 self.gone(type_name, &key, keeps);
                 continue;
             }
-            // A deleted row's restore is heard as an insert and its purge
-            // not at all: the row was gone to every reader before both.
+            // A soft delete and a restore move the row's soft-delete column
+            // alone, so a table's trigger hears each as an update whose
+            // images are the row's own (#1360); a purge is not heard here.
             let held = self
                 .row(write.type_name(), &key)
                 .filter(|_| !matches!(write, RowWrite::Create { .. }));
             let image = held.map(StoredRow::image);
+            let trashed = self
+                .trashed(write.type_name(), &key)
+                .map(|trashed| trashed.row.image());
             let before = held
                 .or_else(|| {
                     self.trashed(write.type_name(), &key)
@@ -1273,7 +1279,18 @@ impl Store {
             }
             let left = self.row(write.type_name(), &key).map(StoredRow::image);
             let unchanged = matches!(write, RowWrite::Update { .. }) && image == left;
-            self.queue(write.type_name(), &key, command.now, image, left);
+            let (image, left, marked) = match write {
+                RowWrite::Delete { .. } => {
+                    let kept = self
+                        .trashed(write.type_name(), &key)
+                        .map(|trashed| trashed.row.image());
+                    let marked = kept.is_some();
+                    (image, kept, marked)
+                }
+                RowWrite::Restore { .. } => (trashed, left, true),
+                _ => (image, left, false),
+            };
+            self.queue(write.type_name(), &key, command.now, image, left, marked);
             let mut logged = write.clone();
             if let RowWrite::Create { key: slot, .. } = &mut logged {
                 *slot = Some(key.clone());

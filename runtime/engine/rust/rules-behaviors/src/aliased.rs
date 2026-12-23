@@ -376,13 +376,18 @@ impl Behavior for Aliased {
     // A delete frees the row's names: each row of names it holds, its name
     // and each alias, held to the version it was read at. A row of a merge
     // holds none of them by then (the merge repointed them).
+    // A soft-deleted row freed its names too, so a restore takes each again
+    // (#1360), and is refused name_taken when another row holds one now.
     fn after_change(&self, cx: &Cx<'_, AliasedConfig>, change: &Change<'_>) -> Hook<()> {
-        if !matches!(change, Change::Delete) {
-            return Ok(());
-        }
         let Some(key) = cx.key().map(str::to_owned) else {
             return Ok(());
         };
+        if matches!(change, Change::Restore { .. }) {
+            return reclaim(cx, &key);
+        }
+        if !matches!(change, Change::Delete) {
+            return Ok(());
+        }
         let mut held = vec![cx.config().normalize.apply(&name_of(cx))];
         held.extend(cx.sub_rows(ALIASES)?.into_iter().map(|row| row.key));
         for normalized in held {
@@ -503,6 +508,21 @@ fn claim(cx: &Cx<'_, AliasedConfig>, key: &str, given: &str, normalized: &str) -
             _ => cx.update_shared(NAMES, normalized, row.version, values),
         },
     }
+}
+
+// reclaim takes the name and each alias of a restored row again.
+fn reclaim(cx: &Cx<'_, AliasedConfig>, key: &str) -> Hook<()> {
+    let name = name_of(cx);
+    claim(cx, key, &name, &cx.config().normalize.apply(&name))?;
+    for row in cx.sub_rows(ALIASES)? {
+        let alias = row
+            .value(ALIAS)
+            .and_then(Value::as_str)
+            .unwrap_or(&row.key)
+            .to_owned();
+        claim(cx, key, &alias, &row.key)?;
+    }
+    Ok(())
 }
 
 // refuse_taken refuses a name another live row holds, from settle.

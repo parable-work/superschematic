@@ -123,6 +123,10 @@ late. The expiry worker releases the hold. A late decline or withdrawal
 can also complete expiry. The release and its promotion request commit
 in one transaction, so a refusal on the next claim leaves the unit free.
 
+A waiting or offered claim cannot be deleted. Withdraw it first. A claim
+that was deleted after it left the queue does not join it again when it is
+restored.
+
 ## Run the scenario
 
 From the repository root, run the [simulator](/superschematic/guides/behavior-simulation/).

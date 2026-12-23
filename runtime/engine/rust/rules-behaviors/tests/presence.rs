@@ -13,10 +13,13 @@
 //! refusals in their order, the config change, and the config and the
 //! operations' parameters held to the declaration file's schemas.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 mod tables;
 
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{
     Action, Behavior, Caller, Code, ConfigError, ConfigTarget, Core, Cx, Declaration, FieldSpec,
     GuardRequest, Hook, Outcome, TypeSpec, UseSpec, Veto, View,
@@ -1117,4 +1120,35 @@ fn on_a_leased_row_the_miss_is_the_workers_write_unless_lease_exempts_it() {
         }
         assert_eq!(host.owned("Worker", "w1", "Presence", "missed"), missed);
     }
+}
+
+/// A restore arms the miss the row's last beat gave (#1360): one whose time
+/// passed while the row was deleted is missed at once, and a missed one
+/// arms nothing. Its patch does not change whose presence it is.
+#[test]
+fn a_restored_row_is_missed_at_its_last_beats_deadline() {
+    let mut host = Soft::new(core(), [session(moves(), "string")]);
+    let own = json!({"device": "dev1", "agent": "a"});
+    for key in ["s1", "s2"] {
+        host.create("Session", &alice(), T0, key, own.clone())
+            .unwrap();
+        host.delete("Session", &alice(), T0 + 1, key).unwrap();
+    }
+    let armed = |host: &Soft, key| host.armed_at("Session", key, "Presence", "miss");
+    let code =
+        soft::vetoed(host.restore("Session", &alice(), T0 + 2, "s1", json!({"device": "dev2"})));
+    assert_eq!(code.0, "principal_fixed");
+    host.restore("Session", &alice(), T0 + 2, "s1", json!({}))
+        .unwrap();
+    assert_eq!(armed(&host, "s1"), Some(T0 + TTL));
+    host.restore("Session", &alice(), T0 + 2 * TTL, "s2", json!({}))
+        .unwrap();
+    assert_eq!(armed(&host, "s2"), Some(T0 + TTL));
+    assert_eq!(host.fall_due(T0 + 2 * TTL), ["miss", "miss"]);
+    assert_eq!(host.owned("Session", "s2", "status", "status"), "missing");
+    host.delete("Session", &alice(), T0 + 3 * TTL, "s2")
+        .unwrap();
+    host.restore("Session", &alice(), T0 + 3 * TTL, "s2", json!({}))
+        .unwrap();
+    assert_eq!(armed(&host, "s2"), None);
 }

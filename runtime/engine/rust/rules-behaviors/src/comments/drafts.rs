@@ -50,6 +50,24 @@ fn arm_idle(cx: C<'_, '_>, id: i64) -> Hook<()> {
     )
 }
 
+/// Arms the idle deadline of each composing message at the time it holds,
+/// `composeTimeoutMs` after its last append: a soft delete of the row drops
+/// the deadlines and keeps the messages, and a restore brings both back
+/// (#1360). One whose time passed is interrupted at once.
+pub(super) fn arm_composing(cx: C<'_, '_>) -> Hook<()> {
+    for message in messages_of(cx)?
+        .iter()
+        .filter(|message| message.composing())
+    {
+        cx.arm(
+            &idle_deadline(message.id),
+            message.last_append_at.unwrap_or(message.created_at) + cx.config().compose_timeout_ms,
+            json!({ "message": message.id }),
+        )?;
+    }
+    Ok(())
+}
+
 /// Clears the idle deadline of each composing message of `messages` whose
 /// id `ids` names.
 pub(super) fn clear_idle(cx: C<'_, '_>, messages: &[Message], ids: &[i64]) -> Hook<()> {

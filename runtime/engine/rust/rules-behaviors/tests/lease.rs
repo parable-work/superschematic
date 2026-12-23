@@ -15,10 +15,13 @@
 //! table's rows; and the config, the operations' parameters and the
 //! precondition held to the declaration file's schemas.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 mod tables;
 
 use serde_json::{json, Map, Value};
+use soft::Soft;
 use superschematic_rules::{
     Action, Behavior, Caller, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec, GuardRequest,
     Hook, Outcome, Row, TableDecl, TypeSpec, UseSpec, Veto, View,
@@ -2245,4 +2248,59 @@ fn heartbeat_keeps_acquire_ttl_after_max_hold_caps_a_renewal() {
         Some(1),
     ));
     assert_eq!(leased(&host).get("ttlMs"), None);
+}
+
+/// A lease does not come back with its row (#1360): a restore, which no
+/// lease keeps anyone from, ends the one the row holds, its deadline due at
+/// once, so the worker expires it by Lease's own rules and its token no
+/// longer writes.
+#[test]
+fn a_restore_ends_the_lease_the_row_held() {
+    let config = json!({"ttlMs": 60_000, "requireToken": true, "onExpiry": {"transition": "queued", "from": ["running"]}});
+    let mut host = Soft::new(core(), [job(config)]);
+    host.create("Job", &alice(), START, "j1", json!({"title": "Build"}))
+        .unwrap();
+    let taken = host
+        .call("Job", &wren(), START, "j1", "Lease.acquire", json!({}))
+        .unwrap();
+    let mut running = superschematic_rules::Command::new(
+        wren(),
+        START,
+        Action::Operation {
+            key: "j1".into(),
+            use_id: "status".into(),
+            operation: "transition".into(),
+            params: json!({"to": "running"}),
+        },
+    );
+    running.preconditions = soft::object(json!({"Lease": {"token": taken["token"]}}));
+    host.0.execute("Job", running).unwrap();
+    let mut gone =
+        superschematic_rules::Command::new(wren(), START + 1, Action::Delete { key: "j1".into() });
+    gone.preconditions = soft::object(json!({"Lease": {"token": taken["token"]}}));
+    host.0.execute("Job", gone).unwrap();
+    assert!(host.armed("Job", "j1").is_empty());
+
+    // Still inside its ttl, and held by another.
+    let later = START + 2;
+    host.restore("Job", &alice(), later, "j1", json!({"title": "Again"}))
+        .unwrap();
+    assert_eq!(host.armed_at("Job", "j1", "Lease", "expire"), Some(later));
+    assert_eq!(host.fall_due(later), ["expire"]);
+    assert_eq!(host.owned("Job", "j1", "Lease", "holder"), Value::Null);
+    assert_eq!(host.owned("Job", "j1", "Lease", "expiries"), 1);
+    assert_eq!(host.owned("Job", "j1", "status", "status"), "queued");
+    let next = host
+        .call("Job", &alice(), later, "j1", "Lease.acquire", json!({}))
+        .unwrap();
+    // The old token stays spent.
+    assert!(next["token"].as_i64() > taken["token"].as_i64());
+
+    // A row nobody leases arms nothing.
+    host.create("Job", &alice(), START, "j2", json!({}))
+        .unwrap();
+    host.delete("Job", &alice(), START, "j2").unwrap();
+    host.restore("Job", &alice(), later, "j2", json!({}))
+        .unwrap();
+    assert!(host.armed("Job", "j2").is_empty());
 }

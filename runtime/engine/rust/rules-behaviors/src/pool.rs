@@ -97,8 +97,8 @@ use std::cmp::Ordering;
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Caller, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec, Hook,
-    KeyedRow, SchemaIssue, Veto, View,
+    Behavior, Caller, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec,
+    Hook, KeyedRow, SchemaIssue, Veto, View,
 };
 
 use crate::capacity::{self, Room};
@@ -463,6 +463,22 @@ impl Behavior for Pool {
         cx.emit(RECHECK, Value::Object(event))?;
         let next = fired + cx.config().recheck_after_ms;
         cx.arm(RECHECK, next, json!({ "dueAt": next }))
+    }
+
+    // A soft delete drops an out member's recheck, and a restore arms it
+    // again (#1360): at its outUntil, or now when that has passed. The time
+    // is new either way, since a handler knows a recheck by its dueAt and
+    // may have answered one at the old time already.
+    fn after_change(&self, cx: &Cx<'_, PoolConfig>, change: &Change<'_>) -> Hook<()> {
+        if !matches!(change, Change::Restore { .. }) {
+            return Ok(());
+        }
+        let state = State::of(cx);
+        if state.availability != OUT {
+            return Ok(());
+        }
+        let due = state.out_until.unwrap_or(cx.now()).max(cx.now());
+        cx.arm(RECHECK, due, json!({ "dueAt": due }))
     }
 }
 

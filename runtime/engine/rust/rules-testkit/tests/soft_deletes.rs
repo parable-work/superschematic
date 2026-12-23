@@ -244,8 +244,8 @@ fn a_soft_delete_keeps_the_rows_and_their_sub_rows_and_the_deadline_that_purges(
     let purge = deadline("p1", "purge");
     assert_eq!(host.store().armed_at(&purge), Some(NOW + DAY));
 
-    // The deletes are heard, and the command that finds each row gone keeps
-    // the deadline that purges it.
+    // The deletes are heard, as updates of the rows they keep, and the
+    // command that finds each row gone keeps the deadline that purges it.
     let queued: Vec<(String, WriteKind)> = host
         .store()
         .changes()
@@ -254,7 +254,7 @@ fn a_soft_delete_keeps_the_rows_and_their_sub_rows_and_the_deadline_that_purges(
         .collect();
     assert_eq!(
         queued,
-        ["p4", "p3", "p2", "p1"].map(|key| (key.to_owned(), WriteKind::Delete))
+        ["p4", "p3", "p2", "p1"].map(|key| (key.to_owned(), WriteKind::Update))
     );
     for (queued, outcome) in host.run_changes(&alice(), NOW) {
         outcome.unwrap_or_else(|refusal| panic!("{}: {refusal:?}", queued.key));
@@ -322,12 +322,12 @@ fn a_restore_brings_back_what_its_delete_took_and_clears_the_purge() {
     assert_eq!(taken.owned("Nest", "takenWith"), None);
     assert_eq!(host.store().armed_at(&deadline("p1", "purge")), None);
     assert!(host.store().armed_at(&deadline("p4", "purge")).is_some());
-    // A restore is heard as an insert and logged as a restore.
+    // A restore is heard as an update and logged as a restore.
     assert!(host
         .store()
         .changes()
         .iter()
-        .all(|queued| queued.change.write == WriteKind::Insert));
+        .all(|queued| queued.change.write == WriteKind::Update));
     assert_eq!(
         host.store()
             .log_of("Page", "p2")

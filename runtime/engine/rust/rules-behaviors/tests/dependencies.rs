@@ -12,10 +12,13 @@
 //! blockers held to the same checks at pointers into its parameters; and
 //! the config change.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 mod tables;
 
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{Action, Caller, Command, FieldSpec, Outcome, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::{core, dependencies};
 use support::{changed, define, refused, result, rule, shape, undescribed, veto_of};
@@ -625,4 +628,37 @@ fn host_tables(host: &Host) -> Tables {
     tables.specs = host.tables.specs.clone();
     tables.rows = host.tables.rows.clone();
     tables
+}
+
+/// A deleted row keeps its edges, and the walk that refuses a cycle reads
+/// them, so none closes while it is deleted and a restore needs no check
+/// (#1360). A restored blocker blocks again, once.
+#[test]
+fn no_cycle_closes_through_a_deleted_row() {
+    let mut host = Soft::new(core(), [task(every())]);
+    for key in ["t1", "t2", "t3"] {
+        host.create("Task", &alice(), T0, key, json!({"title": key}))
+            .unwrap();
+    }
+    let block = |host: &mut Soft, key: &str, on: &str| {
+        let params = json!({"schema": "Task", "id": on});
+        host.call("Task", &alice(), T0, key, "Dependencies.addBlocker", params)
+    };
+    block(&mut host, "t1", "t2").unwrap();
+    block(&mut host, "t2", "t3").unwrap();
+    host.delete("Task", &alice(), T0, "t2").unwrap();
+    let (code, _) = soft::vetoed(block(&mut host, "t3", "t1"));
+    assert_eq!(code, "cycle");
+    host.restore("Task", &alice(), T0, "t2", json!({})).unwrap();
+    let listed = host
+        .call(
+            "Task",
+            &alice(),
+            T0,
+            "t1",
+            "Dependencies.listBlockers",
+            json!({}),
+        )
+        .unwrap();
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
 }

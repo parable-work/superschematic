@@ -15,9 +15,12 @@
 //! declaration file's schema, to the Workflow's states and to the type's
 //! own fields.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{Declaration, FieldSpec, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::{core, staterules};
 use support::{
@@ -692,4 +695,22 @@ fn any_config_change_is_allowed() {
             .is_ok());
     }
     assert!(define(&core(), &plan(rules())).is_ok());
+}
+
+/// A restore's patch is held to what the row's state freezes, as an update
+/// is, and a restore without one to nothing (#1360).
+#[test]
+fn a_restores_patch_is_held_to_the_state_it_returns_to() {
+    let mut host = Soft::new(core(), [plan(rules())]);
+    let own = json!({"title": "Launch", "plan": "Draft", "owner": "bob", "createdBy": DANA});
+    host.create("Plan", &dana(), 1, "p1", own).unwrap();
+    host.delete("Plan", &carol(), 2, "p1").unwrap();
+    assert!(host
+        .restore("Plan", &carol(), 3, "p1", json!({"plan": "Final"}))
+        .is_err());
+    host.restore("Plan", &carol(), 3, "p1", json!({"title": "Lift-off"}))
+        .unwrap();
+    host.delete("Plan", &carol(), 4, "p1").unwrap();
+    host.restore("Plan", &dana(), 5, "p1", json!({"plan": "Final"}))
+        .unwrap();
 }

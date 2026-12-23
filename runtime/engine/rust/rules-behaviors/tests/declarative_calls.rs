@@ -1,9 +1,12 @@
 //! A declaration that starts a job in one command. The same guard,
 //! parameter and lease checks apply to each step as to a caller's request.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{Action, FieldSpec, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::{core_declaring, Declarative};
 use support::{caller, changed, define, object, refused, result, rule, veto_of, Host, START};
@@ -280,4 +283,40 @@ fn calls_are_static_bounded_and_ordered() {
     assert!(Declarative::from_document(&doc)
         .unwrap_err()
         .contains("calls an operation"));
+}
+
+/// A guard may name restore; one on delete says nothing of a restore, and
+/// one on update is asked for a restore that patches the row (#1360).
+#[test]
+fn a_guard_names_a_restore() {
+    let guarded = |on: &str| {
+        let document = json!({
+            "name": "test.Guarded",
+            "vetoes": [{"code": "locked", "description": "The row is locked."}],
+            "rules": {"guards": [{
+                "on": [on], "require": {"open": {"eq": true}}, "veto": "locked", "message": "it is locked"
+            }]}
+        });
+        let core = core_declaring(&[document]).expect("declaration");
+        let spec = TypeSpec::new("Door")
+            .with_field(FieldSpec::new("open", "boolean"))
+            .with_field(FieldSpec::new("name", "string"))
+            .with(UseSpec::on_type("test.Guarded", None));
+        let mut host = Soft::new(core, [spec]);
+        let who = caller("alice", &[]);
+        host.create("Door", &who, 1, "d", json!({"open": on == "delete"}))
+            .unwrap();
+        host.delete("Door", &who, 2, "d").unwrap();
+        (host, who)
+    };
+    let (mut host, who) = guarded("restore");
+    let (code, _) = soft::vetoed(host.restore("Door", &who, 3, "d", json!({})));
+    assert_eq!(code, "locked");
+    let (mut host, who) = guarded("delete");
+    host.restore("Door", &who, 3, "d", json!({"open": false}))
+        .unwrap();
+    let (mut host, who) = guarded("update");
+    let (code, _) = soft::vetoed(host.restore("Door", &who, 3, "d", json!({"name": "Front"})));
+    assert_eq!(code, "locked");
+    host.restore("Door", &who, 3, "d", json!({})).unwrap();
 }

@@ -898,8 +898,16 @@ impl Behavior for Lease {
         if matches!(request, GuardRequest::Create { .. }) {
             return Ok(None);
         }
-        let config = view.config();
         let lease = held(view);
+        if matches!(request, GuardRequest::Restore { .. }) {
+            // A lease does not come back with its row (after_change ends
+            // it), so it excludes nobody from the restore; a token presented
+            // is still the row's or stale (#1360).
+            return Ok(presented(view)
+                .filter(|token| *token != lease.token)
+                .map(|token| stale(token, &lease)));
+        }
+        let config = view.config();
         let writes = match request {
             GuardRequest::Operation { writes, .. } => *writes,
             _ => true,
@@ -1037,9 +1045,23 @@ impl Behavior for Lease {
     // the new hold instead, so its heartbeats renew by that ttl again
     // rather than by the short length the cut left. A delete takes the
     // row's directives and its deadline with it, which the host's delete
-    // does.
+    // does. A soft delete keeps the holder, whose lease a restore does not
+    // bring back (#1360): it lapses at the restore at the latest, and its
+    // deadline falls due at once, so the worker's expire ends it with
+    // Lease's own rules, its onExpiry move and its count among them.
     fn after_change(&self, cx: &Cx<'_, LeaseConfig>, change: &Change<'_>) -> Hook<()> {
         let config = cx.config();
+        if matches!(change, Change::Restore { .. }) {
+            let lease = held(cx);
+            if lease.holder.is_none() {
+                return Ok(());
+            }
+            let ends = lease.deadline(limit_of(cx)).min(cx.now());
+            if lease.expires_at != Some(ends) {
+                cx.set("expiresAt", ends)?;
+            }
+            return cx.arm(EXPIRE, ends, Value::Null);
+        }
         let (Change::Update { before, .. }, Some(field)) = (change, &config.max_hold_field) else {
             return Ok(());
         };

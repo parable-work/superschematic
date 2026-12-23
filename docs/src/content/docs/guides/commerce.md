@@ -291,6 +291,10 @@ caller intersects.
   of its status, which runs its guards.
 - **Deleting** a claim releases what it holds and leaves what it
   committed: units stay sold and time booked.
+- **Restoring** a soft-deleted claim takes what it held again, at the
+  price its supply gives now, or is refused with `unavailable` when
+  another claim has the units or the slot. What it committed is its own
+  again, so it can still be returned (#1360).
 
 ## Fulfill a queued order
 

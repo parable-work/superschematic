@@ -42,7 +42,10 @@
 //! claim still holds is refused, as is one that holds for an item its
 //! claim has not taken. A holder that is gone, which a claim's delete
 //! leaves its after-change hook to read, lets go through `releaseFor`
-//! alone: what it held is released, what it committed stays committed.
+//! alone: what it held is released, what it committed stays committed. A
+//! claim soft-deleted and restored (#1360) holds what it held again, as a
+//! new hold, and commits what it had committed again, which finds the
+//! record its delete retired and makes it live without counting it twice.
 //!
 //! What does not fit is `unavailable` ([`Unavailable`]): its details name
 //! the supply, the hold and item, what was asked, and what is free, a count
@@ -953,6 +956,10 @@ pub enum Begun {
     /// The call changes nothing: the record, if any, and whether the call
     /// retired it for a gone holder.
     Done(Option<SupplyRecord>),
+    /// A commit found the item committed in the record its holder's soft
+    /// delete retired, and made it the live one again ([`revive`]): the
+    /// supply gives nothing more (#1360).
+    Revived(SupplyRecord),
 }
 
 /// Starts a writing call of the contract on the supply's row: the holder
@@ -962,7 +969,9 @@ pub enum Begun {
 /// from, or one that asks otherwise, with `not_requested`. A gone holder's
 /// `releaseFor` releases a held record, which [`finish`] then retires,
 /// and retires any other at once, changing nothing else: what it
-/// committed stays committed.
+/// committed stays committed. A holder that was restored has its committed
+/// items' records retired: a commit or a return of one makes its record live
+/// again first ([`revive`]).
 pub fn begin<C>(
     cx: &superschematic_rules::Cx<'_, C>,
     table: &str,
@@ -972,7 +981,18 @@ pub fn begin<C>(
     let holder = holder_check(cx, operation, call)?;
     cx.lock(lock_key(cx.type_name(), cx.key().unwrap_or_default()))?;
     let rows = cx.sub_rows(table)?;
-    let record = recorded_in(&rows, call);
+    let mut record = recorded_in(&rows, call);
+    if let (None, false, SupplyOperation::Commit | SupplyOperation::Return) =
+        (&record, holder.gone, operation)
+    {
+        if let Some(retired) = retired_in(&rows, call) {
+            let revived = revive(cx, table, call, retired)?;
+            if operation == SupplyOperation::Commit {
+                return Ok(Begun::Revived(revived));
+            }
+            record = Some(revived);
+        }
+    }
     // A record moves only with what it was taken for, so a commit or a
     // return moves no more than the item held.
     if let Some(found) = record.as_ref().filter(|found| found.ask != call.ask) {
@@ -1063,6 +1083,43 @@ pub fn retire<C>(
     )
 }
 
+// retired_in is the record of the committed item a call names that its
+// holder's delete retired, the latest when several holders of the key were
+// deleted.
+fn retired_in(rows: &[SubRow], call: &SupplyCall) -> Option<SupplyRecord> {
+    rows.iter()
+        .filter_map(SupplyRecord::from_row)
+        .filter(|record| {
+            record.retired
+                && record.state == ItemState::Committed
+                && record.holder == call.holder
+                && record.hold == call.hold
+                && record.item == call.item
+                && record.ask == call.ask
+        })
+        .max_by(|a, b| a.at.cmp(&b.at).then_with(|| a.key.cmp(&b.key)))
+}
+
+/// Makes the retired record of a restored holder's committed item its live
+/// one again (#1360), under the item's key: what it took stayed taken while
+/// the holder was deleted, so nothing is counted again.
+fn revive<C>(
+    cx: &superschematic_rules::Cx<'_, C>,
+    table: &str,
+    call: &SupplyCall,
+    record: SupplyRecord,
+) -> Hook<SupplyRecord> {
+    cx.delete_row(table, &record.key)?;
+    let revived = SupplyRecord {
+        key: record_key(call),
+        retired: false,
+        at: cx.now(),
+        ..record
+    };
+    cx.insert_row(table, &revived.key, revived.values())?;
+    Ok(revived)
+}
+
 /// Records the move a call makes in the supply's record table `table`, and
 /// answers it ([`outcome`]). `holdFor` records `price`; the other calls
 /// keep the price the record has. A gone holder's release retires the
@@ -1078,6 +1135,7 @@ pub fn finish<C>(
     let (holder, recorded) = match begun {
         Begun::Apply { holder, recorded } => (holder, recorded),
         Begun::Done(record) => return done(cx, operation, record.as_ref()),
+        Begun::Revived(record) => return Ok(outcome(record.state, true, record.price.as_ref())),
     };
     let state = operation.state();
     let price = if operation == SupplyOperation::Hold {

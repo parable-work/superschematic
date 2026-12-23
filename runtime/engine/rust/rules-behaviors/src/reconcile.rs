@@ -75,7 +75,7 @@
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Behavior, Code, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, Hook, Refusal,
+    Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, Hook, Refusal,
     SchemaIssue, Stop, View,
 };
 
@@ -409,6 +409,28 @@ impl Behavior for Reconcile {
         cx.set(OBSERVED, unreachable)?;
         follow(cx, unreachable, false)?;
         Ok(())
+    }
+
+    // A soft delete drops the stale deadline, and a restore arms it again
+    // from the last observation (#1360): one that went stale while the row
+    // was deleted falls due at once. A row whose stale move was made or
+    // recorded drift already waits for the next observation, as before.
+    fn after_change(&self, cx: &Cx<'_, ReconcileConfig>, change: &Change<'_>) -> Hook<()> {
+        let config = cx.config();
+        let (Change::Restore { .. }, Some(stale_after_ms), Some(unreachable)) =
+            (change, config.stale_after_ms, config.unreachable.as_deref())
+        else {
+            return Ok(());
+        };
+        let Some(observed_at) = cx.get(OBSERVED_AT).as_ref().and_then(whole) else {
+            return Ok(());
+        };
+        if cx.get(OBSERVED).as_ref().and_then(Value::as_str) == Some(unreachable)
+            || status(cx).is_some_and(|status| config.is_terminal(&status) || status == unreachable)
+        {
+            return Ok(());
+        }
+        cx.arm(STALE, observed_at.saturating_add(stale_after_ms), json!({}))
     }
 }
 

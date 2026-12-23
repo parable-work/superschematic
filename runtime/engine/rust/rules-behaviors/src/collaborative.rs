@@ -429,7 +429,7 @@ impl Behavior for Collaborative {
                 write_snapshot(cx, &snap, &vv, 0, false, true)?;
                 Ok(())
             }
-            Change::Update { before, .. } => row_changed(cx, before),
+            Change::Update { before, .. } | Change::Restore { before } => row_changed(cx, before),
             // Another behavior's operation that wrote the row's own fields (an
             // approved proposal, a derived value): the draft follows, or its
             // next commit would put the fields back.
