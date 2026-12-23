@@ -650,7 +650,7 @@ func Bootstrap(ctx context.Context, o BootstrapOptions) ([]RecordedValue, error)
 			continue
 		}
 		if o.Prompter == nil {
-			return recorded, fmt.Errorf("credential %s has no value, and no terminal to ask for it on: run bootstrap at a terminal", c.Secret)
+			return recorded, fmt.Errorf("credential %s has no value, and no terminal to ask for it on: run bootstrap at a terminal, or give it with `stack secrets set %s %s --from-stdin` or --value-file and run bootstrap again", c.Secret, s.env.Environment, c.Secret)
 		}
 		if err := promptSecret(ctx, s, o.Prompter, c.Secret, credentialPrompt(c)); err != nil {
 			return recorded, err

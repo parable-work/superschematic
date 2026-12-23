@@ -1714,14 +1714,33 @@ Ask for the value of every secret of the environment that has none, and
 every platform credential, with the terminal's echo off, and store each in
 the target's secret store (Secret Manager on gcp), or, for a local
 environment, in the `secrets.env` `stack dev` reads. Name one secret, by
-the type that declares it and its field, to replace its value. It needs a
-terminal. On a fresh cloud environment, deploy first: its infrastructure
-step creates each secret's storage.
+the type that declares it and its field, to replace its value. On a fresh
+cloud environment, deploy first: its infrastructure step creates each
+secret's storage.
 
 ```
 superschematic stack secrets set Staging
 superschematic stack secrets set Staging PaymentsSecrets.STRIPE_KEY
 ```
+
+Asking needs a terminal. Without one, as in a script or an agent's shell,
+name one secret and give its value with one of these flags:
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--from-stdin` | off | Read the named secret's value from standard input. It refuses a terminal, which would show what is typed. |
+| `--value-file` | none | Read the named secret's value from this file. |
+
+```
+pass show stripe-key | superschematic stack secrets set Staging PaymentsSecrets.STRIPE_KEY --from-stdin
+superschematic stack secrets set Staging PaymentsSecrets.STRIPE_KEY --value-file ./stripe.key
+```
+
+Exactly one trailing newline, `\n` or `\r\n`, is stripped from the value,
+and the rest is stored as it is. An empty value is refused, and so is a
+call that names no secret. A platform credential is named by its secret in
+the target's store, which `stack bootstrap` prints. No argument takes a
+value: the shell's history and the process list would show it.
 
 ### `stack prepare [environment...]`
 

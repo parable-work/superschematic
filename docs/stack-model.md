@@ -605,7 +605,10 @@ It asks, with the terminal's echo off, for every secret of the
 environment that has no value and every platform credential that has
 none (section 7.3), or for the one secret named
 (`PaymentsSecrets.STRIPE_KEY`), which it asks for even when it has a value,
-to replace it. Each value goes through the target's secret store, keyed
+to replace it. With no terminal, `--from-stdin` or `--value-file` gives the
+value of the one secret named, less one trailing newline; no argument takes
+one, which the shell's history and the process list would show. Each value
+goes through the target's secret store, keyed
 by the secret's identity, to Secret Manager on GCP, and never into a log.
 For a local environment it goes to the `secrets.env` that `stack dev`
 reads (section 8.3), the one file a value is written to. A parameterized

@@ -2245,7 +2245,12 @@ superschematic stack unlock Staging
 - **`secrets set`** asks for each secret that has no value and stores it
   in Secret Manager. On a fresh environment, deploy first: its
   infrastructure step creates each secret's storage, and the deploy then
-  asks for the missing values at a terminal.
+  asks for the missing values at a terminal. With no terminal, as in a
+  script or an agent's shell, name one secret and give its value with
+  `--from-stdin` or `--value-file <path>`, less one trailing newline:
+  `pass show stripe-key | superschematic stack secrets set Staging
+  PaymentsSecrets.STRIPE_KEY --from-stdin`. No argument takes a value,
+  which the shell's history would keep.
 - **`plan`** changes nothing: the provisioner's plan of every resource,
   each database's migration plan, the secrets with no value and the
   servers and jobs with no image.

@@ -605,6 +605,8 @@ func parseGitHubRemote(url string) string {
 
 func newStackSecretsSetCmd(a *app) *cobra.Command {
 	flags := &stackFlags{}
+	var fromStdin bool
+	var valueFile string
 	cmd := &cobra.Command{
 		Use:   "set <environment> [Type.FIELD]",
 		Short: "Enter the value of each secret of an environment that has none, or of the one named",
@@ -614,11 +616,24 @@ target's secret store (Secret Manager on gcp). Name one secret, by the
 type that declares it and its field (PaymentsSecrets.STRIPE_KEY), to set
 it whether or not it has a value. A value is never written to a file.
 
+Without a terminal, give one named secret's value with --from-stdin, which
+reads it from standard input, or --value-file, which reads it from a file;
+a platform credential is named by its secret. Exactly one trailing newline
+(\n or \r\n) is stripped from it, and the rest is stored as it is; an empty
+value is refused. No argument takes a value, since the shell's history and
+the process list would show it.
+
+  pass show stripe-key | superschematic stack secrets set Staging PaymentsSecrets.STRIPE_KEY --from-stdin
+
 An application secret's storage is created by the deploy's infrastructure
 step, so on a fresh environment run stack deploy first: it stops for the
 values it lacks, and asks for them when it runs at a terminal.`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			prompter, err := secretValuePrompter(cmd, args, fromStdin, valueFile)
+			if err != nil {
+				return err
+			}
 			c, err := openDeployContext(cmd, a, flags, args[0], true)
 			if err != nil {
 				return err
@@ -631,10 +646,6 @@ values it lacks, and asks for them when it runs at a terminal.`,
 			only := ""
 			if len(args) == 2 {
 				only = args[1]
-			}
-			prompter := terminalPrompter(cmd)
-			if prompter == nil {
-				return errors.New("stack secrets set asks for each value at a terminal, and stdin is not one")
 			}
 			stored, err := stackdeploy.SetSecrets(cmd.Context(), stackdeploy.SecretsOptions{
 				Options:  c.options(cmd, nil),
@@ -650,8 +661,65 @@ values it lacks, and asks for them when it runs at a terminal.`,
 		},
 	}
 	flags.register(cmd, false)
+	cmd.Flags().BoolVar(&fromStdin, "from-stdin", false, "read the named secret's value from standard input, less one trailing newline")
+	cmd.Flags().StringVar(&valueFile, "value-file", "", "read the named secret's value from this file, less one trailing newline")
+	cmd.MarkFlagsMutuallyExclusive("from-stdin", "value-file")
 	return cmd
 }
+
+// secretValuePrompter is what secrets set takes its values from: the one
+// value --from-stdin or --value-file gives, for the one secret args names,
+// or the terminal. No error it returns holds a value.
+func secretValuePrompter(cmd *cobra.Command, args []string, fromStdin bool, valueFile string) (stackdeploy.Prompter, error) {
+	fromFile := cmd.Flags().Changed("value-file")
+	if !fromStdin && !fromFile {
+		if p := terminalPrompter(cmd); p != nil {
+			return p, nil
+		}
+		return nil, errors.New("stack secrets set asks for each value at a terminal, and stdin is not one; name one secret and give its value with --from-stdin or --value-file <path>")
+	}
+	flag := "--from-stdin"
+	if fromFile {
+		flag = "--value-file"
+	}
+	if len(args) != 2 {
+		return nil, fmt.Errorf("%s gives the value of one secret: name it after the environment, as in `stack secrets set %s PaymentsSecrets.STRIPE_KEY %s`", flag, args[0], flag)
+	}
+	var data []byte
+	var err error
+	if fromFile {
+		if data, err = os.ReadFile(valueFile); err != nil {
+			return nil, fmt.Errorf("--value-file: %w", err)
+		}
+	} else {
+		if isTerminal(cmd.InOrStdin()) {
+			return nil, errors.New("--from-stdin reads a value piped to it, and stdin is a terminal, which would show it: leave the flag out to be asked with the echo off")
+		}
+		if data, err = io.ReadAll(cmd.InOrStdin()); err != nil {
+			return nil, fmt.Errorf("--from-stdin: %w", err)
+		}
+	}
+	value := trimNewline(data)
+	if len(value) == 0 {
+		return nil, fmt.Errorf("%s gives an empty value for %s; nothing was stored", flag, args[1])
+	}
+	return givenValue(value), nil
+}
+
+// trimNewline is data without the one line ending it ends with, \n or
+// \r\n, which echo and an editor add. A second one is part of the value.
+func trimNewline(data []byte) []byte {
+	if line, ok := bytes.CutSuffix(data, []byte("\n")); ok {
+		return bytes.TrimSuffix(line, []byte("\r"))
+	}
+	return data
+}
+
+// givenValue answers a prompt with the value a flag gave, and shows
+// nothing.
+type givenValue []byte
+
+func (v givenValue) Secret(string) ([]byte, error) { return v, nil }
 
 // --- plan ---
 
