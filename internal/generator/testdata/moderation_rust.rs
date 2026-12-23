@@ -1,29 +1,29 @@
 //! The routes @moderationOperations generates (#931) end to end in the Rust
-//! server, run by TestRustModerationEndToEndOnSQLite: the generated router
-//! of fixture-moderation-api over fixture-moderation-db's repositories, on a
-//! SQLite file. The cases are the TypeScript server's (tsrestgen's
-//! moderation_runtime.test.ts), and testdata/moderation_go.go's.
+//! server, run by TestRustModerationEndToEnd and its SQLite twin: the
+//! generated router of fixture-moderation-api over fixture-moderation-db's
+//! repositories. store, the dialect's half, is testdata/
+//! moderation_rust_postgres.rs or moderation_rust_sqlite.rs. The cases are
+//! the TypeScript server's (tsrestgen's moderation_runtime.test.ts), and
+//! testdata/moderation_go.go's.
 //!
 //! A request names its caller in its Authorization header, a user as
 //! `<subject>:<permissions>`.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+mod store;
 
-use api::runtime::moderation::sqlite::{SqliteModerationService, SqliteServiceOptions};
-use api::runtime::moderation::{AuthenticatorOptions, ModerationAuthenticator, TargetConfig};
-use api::runtime::orm::sqlite::{rusqlite, Database};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use api::build_router;
+use api::runtime::moderation::{AuthenticatorOptions, ModerationAuthenticator, RestrictionReader, TargetConfig};
 use api::runtime::{bearer_token, ApiError, Authenticator, Principal};
-use api::{build_router, Handlers, Implementations};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::Router;
 use http::{Method, Request};
 use http_body_util::BodyExt;
-use rusqlite::Connection;
 use serde_json::{json, Value};
+use store::Store;
 use tower::ServiceExt;
 
 const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -77,54 +77,33 @@ fn target(name: &str, key: &str, reasons: &[&str], tombstone: &str) -> (String, 
     (name.to_owned(), config)
 }
 
+/// The reportable tables, as their Moderation behaviors set them.
+fn targets() -> BTreeMap<String, TargetConfig> {
+    BTreeMap::from([
+        target("Post", "id", &["spam", "harassment"], "body"),
+        target("Topic", "slug", &["spam"], "about"),
+    ])
+}
+
+/// Holds each caller to the restrictions `reader` reads.
+fn authenticator(reader: Arc<dyn RestrictionReader>) -> Arc<dyn Authenticator> {
+    Arc::new(ModerationAuthenticator::new(reader, Arc::new(Callers), AuthenticatorOptions::default()))
+}
+
 struct App {
     router: Router,
-    connection: Arc<Mutex<Connection>>,
-    dir: PathBuf,
+    store: Store,
     reader: String,
     other: String,
     moderator: String,
 }
 
-impl Drop for App {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
 impl App {
-    fn open() -> Self {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("moderation-rust-{nanos}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("moderation.sqlite");
-        let connection = Connection::open(&path).unwrap();
-        connection.execute_batch(include_str!("../create.sql")).unwrap();
-        let connection = Arc::new(Mutex::new(connection));
-        let service = SqliteModerationService::new(SqliteServiceOptions {
-            connection: Arc::clone(&connection),
-            reports_table: "moderation_report".to_owned(),
-            restrictions_table: "moderation_restriction".to_owned(),
-            audit_table: "moderation_decision".to_owned(),
-            escalations_table: Some("platform_escalation_queue".to_owned()),
-            targets: BTreeMap::from([
-                target("Post", "id", &["spam", "harassment"], "body"),
-                target("Topic", "slug", &["spam"], "about"),
-            ]),
-            read_target: None,
-            permissions_of: None,
-            memory_store: None,
-            notifier: None,
-            clock: None,
-            on_best_effort_err: None,
-        });
-        let authenticator = Arc::new(ModerationAuthenticator::new(service.reader(), Arc::new(Callers), AuthenticatorOptions::default()));
-        let database = Arc::new(Database::open(&path).unwrap());
-        let implementations = Implementations::new(Handlers { authenticator }, database, Arc::new(service));
+    async fn open() -> Self {
+        let store = Store::open().await;
         Self {
-            router: build_router(implementations),
-            connection,
-            dir,
+            router: build_router(store.implementations()),
+            store,
             reader: uuid(0xb1),
             other: uuid(0xb2),
             moderator: format!("{}:moderation.act,moderation.escalate", uuid(0xc1)),
@@ -193,14 +172,6 @@ impl App {
     async fn queued(&self, id: &str) -> Value {
         self.queue("").await.into_iter().find(|item| item["targetId"] == id).unwrap_or_default()
     }
-
-    /// The columns of the first row `sql` reads, each a text.
-    fn row(&self, sql: &str) -> Vec<String> {
-        let connection = self.connection.lock().unwrap();
-        let mut statement = connection.prepare(sql).unwrap();
-        let columns = statement.column_count();
-        statement.query_row([], |row| (0..columns).map(|i| row.get(i)).collect()).unwrap()
-    }
 }
 
 fn text(value: &Value) -> String {
@@ -226,7 +197,7 @@ fn case(name: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn moderation() {
-    let app = App::open();
+    let app = App::open().await;
     let (reader, other, moderator) = (&app.reader, &app.other, &app.moderator);
     let spam = || json!({"reason": "spam"});
 
@@ -280,8 +251,8 @@ async fn moderation() {
     assert_eq!(decision, json!({"action": "ban", "targetType": "Post", "targetId": id, "resolvedReportIds": [report]}));
     assert_eq!(app.refused(Method::GET, &format!("posts/{id}"), &uuid(0xa3), None).await, (403, json!("account_banned")));
     assert_eq!(app.queued(&id).await, Value::Null);
-    assert_eq!(app.row(&format!("SELECT status FROM moderation_report WHERE target_id = '{id}'")), ["resolved"]);
-    assert_eq!(app.row("SELECT principal_id FROM moderation_restriction WHERE kind = 'ban'"), [hyphenated(0xa3)]);
+    assert_eq!(app.store.row(&format!("SELECT status FROM moderation_report WHERE target_id = '{id}'")).await, ["resolved"]);
+    assert_eq!(app.store.row("SELECT principal_id FROM moderation_restriction WHERE kind = 'ban'").await, [hyphenated(0xa3)]);
     case("a ban by the post's id holds its author");
 
     let id = app.post(0xa4).await;
@@ -307,17 +278,17 @@ async fn moderation() {
 
     let id = app.post(0xa6).await;
     let report = app.report(&id, reader, spam()).await;
-    let held = app.row(&format!("SELECT id FROM post WHERE created_by = '{}'", hyphenated(0xa6))).remove(0);
+    let held = app.store.row(&format!("SELECT id FROM post WHERE created_by = '{}'", hyphenated(0xa6))).await.remove(0);
     assert_eq!(wire(&held), id);
     let update = format!("UPDATE moderation_report SET target_id = '{held}' WHERE target_id = '{id}'");
-    app.connection.lock().unwrap().execute_batch(&update).unwrap();
+    app.store.execute(&update).await;
     assert_eq!(app.act(json!({"targetId": id, "action": "dismiss"})).await["resolvedReportIds"], json!([report]));
     case("a decision resolves a report that holds the post's id hyphenated");
 
     let id = app.post(0xa7).await;
     app.report(&id, reader, spam()).await;
     let escalated = app.act(json!({"targetId": id, "action": "escalate", "internalNote": "urgent"})).await;
-    let mut message = app.row("SELECT id, state, target_id, escalated_by, reason, internal_note, target_snapshot FROM platform_escalation_queue");
+    let mut message = app.store.row("SELECT id, state, target_id, escalated_by, reason, internal_note, target_snapshot FROM platform_escalation_queue").await;
     let snapshot: Value = serde_json::from_str(&message.pop().unwrap()).unwrap();
     assert_eq!(snapshot["body"], "hello");
     message[0] = wire(&message[0]);
@@ -369,4 +340,5 @@ async fn moderation() {
     assert_eq!(paged, all);
     assert_eq!(app.refused(Method::GET, "moderation/queue?cursor=nope", moderator, None).await.0, 400);
     case("the queue is read a page at a time");
+    app.store.close().await;
 }

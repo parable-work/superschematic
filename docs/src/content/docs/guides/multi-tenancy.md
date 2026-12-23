@@ -375,6 +375,8 @@ teams, restrictions and grants, the access log's entry, and the calendar's
 routes, MCP tool and occurrences. `SqliteModerationService` runs a report, the
 queue and a decision in the tenant `TenantLayer` or `scope_tenant` set, and
 answers 403 with none; it tells a tenant's table by its `tenant_id` column.
+`PostgresModerationService` does the same on Postgres, where its statements
+name the tenant beside the policies.
 
 ### Fail-closed ORM operations and explicit scoping
 
