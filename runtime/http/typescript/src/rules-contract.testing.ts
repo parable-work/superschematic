@@ -8,7 +8,9 @@ import type {
   CoreChangeSet,
   CoreCode,
   CoreCommand,
+  CoreCursor,
   CoreDeadlineChange,
+  CoreDeadlineRef,
   CoreDecisionReceipt,
   CoreFieldSpec,
   CoreKeyedRow,
@@ -63,6 +65,7 @@ export interface Contract {
   readonly CoreRowChange: readonly Full<CoreRowChange>[];
   readonly CoreCommand: readonly Full<CoreCommand>[];
   readonly CoreReadRequest: readonly Full<CoreReadRequest>[];
+  readonly CoreCursor: readonly Full<CoreCursor>[];
   readonly CoreTableRef: readonly Full<CoreTableRef>[];
   readonly CoreRow: readonly Full<CoreRow>[];
   readonly CoreSubRow: readonly Full<CoreSubRow>[];
@@ -77,6 +80,7 @@ export interface Contract {
   readonly CoreCode: readonly CoreCode[];
   readonly CoreRefusal: readonly Full<CoreRefusal>[];
   readonly CoreRowRef: readonly Full<CoreRowRef>[];
+  readonly CoreDeadlineRef: readonly Full<CoreDeadlineRef>[];
   readonly CoreRowWrite: readonly Full<CoreRowWrite>[];
   readonly CoreSubRowWrite: readonly Full<CoreSubRowWrite>[];
   readonly CoreSharedRowWrite: readonly Full<CoreSharedRowWrite>[];
@@ -108,10 +112,12 @@ const caller = {
 const rowImage = { own: { title: 'Desk' }, owned } as const satisfies Full<CoreRowImage>;
 const rowChange = { write: 'update', at: 1000, before: rowImage, after: rowImage } as const satisfies Full<CoreRowChange>;
 const tableRef = { useId: 'Approvals', table: 'signOffs' } as const satisfies Full<CoreTableRef>;
-const rowRequest = { kind: 'row', type: 'Order', key: 'o1', asCaller: true } as const satisfies Full<CoreReadRequest>;
+const cursor = { depth: 2, key: 'p7' } as const satisfies Full<CoreCursor>;
+const deadlineRef = { useId: 'Tree', name: 'purge' } as const satisfies Full<CoreDeadlineRef>;
+const rowRequest = { kind: 'row', type: 'Order', key: 'o1', asCaller: true, write: true, deleted: true } as const satisfies Full<CoreReadRequest>;
 const row = { own: { title: 'Desk' }, owned, version: 1 } as const satisfies Full<CoreRow>;
 const subRow = { key: 's1', values: { by: 'alice' } } as const satisfies Full<CoreSubRow>;
-const keyedRow = { key: 'o1', row, tables: { Approvals: { signOffs: [subRow] } } } as const satisfies Full<CoreKeyedRow>;
+const keyedRow = { key: 'o1', row, tables: { Approvals: { signOffs: [subRow] } }, depth: 1 } as const satisfies Full<CoreKeyedRow>;
 const linkedRows = { rows: [keyedRow], more: true } as const satisfies Full<CoreLinkedRows>;
 const sharedRow = { key: '2026', values: { next: 7 }, version: 3 } as const satisfies Full<CoreSharedRow>;
 const answered = { request: rowRequest, answer: { row }, held: 2 } as const satisfies Full<CoreAnswered>;
@@ -126,8 +132,10 @@ const rowRef = { type: 'Order', key: 'o1' } as const satisfies Full<CoreRowRef>;
 const rowWrites = [
   { kind: 'create', type: 'Order', key: 'o1', own: { title: 'Desk' }, owned },
   { kind: 'update', type: 'Order', key: 'o1', expectedVersion: 1, own: { title: 'Chair' }, owned },
-  { kind: 'delete', type: 'Order', key: 'o1', expectedVersion: 2 },
-  { kind: 'gone', type: 'Order', key: 'o1' },
+  { kind: 'delete', type: 'Order', key: 'o1', expectedVersion: 2, owned },
+  { kind: 'restore', type: 'Order', key: 'o1', expectedVersion: 3, own: { title: 'Chair' }, owned },
+  { kind: 'purge', type: 'Order', key: 'o1', expectedVersion: 4 },
+  { kind: 'gone', type: 'Order', key: 'o1', keeps: [deadlineRef] },
 ] as const satisfies readonly Full<CoreRowWrite>[];
 const subRowWrite = { row: rowRef, useId: 'Approvals', table: 'signOffs', key: 's1' } as const satisfies Omit<Full<CoreSubRowWrite>, 'change'>;
 const subRowWrites = [
@@ -186,6 +194,7 @@ export const CONTRACT = {
     { kind: 'create', id: 'o1', own: { title: 'Desk' }, params: { status: { to: 'draft' } } },
     { kind: 'update', key: 'o1', patch: { title: 'Chair' }, listOps: { watchers: { add: ['u1'], remove: ['u2'], max: 500 } } },
     { kind: 'delete', key: 'o1' },
+    { kind: 'restore', key: 'o1', patch: { parentId: null } },
     { kind: 'operation', key: 'o1', useId: 'status', operation: 'transition', params: { to: 'paid' } },
     { kind: 'tableOperation', useId: 'Numbering', operation: 'reset', params: { from: 1 } },
     { kind: 'deadline', key: 'o1', useId: 'Timers', name: 'respond', at: 2000, payload: { attempt: 1 } },
@@ -208,10 +217,13 @@ export const CONTRACT = {
     { kind: 'holding', type: 'Job', useId: 'Lease', field: 'holder', value: 'alice', after: 'j1', limit: 500 },
     { kind: 'rows', type: 'Order', equal: { status: 'open' }, tables: [tableRef], after: 'o1', limit: 500 },
     { kind: 'neighbor', type: 'Row', useId: 'rank', field: 'position', equal: { sheetId: 's1' }, value: 'V', side: 'before', except: ['r3'] },
+    { kind: 'above', type: 'Page', field: 'parentId', key: 'p1', depth: 64, asCaller: true },
+    { kind: 'below', type: 'Page', field: 'parentId', key: 'p1', depth: 64, after: cursor, limit: 500, asCaller: true, write: true, deleted: true },
     { kind: 'sharedRow', type: 'Order', useId: 'Numbering', table: 'counts', key: '2026' },
     { kind: 'composing', behavior: 'Approvals' },
     { kind: 'permissions', subjects: ['alice', 'bob'], agents: ['triage'] },
   ],
+  CoreCursor: [cursor],
   CoreTableRef: [tableRef],
   CoreRow: [row],
   CoreSubRow: [subRow],
@@ -236,6 +248,7 @@ export const CONTRACT = {
   CoreCode: ['invalid_schema', 'incompatible_change', 'not_found', 'invalid_argument', 'forbidden', 'invalid_instance', 'conflict', 'vetoed', 'busy', 'behavior_error', 'internal'],
   CoreRefusal: [refusal],
   CoreRowRef: [rowRef, { type: 'Order', key: null }],
+  CoreDeadlineRef: [deadlineRef],
   CoreRowWrite: rowWrites,
   CoreSubRowWrite: subRowWrites,
   CoreSharedRowWrite: sharedRowWrites,

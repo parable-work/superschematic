@@ -3991,7 +3991,7 @@ fn the_callers_preconditions_reach_the_command_and_its_uses_guard_and_a_malforme
     );
     assert_eq!(
         refused.message,
-        "preconditions of Order: a create takes no preconditions: an update, a delete or an operation of a row presents them"
+        "preconditions of Order: a create takes no preconditions: an update, a delete, a restore or an operation of a row presents them"
     );
     let prepared = block(run::prepare_create(
         &host,

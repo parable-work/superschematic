@@ -223,6 +223,8 @@ export type CoreAction =
   | { readonly kind: 'create'; readonly id?: string | null; readonly own?: Readonly<Record<string, unknown>>; readonly params?: Readonly<Record<string, unknown>> }
   | { readonly kind: 'update'; readonly key: string; readonly patch: Readonly<Record<string, unknown>>; readonly listOps?: Readonly<Record<string, RuleListOp>> }
   | { readonly kind: 'delete'; readonly key: string }
+  /** The restore of a soft-deleted row (#1360), with a patch of its own fields that lands with it: not_found for a key that names no deleted row, a live one's among them. */
+  | { readonly kind: 'restore'; readonly key: string; readonly patch?: Readonly<Record<string, unknown>> }
   /** A read of a row through the core as the caller (D104's step 4, #713): each use's fields it computes through its reads, by use id, as the result; it runs no guard and writes nothing. */
   | { readonly kind: 'read'; readonly key: string }
   | { readonly kind: 'operation'; readonly key: string; readonly useId: string; readonly operation: string; readonly params?: unknown }
@@ -271,8 +273,8 @@ export interface CoreCommand {
    * The caller's preconditions (D16, D104): each use's entry by its use id
    * (an implemented use's id is its behavior's name, { Lease: { token: 3 } }),
    * which the core checks before it reads the row and hands that use's
-   * guard. Only an update, a delete and an operation present them; absent
-   * or empty for none.
+   * guard. Only an update, a delete, a restore and an operation present
+   * them; absent or empty for none.
    */
   readonly preconditions?: Readonly<Record<string, unknown>>;
 }
@@ -286,7 +288,8 @@ export type CoreCondition = Readonly<Record<string, Readonly<Record<string, unkn
 
 /** What the core asks the host to read, tagged by kind. Open. */
 export type CoreReadRequest =
-  | { readonly kind: 'row'; readonly type: string; readonly key: string; readonly asCaller?: boolean }
+  /** One row: with asCaller, one the command's caller may read, and with write beside it one it may write; with deleted, a soft-deleted row and no live one (#1360). */
+  | { readonly kind: 'row'; readonly type: string; readonly key: string; readonly asCaller?: boolean; readonly write?: boolean; readonly deleted?: boolean }
   | { readonly kind: 'hasRows'; readonly type: string }
   | { readonly kind: 'spec'; readonly type: string }
   /**
@@ -341,12 +344,47 @@ export type CoreReadRequest =
       readonly side: 'before' | 'after';
       readonly except?: readonly string[];
     }
+  /**
+   * The live rows above a row by an own field that holds the key of a row of
+   * the same type (#1360): the row its field names, then the one that row's
+   * names, at most depth, nearest first, answered as a linked read is with
+   * each row's depth and more false. The row it starts from may be live or
+   * deleted, and is not answered. With asCaller, a row the caller may not
+   * read is left out and the walk goes on past it.
+   */
+  | { readonly kind: 'above'; readonly type: string; readonly field: string; readonly key: string; readonly depth: number; readonly asCaller?: boolean }
+  /**
+   * The rows below a row by such a field (#1360): the live ones whose field
+   * holds its key, then those whose field holds one of theirs, at most depth
+   * levels, by level and then by key, after the cursor after when given, at
+   * most limit; with deleted, the soft-deleted ones alone. asCaller and
+   * write keep the rows as a row read's do, and the walk goes on past one
+   * left out. A cycle ends it.
+   */
+  | {
+      readonly kind: 'below';
+      readonly type: string;
+      readonly field: string;
+      readonly key: string;
+      readonly depth: number;
+      readonly after?: CoreCursor;
+      readonly limit: number;
+      readonly asCaller?: boolean;
+      readonly write?: boolean;
+      readonly deleted?: boolean;
+    }
   /** The row of a key of a use's shared table, kept for the type's table as a whole (D103's step 4), with its version. */
   | { readonly kind: 'sharedRow'; readonly type: string; readonly useId: string; readonly table: string; readonly key: string }
   /** The live versions of the types that compose a behavior, in name order (D77's primitive 3): what an operation of the namespace runs over. The adapter answers its layout's types that compose it, since a table's API authorizes. */
   | { readonly kind: 'composing'; readonly behavior: string }
   /** The permissions each subject holds now (D200): what an Approvals requirement with recheckPermission reads of its signers. The adapter answers it from the host's permissions lookup (#1097), else from the layout's identity tables, and leaves out a subject it cannot answer for, which the core holds to none. */
   | { readonly kind: 'permissions'; readonly subjects: readonly string[]; readonly agents?: readonly string[] };
+
+/** Where a page of a walk below a row ended (superschematic_rules::Cursor, #1360): the last row's distance from the row the walk starts at, and its key. */
+export interface CoreCursor {
+  readonly depth: number;
+  readonly key: string;
+}
 
 /** One sub-table of a use, as a read across a table names it (D104): the use's id and the sub-table's declared name (superschematic_rules::TableRef). */
 export interface CoreTableRef {
@@ -378,6 +416,8 @@ export interface CoreKeyedRow {
   readonly key: string;
   readonly row: CoreRow;
   readonly tables?: Readonly<Record<string, Readonly<Record<string, readonly CoreSubRow[]>>>>;
+  /** With a walk above or below a row (#1360), the row's distance from it, 1 for the nearest; absent for every other read. */
+  readonly depth?: number;
 }
 
 /** The rows a linked read answers, each with its key, and whether more follow (superschematic_rules::LinkedRows). */
@@ -473,9 +513,27 @@ export type CoreRowWrite =
       readonly own: Readonly<Record<string, unknown>>;
       readonly owned: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
     }
-  | { readonly kind: 'delete'; readonly type: string; readonly key: string; readonly expectedVersion: number }
-  /** A row a change command found gone (D103): no write of it; its deadlines go, and its sub-table rows when no row of the key is left at all. */
-  | { readonly kind: 'gone'; readonly type: string; readonly key: string };
+  /** A delete: owned holds the owned fields a soft delete writes with its stamp (#1360), absent when empty, which a hard delete ignores. */
+  | { readonly kind: 'delete'; readonly type: string; readonly key: string; readonly expectedVersion: number; readonly owned?: Readonly<Record<string, Readonly<Record<string, unknown>>>> }
+  /** A soft-deleted row live again (#1360), held to its version, with the own and owned fields that land with it. */
+  | {
+      readonly kind: 'restore';
+      readonly type: string;
+      readonly key: string;
+      readonly expectedVersion: number;
+      readonly own: Readonly<Record<string, unknown>>;
+      readonly owned: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+    }
+  /** A soft-deleted row deleted for good (#1360), with its sub-table rows and its deadlines. */
+  | { readonly kind: 'purge'; readonly type: string; readonly key: string; readonly expectedVersion: number }
+  /** A row a change command found gone (D103): no write of it; its deadlines go, and its sub-table rows when no row of the key is left at all. A soft-deleted row keeps the deadlines keeps names (#1360), absent for none: the ones that purge it. */
+  | { readonly kind: 'gone'; readonly type: string; readonly key: string; readonly keeps?: readonly CoreDeadlineRef[] };
+
+/** A deadline of a row by its use and name (superschematic_rules::DeadlineRef, #1360). */
+export interface CoreDeadlineRef {
+  readonly useId: string;
+  readonly name: string;
+}
 
 /** One write of a sub-table row. */
 export interface CoreSubRowWrite {
@@ -2495,6 +2553,7 @@ function imageOf(table: RulesTable, dialect: RulesDialect, image: unknown, what:
 async function answerOf(host: RulesHost, request: CoreReadRequest, ownType?: string, ownKey?: string | null): Promise<{ readonly answer: CoreAnswer; readonly capture?: RawSubRowsCapture }> {
   switch (request.kind) {
     case 'row': {
+      if (request.write === true || request.deleted === true) throw internal(`the adapter answers no read of this kind: ${JSON.stringify(request)}`);
       const row = host.layout.types[request.type] === undefined ? null : await readRow(host, request.type, request.key, request.asCaller === true);
       if (row !== null || host.layout.members?.[request.type] === undefined || (request.type === ownType && request.key === ownKey)) return { answer: { row } };
       const member = await readMember(host, request.type, request.key);
@@ -3255,6 +3314,7 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
         break;
       }
       case 'delete': {
+        if (Object.keys(write.owned ?? {}).length > 0) throw internal(`the adapter takes no row write of this kind: ${JSON.stringify(write)}`);
         const soft = mine ? options.softDelete : undefined;
         deleted.set(rowId(write.type, write.key), { table, key: write.key, soft: soft !== undefined });
         if (soft !== undefined) {
@@ -3272,6 +3332,7 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
         break;
       }
       case 'gone': {
+        if ((write.keeps ?? []).length > 0) throw internal(`the adapter takes no row write of this kind: ${JSON.stringify(write)}`);
         // No write of a row a change command found gone: its deadlines'
         // messages go unless a live row of the key is back, and its
         // sub-table rows unless any row of the key is (a soft delete keeps

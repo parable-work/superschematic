@@ -547,7 +547,7 @@ func TestThePreconditionsReachTheCoresLease(t *testing.T) {
 			_, err := rules.RunCreate(ctx, host, "Job", map[string]any{"title": "New"}, wren, &rules.CreateOptions{ID: "j2", ExecuteOptions: *token(1)})
 			return err
 		})
-		wantRefusal(t, err, rules.Refusal{Code: rules.CodeInvalidArgument, Status: 400, Class: "PreconditionsError", Message: "preconditions of Job: a create takes no preconditions: an update, a delete or an operation of a row presents them"})
+		wantRefusal(t, err, rules.Refusal{Code: rules.CodeInvalidArgument, Status: 400, Class: "PreconditionsError", Message: "preconditions of Job: a create takes no preconditions: an update, a delete, a restore or an operation of a row presents them"})
 
 		// A stale token is Lease's veto, whoever presents it; the current
 		// one goes through.
