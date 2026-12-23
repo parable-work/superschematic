@@ -549,7 +549,9 @@ type BehaviorRoute struct {
 	// parameters when they are null (behaviorParams, D104), as the Go
 	// ORM's typed parameters omit one that is none, since a behavior's
 	// paramsSchema types an optional parameter without null (Workflow's
-	// from). None for an input without one. The preconditions member is
+	// from). None for an input without one, and not a parameter whose null
+	// is a value of its own (BehaviorOperation.Nulls, #1360). The
+	// preconditions member is
 	// not among them: Preconditions says the handler presents it apart.
 	Optional []string
 	// Preconditions reports whether the input has the preconditions member
@@ -2174,7 +2176,7 @@ func (b *builder) behaviorEndpoint(ep apigen.EndpointInfo, op *ir.BehaviorOperat
 					route.Preconditions = true
 					continue
 				}
-				if !field.Required {
+				if !field.Required && !slices.Contains(op.Nulls, field.Name) {
 					route.Optional = append(route.Optional, field.Name)
 				}
 			}

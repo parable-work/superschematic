@@ -426,6 +426,7 @@ func (b *builder) operationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDe
 	}
 	params, _ := narrowed.Params[op.Name].(map[string]any)
 	properties, _ := params["properties"].(map[string]any)
+	out.BehaviorOperation.Nulls = nullsOf(properties)
 	preconditioned := b.preconditioned != "" && !table
 	if len(properties) > 0 || preconditioned {
 		name := InputType(td.Name, use, op.Name)
@@ -974,6 +975,22 @@ func isObject(s map[string]any) bool {
 		return ok
 	}
 	return len(kinds) == 1 && kinds[0] == "object"
+}
+
+// nullsOf is the properties whose schema admits null, sorted.
+func nullsOf(properties map[string]any) []string {
+	var out []string
+	for _, property := range behaviortypes.SortedKeys(properties) {
+		node, ok := properties[property].(map[string]any)
+		if !ok {
+			continue
+		}
+		nullable, _ := typesOf(node)
+		if _, union := behaviortypes.UnwrapNullableUnion(node); nullable || union {
+			out = append(out, property)
+		}
+	}
+	return out
 }
 
 // typesOf reads a schema node's type, a name or a list of names, and

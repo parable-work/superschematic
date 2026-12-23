@@ -253,3 +253,41 @@ func TestPerOperationPermissionsOnRevisions(t *testing.T) {
 		}
 	}
 }
+
+// A parameter whose null is a value of its own is named on its operation
+// (#1360): Tree's parent, whose null is the top. Its input's type makes it
+// optional, as one that takes no null, which a server leaves out when null.
+func TestAParameterThatTakesNullIsNamedOnItsOperation(t *testing.T) {
+	reg := registry.New(naming.Default())
+	db := ir.NewSchema("pages-db", ir.SchemaKindDB)
+	db.Types["Page"] = &ir.TypeDef{
+		Name:      "Page",
+		Role:      ir.RoleDBTable,
+		Behaviors: []ir.BehaviorRef{{Name: "Tree", Implements: true, Config: json.RawMessage(`{"parent":"parent"}`)}},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+			{Name: "parent", TypeRef: ir.TypeRef{Name: "Page"}},
+		},
+	}
+	if _, err := behaviorfields.Expand(db, reg); err != nil {
+		t.Fatal(err)
+	}
+	api := ir.NewSchema("pages-api", ir.SchemaKindAPI)
+	api.OperationSets = []*ir.OperationSet{{Name: "PageActions", BehaviorOperations: &ir.BehaviorOperationsConfig{Type: "Page"}}}
+	if _, err := Expand(api, db, reg); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{"moveTo": {"parent"}, "copy": {"parent"}, "ancestors": nil, "subtree": nil}
+	for _, op := range api.OperationSets[0].Operations {
+		wanted, ok := want[op.BehaviorOperation.Operation]
+		if !ok {
+			t.Errorf("unexpected operation %s", op.Name)
+		} else if !slices.Equal(op.BehaviorOperation.Nulls, wanted) {
+			t.Errorf("%s's nulls = %v, want %v", op.Name, op.BehaviorOperation.Nulls, wanted)
+		}
+		delete(want, op.BehaviorOperation.Operation)
+	}
+	if len(want) != 0 {
+		t.Errorf("no operation of %v", want)
+	}
+}
