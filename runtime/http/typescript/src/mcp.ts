@@ -1370,6 +1370,11 @@ export interface McpRouteTool extends McpTool {
   readonly operation: string;
   readonly arguments: readonly McpToolArgument[];
   /**
+   * Whether the route requires a body none of whose members is required: a
+   * call that gives none sends {} (#1360).
+   */
+  readonly emptyBody?: boolean;
+  /**
    * Whether a call runs only once the person confirms it: true for a tool
    * whose invocation policy is one the build's policy confirms, ask in the
    * core's (D93).
@@ -2113,7 +2118,7 @@ function toolRequest(tool: McpRouteTool, spec: OperationSpec, args: Readonly<Rec
   let path = spec.path;
   const query = new URLSearchParams();
   const body: Record<string, unknown> = {};
-  let hasBody = false;
+  let hasBody = tool.emptyBody ?? false;
   for (const argument of tool.arguments) {
     const value = args[argument.key];
     switch (argument.in) {
