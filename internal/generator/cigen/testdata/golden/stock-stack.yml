@@ -75,6 +75,8 @@ jobs:
           rustup default 1.99.0
       - name: Build the services
         run: superschematic build-all schemas/services
+      - name: Check the schemas, warnings included
+        run: superschematic check --strict schemas/services
       - name: Check the workflow .github/workflows/stock-stack.yml
         run: |
           if ! git ls-files --error-unmatch -- .github/workflows/stock-stack.yml >/dev/null 2>&1; then

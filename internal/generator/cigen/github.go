@@ -398,8 +398,9 @@ func (g github) header(w *yamlWriter, notes []string) {
 }
 
 // check is the job that builds the stack, checks that the committed
-// workflow matches what the build wrote (D47), and compiles its servers,
-// jobs and workers, with no credentials: levels 1 to 3 of section 10. Each Go
+// workflow matches what the build wrote (D47), fails on a warning the
+// project has not accepted, and compiles its servers, jobs and workers,
+// with no credentials: levels 1 to 3 of section 10. Each Go
 // server, job and worker's module compiles, against the release's static
 // archives; for the TypeScript ones and the sites it
 // installs the output root's Bun workspace from the lockfile the project
@@ -484,7 +485,7 @@ func (g github) check() job {
 		packages = append([]step{setupBun()}, packages...)
 	}
 	steps = append(steps, packages...)
-	steps = append(steps, g.build(), g.workflowCurrent(GitHubWorkflow(st.Name)))
+	steps = append(steps, g.build(), g.checkWarnings(), g.workflowCurrent(GitHubWorkflow(st.Name)))
 	if g.queue {
 		steps = append(steps, g.workflowCurrent(GitHubQueueWorkflow(st.Name)))
 	}
@@ -1155,6 +1156,19 @@ func (g github) bundled() []deployable {
 // deploy builds the server's image from.
 func (g github) build() step {
 	return step{name: "Build the services", run: g.cli + " build-all " + g.req.Stack.ServicesRoot}
+}
+
+// checkWarnings fails the pull request on a warning of the schemas that the
+// schemas root's accepted-warnings.json does not accept: a build prints
+// its warnings and goes on, and a job's log is not read when it passes. It
+// runs after the build, so the packages the build scaffolds are there for
+// the checks that read them.
+func (g github) checkWarnings() step {
+	run := g.cli + " check --strict"
+	if g.req.Stack.ServicesRoot != "" {
+		run += " " + g.req.Stack.ServicesRoot
+	}
+	return step{name: "Check the schemas, warnings included", run: run}
 }
 
 // buildSteps are the steps of a cloud job that builds the services before
