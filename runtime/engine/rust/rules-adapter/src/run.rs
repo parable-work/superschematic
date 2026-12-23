@@ -2759,6 +2759,40 @@ fn rows_held_of(answers: &Answers) -> HashSet<(&str, &str)> {
     rows
 }
 
+/// The check of a row read by its key: it is still there at the version read,
+/// or there is still none, live or soft-deleted as it was asked.
+fn row_fence(
+    dialect: Dialect,
+    table: &Table,
+    key: &str,
+    row: Option<&Row>,
+    deleted: bool,
+) -> Result<Statement, Error> {
+    let mut values = vec![key_value(table, key)?];
+    let at = match row {
+        Some(row) if !table.version.is_empty() => {
+            values.push(Bind::Int(row.version));
+            format!(
+                " AND {} = {}",
+                quote(&table.version),
+                placeholder(dialect, 2)
+            )
+        }
+        _ => String::new(),
+    };
+    let found = format!(
+        "SELECT 1 FROM {} WHERE {} = {}{at}{}",
+        quote(&table.table),
+        quote(&table.key.column),
+        placeholder(dialect, 1),
+        state_of(table, deleted)
+            .map(|state| format!(" AND {state}"))
+            .unwrap_or_default()
+    );
+    let not = if row.is_none() { "NOT " } else { "" };
+    Ok(Statement::check(format!("{not}EXISTS ({found})"), values))
+}
+
 /// The checks that hold a store whose locks are fenced to the reads a
 /// command made under a lock, each a condition the unit checks before its
 /// writes: a row read is still at the version read, a row read absent is
@@ -2816,29 +2850,7 @@ fn fences_of<S: Store>(
                 if *as_caller && row.is_none() {
                     continue;
                 }
-                let mut values = vec![key_value(table, key)?];
-                let at = match row {
-                    Some(row) if !table.version.is_empty() => {
-                        values.push(Bind::Int(row.version));
-                        format!(
-                            " AND {} = {}",
-                            quote(&table.version),
-                            placeholder(dialect, 2)
-                        )
-                    }
-                    _ => String::new(),
-                };
-                let found = format!(
-                    "SELECT 1 FROM {} WHERE {} = {}{at}{}",
-                    quote(&table.table),
-                    quote(&table.key.column),
-                    placeholder(dialect, 1),
-                    state_of(table, *deleted)
-                        .map(|state| format!(" AND {state}"))
-                        .unwrap_or_default()
-                );
-                let not = if row.is_none() { "NOT " } else { "" };
-                fences.push(Statement::check(format!("{not}EXISTS ({found})"), values));
+                fences.push(row_fence(dialect, table, key, row.as_ref(), *deleted)?);
             }
             (ReadRequest::HasRows { type_name }, Answer::HasRows(has)) => {
                 let Some(table) = layout.table(type_name) else {

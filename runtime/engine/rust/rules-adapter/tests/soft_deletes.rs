@@ -776,8 +776,11 @@ async fn a_soft_delete_stamps_every_row_and_keeps_what_a_restore_needs() {
             ["p1/Again/-/alice/-/3", "p2/p2/-/-/-/4", "p3/p3/-/-/-/3"]
         );
         assert_eq!(
-            db.text("SELECT id FROM page WHERE updated_at IS NOT NULL", &[])
-                .await,
+            db.text(
+                "SELECT id FROM page WHERE updated_at IS NOT NULL ORDER BY id",
+                &[]
+            )
+            .await,
             ["p1", "p2"]
         );
         assert_eq!(db.notes().await, ["p2.n1"]);
@@ -830,8 +833,11 @@ async fn a_restore_leaves_what_went_before_it() {
         // A restore that patches nothing is no update of the row: the one
         // stamp is that of p2's own write.
         assert_eq!(
-            db.text("SELECT id FROM page WHERE updated_at IS NOT NULL", &[])
-                .await,
+            db.text(
+                "SELECT id FROM page WHERE updated_at IS NOT NULL ORDER BY id",
+                &[]
+            )
+            .await,
             ["p2"]
         );
     }

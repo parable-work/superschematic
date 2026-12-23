@@ -268,7 +268,10 @@ pub fn reach(open: Open<'_>, binaries: &Binaries) {
     wiki.ok(&owner, delete("Page", 10));
     wiki.ok(&owner, restore(11, json!({})));
     assert_eq!(wiki.below(&owner, 11), ["p12@1", "p13@2"]);
-    assert_eq!(wiki.refused(&editor, read("Page", 13, "subtree", json!({}))), "not_found");
+    assert_eq!(
+        wiki.refused(&editor, read("Page", 13, "subtree", json!({}))),
+        "not_found"
+    );
 }
 
 /// A table with no soft delete, asked of development and runtime mode.
@@ -282,17 +285,15 @@ pub fn answers_as_development_mode(open: Open<'_>, binaries: &Binaries) {
         .with_clock(move || dev_clock.get());
     let caller = person(1);
     // Development mode takes no type with an audience.
-    for type_name in ["Folder"] {
-        let document = type_document(&documents, type_name).expect("a type document");
-        dev.request(&caller, &Request::Define { document })
-            .expect("defined");
-        let publish = Request::Publish {
-            type_name: type_name.into(),
-            discard: false,
-            renames: Vec::new(),
-        };
-        dev.request(&caller, &publish).expect("published");
-    }
+    let document = type_document(&documents, "Folder").expect("a type document");
+    dev.request(&caller, &Request::Define { document })
+        .expect("defined");
+    let publish = Request::Publish {
+        type_name: "Folder".into(),
+        discard: false,
+        renames: Vec::new(),
+    };
+    dev.request(&caller, &publish).expect("published");
     let mut same = |request: Value| -> Result<Value, (Code, String)> {
         let typed: Request = serde_json::from_value(request.clone()).expect("a request");
         let told = |refusal: Refusal| (refusal.code, why(&refusal));
