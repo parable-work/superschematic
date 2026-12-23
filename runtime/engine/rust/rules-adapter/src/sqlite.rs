@@ -510,6 +510,15 @@ impl Store for SqliteStore<'_> {
     fn busy(&self, error: &Error) -> bool {
         busy(error)
     }
+
+    fn constraint(&self, error: &Error) -> Option<String> {
+        let Error::Database(error) = error else {
+            return None;
+        };
+        let error = error.downcast_ref::<rusqlite::Error>()?;
+        (error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation))
+            .then(|| error.to_string())
+    }
 }
 
 /// Whether an error is SQLite's `SQLITE_BUSY`, in any of its extended forms
@@ -987,6 +996,10 @@ mod tests {
 
         fn busy(&self, error: &Error) -> bool {
             self.inner.busy(error)
+        }
+
+        fn constraint(&self, error: &Error) -> Option<String> {
+            self.inner.constraint(error)
         }
     }
 

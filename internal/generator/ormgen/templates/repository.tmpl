@@ -189,6 +189,50 @@ func refuseNull{{ .TypeName }}UpdateGenericJSONElements(update *{{ .TypeName }}U
 }
 {{- end }}
 
+{{- if and .RichTextFields (not .Released) }}
+{{- $repo := . }}
+
+// refuse{{ .TypeName }}Documents returns the error of the first document of
+// input its field may not hold (#1348).
+func refuse{{ .TypeName }}Documents(input *types.{{ .TypeName }}) error {
+	if input == nil {
+		return nil
+	}
+	{{- range .RichTextFields }}
+	{{- if .IsRequired }}
+	if err := {{ $repo.RichTextVar . }}.Refuse(input.{{ toGoName .Name }}); err != nil {
+		return err
+	}
+	{{- else }}
+	if input.{{ toGoName .Name }} != nil {
+		if err := {{ $repo.RichTextVar . }}.Refuse(*input.{{ toGoName .Name }}); err != nil {
+			return err
+		}
+	}
+	{{- end }}
+	{{- end }}
+	return nil
+}
+
+// refuse{{ .TypeName }}UpdateDocuments is refuse{{ .TypeName }}Documents for
+// the documents an update sets.
+func refuse{{ .TypeName }}UpdateDocuments(update *{{ .TypeName }}Update) error {
+	if update == nil {
+		return nil
+	}
+	{{- range .RichTextFields }}
+	{{- if and (not .IsPrimaryKey) (not .IsAuditField) (not .IsInternalMetadata) (not .IsOwned) }}
+	if update.{{ toGoName .Name }} != nil {
+		if err := {{ $repo.RichTextVar . }}.Refuse(*update.{{ toGoName .Name }}); err != nil {
+			return err
+		}
+	}
+	{{- end }}
+	{{- end }}
+	return nil
+}
+{{- end }}
+
 {{- if .Versioned }}
 
 func decode{{ .TypeName }}HistoryData(raw []byte) (*types.{{ .TypeName }}, error) {
@@ -3651,6 +3695,11 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 		return nil, fmt.Errorf("create {{ .TypeName }}: %w", err)
 	}
 	{{- end }}
+	{{- if .RichTextFields }}
+	if err := refuse{{ .TypeName }}Documents(input); err != nil {
+		return nil, fmt.Errorf("create {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
 	// Set audit fields
 	{{- range .Fields }}
 	{{- if eq .Name "createdBy" }}
@@ -4381,8 +4430,18 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 		return nil, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
 	}
 	{{- end }}
+	{{- if .RichTextFields }}
+	if err := refuse{{ .TypeName }}UpdateDocuments(update); err != nil {
+		return nil, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
 	{{- if .GenericJSONListFields }}
 	if err := refuseNull{{ .TypeName }}GenericJSONElements(input); err != nil {
+		return nil, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
+	{{- if .RichTextFields }}
+	if err := refuse{{ .TypeName }}Documents(input); err != nil {
 		return nil, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
 	}
 	{{- end }}
@@ -4910,6 +4969,13 @@ func (r *{{ .Name }}) upsertBatches(ctx context.Context, inputs []*types.{{ .Typ
 	{{- if .GenericJSONListFields }}
 	for i, input := range inputs {
 		if err := refuseNull{{ .TypeName }}GenericJSONElements(input); err != nil {
+			return nil, fmt.Errorf("upsert {{ .TypeName }} %d: %w", i, err)
+		}
+	}
+	{{- end }}
+	{{- if .RichTextFields }}
+	for i, input := range inputs {
+		if err := refuse{{ .TypeName }}Documents(input); err != nil {
 			return nil, fmt.Errorf("upsert {{ .TypeName }} %d: %w", i, err)
 		}
 	}
@@ -5909,6 +5975,13 @@ func (r *{{ .Name }}) CreateMany(ctx context.Context, inputs []*types.{{ .TypeNa
 		}
 	}
 	{{- end }}
+	{{- if .RichTextFields }}
+	for i, input := range inputs {
+		if err := refuse{{ .TypeName }}Documents(input); err != nil {
+			return nil, fmt.Errorf("create {{ .TypeName }} %d: %w", i, err)
+		}
+	}
+	{{- end }}
 
 	// Set audit fields
 	{{- range .Fields }}
@@ -6235,6 +6308,11 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	{{- end }}
 	{{- if .GenericJSONListFields }}
 	if err := refuseNull{{ .TypeName }}UpdateGenericJSONElements(update); err != nil {
+		return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
+	{{- if .RichTextFields }}
+	if err := refuse{{ .TypeName }}UpdateDocuments(update); err != nil {
 		return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
 	}
 	{{- end }}
@@ -6638,6 +6716,11 @@ func (r *{{ .Name }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	{{- end }}
 	{{- if .GenericJSONListFields }}
 	if err := refuseNull{{ .TypeName }}UpdateGenericJSONElements(update); err != nil {
+		return 0, fmt.Errorf("update {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
+	{{- if .RichTextFields }}
+	if err := refuse{{ .TypeName }}UpdateDocuments(update); err != nil {
 		return 0, fmt.Errorf("update {{ .TypeName }}: %w", err)
 	}
 	{{- end }}
@@ -8050,6 +8133,11 @@ func (r *{{ .Name }}) createThroughCore(ctx context.Context, input *{{ .TypeName
 		return nil, fmt.Errorf("create {{ .TypeName }}: %w", err)
 	}
 	{{- end }}
+	{{- if .RichTextFields }}
+	if err := refuse{{ .TypeName }}Documents(row); err != nil {
+		return nil, fmt.Errorf("create {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
 	{{- template "behaviorStamps" . }}
 	{{- if .EncryptedFields }}
 
@@ -8411,6 +8499,11 @@ func (r *{{ .Name }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 	{{- end }}
 	{{- if .GenericJSONListFields }}
 	if err := refuseNull{{ .TypeName }}UpdateGenericJSONElements(update); err != nil {
+		return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
+	{{- if .RichTextFields }}
+	if err := refuse{{ .TypeName }}UpdateDocuments(update); err != nil {
 		return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
 	}
 	{{- end }}

@@ -283,6 +283,22 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		}
 		m.Triggers = append(m.Triggers, trigger)
 	}
+	// The trigger that keeps the references a table's documents hold
+	// (#1348). The documents there are are read when a plan creates it, and
+	// again when it comes to read more of them.
+	for _, d := range out.ReferencesDocuments {
+		m.Functions = append(m.Functions, &Function{Name: d.FunctionName, Definition: d.FunctionSQL(), Origin: d.Origin})
+		trigger, err := modelTrigger(d.Trigger(), d.Origin)
+		if err != nil {
+			return nil, err
+		}
+		trigger.Backfill = d.BackfillSQL()
+		trigger.BackfillNote = fmt.Sprintf("Backfilling %s reads the documents of every row of %s while the new trigger's lock blocks writes to %s.", d.TriggerName, d.Table, d.Table)
+		trigger.When, trigger.BackfillOnWhenChange = d.Reads(), trigger.Backfill
+		trigger.StaleOnWhenChange = d.StaleSQL()
+		trigger.Cleanup, trigger.CleanupTable = d.CleanupSQL(), d.Sub
+		m.Triggers = append(m.Triggers, trigger)
+	}
 	// The search index's triggers (D155): each @searchable table's, and
 	// each of its conversation's and files' sub-tables'.
 	for _, t := range out.SearchTriggers {

@@ -17,6 +17,37 @@ pub(crate) fn json_text(value: &Value) -> String {
     value.to_string()
 }
 
+/// A rich text document as its plain text (#1348): a line for each text
+/// block, an image's alt and a file's name, empty ones left out. A record
+/// written as JSON holds the text itself.
+pub(crate) fn document_text(value: &Value) -> String {
+    fn inline(node: &Value) -> &str {
+        match node["type"].as_str() {
+            Some("text") => node["text"].as_str().unwrap_or_default(),
+            Some("hardBreak") => "\n",
+            _ => "",
+        }
+    }
+    fn walk(node: &Value, lines: &mut Vec<String>) {
+        let content = node["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let line = match node["type"].as_str() {
+            Some("paragraph" | "heading" | "codeBlock") => content.iter().map(inline).collect(),
+            Some("image") => string(&node["attrs"]["alt"]),
+            Some("file") => string(&node["attrs"]["name"]),
+            _ => return content.iter().for_each(|child| walk(child, lines)),
+        };
+        if !line.is_empty() {
+            lines.push(line);
+        }
+    }
+    if let Some(text) = value.as_str() {
+        return text.to_owned();
+    }
+    let mut lines = Vec::new();
+    walk(value, &mut lines);
+    lines.join("\n")
+}
+
 pub(crate) fn integer(value: &Value) -> i64 {
     value.as_i64().unwrap_or_default()
 }

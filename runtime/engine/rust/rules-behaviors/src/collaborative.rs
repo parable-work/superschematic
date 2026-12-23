@@ -1,7 +1,8 @@
 //! Collaborative CRDT editing over named fields of a table (#697).
 //!
 //! Each row's named collaborative fields (text, `@jsonField` objects / maps /
-//! `Generic.JSON`, and lists) form one Loro CRDT document stored in sub-tables
+//! `Generic.JSON`, lists, and the blocks of a `RichText` field, #1348) form
+//! one Loro CRDT document stored in sub-tables
 //! of the row (`snapshots` and `updates`), with editor attribution and
 //! per-editor sliding-window rate limits in `contributors`, and an optional
 //! truncated commit log in `history`.
@@ -22,25 +23,37 @@
 //!   the write), the update is still stored and relayed via `draftUpdate` with
 //!   `pending: true` and structured `pendingReasons`, leaving the committed row
 //!   untouched and valid.
+//!
+//! A `RichText` field's draft is a tree of blocks (#1348), which the crate
+//! `superschematic-rules-document` reads and writes. Its rules are part of
+//! the validation above. Whatever writes it (an ordinary create or update, a
+//! discard, `editDocument`, `annotate`) makes the smallest edit of the tree
+//! that says the new document, so a block keeps its id, and an editor's caret
+//! its place, through a write of the row.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use loro::{
-    ExportMode, LoroDoc, LoroError, LoroMap, LoroMovableList, LoroText, LoroValue, ValueOrContainer,
+    ExportMode, LoroDoc, LoroError, LoroMap, LoroMovableList, LoroResult, LoroText, LoroValue,
+    TreeID, ValueOrContainer, VersionVector,
 };
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use superschematic_rules::{
     Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec, Hook,
-    SchemaIssue, Stop, SubRow, Veto, View,
+    SchemaIssue, Stop, SubRow, ValidationIssue, ValidationRequest, Veto, View,
+    MAX_SIGNAL_DATA_BYTES,
 };
+use superschematic_rules_document::edit::Point;
+use superschematic_rules_document::{check, markdown, tree, Block, Body, Doc, Spec};
 
 use crate::ajv;
 use crate::declared;
 use crate::paging::{page, page_request, Page};
+use crate::richtext::{self, Format, Refused};
 
 /// The behavior's name, as its declaration has it.
 pub const NAME: &str = "Collaborative";
@@ -75,6 +88,16 @@ const COMMIT: &str = "commit";
 const DISCARD_DRAFT: &str = "discardDraft";
 const LIST_HISTORY: &str = "listHistory";
 const SEND_PRESENCE: &str = "sendPresence";
+const READ_DOCUMENT: &str = "readDocument";
+const EDIT_DOCUMENT: &str = "editDocument";
+const ANNOTATE: &str = "annotate";
+const REMOVE_ANNOTATION: &str = "removeAnnotation";
+
+// The operations that merge an edit into the draft and may commit it. A host
+// whose database refuses that commit runs one again with this parameter, so
+// the edit stays in the draft.
+const MERGING: [&str; 4] = [APPLY_UPDATE, EDIT_DOCUMENT, ANNOTATE, REMOVE_ANNOTATION];
+const DEFER_COMMIT_REASON: &str = "_deferCommitReason";
 
 // Signals.
 const SIGNAL_DRAFT_UPDATE: &str = "draftUpdate";
@@ -103,6 +126,10 @@ pub const DEFAULT_HISTORY_MAX_ENTRIES: i64 = 100;
 const RATE_WINDOW_MS: i64 = 60_000;
 const INLINE_SIGNAL_UPDATE_MAX_B64: usize = 2400;
 const NUMBER_WIDTH: usize = 10;
+// The most blocks one cut of the history deletes for good (#1348). Every open
+// editor gets their deletion in a signal, which has to hold it whole: a later
+// update that builds on one an editor never got is not shown there.
+const PURGE_MOST: usize = 32;
 
 fn as_i64(value: &Value) -> Option<i64> {
     value
@@ -145,6 +172,9 @@ impl Default for CollaborativeHistoryConfig {
 pub struct CollaborativeConfig {
     pub fields: Vec<String>,
     pub field_specs: BTreeMap<String, FieldSpec>,
+    /// The fields whose draft is a document's tree (#1348), each with the
+    /// blocks its schema takes.
+    pub documents: BTreeMap<String, Spec>,
     pub auto_commit: bool,
     pub max_document_bytes: usize,
     pub max_update_bytes: usize,
@@ -224,9 +254,17 @@ impl CollaborativeConfig {
             },
             None => CollaborativeHistoryConfig::default(),
         };
+        let documents = field_specs
+            .iter()
+            .filter_map(|(name, spec)| {
+                let document = richtext::spec_of(spec.schema.as_ref()?)?;
+                Some((name.clone(), document))
+            })
+            .collect();
         Ok(Self {
             fields,
             field_specs,
+            documents,
             auto_commit,
             max_document_bytes,
             max_update_bytes,
@@ -244,6 +282,7 @@ enum ContainerKind {
     Text,
     Map,
     List,
+    Document,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -305,11 +344,11 @@ impl Behavior for Collaborative {
         operation: &str,
         params: &Value,
     ) -> Vec<SchemaIssue> {
-        if operation == APPLY_UPDATE {
+        if MERGING.contains(&operation) {
             if let Some(obj) = params.as_object() {
-                if obj.contains_key("_deferCommitReason") {
+                if obj.contains_key(DEFER_COMMIT_REASON) {
                     let mut cleaned = obj.clone();
-                    cleaned.remove("_deferCommitReason");
+                    cleaned.remove(DEFER_COMMIT_REASON);
                     return ajv::params_issues(file(), operation, &Value::Object(cleaned));
                 }
             }
@@ -331,8 +370,42 @@ impl Behavior for Collaborative {
             DISCARD_DRAFT => discard_draft(cx),
             LIST_HISTORY => list_history(cx, params),
             SEND_PRESENCE => send_presence(cx, params),
+            READ_DOCUMENT => read_document(cx, params),
+            EDIT_DOCUMENT => edit_document(cx, params),
+            ANNOTATE => annotate(cx, params),
+            REMOVE_ANNOTATION => remove_annotation(cx, params),
             _ => Err(cx.defect(format!("{name} is not an operation of Collaborative"))),
         }
+    }
+
+    /// Holds each document a create or an update writes to the rules of its
+    /// field (#1348), as a draft's are before they commit. One the write
+    /// leaves as it was is not read again.
+    fn validate(
+        &self,
+        view: &View<'_, CollaborativeConfig>,
+        request: &ValidationRequest<'_>,
+    ) -> Hook<Vec<ValidationIssue>> {
+        let (before, own) = match request {
+            ValidationRequest::Create { own } => (None, *own),
+            ValidationRequest::Update { before, after } => (Some(*before), *after),
+            _ => return Ok(Vec::new()),
+        };
+        let mut issues = Vec::new();
+        for (name, spec) in &view.config().documents {
+            let Some(value) = own.get(name).filter(|value| !value.is_null()) else {
+                continue;
+            };
+            if before.and_then(|before| before.get(name)) == Some(value) {
+                continue;
+            }
+            issues.extend(
+                richtext::issues(name, value, spec)
+                    .into_iter()
+                    .map(|issue| ValidationIssue::new(issue.path, issue.code, issue.message)),
+            );
+        }
+        Ok(issues)
     }
 
     fn after_change(&self, cx: &Cx<'_, CollaborativeConfig>, change: &Change<'_>) -> Hook<()> {
@@ -341,7 +414,8 @@ impl Behavior for Collaborative {
                 let own = cx.own();
                 let specs = field_specs(cx)?;
                 let doc = new_doc(cx, 0, "create");
-                seed_doc_from_own(&doc, cx.config(), &specs, &own);
+                seed_doc_from_own(&doc, cx.config(), &specs, &own)
+                    .map_err(|e| cx.defect(format!("write the draft: {e}")))?;
                 let snap = export_snapshot(&doc, false).map_err(|e| cx.defect(e))?;
                 let vv = doc.oplog_vv().encode();
                 cx.set(DRAFT_SEQ, Value::from(0_i64))?;
@@ -355,66 +429,15 @@ impl Behavior for Collaborative {
                 write_snapshot(cx, &snap, &vv, 0, false, true)?;
                 Ok(())
             }
-            Change::Update { before, .. } => {
-                let own = cx.own();
-                let changed = cx
-                    .config()
-                    .fields
-                    .iter()
-                    .any(|f| own.get(f) != before.get(f));
-                if !changed {
-                    return Ok(());
-                }
-                let specs = field_specs(cx)?;
-                let LoadedDoc {
-                    doc,
-                    snap: existing_snap,
-                    meta,
-                    meta_exists,
-                    updates,
-                } = load_doc(cx, &specs)?;
-                let next_seq = meta.draft_seq + 1;
-                doc.set_peer_id(deterministic_peer_id(
-                    cx.type_name(),
-                    cx.key().unwrap_or(""),
-                    next_seq,
-                    &cx.caller().subject,
-                    "row_update",
-                ))
-                .map_err(|e| cx.defect(format!("set_peer_id: {e}")))?;
-                seed_doc_from_own(&doc, cx.config(), &specs, &own);
-                let snap = export_snapshot(&doc, false).map_err(|e| cx.defect(e))?;
-                let vv = doc.oplog_vv().encode();
-                write_snapshot(cx, &snap, &vv, next_seq, false, existing_snap.is_none())?;
-                for row in updates {
-                    cx.delete_row(UPDATES, &row.key)?;
-                }
-                let next_editor = if cx.caller().subject.is_empty() {
-                    meta.last_editor
-                } else {
-                    cx.caller().subject.clone()
-                };
-                if meta_exists {
-                    write_draft_meta(
-                        cx,
-                        &DraftMeta {
-                            draft_seq: next_seq,
-                            pending: false,
-                            last_editor: next_editor.clone(),
-                            pending_reasons: Vec::new(),
-                        },
-                        true,
-                    )?;
-                }
-                cx.set(DRAFT_SEQ, Value::from(next_seq))?;
-                cx.set(COMMITTED_SEQ, Value::from(next_seq))?;
-                cx.set(DRAFT_PENDING, Value::Bool(false))?;
-                cx.set(PENDING_REASONS, Value::Array(Vec::new()))?;
-                if !next_editor.is_empty() {
-                    cx.set(LAST_EDITOR, Value::String(next_editor))?;
-                }
-                Ok(())
-            }
+            Change::Update { before, .. } => row_changed(cx, before),
+            // Another behavior's operation that wrote the row's own fields (an
+            // approved proposal, a derived value): the draft follows, or its
+            // next commit would put the fields back.
+            Change::Operation {
+                use_id,
+                before: Some(before),
+                ..
+            } if *use_id != cx.use_id() => row_changed(cx, before),
             _ => Ok(()),
         }
     }
@@ -470,8 +493,9 @@ fn deterministic_peer_id(
     }
 }
 
-fn new_doc(cx: &View<'_, CollaborativeConfig>, seq: i64, purpose: &str) -> LoroDoc {
-    let doc = LoroDoc::new();
+// write_as makes what is written to the doc next this caller's, at a seq and
+// for a purpose, so a run again writes the same bytes.
+fn write_as(cx: &View<'_, CollaborativeConfig>, doc: &LoroDoc, seq: i64, purpose: &str) {
     let peer = deterministic_peer_id(
         cx.type_name(),
         cx.key().unwrap_or(""),
@@ -480,6 +504,19 @@ fn new_doc(cx: &View<'_, CollaborativeConfig>, seq: i64, purpose: &str) -> LoroD
         purpose,
     );
     let _ = doc.set_peer_id(peer);
+}
+
+fn empty_doc(config: &CollaborativeConfig) -> LoroDoc {
+    let doc = LoroDoc::new();
+    if !config.documents.is_empty() {
+        tree::style(&doc);
+    }
+    doc
+}
+
+fn new_doc(cx: &View<'_, CollaborativeConfig>, seq: i64, purpose: &str) -> LoroDoc {
+    let doc = empty_doc(cx.config());
+    write_as(cx, &doc, seq, purpose);
     doc
 }
 
@@ -498,6 +535,7 @@ fn container_kind(
                 return match kind {
                     "text" => ContainerKind::Text,
                     "list" => ContainerKind::List,
+                    "document" => ContainerKind::Document,
                     _ => ContainerKind::Map,
                 };
             }
@@ -546,20 +584,42 @@ fn seed_doc_from_own(
     config: &CollaborativeConfig,
     specs: &BTreeMap<String, FieldSpec>,
     own: &Map<String, Value>,
-) {
-    let nulls = doc.get_map(NULLS_CONTAINER);
+) -> LoroResult<()> {
     for name in &config.fields {
-        let kind = container_kind(name, specs, own);
-        let val = own.get(name).cloned().unwrap_or(Value::Null);
-        if val.is_null() {
-            let _ = nulls.insert(name, true);
-            clear_container(doc, name, kind);
-        } else {
-            let _ = nulls.delete(name);
-            write_value_to_container(doc, name, kind, &val);
-        }
+        seed_field(doc, config, specs, own, name)?;
     }
     doc.commit();
+    Ok(())
+}
+
+// seed_field makes a field of the draft say what the row's does.
+fn seed_field(
+    doc: &LoroDoc,
+    config: &CollaborativeConfig,
+    specs: &BTreeMap<String, FieldSpec>,
+    own: &Map<String, Value>,
+    name: &str,
+) -> LoroResult<()> {
+    let nulls = doc.get_map(NULLS_CONTAINER);
+    let kind = container_kind(name, specs, own);
+    let val = own.get(name).cloned().unwrap_or(Value::Null);
+    if val.is_null() {
+        let _ = nulls.insert(name, true);
+    } else {
+        let _ = nulls.delete(name);
+    }
+    if let Some(spec) = config.documents.get(name) {
+        let tree = doc.get_tree(name);
+        let mut want = Doc::of_json(&val, spec);
+        want.adopt(&tree::read(&tree, spec), spec);
+        return tree::write(&tree, &want, spec);
+    }
+    if val.is_null() {
+        clear_container(doc, name, kind);
+    } else {
+        write_value_to_container(doc, name, kind, &val);
+    }
+    Ok(())
 }
 
 fn clear_container(doc: &LoroDoc, name: &str, kind: ContainerKind) {
@@ -579,6 +639,8 @@ fn clear_container(doc: &LoroDoc, name: &str, kind: ContainerKind) {
             let list = doc.get_movable_list(name);
             let _ = list.clear();
         }
+        // A document is never cleared: its blocks leave it (seed_field).
+        ContainerKind::Document => {}
     }
 }
 
@@ -612,6 +674,7 @@ fn write_value_to_container(doc: &LoroDoc, name: &str, kind: ContainerKind, val:
                 populate_list(&list, items);
             }
         }
+        ContainerKind::Document => {}
     }
 }
 
@@ -685,8 +748,18 @@ fn json_to_loro_primitive(val: &Value) -> LoroValue {
     }
 }
 
+/// How many lists and maps deep a value of the draft is read: past it is
+/// null. JSON readers stop near it (serde_json at 128), and an update can
+/// nest a value as deep as it has bytes.
+const DEEPEST_VALUE: usize = 100;
+
 fn loro_to_json(val: &LoroValue) -> Value {
+    loro_to_json_at(val, 0)
+}
+
+fn loro_to_json_at(val: &LoroValue, depth: usize) -> Value {
     match val {
+        LoroValue::List(_) | LoroValue::Map(_) if depth == DEEPEST_VALUE => Value::Null,
         LoroValue::Null => Value::Null,
         LoroValue::Bool(b) => Value::Bool(*b),
         LoroValue::I64(i) => Value::from(*i),
@@ -695,7 +768,12 @@ fn loro_to_json(val: &LoroValue) -> Value {
             .unwrap_or(Value::Null),
         LoroValue::String(s) => Value::String(s.as_ref().to_owned()),
         LoroValue::Binary(b) => Value::String(BASE64.encode(b.as_slice())),
-        LoroValue::List(items) => Value::Array(items.iter().map(loro_to_json).collect()),
+        LoroValue::List(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| loro_to_json_at(item, depth + 1))
+                .collect(),
+        ),
         LoroValue::Map(entries) => {
             let mut sorted: BTreeMap<&String, &LoroValue> = BTreeMap::new();
             for (k, v) in entries.iter() {
@@ -703,7 +781,7 @@ fn loro_to_json(val: &LoroValue) -> Value {
             }
             let mut out = Map::new();
             for (k, v) in sorted {
-                out.insert(k.clone(), loro_to_json(v));
+                out.insert(k.clone(), loro_to_json_at(v, depth + 1));
             }
             Value::Object(out)
         }
@@ -752,6 +830,20 @@ fn read_fields_from_doc(
                     json_val
                 }
             }
+            ContainerKind::Document => match config.documents.get(name) {
+                Some(spec) => {
+                    let tree = doc.get_tree(name.as_str());
+                    let read = tree::read(&tree, spec);
+                    let held_null = own.get(name).is_none_or(Value::is_null);
+                    let null = marked_null || (held_null && tree::is_untouched(&tree));
+                    if null && read.blocks.is_empty() && !spec.required {
+                        Value::Null
+                    } else {
+                        richtext::value_of(&read)
+                    }
+                }
+                None => Value::Null,
+            },
         };
         out.insert(name.clone(), val);
     }
@@ -885,11 +977,20 @@ struct LoadedDoc {
     meta: DraftMeta,
     meta_exists: bool,
     updates: Vec<SubRow>,
+    /// What the row held had to be written to the doc, for no snapshot has
+    /// it: the next write of the draft stores a snapshot.
+    seeded: bool,
 }
 
+// load_doc is the row's draft: its snapshot and the updates since. A row
+// older than its use of Collaborative has no snapshot, and one whose field
+// joined later has none of the field, so what `own` holds is written first,
+// by a peer its content names: every reader makes the same bytes of the same
+// row, and one's update applies to what another was given.
 fn load_doc(
     view: &View<'_, CollaborativeConfig>,
     specs: &BTreeMap<String, FieldSpec>,
+    own: &Map<String, Value>,
 ) -> Hook<LoadedDoc> {
     let snaps = view.sub_rows(SNAPSHOTS)?;
     let updates = view.sub_rows(UPDATES)?;
@@ -904,7 +1005,27 @@ fn load_doc(
     }
     let meta_exists = meta_row.is_some();
     let meta = read_draft_meta(view, meta_row.as_ref());
-    let doc = new_doc(view, meta.draft_seq, "load");
+    let config = view.config();
+    let doc = empty_doc(config);
+    let seed = |fields: &[&String]| -> Hook<()> {
+        let held: Vec<(&String, Option<&Value>)> =
+            fields.iter().map(|name| (*name, own.get(*name))).collect();
+        let content = serde_json::to_string(&held)
+            .map_err(|e| view.defect(format!("encode the row's fields: {e}")))?;
+        let purpose = format!("baseline:{content}");
+        let key = view.key().unwrap_or("");
+        let peer = deterministic_peer_id(view.type_name(), key, 0, "", &purpose);
+        doc.set_peer_id(peer)
+            .and_then(|()| {
+                fields
+                    .iter()
+                    .try_for_each(|name| seed_field(&doc, config, specs, own, name))
+            })
+            .map_err(|e| view.defect(format!("write the draft: {e}")))?;
+        doc.commit();
+        Ok(())
+    };
+    let mut seeded = false;
     if let Some(ref snap_row) = snap {
         if let Some(b64) = snap_row.values.get("data").and_then(Value::as_str) {
             let bytes = BASE64
@@ -916,8 +1037,8 @@ fn load_doc(
             }
         }
     } else {
-        let own = view.own();
-        seed_doc_from_own(&doc, view.config(), specs, &own);
+        seed(&config.fields.iter().collect::<Vec<_>>())?;
+        seeded = true;
     }
     for row in &updates {
         if let Some(b64) = row.values.get("data").and_then(Value::as_str) {
@@ -934,13 +1055,260 @@ fn load_doc(
             }
         }
     }
+    if snap.is_some() {
+        let joined: Vec<&String> = config
+            .documents
+            .iter()
+            .filter(|(name, spec)| {
+                let value = own.get(*name).unwrap_or(&Value::Null);
+                tree::is_untouched(&doc.get_tree(name.as_str()))
+                    && !Doc::of_json(value, spec).blocks.is_empty()
+            })
+            .map(|(name, _)| name)
+            .collect();
+        if !joined.is_empty() {
+            seed(&joined)?;
+            seeded = true;
+        }
+    }
+    write_as(view, &doc, meta.draft_seq, "load");
     Ok(LoadedDoc {
         doc,
         snap,
         meta,
         meta_exists,
         updates,
+        seeded,
     })
+}
+
+// row_changed brings the draft in step with a write of the row's own fields
+// that did not come through it. A document field says the new value by the
+// smallest edit, which open editors get as the draft's next update; one the
+// write left alone keeps its uncommitted edits. Every other field is written
+// again, as the row holds it.
+fn row_changed(cx: &Cx<'_, CollaborativeConfig>, before: &Map<String, Value>) -> Hook<()> {
+    let own = cx.own();
+    let config = cx.config();
+    let differs = |name: &String| own.get(name) != before.get(name);
+    if !config.fields.iter().any(differs) {
+        return Ok(());
+    }
+    let specs = field_specs(cx)?;
+    let LoadedDoc {
+        doc,
+        snap: existing_snap,
+        meta,
+        meta_exists,
+        updates,
+        ..
+    } = load_doc(cx, &specs, before)?;
+    let next_seq = meta.draft_seq + 1;
+    let base = doc.oplog_vv();
+    write_as(cx, &doc, next_seq, "row_update");
+    for name in &config.fields {
+        if !config.documents.contains_key(name) || differs(name) {
+            seed_field(&doc, config, &specs, &own, name)
+                .map_err(|e| cx.defect(format!("write the draft: {e}")))?;
+        }
+    }
+    doc.commit();
+
+    // The edits of a document the write left alone still wait.
+    let waiting: HashSet<&String> = if meta.pending {
+        let draft = read_fields_from_doc(&doc, config, &specs, &own);
+        config
+            .documents
+            .iter()
+            .filter(|(name, spec)| {
+                let row = own.get(*name).unwrap_or(&Value::Null);
+                let draft = draft.get(*name).unwrap_or(&Value::Null);
+                !differs(name)
+                    && (row.is_null() != draft.is_null()
+                        || !Doc::of_json(row, spec).same(&Doc::of_json(draft, spec), spec))
+            })
+            .map(|(name, _)| name)
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let pending = !waiting.is_empty();
+    let reasons: Vec<Value> = meta
+        .pending_reasons
+        .iter()
+        .filter(|reason| {
+            let field = reason.get("field").and_then(Value::as_str);
+            field.is_some_and(|field| waiting.iter().any(|name| *name == field))
+        })
+        .cloned()
+        .collect();
+
+    let snap = export_snapshot(&doc, false).map_err(|e| cx.defect(e))?;
+    let vv = doc.oplog_vv().encode();
+    write_snapshot(cx, &snap, &vv, next_seq, false, existing_snap.is_none())?;
+    for row in updates {
+        cx.delete_row(UPDATES, &row.key)?;
+    }
+    let next_editor = if cx.caller().subject.is_empty() {
+        meta.last_editor
+    } else {
+        cx.caller().subject.clone()
+    };
+    if meta_exists {
+        write_draft_meta(
+            cx,
+            &DraftMeta {
+                draft_seq: next_seq,
+                pending,
+                last_editor: next_editor.clone(),
+                pending_reasons: reasons.clone(),
+            },
+            true,
+        )?;
+    }
+    cx.set(DRAFT_SEQ, Value::from(next_seq))?;
+    if !pending {
+        cx.set(COMMITTED_SEQ, Value::from(next_seq))?;
+    }
+    cx.set(DRAFT_PENDING, Value::Bool(pending))?;
+    cx.set(PENDING_REASONS, Value::Array(reasons.clone()))?;
+    if !next_editor.is_empty() {
+        cx.set(LAST_EDITOR, Value::String(next_editor.clone()))?;
+    }
+    if config.documents.keys().any(differs) {
+        let bytes = updates_since(&doc, &base).map_err(|e| cx.defect(e))?;
+        signal_update(
+            cx,
+            &UpdateSignal {
+                seq: next_seq,
+                author: &next_editor,
+                client_id: None,
+                update: &bytes,
+                committed: !pending,
+                reasons: &reasons,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn updates_since(doc: &LoroDoc, base: &VersionVector) -> Result<Vec<u8>, String> {
+    doc.export(ExportMode::updates(base))
+        .map_err(|e| format!("loro update export failed: {e}"))
+}
+
+/// What a `draftUpdate` signal says.
+struct UpdateSignal<'a> {
+    seq: i64,
+    author: &'a str,
+    client_id: Option<&'a str>,
+    update: &'a [u8],
+    committed: bool,
+    reasons: &'a [Value],
+}
+
+// signal_update sends open editors an update of the draft, with its bytes
+// when they are few. A signal holds only so much, and a document may break
+// rules in many places, so it leaves out the bytes, and then the last
+// reasons, rather than refuse the edit: `readDraft` has both.
+fn signal_update(cx: &Cx<'_, CollaborativeConfig>, update: &UpdateSignal<'_>) -> Hook<()> {
+    let mut sig = Map::new();
+    sig.insert("seq".into(), Value::from(update.seq));
+    sig.insert("author".into(), Value::String(update.author.to_owned()));
+    if let Some(cid) = update.client_id {
+        sig.insert("clientId".into(), Value::String(cid.to_owned()));
+    }
+    sig.insert("bytes".into(), Value::from(update.update.len() as i64));
+    let encoded = BASE64.encode(update.update);
+    if encoded.len() <= INLINE_SIGNAL_UPDATE_MAX_B64 {
+        sig.insert("update".into(), Value::String(encoded));
+    }
+    sig.insert("pending".into(), Value::Bool(!update.committed));
+    sig.insert("committed".into(), Value::Bool(update.committed));
+    sig.insert(
+        "pendingReasons".into(),
+        Value::Array(update.reasons.to_vec()),
+    );
+    let size = |sig: &Map<String, Value>| serde_json::to_vec(sig).map_or(0, |bytes| bytes.len());
+    if size(&sig) > MAX_SIGNAL_DATA_BYTES {
+        sig.shift_remove("update");
+    }
+    let mut kept = update.reasons.len();
+    while size(&sig) > MAX_SIGNAL_DATA_BYTES && kept > 0 {
+        kept -= 1;
+        let reasons = update.reasons[..kept].to_vec();
+        sig.insert("pendingReasons".into(), Value::Array(reasons));
+    }
+    cx.signal(SIGNAL_DRAFT_UPDATE, Value::Object(sig))
+}
+
+/// A draft's snapshot after a commit.
+struct Compacted {
+    snap: Vec<u8>,
+    /// The deletion of blocks that left a document long ago, which open
+    /// editors have not got; empty when there was none.
+    purged: Vec<u8>,
+}
+
+// compact exports the snapshot a commit stores. At a cut, the snapshot's
+// history starts at this commit, and blocks that had left their document by
+// the start of the history until now are deleted for good (#1348): an edit
+// based on a time before the cut is refused from here on, so none can want
+// them back. The cut is the version before the deletion, so an editor who has
+// everything but the deletion still builds on what the snapshot holds.
+fn compact(
+    cx: &Cx<'_, CollaborativeConfig>,
+    doc: &LoroDoc,
+    seq: i64,
+    shallow: bool,
+) -> Hook<Compacted> {
+    let documents = &cx.config().documents;
+    let mut purged = Vec::new();
+    if !shallow || documents.is_empty() || !doc.is_shallow() {
+        let snap = export_snapshot(doc, shallow).map_err(|e| cx.defect(e))?;
+        return Ok(Compacted { snap, purged });
+    }
+    let failed = |e: LoroError| cx.defect(format!("delete the blocks that left: {e}"));
+    let cut = doc.oplog_frontiers();
+    let base = doc.oplog_vv();
+    doc.checkout(&doc.shallow_since_frontiers())
+        .map_err(failed)?;
+    let long: Vec<HashSet<TreeID>> = documents
+        .keys()
+        .map(|name| tree::gone(&doc.get_tree(name.as_str())))
+        .collect();
+    doc.try_checkout_to_latest().map_err(failed)?;
+    write_as(cx, doc, seq, "purge");
+    let mut count = 0;
+    for (name, long) in documents.keys().zip(&long) {
+        let tree = doc.get_tree(name.as_str());
+        count += tree::purge(&tree, long, PURGE_MOST - count).map_err(failed)?;
+    }
+    doc.commit();
+    if count > 0 {
+        purged = updates_since(doc, &base).map_err(|e| cx.defect(e))?;
+    }
+    let snap = doc
+        .export(ExportMode::shallow_snapshot(&cut))
+        .map_err(|e| cx.defect(format!("loro shallow export failed: {e}")))?;
+    Ok(Compacted { snap, purged })
+}
+
+fn signal_purge(cx: &Cx<'_, CollaborativeConfig>, seq: i64, purged: &[u8]) -> Hook<()> {
+    if purged.is_empty() {
+        return Ok(());
+    }
+    signal_update(
+        cx,
+        &UpdateSignal {
+            seq,
+            author: &cx.caller().subject,
+            client_id: None,
+            update: purged,
+            committed: true,
+            reasons: &[],
+        },
+    )
 }
 
 fn is_stale_base_error(err: &LoroError) -> bool {
@@ -958,8 +1326,23 @@ fn validate_merged_fields(
     merged: &Map<String, Value>,
 ) -> Hook<Vec<PendingReason>> {
     let mut reasons = Vec::new();
+    // The fields the row's own validation is asked about: a document that
+    // breaks its rules has its reasons already.
+    let mut asked = merged.clone();
     for name in &cx.config().fields {
         let val = merged.get(name).unwrap_or(&Value::Null);
+        if let Some(spec) = cx.config().documents.get(name) {
+            let found = richtext::issues(name, val, spec);
+            if !found.is_empty() {
+                asked.shift_remove(name);
+            }
+            reasons.extend(found.into_iter().map(|issue| PendingReason {
+                field: Some(name.clone()),
+                code: issue.code.to_owned(),
+                message: issue.message,
+            }));
+            continue;
+        }
         if let Some(spec) = specs.get(name) {
             if let Some(schema) = &spec.schema {
                 for issue in ajv::issues(schema, val, ajv::Words::Params) {
@@ -976,7 +1359,7 @@ fn validate_merged_fields(
             }
         }
     }
-    match cx.validate_update(&Value::Object(merged.clone())) {
+    match cx.validate_update(&Value::Object(asked)) {
         Ok(()) => {}
         Err(Stop::Refuse(refusal)) => {
             reasons.push(PendingReason {
@@ -1080,56 +1463,176 @@ fn apply_update(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value>
         ));
     }
 
-    // Check per-editor rate limit.
-    let subject = cx.caller().subject.clone();
-    let contrib_rows = cx.sub_rows(CONTRIBUTORS)?;
-    let existing_contrib = contrib_rows.iter().find(|r| r.key == subject);
-    let now = cx.now();
-    let (new_window_start, new_window_count, new_updates_count) = match existing_contrib {
-        Some(row) => {
-            let win_start = row
-                .values
-                .get("windowStartAt")
-                .and_then(as_i64)
-                .unwrap_or(0);
-            let win_count = row.values.get("windowCount").and_then(as_i64).unwrap_or(0);
-            let upd_count = row.values.get("updatesCount").and_then(as_i64).unwrap_or(0);
-            if now - win_start < RATE_WINDOW_MS {
-                if win_count >= cx.config().max_updates_per_minute {
-                    return Err(cx.veto(
-                        Veto::new(format!(
-                            "editor {subject} exceeded maxUpdatesPerMinute ({})",
-                            cx.config().max_updates_per_minute
-                        ))
-                        .with_code(VETO_RATE_LIMITED),
-                    ));
-                }
-                (win_start, win_count + 1, upd_count + 1)
-            } else {
-                (now, 1, upd_count + 1)
-            }
-        }
-        None => (now, 1, 1),
-    };
-
+    let contributors = cx.sub_rows(CONTRIBUTORS)?;
+    let window = take_turn(cx, &contributors)?;
     let specs = field_specs(cx)?;
+    let loaded = load_doc(cx, &specs, &cx.own())?;
+    let status = loaded.doc.import(&raw_bytes).map_err(|err| {
+        let code = if is_stale_base_error(&err) {
+            VETO_STALE_BASE
+        } else {
+            VETO_INVALID_UPDATE
+        };
+        cx.veto(Veto::new(format!("failed to import Loro update: {err}")).with_code(code))
+    })?;
+    // An update built on edits this draft never got (one that was discarded,
+    // say) would be kept and never show, and what its editor typed be lost
+    // without a word.
+    if status.pending.is_some() {
+        return Err(cx.veto(
+            Veto::new("the update builds on edits this draft does not have")
+                .with_code(VETO_STALE_BASE),
+        ));
+    }
+    let landed = land(
+        cx,
+        &specs,
+        loaded,
+        Landing {
+            contributors,
+            window,
+            bytes: raw_bytes,
+            client_id,
+            commit: commit_override,
+            deferred: deferred(params),
+        },
+    )?;
+    let mut out = landed.state();
+    out.insert("values".into(), Value::Object(landed.values));
+    out.insert(
+        "contributors".into(),
+        Value::Array(landed.contributors.into_iter().map(Value::String).collect()),
+    );
+    out.insert(
+        "lastEditor".into(),
+        Value::String(cx.caller().subject.clone()),
+    );
+    out.insert("compacted".into(), Value::Bool(landed.compacted));
+    Ok(Value::Object(out))
+}
+
+/// An editor's updates in the current window and the current draft, the one
+/// being made with them.
+struct Window {
+    start: i64,
+    count: i64,
+    updates: i64,
+}
+
+// take_turn counts an update against its editor's rate, and refuses one too
+// many.
+fn take_turn(cx: &Cx<'_, CollaborativeConfig>, contributors: &[SubRow]) -> Hook<Window> {
+    let subject = &cx.caller().subject;
+    let now = cx.now();
+    let Some(row) = contributors.iter().find(|r| r.key == *subject) else {
+        return Ok(Window {
+            start: now,
+            count: 1,
+            updates: 1,
+        });
+    };
+    let held = |name: &str| row.values.get(name).and_then(as_i64).unwrap_or(0);
+    let updates = held("updatesCount") + 1;
+    if now - held("windowStartAt") >= RATE_WINDOW_MS {
+        return Ok(Window {
+            start: now,
+            count: 1,
+            updates,
+        });
+    }
+    if held("windowCount") >= cx.config().max_updates_per_minute {
+        return Err(cx.veto(
+            Veto::new(format!(
+                "editor {subject} exceeded maxUpdatesPerMinute ({})",
+                cx.config().max_updates_per_minute
+            ))
+            .with_code(VETO_RATE_LIMITED),
+        ));
+    }
+    Ok(Window {
+        start: held("windowStartAt"),
+        count: held("windowCount") + 1,
+        updates,
+    })
+}
+
+// deferred is why the host's database refused the commit this same edit made
+// a moment ago, when it runs the operation again.
+fn deferred(params: &Value) -> Option<PendingReason> {
+    let reason = params.get(DEFER_COMMIT_REASON)?.as_object()?;
+    let text = |name: &str| reason.get(name).and_then(Value::as_str);
+    Some(PendingReason {
+        message: text("message")?.to_owned(),
+        code: text("code").unwrap_or("db_constraint").to_owned(),
+        field: text("field").map(ToOwned::to_owned),
+    })
+}
+
+/// An edit merged into a loaded draft, on its way into the stored one.
+struct Landing<'a> {
+    contributors: Vec<SubRow>,
+    window: Window,
+    /// The edit's Loro update, which other editors get.
+    bytes: Vec<u8>,
+    client_id: Option<&'a str>,
+    /// Whether it commits; the config's `autoCommit` when absent.
+    commit: Option<bool>,
+    deferred: Option<PendingReason>,
+}
+
+/// What came of it.
+struct Landed {
+    seq: i64,
+    committed_seq: i64,
+    committed: bool,
+    reasons: Vec<Value>,
+    values: Map<String, Value>,
+    contributors: Vec<String>,
+    compacted: bool,
+}
+
+impl Landed {
+    // state is what every operation that merges an edit answers.
+    fn state(&self) -> Map<String, Value> {
+        let mut out = Map::new();
+        out.insert("seq".into(), Value::from(self.seq));
+        out.insert("committedSeq".into(), Value::from(self.committed_seq));
+        out.insert("committed".into(), Value::Bool(self.committed));
+        out.insert("pending".into(), Value::Bool(!self.committed));
+        out.insert("pendingReasons".into(), Value::Array(self.reasons.clone()));
+        out
+    }
+}
+
+// land stores an edit the loaded draft already has: it holds the merged
+// fields to their rules, commits them to the row when they meet them, or
+// keeps the edit in the draft with the reasons, and tells the open editors.
+fn land(
+    cx: &Cx<'_, CollaborativeConfig>,
+    specs: &BTreeMap<String, FieldSpec>,
+    loaded: LoadedDoc,
+    landing: Landing<'_>,
+) -> Hook<Landed> {
     let LoadedDoc {
         doc,
         snap: existing_snap,
         meta,
         meta_exists,
         updates: pending_updates,
-    } = load_doc(cx, &specs)?;
-    if let Err(err) = doc.import(&raw_bytes) {
-        let code = if is_stale_base_error(&err) {
-            VETO_STALE_BASE
-        } else {
-            VETO_INVALID_UPDATE
-        };
-        return Err(
-            cx.veto(Veto::new(format!("failed to import Loro update: {err}")).with_code(code))
-        );
-    }
+        seeded,
+    } = loaded;
+    let Landing {
+        contributors: contrib_rows,
+        window,
+        bytes: raw_bytes,
+        client_id,
+        commit: commit_override,
+        deferred: defer_reason,
+    } = landing;
+    let subject = cx.caller().subject.clone();
+    let now = cx.now();
+    let known_contributor = contrib_rows.iter().any(|r| r.key == subject);
+    let mut purged = Vec::new();
 
     // Enforce maxDocumentBytes (check compacted snapshot size if raw estimate exceeds limit).
     let snap_bytes_est = existing_snap
@@ -1157,28 +1660,8 @@ fn apply_update(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value>
     }
 
     let own = cx.own();
-    let merged = read_fields_from_doc(&doc, cx.config(), &specs, &own);
-    let mut reasons = validate_merged_fields(cx, &specs, &merged)?;
-    let defer_reason = params
-        .get("_deferCommitReason")
-        .and_then(Value::as_object)
-        .and_then(|obj| {
-            let message = obj.get("message").and_then(Value::as_str)?.to_owned();
-            let code = obj
-                .get("code")
-                .and_then(Value::as_str)
-                .unwrap_or("db_constraint")
-                .to_owned();
-            let field = obj
-                .get("field")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            Some(PendingReason {
-                field,
-                code,
-                message,
-            })
-        });
+    let merged = read_fields_from_doc(&doc, cx.config(), specs, &own);
+    let mut reasons = validate_merged_fields(cx, specs, &merged)?;
     let deferred_by_host = defer_reason.is_some();
     if let Some(reason) = defer_reason {
         reasons.push(reason);
@@ -1202,7 +1685,11 @@ fn apply_update(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value>
                     && commits_count % cx.config().shallow_after_commits == 0;
                 let snap = match (use_shallow, cached_snapshot.take()) {
                     (false, Some(s)) => s,
-                    _ => export_snapshot(&doc, use_shallow).map_err(|e| cx.defect(e))?,
+                    _ => {
+                        let compacted = compact(cx, &doc, next_seq, use_shallow)?;
+                        purged = compacted.purged;
+                        compacted.snap
+                    }
                 };
                 let vv = doc.oplog_vv().encode();
                 write_snapshot(
@@ -1232,12 +1719,12 @@ fn apply_update(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value>
                 upsert_contributor(
                     cx,
                     &subject,
-                    existing_contrib.is_some(),
+                    known_contributor,
                     0,
                     next_seq,
                     now,
-                    new_window_start,
-                    new_window_count,
+                    window.start,
+                    window.count,
                 )?;
                 for row in &contrib_rows {
                     if row.key != subject {
@@ -1280,7 +1767,8 @@ fn apply_update(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value>
     }
 
     if !committed {
-        let should_compact = pending_updates.len() + 1 >= cx.config().compact_after_updates;
+        let should_compact =
+            seeded || pending_updates.len() + 1 >= cx.config().compact_after_updates;
         if should_compact {
             let existing_shallow = existing_snap
                 .as_ref()
@@ -1304,16 +1792,8 @@ fn apply_update(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value>
             }
             compacted = true;
         } else {
-            // Ensure a baseline snapshot exists if the row predated Collaborative.
-            if existing_snap.is_none() {
-                let base_doc = new_doc(cx, 0, "baseline");
-                seed_doc_from_own(&base_doc, cx.config(), &specs, &own);
-                let snap = export_snapshot(&base_doc, false).map_err(|e| cx.defect(e))?;
-                let vv = base_doc.oplog_vv().encode();
-                write_snapshot(cx, &snap, &vv, 0, false, true)?;
-            }
             let mut upd = Map::new();
-            upd.insert("data".into(), Value::String(update_b64.to_owned()));
+            upd.insert("data".into(), Value::String(BASE64.encode(&raw_bytes)));
             upd.insert("author".into(), Value::String(subject.clone()));
             if let Some(cid) = client_id {
                 upd.insert("clientId".into(), Value::String(cid.to_owned()));
@@ -1326,12 +1806,12 @@ fn apply_update(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value>
         upsert_contributor(
             cx,
             &subject,
-            existing_contrib.is_some(),
-            new_updates_count,
+            known_contributor,
+            window.updates,
             next_seq,
             now,
-            new_window_start,
-            new_window_count,
+            window.start,
+            window.count,
         )?;
 
         let reasons_json: Vec<Value> = reasons.iter().map(PendingReason::to_value).collect();
@@ -1352,23 +1832,18 @@ fn apply_update(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value>
     }
 
     let reasons_json: Vec<Value> = reasons.iter().map(PendingReason::to_value).collect();
-    let pending = !committed;
-
-    // Emit draftUpdate signal (inline update when it fits safely inside MAX_SIGNAL_DATA_BYTES).
-    let mut sig = Map::new();
-    sig.insert("seq".into(), Value::from(next_seq));
-    sig.insert("author".into(), Value::String(subject.clone()));
-    if let Some(cid) = client_id {
-        sig.insert("clientId".into(), Value::String(cid.to_owned()));
-    }
-    sig.insert("bytes".into(), Value::from(raw_bytes.len() as i64));
-    if update_b64.len() <= INLINE_SIGNAL_UPDATE_MAX_B64 {
-        sig.insert("update".into(), Value::String(update_b64.to_owned()));
-    }
-    sig.insert("pending".into(), Value::Bool(pending));
-    sig.insert("committed".into(), Value::Bool(committed));
-    sig.insert("pendingReasons".into(), Value::Array(reasons_json.clone()));
-    cx.signal(SIGNAL_DRAFT_UPDATE, Value::Object(sig))?;
+    signal_update(
+        cx,
+        &UpdateSignal {
+            seq: next_seq,
+            author: &subject,
+            client_id,
+            update: &raw_bytes,
+            committed,
+            reasons: &reasons_json,
+        },
+    )?;
+    signal_purge(cx, next_seq, &purged)?;
 
     if committed {
         let mut csig = Map::new();
@@ -1382,20 +1857,15 @@ fn apply_update(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value>
         cx.signal(SIGNAL_DRAFT_COMMITTED, Value::Object(csig))?;
     }
 
-    let mut out = Map::new();
-    out.insert("seq".into(), Value::from(next_seq));
-    out.insert("committedSeq".into(), Value::from(committed_seq));
-    out.insert("committed".into(), Value::Bool(committed));
-    out.insert("pending".into(), Value::Bool(pending));
-    out.insert("pendingReasons".into(), Value::Array(reasons_json));
-    out.insert("values".into(), Value::Object(merged));
-    out.insert(
-        "contributors".into(),
-        Value::Array(contributors.into_iter().map(Value::String).collect()),
-    );
-    out.insert("lastEditor".into(), Value::String(subject));
-    out.insert("compacted".into(), Value::Bool(compacted));
-    Ok(Value::Object(out))
+    Ok(Landed {
+        seq: next_seq,
+        committed_seq,
+        committed,
+        reasons: reasons_json,
+        values: merged,
+        contributors,
+        compacted,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1429,16 +1899,16 @@ fn read_draft(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value> {
     let since_seq = params.get("sinceSeq").and_then(as_i64);
     let include_snapshot = params.get("includeSnapshot").and_then(Value::as_bool);
 
+    let own = cx.own();
     let specs = field_specs(cx)?;
     let LoadedDoc {
         doc,
         snap: existing_snap,
         meta,
-        meta_exists: _meta_exists,
         updates: pending_updates,
-    } = load_doc(cx, &specs)?;
+        ..
+    } = load_doc(cx, &specs, &own)?;
     let contrib_rows = cx.sub_rows(CONTRIBUTORS)?;
-    let own = cx.own();
     let merged = read_fields_from_doc(&doc, cx.config(), &specs, &own);
 
     let draft_seq = meta.draft_seq;
@@ -1520,7 +1990,21 @@ fn read_draft(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value> {
     Ok(Value::Object(out))
 }
 
+// expect_seq refuses a caller who read the draft before someone's edit.
+fn expect_seq(cx: &Cx<'_, CollaborativeConfig>, params: &Value, draft_seq: i64) -> Hook<()> {
+    match params.get("expectedSeq").and_then(as_i64) {
+        Some(expected) if expected != draft_seq => Err(cx.veto(
+            Veto::new(format!(
+                "draft moved: expected seq {expected}, current draftSeq is {draft_seq}"
+            ))
+            .with_code(VETO_SEQ_MISMATCH),
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn commit(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value> {
+    let own = cx.own();
     let specs = field_specs(cx)?;
     let LoadedDoc {
         doc,
@@ -1528,22 +2012,13 @@ fn commit(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value> {
         meta,
         meta_exists,
         updates: pending_updates,
-    } = load_doc(cx, &specs)?;
+        ..
+    } = load_doc(cx, &specs, &own)?;
     let draft_seq = meta.draft_seq;
     let committed_seq = current_committed_seq(cx);
-    if let Some(expected) = params.get("expectedSeq").and_then(as_i64) {
-        if expected != draft_seq {
-            return Err(cx.veto(
-                Veto::new(format!(
-                    "draft moved: expected seq {expected}, current draftSeq is {draft_seq}"
-                ))
-                .with_code(VETO_SEQ_MISMATCH),
-            ));
-        }
-    }
+    expect_seq(cx, params, draft_seq)?;
 
     let contrib_rows = cx.sub_rows(CONTRIBUTORS)?;
-    let own = cx.own();
     let merged = read_fields_from_doc(&doc, cx.config(), &specs, &own);
     let reasons = validate_merged_fields(cx, &specs, &merged)?;
 
@@ -1593,7 +2068,7 @@ fn commit(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value> {
     let commits_count = current_commits_count(cx) + 1;
     let use_shallow = cx.config().shallow_after_commits > 0
         && commits_count % cx.config().shallow_after_commits == 0;
-    let snap = export_snapshot(&doc, use_shallow).map_err(|e| cx.defect(e))?;
+    let Compacted { snap, purged } = compact(cx, &doc, draft_seq, use_shallow)?;
     let vv = doc.oplog_vv().encode();
     write_snapshot(
         cx,
@@ -1646,6 +2121,7 @@ fn commit(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value> {
         "contributors".into(),
         Value::Array(contributors.iter().cloned().map(Value::String).collect()),
     );
+    signal_purge(cx, draft_seq, &purged)?;
     cx.signal(SIGNAL_DRAFT_COMMITTED, Value::Object(csig))?;
 
     let mut out = Map::new();
@@ -1666,25 +2142,29 @@ fn commit(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value> {
 
 fn discard_draft(cx: &Cx<'_, CollaborativeConfig>) -> Hook<Value> {
     let specs = field_specs(cx)?;
-    let snaps = cx.sub_rows(SNAPSHOTS)?;
-    let updates = cx.sub_rows(UPDATES)?;
+    let own = cx.own();
+    let LoadedDoc {
+        doc: drafted,
+        snap: existing_snap,
+        meta,
+        meta_exists,
+        updates,
+        ..
+    } = load_doc(cx, &specs, &own)?;
     let contrib_rows = cx.sub_rows(CONTRIBUTORS)?;
-    let mut existing_snap: Option<SubRow> = None;
-    let mut meta_row: Option<SubRow> = None;
-    for r in snaps {
-        if r.key == SNAPSHOT_SLOT {
-            existing_snap = Some(r);
-        } else if r.key == META_SLOT {
-            meta_row = Some(r);
-        }
-    }
-    let meta_exists = meta_row.is_some();
-    let meta = read_draft_meta(cx, meta_row.as_ref());
 
     let next_seq = meta.draft_seq + 1;
-    let own = cx.own();
-    let doc = new_doc(cx, next_seq, "discard");
-    seed_doc_from_own(&doc, cx.config(), &specs, &own);
+    // A document's blocks keep their ids, which comments and links name, so
+    // its draft goes back to the row's value by an edit. A draft of other
+    // fields alone starts over.
+    let doc = if cx.config().documents.is_empty() {
+        new_doc(cx, next_seq, "discard")
+    } else {
+        write_as(cx, &drafted, next_seq, "discard");
+        drafted
+    };
+    seed_doc_from_own(&doc, cx.config(), &specs, &own)
+        .map_err(|e| cx.defect(format!("write the draft: {e}")))?;
     let snap = export_snapshot(&doc, false).map_err(|e| cx.defect(e))?;
     let vv = doc.oplog_vv().encode();
     let committed_values = read_fields_from_doc(&doc, cx.config(), &specs, &own);
@@ -1748,11 +2228,11 @@ fn send_presence(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value
     sig.insert("at".into(), Value::from(cx.now()));
     let payload_val = Value::Object(sig);
     let encoded_len = serde_json::to_vec(&payload_val).map_or(0, |b| b.len());
-    if encoded_len > superschematic_rules::MAX_SIGNAL_DATA_BYTES {
+    if encoded_len > MAX_SIGNAL_DATA_BYTES {
         return Err(cx.veto(
             Veto::new(format!(
                 "presence signal is {encoded_len} bytes, exceeding {}",
-                superschematic_rules::MAX_SIGNAL_DATA_BYTES
+                MAX_SIGNAL_DATA_BYTES
             ))
             .with_code(VETO_UPDATE_TOO_LARGE),
         ));
@@ -1812,4 +2292,257 @@ fn list_history(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value>
         next.map(Value::String).unwrap_or(Value::Null),
     );
     Ok(Value::Object(out))
+}
+
+// document_field is the field an operation names, and what it may hold.
+fn document_field<'c>(
+    cx: &Cx<'c, CollaborativeConfig>,
+    params: &'c Value,
+) -> Hook<(&'c str, &'c Spec)> {
+    let field = params.get("field").and_then(Value::as_str).unwrap_or("");
+    match cx.config().documents.get(field) {
+        Some(spec) => Ok((field, spec)),
+        None => Err(refused(
+            cx,
+            Refused {
+                code: richtext::VETO_NOT_A_DOCUMENT,
+                message: format!(
+                    "{field} is not a RichText field of {} that Collaborative edits",
+                    cx.type_name()
+                ),
+            },
+        )),
+    }
+}
+
+fn refused(cx: &Cx<'_, CollaborativeConfig>, refused: Refused) -> Stop {
+    cx.veto(Veto::new(refused.message).with_code(refused.code))
+}
+
+fn read_document(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value> {
+    let (field, spec) = document_field(cx, params)?;
+    let format = Format::of(params);
+    let ids = params.get("ids").and_then(Value::as_bool);
+    let own = cx.own();
+    let specs = field_specs(cx)?;
+    let LoadedDoc { doc, meta, .. } = load_doc(cx, &specs, &own)?;
+    let mut values = read_fields_from_doc(&doc, cx.config(), &specs, &own);
+    let value = values.shift_remove(field).unwrap_or(Value::Null);
+    let mut out = Map::new();
+    out.insert("field".into(), Value::String(field.to_owned()));
+    out.insert("draftSeq".into(), Value::from(meta.draft_seq));
+    out.insert("pending".into(), Value::Bool(meta.pending));
+    match format {
+        // JSON names its blocks unless told not to: it is what an edit is
+        // made from.
+        Format::Json => {
+            let value = match (value.is_null(), ids) {
+                (false, Some(false)) => {
+                    let mut doc = Doc::of_json(&value, spec);
+                    doc.blocks.iter_mut().for_each(forget_id);
+                    richtext::value_of(&doc)
+                }
+                _ => value,
+            };
+            out.insert("document".into(), value);
+        }
+        Format::Markdown => {
+            let doc = Doc::of_json(&value, spec);
+            let text = markdown::render(&doc, ids.unwrap_or(false), spec);
+            out.insert("markdown".into(), Value::String(text));
+        }
+    }
+    Ok(Value::Object(out))
+}
+
+fn forget_id(block: &mut Block) {
+    block.id = None;
+    if let Body::Blocks(children) = &mut block.body {
+        children.iter_mut().for_each(forget_id);
+    }
+}
+
+fn edit_document(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value> {
+    let (field, spec) = document_field(cx, params)?;
+    let edits = richtext::edits(params, spec).map_err(|e| refused(cx, e))?;
+    change_document(cx, params, field, spec, Commits::Draft, |doc| {
+        for (at, edit) in edits.into_iter().enumerate() {
+            doc.apply(edit, spec)
+                .map_err(|refusal| Refused::from(refusal).at(&format!("edits[{at}]")))?;
+        }
+        Ok(())
+    })
+}
+
+fn annotate(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value> {
+    let (field, spec) = document_field(cx, params)?;
+    let text = |value: &Value, name: &str| {
+        let text = value.get(name).and_then(Value::as_str);
+        text.unwrap_or_default().to_owned()
+    };
+    let point = |name: &str| {
+        let point = params.get(name).unwrap_or(&Value::Null);
+        let offset = point.get("offset").and_then(as_i64);
+        Point {
+            block: text(point, "block"),
+            offset: offset
+                .and_then(|offset| usize::try_from(offset).ok())
+                .unwrap_or(0),
+        }
+    };
+    let (from, to) = (point("from"), point("to"));
+    let (thread, quote) = (text(params, "thread"), text(params, "quote"));
+    change_document(cx, params, field, spec, Commits::OwnMark, |doc| {
+        doc.annotate(&thread, &from, &to, &quote)
+            .map_err(Refused::from)
+    })
+}
+
+fn remove_annotation(cx: &Cx<'_, CollaborativeConfig>, params: &Value) -> Hook<Value> {
+    let (field, spec) = document_field(cx, params)?;
+    let thread = params.get("thread").and_then(Value::as_str);
+    change_document(cx, params, field, spec, Commits::OwnMark, |doc| {
+        doc.remove_annotation(thread.unwrap_or_default());
+        Ok(())
+    })
+}
+
+/// What a change of a document may commit with it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Commits {
+    /// The draft as it stands, as an editor's update does.
+    Draft,
+    /// Itself alone. A caller who may only comment does not publish what the
+    /// draft's editors hold back, so a mark made over it waits with it.
+    OwnMark,
+}
+
+// change_document makes a change to a field's document as another person's
+// edit of the draft (#1348): the document is read from the draft, changed,
+// and written back by the smallest edit, whose bytes go the way an editor's
+// do. A change that leaves the document as it was writes nothing.
+fn change_document(
+    cx: &Cx<'_, CollaborativeConfig>,
+    params: &Value,
+    field: &str,
+    spec: &Spec,
+    commits: Commits,
+    change: impl FnOnce(&mut Doc) -> Result<(), Refused>,
+) -> Hook<Value> {
+    let contributors = cx.sub_rows(CONTRIBUTORS)?;
+    let window = take_turn(cx, &contributors)?;
+    let specs = field_specs(cx)?;
+    let loaded = load_doc(cx, &specs, &cx.own())?;
+    expect_seq(cx, params, loaded.meta.draft_seq)?;
+    let tree = loaded.doc.get_tree(field);
+    let have = tree::read(&tree, spec);
+    let mut want = have.clone();
+    change(&mut want).map_err(|e| refused(cx, e))?;
+    if want == have {
+        cx.unchanged()?;
+        let meta = &loaded.meta;
+        let mut out = Map::new();
+        out.insert("seq".into(), Value::from(meta.draft_seq));
+        out.insert(
+            "committedSeq".into(),
+            Value::from(current_committed_seq(cx)),
+        );
+        out.insert("committed".into(), Value::Bool(!meta.pending));
+        out.insert("pending".into(), Value::Bool(meta.pending));
+        out.insert(
+            "pendingReasons".into(),
+            Value::Array(meta.pending_reasons.clone()),
+        );
+        out.insert("changed".into(), Value::Bool(false));
+        out.insert("blocks".into(), Value::Array(Vec::new()));
+        return Ok(Value::Object(out));
+    }
+    // The draft may hold what the rules refuse, which is its editors' to put
+    // right. A caller who names what to write is told instead.
+    let broken = check(&richtext::value_of(&want), spec);
+    if !broken.is_empty() && broken.len() > check(&richtext::value_of(&have), spec).len() {
+        let found = richtext::stated(field, broken);
+        let found: Vec<String> = found.into_iter().map(|issue| issue.message).collect();
+        return Err(refused(
+            cx,
+            Refused {
+                code: richtext::VETO_INVALID_CONTENT,
+                message: format!("the document would break its rules: {}", found.join("; ")),
+            },
+        ));
+    }
+
+    let held = loaded.meta.pending && commits == Commits::OwnMark;
+    let base = loaded.doc.oplog_vv();
+    write_as(cx, &loaded.doc, loaded.meta.draft_seq + 1, "document");
+    tree::write(&tree, &want, spec)
+        .map_err(|e| cx.defect(format!("write {field}'s draft: {e}")))?;
+    loaded.doc.commit();
+    let bytes = updates_since(&loaded.doc, &base).map_err(|e| cx.defect(e))?;
+    let landed = land(
+        cx,
+        &specs,
+        loaded,
+        Landing {
+            contributors,
+            window,
+            bytes,
+            client_id: None,
+            commit: held.then_some(false),
+            deferred: deferred(params),
+        },
+    )?;
+    let mut known = HashSet::new();
+    have.walk(&mut |block| known.extend(block.id.clone()));
+    let mut made = Vec::new();
+    let document = landed.values.get(field).unwrap_or(&Value::Null);
+    new_blocks(document, &known, &mut made);
+    let mut out = landed.state();
+    out.insert("changed".into(), Value::Bool(true));
+    out.insert("blocks".into(), Value::Array(made));
+    Ok(Value::Object(out))
+}
+
+// new_blocks adds the ids of a document's blocks that are not known, without
+// those inside one it adds.
+fn new_blocks(node: &Value, known: &HashSet<String>, made: &mut Vec<Value>) {
+    let children = node.get("content").and_then(Value::as_array);
+    for child in children.into_iter().flatten() {
+        match child.pointer("/attrs/id") {
+            Some(Value::String(id)) if !known.contains(id) => {
+                made.push(Value::String(id.clone()));
+            }
+            Some(_) => new_blocks(child, known, made),
+            None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_nested_as_deep_as_an_update_can_is_read_on_a_small_stack() {
+        let author = std::thread::Builder::new().stack_size(512 << 20);
+        let update = author.spawn(|| {
+            let doc = LoroDoc::new();
+            let deep = (0..130_000).fold(LoroValue::Null, |held, _| LoroValue::from(vec![held]));
+            let map = doc.get_map("m");
+            map.insert("deep", deep).expect("set");
+            map.insert("kept", vec![LoroValue::from("a")]).expect("set");
+            doc.commit();
+            doc.export(ExportMode::all_updates()).expect("an update")
+        });
+        let update = update.expect("a thread").join().expect("it ends");
+        let reader = std::thread::Builder::new().stack_size(1 << 20);
+        let read = reader.spawn(move || {
+            let doc = LoroDoc::new();
+            doc.import(&update).expect("it loads");
+            loro_to_json(&doc.get_map("m").get_deep_value())
+        });
+        let read = read.expect("a thread").join().expect("it ends");
+        assert_eq!(read["kept"], serde_json::json!(["a"]));
+        assert!(read["deep"].is_array());
+    }
 }

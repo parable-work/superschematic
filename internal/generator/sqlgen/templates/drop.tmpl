@@ -102,6 +102,14 @@ DROP TRIGGER IF EXISTS {{ quote $search.TriggerName }} ON {{ $search.QuotedTable
 DROP FUNCTION IF EXISTS {{ quote $search.FunctionName }}();
 {{- end }}
 {{- end }}
+{{- if .ReferencesDocuments }}
+
+-- Drop the triggers and functions that keep documents' references
+{{- range $document := .ReferencesDocuments }}
+DROP TRIGGER IF EXISTS {{ quote $document.TriggerName }} ON {{ $document.QuotedTable }};
+DROP FUNCTION IF EXISTS {{ quote $document.FunctionName }}();
+{{- end }}
+{{- end }}
 {{- if or .ReferencesClears .AttachmentsReleases }}
 
 -- Drop the triggers and functions of references and attachments

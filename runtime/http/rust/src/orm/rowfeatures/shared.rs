@@ -181,6 +181,16 @@ fn invalid(message: impl Into<String>) -> Error {
     refused("invalid", message, Value::Null)
 }
 
+/// Refuses the role of the references the database keeps itself (#1348).
+fn app_role(role: &str) -> Result<(), Error> {
+    if role == DOCUMENT_ROLE {
+        return Err(invalid(format!(
+            "the role {DOCUMENT_ROLE} is of the references a row's documents hold, which change with the document"
+        )));
+    }
+    Ok(())
+}
+
 /// A row's key as the database holds it: a UUID hyphenated.
 pub(super) fn db_key(uuid: bool, key: &str) -> Result<String, Error> {
     if key.is_empty() {
@@ -499,6 +509,7 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
                 "a reference's role is a string of at most 128 characters",
             ));
         }
+        app_role(role)?;
         let from_key = db_key(holder.uuid, &from.key)?;
         let to_key = db_key(target.uuid, &to.key)?;
         self.host.transaction("references().add")?;
@@ -549,7 +560,7 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
         let count = h
             .row(
                 &format!(
-                    "SELECT {} AS n FROM {} WHERE {} = $1{count_tenant}",
+                    r#"SELECT {} AS n FROM {} WHERE {} = $1 AND "role" <> '{DOCUMENT_ROLE}'{count_tenant}"#,
                     h.sql().int("count(*)"),
                     holder.table,
                     holder.row
@@ -623,8 +634,9 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
             Value::from(to.table.clone()),
             Value::from(to_key),
         ];
-        let mut role_condition = String::new();
+        let mut role_condition = format!(r#" AND "role" <> '{DOCUMENT_ROLE}'"#);
         if let Some(role) = role {
+            app_role(role)?;
             args.push(Value::from(role));
             role_condition = format!(r#" AND "role" = ${}"#, args.len());
         }
@@ -2004,6 +2016,9 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
     }
 
     pub(super) async fn file(&self, input: &FileOnto) -> Result<Attachment, Error> {
+        if let Some(role) = &input.role {
+            app_role(role)?;
+        }
         let to = self.holder(&input.to.table)?;
         self.host.transaction("attachments().file")?;
         let sql = self.host.sql();

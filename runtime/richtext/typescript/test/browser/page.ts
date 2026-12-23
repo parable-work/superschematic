@@ -1,0 +1,139 @@
+// Two editors on one page, each over a draft of its own (#1348): Ann's over
+// ProseMirror alone, Bob's over Tiptap. While the line is up each gets the
+// other's edits and cursor at once. run.mjs types in them.
+import { Editor } from '@tiptap/core';
+import { EditorState, TextSelection } from 'prosemirror-state';
+import { EditorView } from 'prosemirror-view';
+import { LoroDoc } from 'loro-crdt';
+
+import { bindRichText, type RichTextBinding } from '../../dist/index.js';
+import { richTextExtensions } from '../../dist/tiptap.js';
+import { outline, plain, type Json } from '../lib.ts';
+
+interface Desk {
+  readonly doc: LoroDoc;
+  readonly binding: RichTextBinding;
+  readonly view: EditorView;
+  readonly close: () => void;
+  /** How often this person's draft was written to. */
+  sent: number;
+}
+
+let desks: Record<string, Desk> = {};
+let up = true;
+
+function exchange(): void {
+  const all = Object.values(desks);
+  for (const to of all) for (const from of all) if (from !== to) to.doc.import(from.doc.export({ mode: 'update', from: to.doc.version() }));
+}
+
+const page = {
+  open(blocks: Json[] | null): void {
+    for (const desk of Object.values(desks)) desk.close();
+    document.body.replaceChildren();
+    desks = {};
+    up = true;
+    const seed = new LoroDoc();
+    if (blocks) {
+      const binding = bindRichText({ doc: seed, field: 'body' });
+      const view = new EditorView(null, { state: EditorState.create({ doc: binding.document(), plugins: binding.plugins() }) });
+      view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, binding.schema.nodeFromJSON({ type: 'doc', content: blocks }).content));
+      view.destroy();
+    }
+    const snapshot = seed.export({ mode: 'snapshot' });
+    for (const name of ['ann', 'bob']) {
+      const doc = new LoroDoc();
+      doc.import(snapshot);
+      const place = document.createElement('div');
+      place.id = name;
+      document.body.append(place);
+      const binding = bindRichText({
+        doc,
+        field: 'body',
+        user: { name },
+        sendPresence: state => {
+          if (!up) return false;
+          for (const [other, desk] of Object.entries(desks)) if (other !== name) desk.binding.receivePresence({ clientId: name, state });
+          return true;
+        },
+      });
+      let view: EditorView;
+      let close: () => void;
+      if (name === 'ann') {
+        view = new EditorView(place, { state: EditorState.create({ doc: binding.document(), plugins: binding.plugins() }) });
+        close = () => view.destroy();
+      } else {
+        const editor = new Editor({ element: place, extensions: richTextExtensions(binding) });
+        view = editor.view;
+        close = () => editor.destroy();
+      }
+      const desk: Desk = { doc, binding, view, close, sent: 0 };
+      desks[name] = desk;
+      doc.subscribeLocalUpdates(() => {
+        desk.sent++;
+        // As an update from the server comes: not in the middle of the edit.
+        if (up) queueMicrotask(exchange);
+      });
+    }
+  },
+  line(is: boolean): void {
+    up = is;
+    if (is) exchange();
+  },
+  /** Puts someone's cursor at a text, or a selection over it. */
+  put(name: string, text: string, where: 'start' | 'end' | 'over' = 'end'): void {
+    const { view } = desks[name]!;
+    let at = -1;
+    view.state.doc.descendants((node, pos) => {
+      if (at < 0 && node.isText && node.text!.includes(text)) at = pos + node.text!.indexOf(text);
+    });
+    if (at < 0) throw new Error(`${text} is not in ${name}'s editor`);
+    const [from, to] = where === 'start' ? [at, at] : where === 'end' ? [at + text.length, at + text.length] : [at, at + text.length];
+    view.focus();
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
+  },
+  /** An edit of someone whose browser is elsewhere: it takes no focus from the one who types here. */
+  remote(name: string, text: string, where: 'start' | 'end', insert: string): void {
+    const { view } = desks[name]!;
+    let at = -1;
+    view.state.doc.descendants((node, pos) => {
+      if (at < 0 && node.isText && node.text!.includes(text)) at = pos + node.text!.indexOf(text) + (where === 'end' ? text.length : 0);
+    });
+    if (at < 0) throw new Error(`${text} is not in ${name}'s editor`);
+    view.dispatch(view.state.tr.insertText(insert, at));
+  },
+  focus: (name: string): void => desks[name]!.view.focus(),
+  shows: (name: string): string => outline(desks[name]!.view.state.doc),
+  text: (name: string): string => plain(desks[name]!.view.state.doc),
+  sent: (name: string): number => desks[name]!.sent,
+  composing: (name: string): boolean => desks[name]!.view.composing,
+  /** What the DOM's own selection covers, as the person sees it. */
+  selected: (): string => String(getSelection()),
+  /** The letters of the line before the DOM's cursor. */
+  before(): string {
+    const { focusNode, focusOffset } = getSelection()!;
+    const line = document.createRange();
+    line.setStart((focusNode instanceof Element ? focusNode : focusNode!.parentElement!).closest('p')!, 0);
+    line.setEnd(focusNode!, focusOffset);
+    return String(line);
+  },
+  paste: (name: string, html: string): void => void desks[name]!.view.pasteHTML(html),
+  /** Whether every editor shows its draft, the DOM shows its editor, and all are the same. */
+  problems(): string[] {
+    const out: string[] = [];
+    for (const [name, { view, binding }] of Object.entries(desks)) {
+      const shows = outline(view.state.doc, true);
+      if (shows !== outline(binding.document(), true)) out.push(`${name}'s draft differs\n  editor ${shows}\n  draft  ${outline(binding.document(), true)}`);
+      if (shows !== outline(desks['ann']!.view.state.doc, true)) out.push(`${name}'s editor differs from ann's\n  ${shows}\n  ${outline(desks['ann']!.view.state.doc, true)}`);
+      const dom = view.dom.cloneNode(true) as HTMLElement;
+      for (const one of dom.querySelectorAll('.richtext-cursor')) one.remove();
+      if (dom.textContent !== view.state.doc.textContent) out.push(`${name}'s DOM differs\n  editor ${view.state.doc.textContent}\n  DOM    ${dom.textContent}`);
+      const ids: unknown[] = [];
+      view.state.doc.descendants(node => void (node.isBlock && ids.push(node.attrs['id'])));
+      if (new Set(ids).size !== ids.length || (ids.includes(null) && binding.toJSON().content)) out.push(`${name}'s ids: ${ids.join(' ')}`);
+    }
+    return out;
+  },
+};
+export type Page = typeof page;
+(globalThis as unknown as { page: Page }).page = page;

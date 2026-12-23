@@ -51,16 +51,25 @@ func loadFixture(t *testing.T, edits ...func(*ir.Schema)) fixture {
 	return fixture{service: fixtureService, database: fixtureDatabase}.load(t, edits...)
 }
 
+// serviceDir is a fixture's directory: this package's own, or the loader's.
+func serviceDir(name string) string {
+	own := filepath.Join("testdata", "services", name)
+	if _, err := os.Stat(own); err == nil {
+		return own
+	}
+	return filepath.Join("..", "..", "loader", "tsreader", "testdata", "services", name)
+}
+
 // load builds the SDK and the form and record models of the fixture API
 // f names, whose database is the fixture f names, after edits to the
 // API's schema.
 func (f fixture) load(t *testing.T, edits ...func(*ir.Schema)) fixture {
 	t.Helper()
-	schema, err := loader.LoadService(filepath.Join("testdata", "services", f.service))
+	schema, err := loader.LoadService(serviceDir(f.service))
 	if err != nil {
 		t.Fatalf("load %s: %v", f.service, err)
 	}
-	db, err := loader.LoadService(filepath.Join("testdata", "services", f.database))
+	db, err := loader.LoadService(serviceDir(f.database))
 	if err != nil {
 		t.Fatalf("load %s: %v", f.database, err)
 	}

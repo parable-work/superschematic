@@ -232,6 +232,8 @@ RULES_SOURCES = [
     "rules-behaviors/Cargo.toml",
     "rules-behaviors/declarations",
     "rules-behaviors/src",
+    "rules-document/Cargo.toml",
+    "rules-document/src",
     "rules-wasm/Cargo.toml",
     "rules-wasm/src",
 ]

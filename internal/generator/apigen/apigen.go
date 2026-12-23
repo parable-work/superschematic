@@ -80,6 +80,8 @@ type Param struct {
 	// field: @purpose when set, else description or comment (and for a
 	// field of a @source type, falling back to the source table's field).
 	Description string
+	// RichText is set for a field that holds a document (#1348).
+	RichText *codegen.RichTextInfo
 }
 
 // SortParam is a sort argument's order (D60, amended): the fields it
@@ -2165,6 +2167,7 @@ func (m *typeMapper) fieldsFromTypeDef(typeDef *ir.TypeDef) []Param {
 			ValueRules:      field.ValueRules,
 			Reference:       m.fieldReference(typeDef, field),
 			Description:     m.fieldDescription(typeDef, field),
+			RichText:        codegen.NewRichTextInfo(field),
 		}
 		m.applyGoMapping(&param, field.TypeRef.Name)
 		fields = append(fields, param)

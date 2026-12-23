@@ -1,6 +1,6 @@
 {
   "name": "Collaborative",
-  "description": "Collaborative CRDT editing over named fields of a table (#697): stores a Loro CRDT draft document (snapshot + update log) in sub-tables of each row, merges concurrent edits through the server, validates the merged draft against the table's scalars and constraints before writing it to the row in one transaction, streams updates and ephemeral presence as signals, and optionally retains a truncated history of collaborative commits. The behaviors' core alone implements it, on a table.",
+  "description": "Collaborative CRDT editing over named fields of a table (#697), the documents of RichText fields among them (#1348): stores a Loro CRDT draft document (snapshot + update log) in sub-tables of each row, merges concurrent edits through the server, validates the merged draft against the table's scalars and constraints before writing it to the row in one transaction, streams updates and ephemeral presence as signals, and optionally retains a truncated history of collaborative commits. The behaviors' core alone implements it, on a table.",
   "configSchema": {
     "additionalProperties": false,
     "properties": {
@@ -861,12 +861,488 @@
         "type": "object"
       },
       "writes": true
+    },
+    {
+      "name": "readDocument",
+      "description": "Reads a RichText field's document as the row's draft has it, uncommitted edits included: in JSON with the ids of its blocks, or in Markdown.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "description": "The RichText field to read.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "format": {
+            "description": "How to write the document: json (when absent) is ProseMirror JSON, markdown is CommonMark with tags for what it has no words for.",
+            "enum": [
+              "json",
+              "markdown"
+            ]
+          },
+          "ids": {
+            "description": "Whether each block carries its id, which editDocument and annotate name it by: attrs.id in JSON, true when absent; a comment line before the block in Markdown, false when absent.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "field"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "document": {
+            "description": "The document in JSON, null when the field has none; absent when format is markdown.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "draftSeq": {
+            "description": "Sequence number of the draft read, which editDocument takes as expectedSeq.",
+            "type": "integer"
+          },
+          "field": {
+            "description": "The field read.",
+            "type": "string"
+          },
+          "markdown": {
+            "description": "The document in Markdown, empty when the field has none; absent when format is json.",
+            "type": "string"
+          },
+          "pending": {
+            "description": "True when the draft holds edits the row does not have yet.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "field",
+          "draftSeq",
+          "pending"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "editDocument",
+      "description": "Edits a RichText field's document while others have it open: adds, replaces, moves or deletes blocks by id, replaces the section under a heading or a piece of text, or sets the whole document. All the edits are made or none. They merge into the row's draft as another person's edit does, so nobody's typing is lost, and commit to the row as applyUpdate's do. Read the document with readDocument first, for the ids.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "edits": {
+            "description": "The edits, made in order, all or none. Each names one of insert, replace, replaceSection, replaceText, delete, move or setDocument.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "after": {
+                  "description": "Id of the block that insert or move puts its blocks after.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "at": {
+                  "description": "Puts what insert or move brings at the start or the end of the document.",
+                  "enum": [
+                    "start",
+                    "end"
+                  ]
+                },
+                "before": {
+                  "description": "Id of the block that insert or move puts its blocks before.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "delete": {
+                  "description": "Deletes the block of this id.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "in": {
+                  "description": "Id of the only block replaceText looks in, with the blocks inside it.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "insert": {
+                  "description": "Adds this content at the place that before, after, into or at names."
+                },
+                "into": {
+                  "description": "Id of the block that insert or move puts its blocks into, after what it holds: a list, a quote, a callout, a toggle or an item of a list.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "move": {
+                  "description": "Moves the block of this id to the place that before, after, into or at names.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "replace": {
+                  "description": "Puts the content of with in the place of the block of this id.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "replaceSection": {
+                  "description": "Puts the content of with under the heading of these words or this id, up to the next heading of its level or above. Content that starts with a heading of that level replaces the heading too.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "replaceText": {
+                  "description": "Puts the text of with in the place of this text, which must stand in one place alone, within one block. The words around it keep their marks.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "setDocument": {
+                  "description": "Makes the document this content. Blocks it leaves as they were keep their ids."
+                },
+                "with": {
+                  "description": "What replace and replaceSection put in: content. What replaceText puts in: plain text."
+                }
+              },
+              "type": "object"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "type": "array"
+          },
+          "expectedSeq": {
+            "description": "Refuses with seq_mismatch when the draft moved past the draftSeq the caller read. Edits by block id seldom need it.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "field": {
+            "description": "The RichText field to edit.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "format": {
+            "description": "How the edits write their content: json (when absent) is a block, a list of blocks or a document of ProseMirror JSON; markdown is text.",
+            "enum": [
+              "json",
+              "markdown"
+            ]
+          }
+        },
+        "required": [
+          "field",
+          "edits"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "blocks": {
+            "description": "Ids of the blocks the edit made, in document order; a block inside one of them is left out.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "changed": {
+            "description": "False when the document was that way already, and nothing was written.",
+            "type": "boolean"
+          },
+          "committed": {
+            "description": "True when the row holds the edit.",
+            "type": "boolean"
+          },
+          "committedSeq": {
+            "description": "Draft sequence number at the most recent commit.",
+            "type": "integer"
+          },
+          "pending": {
+            "description": "True when the draft holds edits the row does not have yet.",
+            "type": "boolean"
+          },
+          "pendingReasons": {
+            "description": "Validation or commit-refusal reasons holding the draft back; empty when clean.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "description": "Machine-readable reason code (e.g. schema keyword, behavior veto code, or database constraint).",
+                  "type": "string"
+                },
+                "field": {
+                  "description": "Field name associated with the validation or commit failure, when scoped to one field.",
+                  "type": "string"
+                },
+                "message": {
+                  "description": "Human-readable explanation of why the merged draft could not commit.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "seq": {
+            "description": "Sequence number of the draft with the edit.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "committedSeq",
+          "committed",
+          "pending",
+          "pendingReasons",
+          "changed",
+          "blocks"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "level": "edit"
+    },
+    {
+      "name": "annotate",
+      "description": "Marks words of a RichText field's document as what a comment thread is about. The mark moves with the words as others edit. Refuses with quote_changed when the words there are not the ones quoted any more.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "description": "The RichText field the words are in.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "from": {
+            "additionalProperties": false,
+            "description": "Where the words start.",
+            "properties": {
+              "block": {
+                "description": "Id of the block.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "offset": {
+                "description": "Unicode code points of the block's text before the place; a line break and a mention count as one each.",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "block",
+              "offset"
+            ],
+            "type": "object"
+          },
+          "quote": {
+            "description": "The words from the one place to the other, as the caller read them: a line break is a new line, a mention nothing, and each text block between has a line, an empty one an empty line.",
+            "type": "string"
+          },
+          "thread": {
+            "description": "Key of the comment thread the words are for.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "to": {
+            "additionalProperties": false,
+            "description": "Where they end.",
+            "properties": {
+              "block": {
+                "description": "Id of the block.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "offset": {
+                "description": "Unicode code points of the block's text before the place; a line break and a mention count as one each.",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "block",
+              "offset"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "field",
+          "thread",
+          "from",
+          "to",
+          "quote"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "blocks": {
+            "description": "Ids of the blocks the edit made, in document order; a block inside one of them is left out.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "changed": {
+            "description": "False when the document was that way already, and nothing was written.",
+            "type": "boolean"
+          },
+          "committed": {
+            "description": "True when the row holds the edit.",
+            "type": "boolean"
+          },
+          "committedSeq": {
+            "description": "Draft sequence number at the most recent commit.",
+            "type": "integer"
+          },
+          "pending": {
+            "description": "True when the draft holds edits the row does not have yet.",
+            "type": "boolean"
+          },
+          "pendingReasons": {
+            "description": "Validation or commit-refusal reasons holding the draft back; empty when clean.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "description": "Machine-readable reason code (e.g. schema keyword, behavior veto code, or database constraint).",
+                  "type": "string"
+                },
+                "field": {
+                  "description": "Field name associated with the validation or commit failure, when scoped to one field.",
+                  "type": "string"
+                },
+                "message": {
+                  "description": "Human-readable explanation of why the merged draft could not commit.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "seq": {
+            "description": "Sequence number of the draft with the edit.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "committedSeq",
+          "committed",
+          "pending",
+          "pendingReasons",
+          "changed",
+          "blocks"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "level": "comment"
+    },
+    {
+      "name": "removeAnnotation",
+      "description": "Takes a comment thread's marks off a RichText field's document. A thread with none changes nothing.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "description": "The RichText field the thread's words are in.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "thread": {
+            "description": "Key of the comment thread.",
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "thread"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "blocks": {
+            "description": "Ids of the blocks the edit made, in document order; a block inside one of them is left out.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "changed": {
+            "description": "False when the document was that way already, and nothing was written.",
+            "type": "boolean"
+          },
+          "committed": {
+            "description": "True when the row holds the edit.",
+            "type": "boolean"
+          },
+          "committedSeq": {
+            "description": "Draft sequence number at the most recent commit.",
+            "type": "integer"
+          },
+          "pending": {
+            "description": "True when the draft holds edits the row does not have yet.",
+            "type": "boolean"
+          },
+          "pendingReasons": {
+            "description": "Validation or commit-refusal reasons holding the draft back; empty when clean.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "description": "Machine-readable reason code (e.g. schema keyword, behavior veto code, or database constraint).",
+                  "type": "string"
+                },
+                "field": {
+                  "description": "Field name associated with the validation or commit failure, when scoped to one field.",
+                  "type": "string"
+                },
+                "message": {
+                  "description": "Human-readable explanation of why the merged draft could not commit.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "seq": {
+            "description": "Sequence number of the draft with the edit.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "committedSeq",
+          "committed",
+          "pending",
+          "pendingReasons",
+          "changed",
+          "blocks"
+        ],
+        "type": "object"
+      },
+      "writes": true,
+      "level": "comment"
     }
   ],
   "signals": [
     {
       "name": "draftUpdate",
-      "description": "Delivered to open streams on the row after applyUpdate commits, carrying the sequence number, author, inline update (when small), and pending validation state.",
+      "description": "Delivered to open streams on the row after an update of its draft commits, whoever made it (applyUpdate, editDocument, annotate, a write of the row's own RichText field), carrying the sequence number, author, inline update (when small), and pending validation state.",
       "paramsSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1033,7 +1509,7 @@
     },
     {
       "code": "stale_base",
-      "description": "The update predates the row's compacted shallow snapshot root; the client must reset to the server snapshot."
+      "description": "The update predates the row's compacted shallow snapshot root, or builds on edits the draft does not have; the client must reset to the server snapshot."
     },
     {
       "code": "update_too_large",
@@ -1053,11 +1529,39 @@
     },
     {
       "code": "seq_mismatch",
-      "description": "commit expected a different draftSeq than the row currently holds."
+      "description": "commit or editDocument expected a different draftSeq than the row currently holds."
     },
     {
       "code": "no_history",
       "description": "listHistory was called on a table whose Collaborative config does not enable history."
+    },
+    {
+      "code": "not_a_document_field",
+      "description": "The operation names a field that is not a RichText field Collaborative edits."
+    },
+    {
+      "code": "invalid_edit",
+      "description": "An edit names no verb, several, or not what its verb takes, or puts a block where none goes."
+    },
+    {
+      "code": "invalid_content",
+      "description": "An edit's content breaks the document's rules; the message says where."
+    },
+    {
+      "code": "block_not_found",
+      "description": "The document has no block of the id named; read it again."
+    },
+    {
+      "code": "text_not_found",
+      "description": "No heading, or no text, says what the edit names."
+    },
+    {
+      "code": "text_not_unique",
+      "description": "Several headings, or several places in the text, say what the edit names."
+    },
+    {
+      "code": "quote_changed",
+      "description": "The words an annotation quotes are not the ones at its place any more; read the document again."
     }
   ]
 }

@@ -271,7 +271,9 @@ Every site that calls the API imports the one package, with
   `submit`, which calls the SDK's method;
 - a record model per result type, `OrderRecord`: each field the record
   holds and how it shows (an enum's label, money in its currency, a date,
-  a nested record, a table of rows), its title and a table's columns.
+  a nested record, a table of rows, a
+  [document](/superschematic/guides/rich-text/#in-generated-ui)'s plain
+  text), its title and a table's columns.
 
 The labels, controls and display rules are the ones the Topcoat
 extension's Rust forms apply, read from the same shared model. A model

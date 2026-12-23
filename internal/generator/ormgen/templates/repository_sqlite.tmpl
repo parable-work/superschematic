@@ -243,6 +243,7 @@ var {{ $v }} = &sqliteTable{
 		{{- if .Binary }}, binary: true{{ end }}
 		{{- if .JSON }}, json: true{{ end }}
 		{{- if .JSONNull }}, jsonNull: true{{ end }}
+		{{- if .Document }}, document: {{ .Document }}{{ end }}
 		{{- if .List }}, list: true{{ end }}
 		{{- if .Key }}, key: true{{ end }}
 		{{- if .Auto }}, auto: true{{ end }}
@@ -4139,6 +4140,11 @@ func (r *{{ $repo }}) behaviorUpsertOneTx(ctx context.Context, tx *sql.Tx, input
 	row := input.row()
 	{{- if .GenericJSONListFields }}
 	if err := refuseNull{{ .TypeName }}GenericJSONElements(row); err != nil {
+		return none, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
+	{{- if .RichTextFields }}
+	if err := refuse{{ .TypeName }}Documents(row); err != nil {
 		return none, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
 	}
 	{{- end }}

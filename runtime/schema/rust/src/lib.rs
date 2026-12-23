@@ -16,6 +16,7 @@ mod nested;
 mod parse;
 mod path;
 mod pattern;
+pub mod richtext;
 mod rules;
 pub mod stream;
 mod text;
@@ -33,5 +34,9 @@ pub use parse::{
 };
 pub use path::{bracket_key_path, index_path, key_path};
 pub use pattern::{translate_pattern, Pattern};
+pub use richtext::{
+    check_rich_text, is_rich_text_url, rich_text_messages, RichText, RichTextField, RichTextMark,
+    RichTextNode, RichTextProblem, RichTextRef, RichTextSpec,
+};
 pub use rules::{check_list_rules, check_value_rules, Rule};
 pub use text::code_points;

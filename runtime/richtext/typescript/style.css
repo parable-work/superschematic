@@ -1,0 +1,79 @@
+/* The least an editor of a RichText document needs (#1348): the other
+   people's cursors, a task's box, and what a closed toggle hides. The rest
+   of how a document looks is the project's. */
+
+.richtext-cursor {
+  position: relative;
+  margin-inline: -1px;
+  border-inline-start: 2px solid var(--richtext-user);
+  pointer-events: none;
+}
+
+.richtext-cursor[data-name]::after {
+  content: attr(data-name);
+  position: absolute;
+  inset-block-end: 100%;
+  inset-inline-start: -2px;
+  padding: 0 4px;
+  border-radius: 3px 3px 3px 0;
+  background: var(--richtext-user);
+  color: #fff;
+  font: 600 11px/16px system-ui, sans-serif;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.richtext-selection {
+  background: color-mix(in srgb, var(--richtext-user) 25%, transparent);
+}
+
+.richtext-selected {
+  outline: 2px solid var(--richtext-user);
+}
+
+.ProseMirror ul[data-type='taskList'] {
+  padding-inline-start: 0;
+  list-style: none;
+}
+
+.ProseMirror li[data-type='taskItem'],
+.ProseMirror div[data-type='toggle'] {
+  display: flex;
+  gap: 0.5em;
+}
+
+.ProseMirror li[data-type='taskItem'] > div,
+.ProseMirror div[data-type='toggle'] > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.ProseMirror [data-task-box],
+.ProseMirror [data-toggle-button] {
+  cursor: pointer;
+  user-select: none;
+}
+
+.ProseMirror [data-task-box]::before {
+  content: '\2610';
+}
+
+.ProseMirror [data-task-box][aria-checked='true']::before {
+  content: '\2611';
+}
+
+.ProseMirror [data-toggle-button]::before {
+  content: '\25B8';
+}
+
+.ProseMirror [data-toggle-button][aria-expanded='true']::before {
+  content: '\25BE';
+}
+
+.ProseMirror div[data-type='toggle']:not([data-open='true']) > div > :not(:first-child) {
+  display: none;
+}
+
+.ProseMirror [data-comment] {
+  background: color-mix(in srgb, #facc15 35%, transparent);
+}

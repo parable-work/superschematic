@@ -26,6 +26,9 @@ const (
 	// ShapeJSON is a value a display has no shape for (a union, any JSON
 	// value, a JSON object or array scalar), shown as its JSON text.
 	ShapeJSON ShapeKind = "json"
+	// ShapeRichText is a RichText field's document (#1348), shown as its
+	// plain text.
+	ShapeRichText ShapeKind = "richText"
 	// ShapeObject is a nested object, shown as a record of its own.
 	ShapeObject ShapeKind = "object"
 	// ShapeList and ShapeMap hold their elements' shape in Elem.
@@ -141,6 +144,9 @@ func (b *Records) RecordOf(typeDef *ir.TypeDef) *Record {
 			f.Why, currency = currency.Why, Currency{}
 		}
 		f.Shape = b.shapeOf(f.Def.TypeRef, currency)
+		if f.Def.IsRichText() {
+			f.Shape = Shape{Kind: ShapeRichText}
+		}
 	}
 	b.formulaCells(typeDef, rec)
 	if title := TitleField(typeDef); title != nil {

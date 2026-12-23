@@ -374,7 +374,14 @@ func executeWithSpend(ctx context.Context, host Host, typeName string, command C
 		}
 		applied, err := host.Store.Apply(ctx, append(fences, statements...))
 		if err != nil {
-			return nil, busyOr(err, typeName, run, attempt)
+			held, err := heldInDraft(table, run, err)
+			if err != nil {
+				return nil, busyOr(err, typeName, run, attempt)
+			}
+			// The refused unit is undone. The same merge again, its commit
+			// put off for the database's reason, starts a run of its own.
+			run, attempt = held, 0
+			continue
 		}
 		if applied {
 			if host.PersistReceipt != nil {
@@ -481,6 +488,67 @@ func wakeQueues(host Host, changes *ChangeSet, now int64) {
 			woken = append(woken, queue)
 		}
 	}
+}
+
+// collaborativeMerges are the operations of a Collaborative that merge into
+// the row's draft and then commit it.
+var collaborativeMerges = map[string]bool{"applyUpdate": true, "editDocument": true, "annotate": true, "removeAnnotation": true}
+
+// deferCommitReason is the parameter by which a host tells such an operation
+// to keep its merge in the draft, for the reason it gives. No caller may
+// send it: an operation's schema has no member of the name.
+const deferCommitReason = "_deferCommitReason"
+
+// heldInDraft is what follows err, a unit's refusal by the store, for a
+// Collaborative operation whose commit a constraint of the database refused:
+// the core judges a draft by the schema, which does not say that a title is
+// taken. A merge runs again with its commit put off, so what a person typed
+// stays in the draft with the reason beside it, and an explicit commit is
+// refused as an invalid draft (#697, #1348). Any other error is returned.
+func heldInDraft(table *Table, run Command, err error) (Command, error) {
+	var refused *ConstraintError
+	if run.Action.Kind != ActionOperation || !errors.As(err, &refused) {
+		return run, err
+	}
+	use := useOf(table, run.Action.UseID)
+	if use == nil || use.Behavior != "Collaborative" {
+		return run, err
+	}
+	reason := map[string]string{"code": "db_constraint", "message": refused.Message}
+	if run.Action.Operation == "commit" {
+		details, encodeErr := encodeValue(map[string]any{
+			"useId":       run.Action.UseID,
+			"behavior":    use.Behavior,
+			"vetoCode":    "invalid_draft",
+			"vetoDetails": map[string]any{"reasons": []any{reason}},
+		})
+		if encodeErr != nil {
+			return run, err
+		}
+		return run, &Refusal{
+			Code:    CodeVetoed,
+			Status:  422,
+			Class:   "RuleError",
+			Message: "merged draft failed database constraint: " + refused.Message,
+			Details: details,
+		}
+	}
+	params := map[string]json.RawMessage{}
+	if !collaborativeMerges[run.Action.Operation] || (len(run.Action.Params) > 0 && json.Unmarshal(run.Action.Params, &params) != nil) {
+		return run, err
+	}
+	if _, put := params[deferCommitReason]; put {
+		return run, err
+	}
+	encoded, encodeErr := encodeValue(reason)
+	if encodeErr != nil {
+		return run, err
+	}
+	params[deferCommitReason] = encoded
+	if run.Action.Params, encodeErr = encodeValue(params); encodeErr != nil {
+		return run, err
+	}
+	return run, nil
 }
 
 // busyOr is a store's error as a command returns it: the busy refusal,

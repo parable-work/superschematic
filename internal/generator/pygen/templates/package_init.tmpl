@@ -42,6 +42,9 @@ from .enums import (
     {{end}}{{$enum.Name}}{{end}}
 )
 {{end}}
+{{if .HasRichText -}}
+from .richtext import RichText, RichTextProblem, RichTextRef
+{{end}}
 {{if gt (len .CompositeDefaults) 0 -}}
 from .types import (
     {{range .ExportedTypeNames}}{{.}},
@@ -96,7 +99,12 @@ __all__ = [
     "FieldValidationError",
     "RequiredFieldError",
     "ValidationErrors",
-    {{if gt (len .Scalars) 0 -}}
+    {{if .HasRichText -}}
+    "RichText",
+    "RichTextProblem",
+    "RichTextRef",
+    {{end}}
+    {{- if gt (len .Scalars) 0 -}}
     # Scalars
     {{range .Scalars -}}
     "{{pythonScalarSymbol .}}",

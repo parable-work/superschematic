@@ -63,6 +63,10 @@ type ExtractionConfig struct {
 	// FieldNameMapper converts field names to the target naming convention.
 	FieldNameMapper FieldNameMapper
 
+	// RichTextType names the language's type of a RichText field's document
+	// (#1348). Nil keeps a Generic.JSON field's.
+	RichTextType func(*RichTextInfo) string
+
 	// ScalarPostProcessor allows language-specific scalar post-processing.
 	ScalarPostProcessor ScalarPostProcessor
 }
@@ -309,6 +313,11 @@ func ExtractFieldInfo(field *ir.FieldDef, scalarMap ScalarMap, schema *ir.Schema
 	fieldInfo.Validations = buildValidations(fieldInfo.ScalarInfo, field, fieldInfo.Required)
 	fieldInfo.Limits = EffectiveLimits(fieldInfo.ScalarInfo, field)
 	fieldInfo.Digits = DigitRulesOf(field)
+
+	// A document is a JSON value with a type of its own (#1348).
+	if fieldInfo.RichText = NewRichTextInfo(field); fieldInfo.RichText != nil && config.RichTextType != nil {
+		fieldInfo.TargetType = RichTextTargetType(fieldInfo.TargetType, config.RichTextType(fieldInfo.RichText))
+	}
 
 	// A required-null field has no value type: each language holds it in
 	// its null-only type (D130).

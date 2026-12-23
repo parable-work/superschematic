@@ -132,6 +132,12 @@ type TypeDef struct {
 	// materialized as a relational table.
 	JsonField bool `json:"jsonField,omitempty" yaml:"jsonField,omitempty"`
 
+	// Block marks a DB service's class as a block a RichText field may hold,
+	// from @block({ content }) (#1348): the class's fields are the block's
+	// attributes. The loader makes the class a JSON shape. Nil for every
+	// other type. See [BlockDef].
+	Block *BlockDef `json:"block,omitempty" yaml:"block,omitempty"`
+
 	// SQLName is the table a DB table type is stored in, from
 	// @table("name") (D85). Empty means the type's name in snake case.
 	SQLName string `json:"sqlName,omitempty" yaml:"sqlName,omitempty"`
@@ -677,6 +683,12 @@ type FieldDef struct {
 	// JsonField marks object/list payloads to be stored in a single JSON
 	// column (@jsonField).
 	JsonField bool `json:"jsonField,omitempty" yaml:"jsonField,omitempty"`
+
+	// RichText marks a field that holds a document (RichText<{ blocks }>,
+	// #1348): a tree of blocks as ProseMirror writes it in JSON. Its TypeRef
+	// is a single [RichTextScalarName]. Nil for every other field. See
+	// [RichTextDef].
+	RichText *RichTextDef `json:"richText,omitempty" yaml:"richText,omitempty"`
 
 	// Relation defines a foreign key relation to another type (@relation).
 	// Nil if the field has no relation.

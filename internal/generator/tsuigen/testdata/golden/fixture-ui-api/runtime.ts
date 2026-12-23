@@ -250,7 +250,7 @@ export function defineOperation<Client, Result>(model: OperationModel<Client, Re
 
 /** How a record shows a value. */
 export type Shape =
-  | { readonly kind: 'text' | 'number' | 'boolean' | 'date' | 'time' | 'datetime' | 'json' }
+  | { readonly kind: 'text' | 'number' | 'boolean' | 'date' | 'time' | 'datetime' | 'json' | 'richText' }
   | { readonly kind: 'enum'; readonly options: readonly Option[] }
   | { readonly kind: 'money'; readonly currency: string }
   | { readonly kind: 'money'; readonly currencyField: string }
@@ -804,7 +804,8 @@ export const NO = 'No';
 /**
  * A value of shape as text for a reader: an enum's member by its label,
  * money in its currency, a date, a time or a date-time as the API sends it
- * (a date-time in UTC), a boolean as Yes or No, JSON as its text. A nested
+ * (a date-time in UTC), a boolean as Yes or No, JSON as its text, a rich
+ * text document as its plain text. A nested
  * object shows by its record's title, else its noun; a list or a map
  * joins its elements. record is the record that holds the value, whose
  * currency field a money value may name.
@@ -834,6 +835,8 @@ export function showValue(shape: Shape, value: unknown, record?: { readonly [nam
     }
     case 'json':
       return JSON.stringify(value);
+    case 'richText':
+      return documentText(value).join('\n');
     case 'object': {
       const nested = shape.record();
       const title = nested.title !== undefined ? (value as { [name: string]: unknown })[nested.title] : undefined;
@@ -847,6 +850,37 @@ export function showValue(shape: Shape, value: unknown, record?: { readonly [nam
             .map(([key, item]) => `${key}: ${showValue(shape.elem, item, record, labels)}`)
             .join(', ')
         : String(value);
+  }
+}
+
+/**
+ * The lines of a rich text document's plain text (#1348): the text of each
+ * text block, an image's alt and a file's name, empty ones left out.
+ */
+function documentText(node: unknown): string[] {
+  if (typeof node !== 'object' || node === null) {
+    return [];
+  }
+  const { type, text, attrs, content } = node as { type?: unknown; text?: unknown; attrs?: { alt?: unknown; name?: unknown } | null; content?: unknown };
+  const children: unknown[] = Array.isArray(content) ? content : [];
+  switch (type) {
+    case 'text':
+      return typeof text === 'string' ? [text] : [];
+    case 'hardBreak':
+      return ['\n'];
+    case 'mention':
+      return [];
+    case 'paragraph':
+    case 'heading':
+    case 'codeBlock':
+      return [children.flatMap(documentText).join('')].filter(line => line !== '');
+    case 'image':
+    case 'file': {
+      const line = type === 'image' ? attrs?.alt : attrs?.name;
+      return typeof line === 'string' && line !== '' ? [line] : [];
+    }
+    default:
+      return children.flatMap(documentText);
   }
 }
 

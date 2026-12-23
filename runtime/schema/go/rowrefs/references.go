@@ -11,6 +11,12 @@ import (
 	"time"
 )
 
+// DocumentRole is the role of the references a row's RichText documents hold
+// (#1348): the rows they link to, mention and hold in their blocks, which
+// the database keeps with each write of a document. An app adds and removes
+// references of any other role.
+const DocumentRole = "@document"
+
 // Reference is a reference a row holds.
 type Reference struct {
 	ID   string `json:"id"`
@@ -59,7 +65,7 @@ type AddInput struct {
 }
 
 // RemoveInput is what Remove stops: From pointing at To with Role, or with
-// any role when Role is nil.
+// any role but DocumentRole when Role is nil.
 type RemoveInput struct {
 	From RowRef
 	To   RowRef
@@ -70,6 +76,14 @@ type RemoveInput struct {
 // at most 1000.
 type ReferencedByOptions struct {
 	Limit int
+}
+
+// appRole refuses the role of the references the database keeps itself.
+func appRole(role string) error {
+	if role == DocumentRole {
+		return refuse(CodeInvalid, nil, "the role %s is of the references a row's documents hold, which change with the document", DocumentRole)
+	}
+	return nil
 }
 
 // References are the reference operations of an ORM whose database
@@ -179,6 +193,9 @@ func (r *References) Add(ctx context.Context, in AddInput) (Reference, error) {
 	if len([]rune(in.Role)) > 128 {
 		return Reference{}, refuse(CodeInvalid, nil, "a reference's role is a string of at most 128 characters")
 	}
+	if err := appRole(in.Role); err != nil {
+		return Reference{}, err
+	}
 	fromKey, err := dbKey(holder.UUID, in.From.Key)
 	if err != nil {
 		return Reference{}, err
@@ -221,7 +238,7 @@ func (r *References) Add(ctx context.Context, in AddInput) (Reference, error) {
 			out = r.reference(in.From, held[0])
 			return nil
 		}
-		countSQL := fmt.Sprintf(`SELECT %s AS n FROM %s WHERE %s = $1`, w.int("count(*)"), holder.Table, holder.Row)
+		countSQL := fmt.Sprintf(`SELECT %s AS n FROM %s WHERE %s = $1 AND "role" <> '%s'`, w.int("count(*)"), holder.Table, holder.Row, DocumentRole)
 		countArgs := []any{fromKey}
 		if scoped {
 			countSQL += fmt.Sprintf(` AND %s = $2`, holder.tenantCol())
@@ -252,10 +269,15 @@ func (r *References) Add(ctx context.Context, in AddInput) (Reference, error) {
 }
 
 // Remove stops in.From pointing at in.To with in.Role, or with any role
-// when it is nil, and answers how many it removed.
+// but DocumentRole when it is nil, and answers how many it removed.
 func (r *References) Remove(ctx context.Context, in RemoveInput) (int64, error) {
 	if r == nil {
 		return 0, ErrNoDatabase
+	}
+	if in.Role != nil {
+		if err := appRole(*in.Role); err != nil {
+			return 0, err
+		}
 	}
 	holder, err := r.holderOf(in.From.Table)
 	if err != nil {
@@ -283,10 +305,10 @@ func (r *References) Remove(ctx context.Context, in RemoveInput) (int64, error) 
 			return err
 		}
 		args := []any{fromKey, in.To.Table, toKey}
-		extra := ""
+		extra := fmt.Sprintf(` AND "role" <> '%s'`, DocumentRole)
 		if in.Role != nil {
 			args = append(args, *in.Role)
-			extra += fmt.Sprintf(` AND "role" = $%d`, len(args))
+			extra = fmt.Sprintf(` AND "role" = $%d`, len(args))
 		}
 		if filterTenant {
 			args = append(args, tenantID)

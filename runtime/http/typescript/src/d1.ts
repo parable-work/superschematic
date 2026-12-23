@@ -65,7 +65,7 @@ export type {
   VersionKey,
   VersionedRepository,
 } from './orm.js';
-export { AccessRefusedError, ImportForbiddenError, ListLimitError, MergeError, NoUserError, NotFoundError, PageKeyError, TooManyRowsError, VersionConflictError, audienceConditions, isIdListUpdate, ormDialect, ormOfRuntime, ormTenantScope } from './orm.js';
+export { AccessRefusedError, ImportForbiddenError, InvalidValueError, ListLimitError, MergeError, NoUserError, NotFoundError, PageKeyError, TooManyRowsError, VersionConflictError, audienceConditions, isIdListUpdate, ormDialect, ormOfRuntime, ormTenantScope } from './orm.js';
 // SQLite has no schemas: createOrm throws it for OrmOptions.schema (#1094).
 export { SchemaBindingError, type SchemaBindingReason } from './schema-binding.js';
 // What a committed transaction left a behavior worker (#1095):
@@ -426,7 +426,7 @@ export {
 } from './inbound.js';
 export { identityLapsed, partyPrincipal, partyTablesOf, type IdentityStanding, type PartyPrincipalOptions, type PartyRef } from './parties.js';
 export type * from './orm.js';
-export { RowFeatureError, attachmentBlock, derivativeObjectOf, previewObjectOf } from './rowfeatures.js';
+export { DOCUMENT_ROLE, RowFeatureError, attachmentBlock, derivativeObjectOf, previewObjectOf } from './rowfeatures.js';
 export type * from './rowfeatures.js';
 // The file processor's wiring (D154, D159, #702, #933): what attachments have
 // pending, handed to the environment's files slots, the text and preview

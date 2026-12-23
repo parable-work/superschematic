@@ -835,6 +835,12 @@ func openAPITypeSchema(typeDef *ir.TypeDef, schemas map[string]interface{}, sche
 		if doc := codegen.DocText(field.Description, field.Comment); doc != "" {
 			fieldSchema["description"] = doc
 		}
+		if document := codegen.NewRichTextInfo(field); document != nil {
+			fieldSchema = document.OpenAPISchema(codegen.DocText(field.Description, field.Comment))
+			if !field.Required {
+				fieldSchema["nullable"] = true
+			}
+		}
 		// A value a behavior computes at a read (#812): a response holds
 		// it, and no request sets it.
 		if field.Computed != "" {

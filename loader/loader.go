@@ -47,6 +47,7 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/moderation"
 	"github.com/parable-work/superschematic/internal/loader/moderationops"
 	"github.com/parable-work/superschematic/internal/loader/notifications"
+	"github.com/parable-work/superschematic/internal/loader/richtext"
 	"github.com/parable-work/superschematic/internal/loader/rowfeatureops"
 	"github.com/parable-work/superschematic/internal/loader/rowrefs"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
@@ -999,6 +1000,33 @@ func (o *loadOptions) referenceDependenciesFor(servicePath string, schema *ir.Sc
 			}
 		}
 	}
+	// The blocks a RichText field may hold are the database's classes: the
+	// ones it names, or its column's (#1348).
+	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {
+		td := schema.Types[name]
+		if td == nil || schema.Kind != ir.SchemaKindAPI {
+			continue
+		}
+		for _, fd := range td.Fields {
+			if fd == nil || fd.RichText == nil {
+				continue
+			}
+			const reason = "whose blocks a RichText field may hold"
+			for _, block := range fd.RichText.Blocks {
+				need(block, reason)
+			}
+			if td.Source == nil || fd.Virtual {
+				continue
+			}
+			if i := strings.LastIndex(td.Source.Target, "."); i >= 0 {
+				service := td.Source.Target[:i]
+				if _, declared := dependencies[service]; declared && service != schema.Name && !slices.Contains(names, service) {
+					names = append(names, service)
+					why[service] = reason
+				}
+			}
+		}
+	}
 	// When an API declares tenancy and depends on multiple DB services (so
 	// schema.Database() does not select a single DB), load its DB dependencies
 	// so verify.checkTenancy can locate the @tenant table.
@@ -1086,6 +1114,15 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	// A class with no key that only @jsonField fields hold is a JSON
 	// shape, not a table, before anything models the tables.
 	inferJSONShapes(schema)
+	// A @block class is a JSON shape too, and each RichText field learns
+	// what its blocks hold, before anything models the tables (#1348). The
+	// checks read what the schema wrote, so they run first.
+	if err := verify.CheckRichText(schema, vin).Err(); err != nil {
+		return nil, err
+	}
+	if err := richtext.Expand(schema, vin.DependencySchemas); err != nil {
+		return nil, err
+	}
 	// A @stateMachine's transitions take the order of its enum's members
 	// (D118), so the pass and the generators read one order from every
 	// form.

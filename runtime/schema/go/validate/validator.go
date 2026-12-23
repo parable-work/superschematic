@@ -1,12 +1,14 @@
 package validate
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
 	"unicode/utf8"
 
 	"github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/ir/richtext"
 )
 
 // Validator interprets an IR Schema to validate data at runtime. It applies
@@ -21,7 +23,10 @@ type Validator struct {
 	// pattern string. A key present with a nil value marks a pattern that
 	// failed to compile: enforcement fails closed (emits a pattern error
 	// for any present value), matching the TS and Python behavior.
-	fieldPatterns  map[string]*regexp.Regexp
+	fieldPatterns map[string]*regexp.Regexp
+	// documents holds what each RichText field's documents are checked
+	// against (#1348).
+	documents      map[*ir.FieldDef]*richtext.Spec
 	strictRegistry bool
 }
 
@@ -61,6 +66,7 @@ func New(schema *ir.Schema, opts ...Option) *Validator {
 		registry:      NewRegistry(),
 		patterns:      make(map[string]*regexp.Regexp),
 		fieldPatterns: make(map[string]*regexp.Regexp),
+		documents:     make(map[*ir.FieldDef]*richtext.Spec),
 	}
 
 	for _, opt := range opts {
@@ -93,6 +99,15 @@ func New(schema *ir.Schema, opts ...Option) *Validator {
 	for _, defs := range []map[string]*ir.TypeDef{schema.Types, schema.Inputs} {
 		for _, td := range defs {
 			for _, field := range td.Fields {
+				if field.IsRichText() {
+					// A schema that does not parse, which no loader makes,
+					// leaves the standard blocks alone.
+					spec, err := richtext.ParseSpec([]byte(field.RichTextSpecJSON()))
+					if err != nil {
+						spec = &richtext.Spec{}
+					}
+					v.documents[field] = spec
+				}
 				if field.ValidatePattern == "" {
 					continue
 				}
@@ -240,6 +255,9 @@ func (v *Validator) validateSingleField(field *ir.FieldDef, key, kind string, re
 		fieldErrs = append(fieldErrs, validateFieldNumericConstraints(field, value)...)
 		fieldErrs = append(fieldErrs, v.validateFieldStringConstraints(field, value)...)
 		fieldErrs = append(fieldErrs, validateFieldDigits(field, value)...)
+		if len(fieldErrs) == 0 {
+			fieldErrs = v.validateRichText(field, value)
+		}
 		errs.SetFieldErrors(key, fieldErrs)
 
 	case "enum":
@@ -270,6 +288,25 @@ func (v *Validator) validateSingleField(field *ir.FieldDef, key, kind string, re
 			errs.AddFieldError(key, fieldErr.Validator, fieldErr.Message)
 		}
 	}
+}
+
+// validateRichText holds a RichText field's value to the document's rules
+// (#1348), one error for each problem.
+func (v *Validator) validateRichText(field *ir.FieldDef, value any) []ValidationError {
+	spec := v.documents[field]
+	if spec == nil {
+		return nil
+	}
+	// Through JSON: a value may hold its numbers as json.Number.
+	text, err := json.Marshal(value)
+	if err != nil {
+		return []ValidationError{{Validator: "richText", Message: richtext.NotADocument}}
+	}
+	var errs []ValidationError
+	for _, message := range richtext.Messages(richtext.Check(text, spec)) {
+		errs = append(errs, ValidationError{Validator: "richText", Message: message})
+	}
+	return errs
 }
 
 // validateArrayField validates an array field, applying per-element

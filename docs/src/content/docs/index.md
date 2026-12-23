@@ -117,6 +117,7 @@ composed behaviors on development mode.
    API in-process. [Live subscriptions](/superschematic/guides/subscriptions/),
    [multi-tenancy](/superschematic/guides/multi-tenancy/),
    [collaborative editing](/superschematic/guides/collaborative/),
+   [linked, collaborative pages](/superschematic/guides/linked-pages/),
    [tamper-evident audit logs](/superschematic/guides/audit-chain/) and
    [cross-store erasure](/superschematic/guides/cross-store-erasure/) are
    declared on tables and routes too.

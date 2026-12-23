@@ -153,8 +153,8 @@ type rustSearchable struct {
 // sqliteSearchable is a @searchable table's index on SQLite (D186), as
 // tsgen's sqliteSearchable writes it: Postgres's, its words the FTS5 table
 // beside the index in place of the weighed document, and its key's type
-// SQLite's. Nil for nil.
-func sqliteSearchable(postgres *rustSearchable) *rustSearchable {
+// SQLite's. body is its Body there. Nil for nil.
+func sqliteSearchable(postgres *rustSearchable, body []string) *rustSearchable {
 	if postgres == nil {
 		return nil
 	}
@@ -163,6 +163,7 @@ func sqliteSearchable(postgres *rustSearchable) *rustSearchable {
 	s.Config = ""
 	s.FTS = sqlutil.QuoteIdentifier(sqlutil.SearchFTSTable)
 	s.KeyType = "text"
+	s.Body = body
 	return &s
 }
 
@@ -239,12 +240,8 @@ func searchableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel
 	if out.Title, err = quoted(td.Name, s.Title); err != nil {
 		return nil, err
 	}
-	for _, field := range s.Body {
-		c, err := quoted(td.Name, field)
-		if err != nil {
-			return nil, err
-		}
-		out.Body = append(out.Body, c)
+	if out.Body, err = sqlutil.SearchBody(td, table, false); err != nil {
+		return nil, err
 	}
 	if s.Scope != "" {
 		if out.Scope, err = quoted(td.Name, s.Scope); err != nil {

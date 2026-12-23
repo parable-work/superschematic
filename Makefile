@@ -52,7 +52,7 @@ GO_BUILD_FLAGS := -trimpath -buildvcs=false
         gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check tailscale-schemas tailscale-schemas-check kubernetes-schemas kubernetes-schemas-check generic-schemas generic-schemas-check ts python rust rust-fast-dev rules-rust \
         link-check rules-archive rules-handler-archive dataplane-archive \
         versiongraph versiongraph-wasm versiongraph-scenarios versiongraph-scenarios-ts versiongraph-scenarios-rust \
-        versiongraph-scenarios-python docs cli-smoke example-migrations scrub versions clean
+        versiongraph-scenarios-python docs cli-smoke example-migrations example-linked-pages scrub versions clean
 
 all: build test lint
 
@@ -71,6 +71,7 @@ setup:
 	cd runtime/versiongraph/typescript && bun install
 	cd runtime/rules/typescript && bun install
 	cd runtime/formulas/typescript && bun install
+	cd runtime/richtext/typescript && bun install
 	cd runtime/rules-handler/typescript && bun install
 	cd runtime/schema/python && uv sync
 	cd runtime/versiongraph/python && uv sync
@@ -243,6 +244,7 @@ ts:
 	cd runtime/schema/typescript && bun install --frozen-lockfile && bun run typecheck && bun run build && bun run test
 	cd runtime/rules/typescript && bun install --frozen-lockfile && bun run typecheck && bun run test
 	cd runtime/formulas/typescript && bun install --frozen-lockfile && bun run typecheck && bun run test
+	cd runtime/richtext/typescript && bun install --frozen-lockfile && bun run typecheck && bun run test
 	cd runtime/rules-handler/typescript && bun install --frozen-lockfile && bun run typecheck && bun run test
 	cd runtime/http/typescript && bun install --frozen-lockfile && bun run build && bun run test
 	cd runtime/versiongraph/typescript && bun install --frozen-lockfile && bun run typecheck && bun run test
@@ -581,6 +583,11 @@ cli-smoke: $(CORE_BIN)
 # the outputs the docs site quotes (testdata/generated/ there).
 example-migrations:
 	examples/migrations/scripts/check.sh
+
+# examples/linked-pages: generates the wiki's server and SDK with the core,
+# type-checks it with its web page, and runs its test on Bun.
+example-linked-pages:
+	examples/linked-pages/scripts/check.sh
 
 # The extraction scrub: the only allowed maintainer mentions are the license
 # holder, the GitHub org in module paths and publisher registrations, and the

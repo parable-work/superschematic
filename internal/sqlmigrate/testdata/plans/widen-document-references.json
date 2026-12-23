@@ -1,0 +1,52 @@
+{
+  "dialect": "postgres",
+  "from": "0952e2c69e63f9c6c8b4fb6c04d450c2c6ce96166457a92e20a8308c792b9f95",
+  "hash": "b351e6d74084ce2a72f70cc388f26ff93cc94c8febd39dec6a324e2c19c497d5",
+  "service": "fixture-rich-derive-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:function/page_references_document",
+          "reason": "Backfilling trg_page_references_document reads the documents of every row of page while the new trigger's lock blocks writes to page.",
+          "subject": "function/page_references_document"
+        }
+      ],
+      "index": 1,
+      "op": "replaceFunction",
+      "phase": "expand",
+      "statements": [
+        "LOCK TABLE page IN SHARE ROW EXCLUSIVE MODE",
+        "CREATE OR REPLACE FUNCTION page_references_document() RETURNS trigger AS $$\nBEGIN\n  -- The rows the documents of a row of Page point at (#1348), kept beside\n  -- the references an app adds, under a role of their own.\n  WITH found AS MATERIALIZED (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT t.id::text FROM page AS t WHERE t.id = named.uuid)\n      WHEN 'Invoice' THEN (SELECT t.id::text FROM invoice AS t WHERE t.id = named.uuid)\n      WHEN 'Topic' THEN (SELECT t.slug::text FROM topic AS t WHERE t.slug = named.key)\n      WHEN 'Release' THEN (SELECT t.number::text FROM release AS t WHERE t.number = CASE WHEN named.key ~ '^-?[0-9]{1,18}$' THEN named.key::bigint END)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN named.key ~ '^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$' THEN named.key::uuid WHEN named.key ~ '^[0-9A-Za-z]{1,22}$' THEN (SELECT (lpad(to_hex(mod(div(b.n, 79228162514264337593543950336), 4294967296)::bigint), 8, '0') || lpad(to_hex(mod(div(b.n, 18446744073709551616), 4294967296)::bigint), 8, '0') || lpad(to_hex(mod(div(b.n, 4294967296), 4294967296)::bigint), 8, '0') || lpad(to_hex(mod(div(b.n, 1), 4294967296)::bigint), 8, '0'))::uuid FROM (SELECT sum((strpos('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, i, 1)) - 1) * 62::numeric ^ (length(named.key) - i)) AS n FROM generate_series(1, length(named.key)) AS i) AS b WHERE b.n \u003c 340282366920938463463374607431768211456) END AS uuid FROM (\n      SELECT DISTINCT NEW.id AS holder, coalesce(kind.target, node.v-\u003e'attrs'-\u003e\u003e'table') AS target, node.v-\u003e'attrs'-\u003e\u003ekind.attr AS key\n      FROM (VALUES (NEW.body), (NEW.aside)) AS doc(v)\n      CROSS JOIN LATERAL jsonb_path_query(doc.v, 'strict $.** ? (@.type == \"mention\" || @.type == \"rowLink\" || @.type == \"InvoiceCard\")') AS node(v)\n      JOIN (VALUES ('mention', 'key', NULL), ('rowLink', 'key', NULL), ('InvoiceCard', 'invoice', 'Invoice'), ('InvoiceCard', 'replaces', 'Invoice')) AS kind(type, attr, target) ON kind.type = node.v-\u003e\u003e'type'\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ), gone AS (\n    DELETE FROM page_references AS r WHERE r.page_id = NEW.id AND r.role = '@document'\n      AND NOT EXISTS (SELECT 1 FROM found WHERE found.target = r.target_table AND found.key = r.target_key)\n  )\n  INSERT INTO page_references (page_id, target_table, target_key, role)\n  SELECT holder, target, key, '@document' FROM found WHERE true\n  ON CONFLICT DO NOTHING;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql",
+        "DELETE FROM page_references AS r WHERE r.role = '@document' AND NOT EXISTS (SELECT 1 FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT t.id::text FROM page AS t WHERE t.id = named.uuid)\n      WHEN 'Invoice' THEN (SELECT t.id::text FROM invoice AS t WHERE t.id = named.uuid)\n      WHEN 'Topic' THEN (SELECT t.slug::text FROM topic AS t WHERE t.slug = named.key)\n      WHEN 'Release' THEN (SELECT t.number::text FROM release AS t WHERE t.number = CASE WHEN named.key ~ '^-?[0-9]{1,18}$' THEN named.key::bigint END)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN named.key ~ '^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$' THEN named.key::uuid WHEN named.key ~ '^[0-9A-Za-z]{1,22}$' THEN (SELECT (lpad(to_hex(mod(div(b.n, 79228162514264337593543950336), 4294967296)::bigint), 8, '0') || lpad(to_hex(mod(div(b.n, 18446744073709551616), 4294967296)::bigint), 8, '0') || lpad(to_hex(mod(div(b.n, 4294967296), 4294967296)::bigint), 8, '0') || lpad(to_hex(mod(div(b.n, 1), 4294967296)::bigint), 8, '0'))::uuid FROM (SELECT sum((strpos('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, i, 1)) - 1) * 62::numeric ^ (length(named.key) - i)) AS n FROM generate_series(1, length(named.key)) AS i) AS b WHERE b.n \u003c 340282366920938463463374607431768211456) END AS uuid FROM (\n      SELECT DISTINCT h.id AS holder, coalesce(kind.target, node.v-\u003e'attrs'-\u003e\u003e'table') AS target, node.v-\u003e'attrs'-\u003e\u003ekind.attr AS key\n      FROM page AS h CROSS JOIN LATERAL (VALUES (h.body), (h.aside)) AS doc(v)\n      CROSS JOIN LATERAL jsonb_path_query(doc.v, 'strict $.** ? (@.type == \"mention\" || @.type == \"rowLink\" || @.type == \"InvoiceCard\")') AS node(v)\n      JOIN (VALUES ('mention', 'key', NULL), ('rowLink', 'key', NULL), ('InvoiceCard', 'invoice', 'Invoice'), ('InvoiceCard', 'replaces', 'Invoice')) AS kind(type, attr, target) ON kind.type = node.v-\u003e\u003e'type'\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ) AS found WHERE found.holder = r.page_id AND found.target = r.target_table AND found.key = r.target_key)",
+        "INSERT INTO page_references (page_id, target_table, target_key, role)\n  SELECT holder, target, key, '@document' FROM (\n    SELECT DISTINCT holder, target, key FROM (\n    SELECT holder, target, CASE target\n      WHEN 'Page' THEN (SELECT t.id::text FROM page AS t WHERE t.id = named.uuid)\n      WHEN 'Invoice' THEN (SELECT t.id::text FROM invoice AS t WHERE t.id = named.uuid)\n      WHEN 'Topic' THEN (SELECT t.slug::text FROM topic AS t WHERE t.slug = named.key)\n      WHEN 'Release' THEN (SELECT t.number::text FROM release AS t WHERE t.number = CASE WHEN named.key ~ '^-?[0-9]{1,18}$' THEN named.key::bigint END)\n    END AS key FROM (\n    SELECT named.*, CASE WHEN named.key ~ '^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$' THEN named.key::uuid WHEN named.key ~ '^[0-9A-Za-z]{1,22}$' THEN (SELECT (lpad(to_hex(mod(div(b.n, 79228162514264337593543950336), 4294967296)::bigint), 8, '0') || lpad(to_hex(mod(div(b.n, 18446744073709551616), 4294967296)::bigint), 8, '0') || lpad(to_hex(mod(div(b.n, 4294967296), 4294967296)::bigint), 8, '0') || lpad(to_hex(mod(div(b.n, 1), 4294967296)::bigint), 8, '0'))::uuid FROM (SELECT sum((strpos('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', substr(named.key, i, 1)) - 1) * 62::numeric ^ (length(named.key) - i)) AS n FROM generate_series(1, length(named.key)) AS i) AS b WHERE b.n \u003c 340282366920938463463374607431768211456) END AS uuid FROM (\n      SELECT DISTINCT h.id AS holder, coalesce(kind.target, node.v-\u003e'attrs'-\u003e\u003e'table') AS target, node.v-\u003e'attrs'-\u003e\u003ekind.attr AS key\n      FROM page AS h CROSS JOIN LATERAL (VALUES (h.body), (h.aside)) AS doc(v)\n      CROSS JOIN LATERAL jsonb_path_query(doc.v, 'strict $.** ? (@.type == \"mention\" || @.type == \"rowLink\" || @.type == \"InvoiceCard\")') AS node(v)\n      JOIN (VALUES ('mention', 'key', NULL), ('rowLink', 'key', NULL), ('InvoiceCard', 'invoice', 'Invoice'), ('InvoiceCard', 'replaces', 'Invoice')) AS kind(type, attr, target) ON kind.type = node.v-\u003e\u003e'type'\n    ) AS named\n    ) AS named\n  ) AS found WHERE key IS NOT NULL\n  ) AS found WHERE true\n  ON CONFLICT DO NOTHING"
+      ],
+      "subject": "function/page_references_document",
+      "transactional": true
+    },
+    {
+      "index": 2,
+      "op": "createFunction",
+      "phase": "expand",
+      "statements": [
+        "CREATE OR REPLACE FUNCTION topic_references_clear() RETURNS trigger AS $$\nBEGIN\n  -- The references to the rows of Topic a statement deleted (D154),\n  -- cleared, and the row that held each told on its cleared queue.\n  WITH cleared AS (\n    DELETE FROM page_references AS r USING old_rows AS o WHERE r.target_table = 'Topic' AND r.target_key = o.slug::text\n    RETURNING r.page_id::text AS holder_key, r.target_table AS target_table, r.target_key AS target_key, r.role AS reference_role\n  )\n  INSERT INTO reference_cleared_queue (holder_table, holder_key, target_table, target_key, role)\n  SELECT 'Page', holder_key, target_table, target_key, reference_role FROM cleared;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql"
+      ],
+      "subject": "function/topic_references_clear",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "createTrigger",
+      "phase": "expand",
+      "statements": [
+        "CREATE TRIGGER trg_topic_references_clear\n  AFTER DELETE ON topic\n  REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT EXECUTE FUNCTION topic_references_clear()"
+      ],
+      "subject": "trigger/topic/trg_topic_references_clear",
+      "transactional": true
+    }
+  ],
+  "to": "859936e77d02168c4a6c6d1ea79e131804be367fa8cf812cac197b71f5498722",
+  "toModel": null,
+  "version": 1
+}

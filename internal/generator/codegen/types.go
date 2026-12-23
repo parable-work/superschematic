@@ -213,6 +213,10 @@ type FieldInfo struct {
 	// that dispatches through the union's wrapper type.
 	IsUnion bool
 
+	// RichText is set for a field that holds a document (#1348). Its Type
+	// is Generic.JSON and its TargetType the language's document type.
+	RichText *RichTextInfo
+
 	// IsRelation indicates this field is a FK relation to another object type.
 	// Relation fields should be optional in serialization types because the
 	// full object may not be loaded.

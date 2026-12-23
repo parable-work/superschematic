@@ -476,18 +476,32 @@ type Trigger struct {
 	// changes its trigger's When predicate on a table the previous model
 	// has (D88, #667). On SQLite the declaration's first trigger holds it.
 	// An @audience table with levels sets it too (#1324), to the statement
-	// that resolves its rows. Empty for every other trigger.
+	// that resolves its rows, and a table whose documents' references are
+	// kept, to its Backfill (#1348). Empty for every other trigger.
 	BackfillOnWhenChange string `json:"backfillOnWhenChange,omitempty"`
+	// StaleOnWhenChange is the statement a plan runs just before
+	// BackfillOnWhenChange, or empty: of a table whose documents' references
+	// are kept, it deletes those the documents, as the trigger now reads
+	// them, no longer hold (#1348).
+	StaleOnWhenChange string `json:"staleOnWhenChange,omitempty"`
 	// When is the canonical predicate of an @enqueueOnChange's when
 	// conditions, in the trigger's table's column names (D88, #667). Empty
 	// when the declaration has no when conditions or for non-enqueue triggers,
 	// but for an @audience's with levels, whose levels, owner and parent it
-	// holds (sqlgen.AudienceTrigger.LevelsKey).
+	// holds (sqlgen.AudienceTrigger.LevelsKey), and for that of a table's
+	// documents (sqlgen.ReferencesDocument.Reads).
 	When string `json:"when,omitempty"`
 	// BackfillNote is what a plan says of the step that runs Backfill, when
 	// the trigger's backfill is not @enqueueOnChange's: an @audience
-	// table's, which resolves every row's audience (D156).
+	// table's, which resolves every row's audience (D156), or that of a
+	// table whose documents' references are kept (#1348).
 	BackfillNote string `json:"backfillNote,omitempty"`
+	// Cleanup is the statement a plan runs with the step that drops the
+	// trigger, when the new model still has CleanupTable: it deletes the
+	// rows the trigger kept there, which nothing else would (#1348). On
+	// SQLite the update's trigger holds it.
+	Cleanup      string `json:"cleanup,omitempty"`
+	CleanupTable string `json:"cleanupTable,omitempty"`
 	// Refuses is set on a trigger that fails a write it does not allow, as
 	// a @stateMachine's guard (D118) and a @fenced counter's trigger (D119)
 	// do. A plan creates such a trigger on a table the previous model has

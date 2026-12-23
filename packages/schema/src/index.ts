@@ -33,6 +33,8 @@ export type {
   Nullable,
   PlatformDefault,
   RequiredNull,
+  RichText,
+  RichTextOptions,
   Runtime,
   Secret,
   Validate,

@@ -1,0 +1,24 @@
+# An input and a result that hold a rich text document (#1348), with no
+# table behind them: the standard blocks alone.
+name: rich-type-api
+kind: API
+scalars:
+  Generic.JSON: { name: Generic.JSON, languagePrimitive: string, typeMappings: { json_schema: any, sql: JSONB } }
+types:
+  Memo:
+    name: Memo
+    role: APIInput
+    fields:
+      - { name: title, typeRef: { name: string }, required: true }
+      - { name: body, typeRef: { name: Generic.JSON }, required: true, richText: {}, description: What the memo says }
+      - { name: summary, typeRef: { name: Generic.JSON }, richText: {} }
+operationSets:
+  - name: Memos
+    operations:
+      - name: saveMemo
+        typeRef: { name: Memo }
+        required: true
+        httpMethod: POST
+        restPath: memos
+        arguments:
+          - { name: input, typeRef: { name: Memo }, required: true }

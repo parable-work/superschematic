@@ -430,6 +430,9 @@ type DDLOutput struct {
 	// file's object, by attachments table (rowrefs.go, D154).
 	ReferencesClears    []ReferencesClear
 	AttachmentsReleases []AttachmentsRelease
+	// ReferencesDocuments keep the references a table's documents hold, by
+	// table (rowrefs_document.go, #1348).
+	ReferencesDocuments []ReferencesDocument
 	// SearchTriggers keep the search index rows of each @searchable
 	// table, and SearchChildTriggers enqueue a row whose conversation or
 	// files changed (searchable.go, D155).
@@ -836,7 +839,7 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 	if err != nil {
 		return nil, err
 	}
-	referencesClears, attachmentsReleases, err := buildRowFeatures(schema, tableTypes, tables)
+	referencesClears, referencesDocuments, attachmentsReleases, err := buildRowFeatures(schema, tableTypes, tables)
 	if err != nil {
 		return nil, err
 	}
@@ -948,6 +951,7 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 
 		ReferencesClears:    referencesClears,
 		AttachmentsReleases: attachmentsReleases,
+		ReferencesDocuments: referencesDocuments,
 		SearchTriggers:      searchTriggers,
 		SearchChildTriggers: searchChildTriggers,
 		RoleSeeds:           roleSeeds,

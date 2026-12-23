@@ -1,4 +1,6 @@
+import { Database } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
+import { DatabaseSync } from 'node:sqlite';
 import { HttpProblem, problemBody } from './problem';
 import {
   MAX_ATTEMPTS,
@@ -437,6 +439,57 @@ describe('the host loop on any core', () => {
         `UPDATE "order" SET "title" = ?, "updated_at" = ${now}, "_version" = "_version" + 1 WHERE "id" = ? AND "_version" = ?`,
         `UPDATE "order" SET "status" = ?, "status_entered_at" = ?, "updated_at" = ${now}, "_version" = "_version" + 1 WHERE "id" = ? AND "_version" = ?`,
       ]);
+    }
+  });
+
+  test("a constraint's refusal keeps a Collaborative merge in its draft, whatever the database's code for it (#697, #1348)", async () => {
+    const drafted: RulesLayout = {
+      types: { Order: { ...layout.types.Order!, uses: [{ id: 'draft', behavior: 'Collaborative', fields: [], operations: [{ name: 'applyUpdate', writes: true }] }] } },
+    };
+    const refusedBy = async (error: unknown): Promise<unknown> => {
+      const deferred: unknown[] = [];
+      const core: RulesCore = {
+        run(_spec, command) {
+          const { params } = (command as CoreCommand).action as { params: Record<string, unknown> };
+          if (params._deferCommitReason !== undefined) deferred.push(params._deferCommitReason);
+          return changed({ result: 'ok' });
+        },
+      };
+      const { store } = memoryStore('postgres', draftRow);
+      let applies = 0;
+      const refusing: RulesStore = {
+        ...store,
+        apply: async () => {
+          if (applies++ === 0) throw error;
+          return true;
+        },
+      };
+      await execute({ core, layout: drafted, store: refusing }, 'Order', {
+        ...transition('paid'),
+        action: { kind: 'operation', key, useId: 'draft', operation: 'applyUpdate', params: { update: '' } },
+      });
+      return deferred;
+    };
+    const coded = (message: string, code: string): Error => Object.assign(new Error(message), { code });
+    const errors: Error[] = ['23000', '23001', '23502', '23503', '23505', '23514', '23P01'].map(code => coded(`refused as ${code}`, code));
+    // The file's own errors, through each driver, and D1's, which is a text.
+    const script = "CREATE TABLE t (a INTEGER UNIQUE CHECK (a <> 2)); CREATE TRIGGER mine BEFORE INSERT ON t WHEN NEW.a = 3 BEGIN SELECT RAISE(ABORT, 'not three'); END; INSERT INTO t VALUES (1);";
+    for (const raw of [new Database(':memory:'), new DatabaseSync(':memory:')]) {
+      raw.exec(script);
+      for (const value of [1, 2, 3]) {
+        try {
+          raw.prepare('INSERT INTO t VALUES (?)').run(value);
+        } catch (error) {
+          errors.push(error as Error);
+        }
+      }
+      raw.close();
+    }
+    errors.push(new Error('D1_ERROR: UNIQUE constraint failed: t.a: SQLITE_CONSTRAINT'), new Error('D1_ERROR: not three: SQLITE_CONSTRAINT'));
+    expect(errors.length).toBe(15);
+    for (const error of errors) expect(await refusedBy(error)).toEqual([{ code: 'db_constraint', message: error.message }]);
+    for (const error of [coded('no such column', '42703'), coded('serialize', '40001'), coded('locked', 'SQLITE_BUSY'), Object.assign(new Error('locked'), { code: 'ERR_SQLITE_ERROR', errcode: 5 })]) {
+      await expect(refusedBy(error)).rejects.toBe(error);
     }
   });
 

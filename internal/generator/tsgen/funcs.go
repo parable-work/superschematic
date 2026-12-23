@@ -62,6 +62,7 @@ func customTemplateFuncs() template.FuncMap {
 		},
 		"fieldRules":         fieldRules,
 		"isAnyJSONField":     isAnyJSONField,
+		"richTextConst":      richTextConst,
 		"listValidations":    listValidations,
 		"digitRulesCheck":    digitRulesCheck,
 		"elementValidations": elementValidations,
@@ -324,6 +325,10 @@ func typeScalarsUsed(t *TypeInfo) []ScalarInfo {
 	seen := make(map[string]bool)
 	var scalars []ScalarInfo
 	for _, f := range t.Fields {
+		// A document has a check of its own (validators/richtext.ts).
+		if f.RichText != nil {
+			continue
+		}
 		if f.IsScalar && f.ScalarInfo != nil && !seen[f.ScalarInfo.Name] {
 			seen[f.ScalarInfo.Name] = true
 			scalars = append(scalars, *f.ScalarInfo)

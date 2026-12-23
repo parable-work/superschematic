@@ -1,0 +1,4 @@
+# Test-local to the API generators, so no other generator's goldens read it.
+name: rich-type-api
+kind: API
+outputs: {}

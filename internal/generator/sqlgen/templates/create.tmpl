@@ -342,6 +342,17 @@ CREATE POLICY {{ pgQuote $rls.PolicyName }} ON {{ $rls.QuotedTableName }}
 {{ $release.Trigger.SQL }};
 {{- end }}
 {{- end }}
+{{- if .ReferencesDocuments }}
+
+-- Create the functions and triggers that keep the references a table's
+-- documents hold
+{{- range $document := .ReferencesDocuments }}
+
+{{ $document.FunctionSQL }};
+
+{{ $document.Trigger.SQL }};
+{{- end }}
+{{- end }}
 {{- if or .SearchTriggers .SearchChildTriggers }}
 
 -- Create the functions and triggers of the search index: a row's delete

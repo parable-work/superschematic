@@ -32,6 +32,10 @@ import (
 
 	scalars "{{.Naming.ScalarGoModule}}"
 {{- end}}
+{{- if .RichTextFields}}
+
+	"{{.Naming.SchemaIRGoModule}}/richtext"
+{{- end}}
 {{- range .TypeImports}}
 	{{.Alias}} "{{.Path}}"
 {{- end}}
@@ -763,6 +767,28 @@ func jsonValueMissing(value any) bool {
 		return len(token) == 0 || bytes.Equal(token, []byte("null"))
 	}
 	return false
+}
+{{- end}}
+{{- if .RichTextFields}}
+
+// RichText is a document (#1348): JSON, kept as it was written, with no
+// bytes for no document. Decode reads its nodes, and richtext.New makes one.
+type RichText = richtext.Document
+
+// The RichText fields: Refuse checks a document of one, and Spec is what
+// richtext.Document's Check and Refs read.
+var (
+{{- range .RichTextFields}}
+	{{.Var}} = richtext.NewField({{printf "%q" .Name}}, {{printf "%q" .Spec}})
+{{- end}}
+)
+
+// validateRichText adds each problem of a document to the errors of its
+// field: where in the document it is, and its code.
+func validateRichText(errors ValidationErrors, field *richtext.Field, document RichText) {
+	for _, message := range richtext.Messages(document.Check(field.Spec())) {
+		errors.AddFieldError(field.Name, "richText", message)
+	}
 }
 {{- end}}
 {{- if .HasJSONObjectFields}}
@@ -1854,9 +1880,29 @@ func (*{{.Name}}) {{$.Naming.Go.RequiredKeysMethod}}() []string {
 // Validate validates all fields in {{.Name}}
 func (t *{{.Name}}) Validate() ValidationErrors {
 	errors := NewValidationErrors()
+	{{- $typeName := .Name}}
 
 	{{range .Fields}}
-	{{if .IsArrayOfArrays}}{{template "nestedListValidate" (nestedList $ .)}}{{else}}{{if .IsUnion}}
+	{{if .IsArrayOfArrays}}{{template "nestedListValidate" (nestedList $ .)}}{{else}}{{if .RichText}}
+	{{- if .UsesWrapper}}
+	// Validate {{.Name}} (optional document)
+	if t.{{.GoName}}.IsSet() && !t.{{.GoName}}.IsNull() {
+		validateRichText(errors, {{richTextVar $typeName .}}, t.{{.GoName}}.Value)
+	}
+	{{- else if .Required}}
+	// Validate {{.Name}} (required document)
+	if len(t.{{.GoName}}) == 0 {
+		errors.AddFieldError("{{.Name}}", "required", "required field")
+	} else {
+		validateRichText(errors, {{richTextVar $typeName .}}, t.{{.GoName}})
+	}
+	{{- else}}
+	// Validate {{.Name}} (optional document)
+	if t.{{.GoName}} != nil {
+		validateRichText(errors, {{richTextVar $typeName .}}, *t.{{.GoName}})
+	}
+	{{- end}}
+	{{else if .IsUnion}}
 	{{/* A union field holds an interface value, so it matches neither the
 	   scalar nor the generated-type branch below. Its wrapper dispatches to the
 	   held member's Validate. Without this branch an absent required union

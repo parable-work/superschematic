@@ -13,6 +13,9 @@ import { {{join .PrimitiveHelpers ", "}} } from '../primitives';
 {{if $.Naming.TypeScript.WritesYAMLModule}}import { loadYaml } from '../yaml';{{else}}import { load as loadYaml } from 'js-yaml';{{end}}
 import { ParseError } from '../errors';
 import type { {{.Type.Name}}{{if .ParserScalarsUsed}}, JSDate{{end}}{{range .ParserNestedTypes}}, {{.}}{{end}}{{range .ParserUnionTypes}}, {{.}}{{end}}{{range .EnumDefaultsUsed}}, {{.}}{{end}}{{range .ScalarDefaultCasts}}, {{.}}{{end}} } from '../../types';
+{{with .Type.RichTextConsts}}
+import { richTextProblems, {{join . ", "}} } from '../richtext';
+{{end}}
 {{range .ScalarsUsed}}
 import { validate{{.Symbol}}Required, validate{{.Symbol}}{{if isNormalizableScalar .}}, normalize{{.Symbol}}{{end}} } from '../scalars/{{.Module}}';
 {{end}}
@@ -224,7 +227,16 @@ export function validate{{.Type.Name}}(value: {{.Type.Name}} | null | undefined)
     });
   }
   {{end}}
-  {{if .IsScalar}}
+  {{if .RichText}}
+  if (value.{{.TSName}} !== null && value.{{.TSName}} !== undefined) {
+    // A document: a message for each problem, at its place in it (#1348).
+    for (const message of richTextProblems(value.{{.TSName}}, {{richTextConst $.Type.Name .Name}})) {
+      addFieldError(errors, "{{.TSName}}", "richText", message);
+    }
+  }{{if .Required}} else {
+    addFieldError(errors, "{{.TSName}}", "required", "required field");
+  }{{end}}
+  {{else if .IsScalar}}
   {{if .IsMap}}
   if (value.{{.TSName}} !== null && value.{{.TSName}} !== undefined && typeof value.{{.TSName}} === 'object' && !Array.isArray(value.{{.TSName}})) {
     for (const [key, val] of Object.entries(value.{{.TSName}})) {

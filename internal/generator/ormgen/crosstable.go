@@ -3,6 +3,8 @@ package ormgen
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -161,10 +163,14 @@ func crossTablesOf(schema *ir.Schema, tables []sqlutil.TableModel, sqlite bool) 
 		model.Searchable = string(data)
 		if sqlite {
 			onSQLite := make(map[string]searchableDef, len(searchable))
-			for name, def := range searchable {
+			for _, name := range slices.Sorted(maps.Keys(searchable)) {
+				def := searchable[name]
 				def.Document = ""
 				def.Config = ""
 				def.FTS = sqlutil.QuoteIdentifier(sqlutil.SearchFTSTable)
+				if def.Body, err = sqlutil.SearchBody(schema.Types[name], byType[name], true); err != nil {
+					return nil, err
+				}
 				def.KeyType = "text"
 				def.IndexAudience = &searchIndexAudienceDef{Contains: sqlutil.SQLiteAudienceContains, Placeholder: sqlutil.SQLiteAudiencePlaceholder}
 				onSQLite[name] = def
@@ -350,12 +356,8 @@ func searchableOf(schema *ir.Schema, td *ir.TypeDef, byType map[string]*sqlutil.
 	if out.Title, err = quoted(td.Name, s.Title); err != nil {
 		return out, err
 	}
-	for _, field := range s.Body {
-		c, err := quoted(td.Name, field)
-		if err != nil {
-			return out, err
-		}
-		out.Body = append(out.Body, c)
+	if out.Body, err = sqlutil.SearchBody(td, table, false); err != nil {
+		return out, err
 	}
 	if s.Scope != "" {
 		if out.Scope, err = quoted(td.Name, s.Scope); err != nil {

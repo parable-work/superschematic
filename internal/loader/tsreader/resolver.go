@@ -94,6 +94,9 @@ type typeInfo struct {
 	fileUpload   *ir.FileUploadConfig
 	fileDownload *ir.FileDownloadDef
 
+	// richText is set by RichText<{ blocks }> (#1348).
+	richText *ir.RichTextDef
+
 	// Classification of the base reference.
 	isScalar    bool
 	isEnum      bool
@@ -120,7 +123,7 @@ var wrapperNames = map[string]bool{
 	"Relation": true, "HasMany": true, "ManyToMany": true, "AutoGenerate": true,
 	"JsonField": true, "QueryParam": true, "EncryptedField": true, "Encrypted": true,
 	"RefersTo": true, "SearchQuery": true, "SortBy": true, "FilterBy": true,
-	"FileUpload": true, "FileDownload": true,
+	"FileUpload": true, "FileDownload": true, "RichText": true,
 }
 
 // resolveTypeNode resolves a type expression into a typeInfo. It works
@@ -493,6 +496,9 @@ func (w *walker) resolveWrapper(node *astNode, id symbolIdentity) (*typeInfo, *S
 		return w.fileUploadFromTypeArgs(node, args)
 	case "FileDownload":
 		return w.fileDownloadFromTypeArgs(node, args)
+	case "RichText":
+		// RichText<{ blocks }>: the argument is the field's options.
+		return w.richTextFromTypeArgs(node, args)
 	}
 	if id.name == "SortBy" {
 		// SortBy<Item, Fields>: args[0] is the item type, not the value's.

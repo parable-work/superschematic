@@ -15,9 +15,10 @@ import (
 // queue, the change queue and the event queue a table's behaviors keep, and
 // the queues and events a @behaviorWorker is given (D103, D104), with the
 // types of those events, which carry an Origin, the operations and types a
-// batch and an export option add (#819, #820), and the uses a bundle adds
-// for the bundle a table lists (D103, step 5). The declarations stay, so
-// a written schema file expands to the
+// batch and an export option add (#819, #820), the uses a bundle adds for
+// the bundle a table lists (D103, step 5), and what a RichText field's
+// blocks hold, with the key each reference of a block became (#1348). The
+// declarations stay, so a written schema file expands to the
 // same IR when it is read back. schema itself is not modified.
 func withoutExpansion(schema *ir.Schema) *ir.Schema {
 	expanded := false
@@ -136,8 +137,11 @@ func typeHasExpansion(td *ir.TypeDef) bool {
 			return true
 		}
 	}
+	if td.Block != nil {
+		return true
+	}
 	for _, fd := range td.Fields {
-		if fd.Origin != "" || fd.Owned() {
+		if fd.Origin != "" || fd.Owned() || fd.IsRichText() {
 			return true
 		}
 	}
@@ -190,8 +194,13 @@ func authoredType(td *ir.TypeDef) *ir.TypeDef {
 	for _, fd := range td.Fields {
 		owned = owned || fd.Owned()
 		if fd.Origin == "" && !fd.Owned() {
-			copied.Fields = append(copied.Fields, fd)
+			copied.Fields = append(copied.Fields, authoredRichText(td, fd))
 		}
+	}
+	if td.Block != nil {
+		// A @block class is a JSON shape by being one (#1348).
+		copied.Block = &ir.BlockDef{Content: td.Block.Content}
+		copied.JsonField = false
 	}
 	if (owned || len(td.TableBehaviors()) > 0) && !td.Versioned {
 		copied.Optimistic = false
@@ -213,4 +222,31 @@ func authoredType(td *ir.TypeDef) *ir.TypeDef {
 		copied.VersionedConfig = &copiedCfg
 	}
 	return &copied
+}
+
+// authoredRichText is a field without what the loader found for a document
+// (#1348): a RichText field names its blocks and does not describe them, and
+// one of a @source view, which has its column's, names none; an attribute
+// that refers to a row is a relation again.
+func authoredRichText(td *ir.TypeDef, fd *ir.FieldDef) *ir.FieldDef {
+	copied := *fd
+	if fd.IsRichText() {
+		copied.RichText = &ir.RichTextDef{Blocks: fd.RichText.Blocks}
+		if td.Source != nil && !fd.Virtual {
+			copied.RichText.Blocks = nil
+		}
+		return &copied
+	}
+	if td.Block == nil {
+		return fd
+	}
+	for _, ref := range td.Block.Refs {
+		if ref.Attr == fd.Name {
+			copied.TypeRef = ir.TypeRef{Name: ref.Table}
+			copied.Relation = &ir.RelationDef{Type: ref.Table}
+			copied.ValidateMinLength, copied.ValidateMaxLength = nil, nil
+			return &copied
+		}
+	}
+	return fd
 }

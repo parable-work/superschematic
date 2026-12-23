@@ -69,6 +69,7 @@ pub mod triage_routes;
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use serde::de::DeserializeOwned;
@@ -77,6 +78,7 @@ use serde_json::Map;
 
 use crate::auth::{ActingFor, GrantReach, Principal, PrincipalKind};
 use crate::civil::from_days;
+use crate::schema::{check_rich_text, rich_text_messages, RichTextSpec};
 use crate::uuid62::parse_uuid;
 
 #[cfg(feature = "postgres")]
@@ -1139,6 +1141,9 @@ pub struct Column {
     pub qualified: String,
     /// The column holds its value as JSON.
     pub json: bool,
+    /// A RichText field's documents (#1348), which a create and an update
+    /// are held to. Its null is SQL NULL, no document.
+    pub rich_text: Option<RichTextColumn>,
     /// The column holds a list.
     pub list: bool,
     /// The column, or each element of its list, holds a UUID.
@@ -1194,11 +1199,43 @@ pub struct Column {
     pub sortable: bool,
 }
 
+/// What a RichText column's documents are checked against: the field's JSON
+/// Schema.
+#[derive(Clone)]
+pub struct RichTextColumn(Arc<RichTextSpec>);
+
+impl fmt::Debug for RichTextColumn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RichTextColumn")
+    }
+}
+
+impl<'de> Deserialize<'de> for RichTextColumn {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let schema = Value::deserialize(deserializer)?;
+        RichTextSpec::from_value(&schema)
+            .map(|spec| Self(Arc::new(spec)))
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl RichTextColumn {
+    /// Refuses a document the field may not hold, with each problem's place
+    /// in it.
+    fn check(&self, document: &Value) -> Result<(), String> {
+        let problems = check_rich_text(document, Some(&self.0));
+        if problems.is_empty() {
+            return Ok(());
+        }
+        Err(rich_text_messages(&problems).join("; "))
+    }
+}
+
 impl Column {
     /// Whether a null written to the column is the JSON null: a JSON
     /// column that takes no NULL.
     fn json_null(&self) -> bool {
-        self.json && self.required
+        self.json && self.required && self.rich_text.is_none()
     }
 
     /// Whether the column holds a list of UUIDs (not JSON or encrypted),

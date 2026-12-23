@@ -1,0 +1,65 @@
+body {
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 42rem) 16rem;
+  gap: 2rem;
+  margin: 0;
+  padding: 1.5rem;
+  font: 16px/1.5 system-ui, sans-serif;
+  color: #1f2937;
+}
+ul {
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+h2 {
+  margin: 0 0 0.25rem;
+  font-size: 0.875rem;
+}
+nav a,
+aside a,
+a[data-type='rowLink'],
+.mention {
+  color: #1d4ed8;
+  cursor: pointer;
+}
+nav [aria-current] {
+  font-weight: 600;
+}
+#title {
+  width: 100%;
+  border: 0;
+  font: inherit;
+  font-size: 1.75rem;
+  font-weight: 600;
+}
+#tools {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0.5rem 0 1rem;
+}
+.ProseMirror {
+  min-height: 20rem;
+  outline: none;
+}
+.mention::before {
+  content: '@';
+}
+.page-card {
+  display: grid;
+  margin: 0.75rem 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  cursor: pointer;
+}
+#comments li {
+  margin-bottom: 0.75rem;
+}
+#comments q {
+  display: block;
+  color: #6b7280;
+}
+mark {
+  background: #fde68a;
+}

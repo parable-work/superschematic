@@ -522,7 +522,12 @@ impl<'a> Plan<'a> {
     }
 
     fn bind(&self, value: &Value, column: &Column, what: &str) -> Result<Bound, Error> {
-        check(value, column).map_err(|err| {
+        // A filter compares any JSON; only a write is a document.
+        let checked = match &column.rich_text {
+            Some(documents) if matches!(what, "create" | "update") => documents.check(value),
+            _ => check(value, column),
+        };
+        checked.map_err(|err| {
             invalid(format!(
                 "{}.{}: {what}: {err}",
                 self.table.name, column.name

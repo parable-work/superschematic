@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use superschematic_rules::{
     Action, Answer, Answered, Answers, Caller, ChangeSet, Code, Command, Condition, Core,
     DeadlineChange, KeyedRow, LinkedRows, OutboxEvent, Outcome, ReadRequest, Refusal, Row,
@@ -109,6 +109,82 @@ pub(crate) trait Store {
     /// try again.
     fn busy(&self, _error: &Error) -> bool {
         false
+    }
+
+    /// The database's own words when an error of the store's is a
+    /// constraint's refusal of a statement, or a trigger's that raises one.
+    fn constraint(&self, _error: &Error) -> Option<String> {
+        None
+    }
+}
+
+/// The operations of a `Collaborative` that merge into the row's draft and
+/// then commit it.
+const COLLABORATIVE_MERGES: [&str; 4] = [
+    "applyUpdate",
+    "editDocument",
+    "annotate",
+    "removeAnnotation",
+];
+
+/// The parameter by which a host tells such an operation to keep its merge
+/// in the draft, for the reason it gives. No caller may send it: an
+/// operation's schema has no member of the name.
+const DEFER_COMMIT_REASON: &str = "_deferCommitReason";
+
+/// What follows a constraint's refusal of a unit, for a `Collaborative`
+/// operation whose commit it was: the core judges a draft by the schema,
+/// which does not say that a title is taken. A merge answers true, to run
+/// again with its commit put off, so what a person typed stays in the draft
+/// with the reason beside it; an explicit commit is refused as an invalid
+/// draft (#697, #1348). Any other command answers false, and the error
+/// stands.
+pub(crate) fn held_in_draft(
+    table: &Table,
+    run: &mut Command,
+    message: &str,
+) -> Result<bool, Error> {
+    let Action::Operation {
+        use_id,
+        operation,
+        params,
+        ..
+    } = &mut run.action
+    else {
+        return Ok(false);
+    };
+    if !table
+        .uses
+        .iter()
+        .any(|used| used.id == *use_id && used.behavior == "Collaborative")
+    {
+        return Ok(false);
+    }
+    let reason = json!({"code": "db_constraint", "message": message});
+    if operation == "commit" {
+        let mut refusal = Refusal::new(
+            Code::Vetoed,
+            format!("merged draft failed database constraint: {message}"),
+        );
+        refusal.status = 422;
+        refusal.class = "RuleError".to_owned();
+        refusal.details = Some(Box::new(Map::from_iter([
+            ("useId".to_owned(), json!(use_id)),
+            ("behavior".to_owned(), json!("Collaborative")),
+            ("vetoCode".to_owned(), json!("invalid_draft")),
+            ("vetoDetails".to_owned(), json!({"reasons": [reason]})),
+        ])));
+        return Err(refusal.into());
+    }
+    match params {
+        Value::Object(params)
+            if COLLABORATIVE_MERGES.contains(&operation.as_str())
+                && !params.contains_key(DEFER_COMMIT_REASON) =>
+        {
+            params.insert(DEFER_COMMIT_REASON.to_owned(), reason);
+            Ok(true)
+        }
+        _ => Ok(false),
     }
 }
 
@@ -453,8 +529,32 @@ async fn attempts<S: Store>(
 ) -> Result<DeadlineRun, Error> {
     let table = table_of(host.layout, type_name)?;
     refuse_checked(host, type_name)?;
-    let run = prepared(host, table, command, options)?;
+    let mut run = prepared(host, table, command, options)?;
     refuse_owned_writes(table, &run.action)?;
+    loop {
+        let error = match attempts_of(host, store, type_name, table, &run, options, spent).await {
+            Err(error) => error,
+            ran => return ran,
+        };
+        // The unit the database refused is undone. The same merge again,
+        // its commit put off, starts a run of its own.
+        match store.constraint(&error) {
+            Some(message) if held_in_draft(table, &mut run, &message)? => {}
+            _ => return Err(error),
+        }
+    }
+}
+
+/// [`attempts`] of a command that is ready to run.
+async fn attempts_of<S: Store>(
+    host: &Host<'_>,
+    store: &S,
+    type_name: &str,
+    table: &Table,
+    run: &Command,
+    options: &ExecuteOptions,
+    spent: Spent<'_>,
+) -> Result<DeadlineRun, Error> {
     let claim = spent.claim();
     let deadline = matches!(spent, Spent::Deadline(_));
     let due = match &run.action {
@@ -482,13 +582,13 @@ async fn attempts<S: Store>(
         _ => None,
     };
     for attempt in 1..=MAX_ATTEMPTS {
-        let busy = |error| busy_or(store, error, type_name, &run, attempt);
+        let busy = |error| busy_or(store, error, type_name, run, attempt);
         let spend = match (&due, spent) {
             (_, Spent::Change(claim)) => Some(spend_claim(store.dialect(), table, claim)?),
             (Some(due), _) => Some(due.spend(store, run.now, claim).await.map_err(busy)?),
             (None, _) => None,
         };
-        let (changes, answers, captures) = match settle(host, store, &table.spec, &run).await {
+        let (changes, answers, captures) = match settle(host, store, &table.spec, run).await {
             Ok(settled) => settled,
             Err(Error::Refused(refusal)) if deadline && refusal.code == Code::NotFound => {
                 let (Some(due), Some(spend)) = (&due, spend) else {
@@ -527,17 +627,9 @@ async fn attempts<S: Store>(
         };
         let mut statements = fences_of(host, store, &answers, &captures)?;
         statements.extend(
-            statements_of(
-                host.layout,
-                store,
-                type_name,
-                &run,
-                &changes,
-                options,
-                spend,
-            )
-            .await
-            .map_err(busy)?,
+            statements_of(host.layout, store, type_name, run, &changes, options, spend)
+                .await
+                .map_err(busy)?,
         );
         if store.apply(&statements).await.map_err(busy)? {
             wake_queues(host, &changes, run.now);
@@ -559,7 +651,7 @@ async fn attempts<S: Store>(
             }
         }
     }
-    Err(busy_refusal(type_name, &run, MAX_ATTEMPTS).into())
+    Err(busy_refusal(type_name, run, MAX_ATTEMPTS).into())
 }
 
 /// Tells the host's wake of what a unit that applied left a behavior worker

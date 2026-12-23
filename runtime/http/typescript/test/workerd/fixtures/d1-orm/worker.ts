@@ -1,10 +1,11 @@
 // The D1 repositories fixture (D182, D186, D189): the generated repositories
-// on SQLite of four databases, each its orm-sqlite.ts (<prefix>-orm.ts) and
+// on SQLite of five databases, each its orm-sqlite.ts (<prefix>-orm.ts) and
 // its sqlite/create.sql (<prefix>-sql.ts), which
 // TestTheWorkerdD1FixtureIsCurrent writes here, run over the runtime's built
 // ./d1 entry inside workerd: fixture-references-db's (records),
-// fixture-recurrence-db's (filings), fixture-search-db's (search) and
-// fixture-notifications-db's (notices, with its queues.ts). The behaviors' core is the wasm32 module the
+// fixture-recurrence-db's (filings), fixture-search-db's (search),
+// fixture-notifications-db's (notices, with its queues.ts) and
+// fixture-rich-derive-db's (pages). The behaviors' core is the wasm32 module the
 // rules package ships, which the Worker passes createOrm (rules).
 //
 // D1 is SQLite behind a binding, which workerd does not serve on its own, so
@@ -40,10 +41,14 @@
 //     queue, claimed over the D1 binding: the owner hears of it by SMS, a
 //     watcher who cannot read the ticket does not, the escalation waits as a
 //     delayed message, a reply acknowledges as its sender, and a released
-//     claim is due again.
+//     claim is due again;
+//   - a page's document links to another page, whose backlink follows the
+//     document's writes and a Collaborative commit, and the document's words
+//     are indexed and not its JSON's (#1348).
 import { DurableObject } from 'cloudflare:workers';
 import { SecretValue } from '../../../../dist/index.js';
 import {
+  DOCUMENT_ROLE,
   NotFoundError,
   WebFieldKeyring,
   createNotifier,
@@ -70,6 +75,8 @@ import { contractTable, createOrm as createSearch } from './search-orm.ts';
 import { createSQL as searchSQL } from './search-sql.ts';
 import { createOrm as createNotices } from './notices-orm.ts';
 import { createSQL as noticesSQL } from './notices-sql.ts';
+import { createOrm as createPages } from './pages-orm.ts';
+import { createSQL as pagesSQL } from './pages-sql.ts';
 import { noticeWorkQueue } from './notices-queues.ts';
 import type { ChannelAdapter, Providers } from '../../../../dist/providers/index.js';
 
@@ -198,6 +205,7 @@ export default {
     await records(database('records'), rules);
     await filings(database('filings'), rules);
     await search(database('search'), rules);
+    await documents(database('pages'), rules);
     await notices(database('notices'), rules);
     await searchTextTrigram(database('search-text-trigram'));
   },
@@ -402,6 +410,42 @@ async function filings(db: SqlDatabase, rules: ReturnType<typeof initSync>): Pro
   check(deadline?.occurrence?.key === start && deadline.kind === 'deadline' && deadline.title === 'Quarterly return', `the calendar shows the filing's occurrence: ${JSON.stringify(deadline)}`);
   const starts = read.entries.map(entry => entry.start);
   check(JSON.stringify([...starts].sort()) === JSON.stringify(starts), 'the calendar is in start order');
+}
+
+/** fixture-rich-derive-db's links and words of a document on D1 (#1348). */
+async function documents(db: SqlDatabase, rules: ReturnType<typeof initSync>): Promise<void> {
+  await db.exec(pagesSQL);
+  const orm = createPages(db, { user: ALICE, rules });
+  const doc = (...nodes: object[]) => ({ type: 'doc', content: [{ type: 'paragraph', content: nodes }] });
+  const text = (words: string) => ({ type: 'text', text: words });
+  const linkTo = (key: string) => ({ ...text('the plan'), marks: [{ type: 'rowLink', attrs: { table: 'Page', key } }] });
+  const page = async (title: string, body: unknown) => (await orm.page.createOne({ title, owner: ALICE, body } as never)).id as string;
+  const plan = await page('Plan', null);
+  const backlinks = async () => (await orm.references.referencedBy({ table: 'Page', key: plan })).items.map(item => `${item.table}:${item.key}:${item.role}`).join();
+  const notes = await page('Notes', doc(text('Walnut, see '), linkTo(plan)));
+  const held = `Page:${notes}:${DOCUMENT_ROLE}`;
+  check((await backlinks()) === held, `the page a document links to lists it: ${await backlinks()}`);
+  await orm.page.updateOne(notes, { body: doc(text('Walnut and '), linkTo(uuidToDb(plan) as string)) } as never);
+  check((await backlinks()) === held, 'another text with the same link, its key hyphenated, keeps the backlink');
+  const found = async (q: string) => (await searchTables(orm, { subject: ALICE, permissions: [] }, { q })).items.map(hit => hit.key).join();
+  const drain = async () => {
+    const { rows } = await orm.asSystem().query<{ source_table: string; source_key: string }>('DELETE FROM search_indexing_queue RETURNING source_table, source_key');
+    for (const row of rows) await indexSearch(orm, { sourceTable: row.source_table, sourceKey: row.source_key });
+  };
+  await drain();
+  check((await found('walnut')) === notes, "a document's word is found");
+  check((await found('paragraph')) === '' && (await found('attrs')) === '', "a document's JSON is not");
+  await orm.page.updateOne(notes, { body: doc(text('Juniper')) } as never);
+  check((await backlinks()) === '', 'the backlink leaves with the link');
+  await drain();
+  check((await found('walnut')) === '' && (await found('juniper')) === notes, 'a write of the document alone is indexed');
+
+  const board = (await orm.board.createOne({ title: 'Board', body: doc(text('Hello.')) } as never)).id as string;
+  const edit = async (edits: object[]) => orm.withBehaviorCaller({ subject: ALICE, permissions: [] }).board.collaborative.editDocument(board, { field: 'body', edits } as never);
+  await edit([{ insert: doc(linkTo(plan)), at: 'end' }]);
+  check((await backlinks()) === `Board:${board}:${DOCUMENT_ROLE}`, `a commit of a draft keeps the document's references: ${await backlinks()}`);
+  await edit([{ setDocument: doc(text('Bye.')) }]);
+  check((await backlinks()) === '', 'and takes them away');
 }
 
 /** fixture-search-db's search across tables on D1 (D155, D186). */

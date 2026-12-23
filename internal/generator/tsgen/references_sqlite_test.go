@@ -130,17 +130,22 @@ const d1Fixture = "runtime/http/typescript/test/workerd/fixtures/d1-orm"
 // d1FixtureDatabases are the databases the workerd fixture d1-orm runs, by
 // the prefix of their files there: fixture-references-db's references and
 // files (D182), fixture-recurrence-db's Recurrence and calendar,
-// fixture-search-db's search (D186), and fixture-notifications-db's
+// fixture-search-db's search (D186), fixture-notifications-db's
 // notifier, whose dispatch queue's definition the fixture takes from its
-// queues.ts too (D189).
+// queues.ts too (D189), and fixture-rich-derive-db's references and
+// indexed words of a document (#1348).
 var d1FixtureDatabases = []struct {
 	prefix, service string
 	queues          bool
+	// files are the package's other files the ORM imports, which the
+	// fixture keeps in a directory of the prefix's name.
+	files []string
 }{
-	{"records", referencesFixture, false},
-	{"filings", recurrenceFixture, false},
-	{"search", searchFixture, false},
-	{"notices", notificationsFixture, true},
+	{prefix: "records", service: referencesFixture},
+	{prefix: "filings", service: recurrenceFixture},
+	{prefix: "search", service: searchFixture},
+	{prefix: "notices", service: notificationsFixture, queues: true},
+	{prefix: "pages", service: richDeriveRun.fixture, files: []string{"validators/richtext.ts", "types/richtext.ts"}},
 }
 
 // recurrenceFixture is the DB service of a Recurrence table and two
@@ -152,7 +157,8 @@ const recurrenceFixture = "fixture-recurrence-db"
 // sqlite/create.sql as this build writes them (D182, D186): <prefix>-orm.ts
 // is the file, its imports of the runtime's ./d1 entry and of the rules
 // package made the built dist/d1.js and the rules package's dist, and
-// <prefix>-sql.ts the script. -update rewrites them;
+// <prefix>-sql.ts the script, beside the package's files the ORM imports in
+// <prefix>/. -update rewrites them;
 // scripts/workerd-test.mjs runs the fixture under the pinned workerd.
 func TestTheWorkerdD1FixtureIsCurrent(t *testing.T) {
 	root := filepath.Join(testpaths.RepoRoot(t), d1Fixture)
@@ -203,9 +209,22 @@ func TestTheWorkerdD1FixtureIsCurrent(t *testing.T) {
 			header := fmt.Sprintf("// Written by TestTheWorkerdD1FixtureIsCurrent (internal/generator/tsgen) from\n// %s's queues.ts, its runtime the built dist/d1.js.\n", database.service)
 			files[database.prefix+"-queues.ts"] = header + strings.ReplaceAll(string(queues), runtime, "'../../../../dist/d1.js'")
 		}
+		for _, name := range database.files {
+			source, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			module := strings.TrimSuffix(name, ".ts") + "'"
+			ormFile := database.prefix + "-orm.ts"
+			files[ormFile] = strings.ReplaceAll(files[ormFile], "'./"+module, "'./"+database.prefix+"/"+module)
+			files[database.prefix+"/"+name] = string(source)
+		}
 		for name, want := range files {
-			path := filepath.Join(root, name)
+			path := filepath.Join(root, filepath.FromSlash(name))
 			if goldentest.Updating() {
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.WriteFile(path, []byte(want), 0o644); err != nil {
 					t.Fatal(err)
 				}

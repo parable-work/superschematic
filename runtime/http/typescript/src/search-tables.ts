@@ -96,7 +96,7 @@ export interface SearchableDefinition {
   readonly key: string;
   readonly keyType: string;
   readonly uuid?: boolean;
-  /** The columns an index row's title, body and scope are of, quoted. */
+  /** The columns an index row's title, body and scope are of, quoted; in body, a RichText field's is the expression of its document's plain text (#1348). */
   readonly title: string;
   readonly body?: readonly string[];
   readonly scope?: string;
