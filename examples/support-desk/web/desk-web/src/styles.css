@@ -1,0 +1,96 @@
+@import 'tailwindcss';
+
+/* The generated components (@desk/desk-api-ui/react) carry sf- classes and no
+   styles. Their package is outside this folder, so nothing scans it: the
+   rules below give them the look of src/components/ui. */
+
+:root {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.21 0.02 260);
+  --primary: oklch(0.42 0.12 260);
+  --primary-foreground: oklch(0.99 0 0);
+  --muted: oklch(0.965 0.005 260);
+  --muted-foreground: oklch(0.5 0.02 260);
+  --border: oklch(0.9 0.008 260);
+  --destructive: oklch(0.53 0.2 27);
+  --ring: oklch(0.6 0.12 260);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-ring: var(--ring);
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground text-sm antialiased;
+  }
+  h1 {
+    @apply text-xl font-semibold;
+  }
+}
+
+@layer components {
+  .generated {
+    @apply flex flex-col gap-6;
+
+    h2 {
+      @apply mb-3 text-lg font-semibold;
+    }
+    h3 {
+      @apply mt-4 mb-2 font-medium;
+    }
+    form {
+      @apply flex max-w-md flex-col gap-3;
+    }
+    label {
+      @apply text-sm font-medium;
+    }
+    input:not([type='checkbox'], [type='radio']),
+    select,
+    textarea {
+      @apply border-border block h-9 w-full max-w-md rounded-md border px-3 py-1 text-sm;
+    }
+    button {
+      @apply border-border hover:bg-muted h-8 w-fit cursor-pointer rounded-md border px-3 text-sm font-medium disabled:opacity-50;
+    }
+    .sf-toolbar {
+      @apply mb-2 flex items-center gap-4;
+    }
+    .sf-roles {
+      @apply mb-2 flex flex-col gap-2;
+    }
+    .sf-option,
+    .sf-roles > li {
+      @apply flex items-center gap-2;
+    }
+    table {
+      @apply w-full text-left;
+    }
+    th {
+      @apply text-muted-foreground border-b py-2 pr-4 font-medium;
+    }
+    td {
+      @apply border-b py-2 pr-4;
+    }
+    dt {
+      @apply text-muted-foreground;
+    }
+    dd {
+      @apply mb-2;
+    }
+    [role='alert'] {
+      @apply text-destructive;
+    }
+  }
+}
