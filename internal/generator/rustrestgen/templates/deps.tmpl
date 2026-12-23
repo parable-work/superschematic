@@ -504,6 +504,16 @@ pub struct Handlers {
     /// decides whether its permissions satisfy a @requirePermission list.
     pub authenticator: Arc<dyn Authenticator>,
 {{- end }}
+{{- if .HasImporters }}
+    /// Looks up the person an import acts as before each of its lines
+    /// (#820): what they may do now, or why the import stops.
+{{- if .Identity }} `None`
+    /// reads the identity store.
+{{- else }} With
+    /// `None` no import starts.
+{{- end }}
+    pub import_person: Option<Arc<dyn crate::runtime::importer::PersonOf>>,
+{{- end }}
 {{- if .WebhookProviders }}
     /// The verifier of each @hmacVerified provider, keyed by provider: {{ join .WebhookProviders ", " }}.
     /// `build_router` panics without one for every provider.
@@ -582,12 +592,17 @@ impl Implementations {
     ///
     /// `moderation` serves the moderation operations (#931).
 {{- end }}
+{{- if .HasImporters }}
+    ///
+    /// `imports` are the API's importers (#820), which
+    /// `importers::importers` builds of its `Deps` and `Handlers`.
+{{- end }}
 {{ .NewSignature }}
 {{- if and (not $handlers) (not .WebhookProviders) }}
-        let Handlers {} = handlers;
+        let Handlers { {{- if .HasImporters }} .. {{ end -}} } = handlers;
 {{- else if and (not $handlers) .WebhookProviders }}
         #[cfg(not(feature = "server"))]
-        let Handlers {} = handlers;
+        let Handlers { {{- if .HasImporters }} .. {{ end -}} } = handlers;
 {{- end }}
         Self {
 {{- range $handlers }}
@@ -614,6 +629,9 @@ impl Implementations {
 {{- end }}
 {{- if .HasTableOperations }}
             tables: crate::tables::tables(db{{ if or .HasGraphOperations .HasRowFeatureOperations .HasAccessGrantOperations }}.clone(){{ end }}{{ if .TableFieldKeys }}, {{ if .RowFeatureFieldKeys }}Arc::clone(&field_keys){{ else }}field_keys{{ end }}{{ end }}),
+{{- end }}
+{{- if .HasImporters }}
+            imports,
 {{- end }}
 {{- if .HasGraphOperations }}
             graphs: crate::graphs::Graphs::new(db{{ if or .HasRowFeatureOperations .HasAccessGrantOperations }}.clone(){{ end }}),

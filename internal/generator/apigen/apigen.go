@@ -526,6 +526,16 @@ type APIOutput struct {
 	// implements none of them. Nil in the output Generate returns.
 	RepeatedEndpoints []EndpointInfo
 
+	// ImporterEndpoints are the starts and the cancels of the API's @importer
+	// classes (#820), which the runtime's importer serves through
+	// Config.Imports: importers.go has their handlers.
+	ImporterEndpoints []EndpointInfo
+
+	// ImporterRows are what the worker of each @importer class (#820) runs
+	// for a line, in declaration order. No route serves them, so no
+	// document, SDK, tool or permission catalog names them.
+	ImporterRows []ImporterRows
+
 	// graphOwner is the API's schema, which holds each @graphOperations
 	// set, and graphSchemas its dependencies, its database's among them,
 	// which graphs.go is modelled from.
@@ -729,10 +739,10 @@ func (o *APIOutput) TypesModuleReplaces() []string {
 // TableEndpoints, in Generate's order (by path, then method). Without the
 // last three they are Endpoints.
 func (o *APIOutput) RoutedEndpoints() []EndpointInfo {
-	if len(o.IdentityEndpoints) == 0 && len(o.BehaviorEndpoints) == 0 && len(o.TableEndpoints) == 0 && len(o.GraphEndpoints) == 0 && len(o.RowFeatureEndpoints) == 0 && len(o.AccessGrantEndpoints) == 0 && len(o.TriageEndpoints) == 0 && len(o.ErasureEndpoints) == 0 && len(o.ModerationEndpoints) == 0 && len(o.RepeatedEndpoints) == 0 {
+	if len(o.IdentityEndpoints) == 0 && len(o.BehaviorEndpoints) == 0 && len(o.TableEndpoints) == 0 && len(o.GraphEndpoints) == 0 && len(o.RowFeatureEndpoints) == 0 && len(o.AccessGrantEndpoints) == 0 && len(o.TriageEndpoints) == 0 && len(o.ErasureEndpoints) == 0 && len(o.ModerationEndpoints) == 0 && len(o.RepeatedEndpoints) == 0 && len(o.ImporterEndpoints) == 0 {
 		return o.Endpoints
 	}
-	return sortedEndpoints(o.Endpoints, o.IdentityEndpoints, o.BehaviorEndpoints, o.TableEndpoints, o.GraphEndpoints, o.RowFeatureEndpoints, o.AccessGrantEndpoints, o.TriageEndpoints, o.ErasureEndpoints, o.ModerationEndpoints, o.RepeatedEndpoints)
+	return sortedEndpoints(o.Endpoints, o.IdentityEndpoints, o.BehaviorEndpoints, o.TableEndpoints, o.GraphEndpoints, o.RowFeatureEndpoints, o.AccessGrantEndpoints, o.TriageEndpoints, o.ErasureEndpoints, o.ModerationEndpoints, o.RepeatedEndpoints, o.ImporterEndpoints)
 }
 
 // ManualEndpoints are the @manualRouteRegistration endpoints among
@@ -1262,6 +1272,19 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 			}
 			output.Endpoints = append(output.Endpoints, *endpoint)
 		}
+		if set.IsImporter() {
+			importer, err := importerRowsOf(set, func(op *ir.FieldDef) (*EndpointInfo, error) {
+				endpoint, err := operationToEndpoint(op, namespace, defaultMethod, set, types, schema, opts.Provider, opts.ToolInvocation)
+				if err == nil {
+					endpoint.RawBodyChecks = rawBodyCheckCalls(endpoint.InputTypeFields, opts.RawBodyChecks)
+				}
+				return endpoint, err
+			})
+			if err != nil {
+				return nil, err
+			}
+			output.ImporterRows = append(output.ImporterRows, *importer)
+		}
 	}
 
 	if len(output.Endpoints) == 0 && len(output.MCPEvents) == 0 {
@@ -1487,7 +1510,7 @@ func (o *APIOutput) summarizeRoute(endpoint EndpointInfo) {
 	if endpoint.RequiresAuth {
 		o.HasAuth = true
 	}
-	if endpoint.RateLimit != nil || endpoint.Timeout != nil || endpoint.Idempotent != nil {
+	if endpoint.RateLimit != nil || endpoint.Timeout != nil || endpoint.RouteKeeps() {
 		o.RoutesNeedTime = true
 	}
 	if len(endpoint.RequiredPerms) > 0 {

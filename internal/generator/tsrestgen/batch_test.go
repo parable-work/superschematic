@@ -202,9 +202,9 @@ func TestBatchOpImportRecipeIsTheGuides(t *testing.T) {
 		read(services + batchOpImportAPI + "/src/contacts.schema.ts"),
 		read("internal/generator/tsrestgen/testdata/batch_op_import.ts"),
 	}, "\n"))
-	_, section, found := strings.Cut(read("docs/src/content/docs/guides/api-routes.mdx"), "\n### Import rows from a file\n")
+	_, section, found := strings.Cut(read("docs/src/content/docs/guides/api-routes.mdx"), "\n### An import you write\n")
 	if !found {
-		t.Fatal("the API routes guide has no section on an import")
+		t.Fatal("the API routes guide has no section on an import you write")
 	}
 	section, _, _ = strings.Cut(section, "\n### ")
 	blocks := strings.Split(section, "```ts\n")[1:]

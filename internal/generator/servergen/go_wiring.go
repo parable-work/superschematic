@@ -30,6 +30,9 @@ func (s *Server) planWiring(in Input) {
 		switch {
 		case s.BehaviorWorker() && !s.EventWorker():
 			continue
+		case s.ImportWorker() && !w.Builds():
+			// Its lines need what Deps holds, and no routes.
+			continue
 		case s.Worker != nil && s.Worker.Runtime != "":
 		case (s.Background() || s.App != nil) && !w.Builds():
 			continue

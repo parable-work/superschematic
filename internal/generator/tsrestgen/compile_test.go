@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/importplan"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/testpaths"
@@ -95,6 +96,9 @@ type apiFixture struct {
 	// sqlite generates the database packages for a DB service that lists
 	// the sqlite dialect beside postgres: their orm-sqlite.ts too (D182).
 	sqlite bool
+	// importers is the plan of the API's @importer classes (#820), nil for
+	// one with none.
+	importers *importplan.Plan
 }
 
 // fixtureAPI is fixture-api with its fixture-db dependency.
@@ -210,6 +214,7 @@ func materializeAPI(t *testing.T, fixture apiFixture) *generatedTree {
 		Clock:        fixedClock,
 		AuthDB:       fixture.authDB,
 		MCP:          fixture.mcp,
+		Importers:    fixture.importers,
 	})
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
