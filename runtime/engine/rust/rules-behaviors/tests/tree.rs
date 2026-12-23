@@ -759,7 +759,7 @@ impl Driven {
     }
 
     // To the locks it asks for next, or its outcome.
-    fn to_locks(&mut self, pages: &Pages) -> Result<Vec<LockKey>, Outcome> {
+    fn reach_locks(&mut self, pages: &Pages) -> Result<Vec<LockKey>, Outcome> {
         loop {
             match self.step(pages) {
                 Step::Lock(keys) => return Ok(keys),
@@ -776,7 +776,7 @@ impl Driven {
 
     fn finish(&mut self, pages: &Pages) -> Outcome {
         loop {
-            match self.to_locks(pages) {
+            match self.reach_locks(pages) {
                 Ok(keys) => keys.into_iter().for_each(|key| self.answers.hold(key)),
                 Err(outcome) => return outcome,
             }
@@ -789,7 +789,7 @@ fn two_moves_that_would_close_a_cycle_together_run_in_turn() {
     let mut pages = small();
     // z goes under a while a goes under z: each fits alone.
     let mut second = Driven::new(operation("a", "moveTo", json!({"parent": "z"})));
-    let locks = second.to_locks(&pages).expect("it asks for locks");
+    let locks = second.reach_locks(&pages).expect("it asks for locks");
     let names: Vec<&str> = locks.iter().map(LockKey::as_str).collect();
     assert_eq!(names, ["Tree/Page/z", "Tree/Page/moves"]);
     // The first holds moves till it commits, so the second gets it after.
@@ -807,13 +807,15 @@ fn two_moves_that_would_close_a_cycle_together_run_in_turn() {
 fn a_delete_takes_a_row_made_below_while_it_waited() {
     let mut pages = small();
     let mut delete = Driven::new(Action::Delete { key: "a".into() });
-    let locks = delete.to_locks(&pages).expect("it asks for locks");
+    let locks = delete.reach_locks(&pages).expect("it asks for locks");
     let names: Vec<&str> = locks.iter().map(LockKey::as_str).collect();
     let rows = ["a", "b", "c", "d", "e"].map(|key| format!("Tree/Page/{key}"));
     assert_eq!(names, rows);
     pages.create("new", Some("d")).unwrap();
     locks.into_iter().for_each(|key| delete.answers.hold(key));
-    let locks = delete.to_locks(&pages).expect("it asks for the new row's");
+    let locks = delete
+        .reach_locks(&pages)
+        .expect("it asks for the new row's");
     assert_eq!(
         locks.iter().map(LockKey::as_str).collect::<Vec<_>>(),
         ["Tree/Page/new"]

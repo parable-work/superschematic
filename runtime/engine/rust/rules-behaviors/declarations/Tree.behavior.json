@@ -56,7 +56,8 @@
   "fields": [
     {
       "name": "deletedWith",
-      "description": "On a deleted row, the key of the row whose delete took it along. Absent on a live row and on one deleted by itself."
+      "description": "On a deleted row, the key of the row whose delete took it along. Absent on a live row and on one deleted by itself.",
+      "type": "string"
     }
   ],
   "armsDeadlines": true,

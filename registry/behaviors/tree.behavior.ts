@@ -1,6 +1,6 @@
 // Tree's class (D103, #1360): the build derives tree.behavior.json from it
 // (make behaviors), which the behaviors' core reads.
-import { computed, declaresBehavior, type Integer, type JsonSchema } from "@superschematic/db";
+import { declaresBehavior, type Integer, type JsonSchema } from "@superschematic/db";
 
 /** An own field or a relation of the table, by its name. */
 type FieldName = JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_]{0,63}$" }>;
@@ -149,7 +149,7 @@ export abstract class Tree<C extends TreeConfig> {
    * On a deleted row, the key of the row whose delete took it along. Absent
    * on a live row and on one deleted by itself.
    */
-  @computed deletedWith: string;
+  deletedWith: string;
 
   /**
    * Moves the row under another parent, or to the top, and to a place among
