@@ -57,6 +57,9 @@ type Service struct {
 	registration Registration
 	roleReview   *RoleReview
 
+	// noPasswords is @userSessions({ passwords: false }) (WithoutPasswords).
+	noPasswords bool
+
 	apiKeys, apiKeyAdministration bool
 
 	// emailConfirmation is @userSessions({ emailConfirmation }) (#815):
@@ -225,6 +228,17 @@ func WithAPIKeyAdministration() Option {
 	return func(s *Service) { s.apiKeyAdministration = true }
 }
 
+// WithoutPasswords turns the service's passwords off, as the API's
+// @userSessions({ passwords: false }) declares: it checks no password and
+// stores none, for a server that verifies who a person is itself and
+// starts their session with IssueSession. Login, Register, ChangePassword,
+// SetUserPassword and ResetPassword refuse with 403 forbidden whatever a
+// user's credential holds, CreateUser makes a user with no password,
+// Handler has no handler for their routes and Routes leaves them out.
+func WithoutPasswords() Option {
+	return func(s *Service) { s.noPasswords = true }
+}
+
 // WithRoleReview turns reviewed role edits on (#625): updateRole and grantRole
 // create pending proposals, and listRoleProposals, approveRoleProposal and
 // denyRoleProposal require r.Permission.
@@ -326,6 +340,16 @@ func (s *Service) APIKeys() bool { return s.apiKeys }
 // operations are turned on (WithAPIKeyAdministration).
 func (s *Service) APIKeyAdministration() bool { return s.apiKeyAdministration }
 
+// RequirePasswords is nil for a service that takes passwords, and the 403
+// forbidden its password operations answer for one that does not
+// (WithoutPasswords).
+func (s *Service) RequirePasswords() error {
+	if s.noPasswords {
+		return forbidden(noPasswordsMessage, nil)
+	}
+	return nil
+}
+
 // RoleReview returns the active role-review policy (WithRoleReview), or nil.
 func (s *Service) RoleReview() *RoleReview {
 	if s.roleReview == nil {
@@ -426,8 +450,10 @@ type (
 		Current    bool       `json:"current"`
 	}
 	CreateUserInput struct {
-		Login    string `json:"login"`
-		Name     string `json:"name,omitempty"`
+		Login string `json:"login"`
+		Name  string `json:"name,omitempty"`
+		// Password is required, and empty for a service without passwords
+		// (WithoutPasswords), whose users have none.
 		Password string `json:"password"`
 	}
 	SetPasswordInput struct {
@@ -572,6 +598,9 @@ func checkPasswordField(f *fieldErrors, field, password string) {
 // who waits for approval is 403 pending_approval (D81). A hash at an older
 // cost is written again at the config's.
 func (s *Service) Login(ctx context.Context, in LoginInput) (IssuedSession, error) {
+	if err := s.RequirePasswords(); err != nil {
+		return IssuedSession{}, err
+	}
 	var f fieldErrors
 	transport := transportOf(in.Session, &f)
 	if in.Login == "" {
@@ -622,6 +651,40 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (IssuedSession, erro
 	return s.issue(ctx, rec.User, transport)
 }
 
+// IssueSession starts a session for the user with the id userID, as Login
+// does once the password verifies: it is for server code that has verified
+// who the person is itself, at an identity provider for one. It reads and
+// writes no password and ends no other session, and writes the login's
+// channel identity as a login does (#815). transport is TransportBearer
+// when empty; for TransportCookie the caller sets Config's SessionCookie
+// with the token.
+//
+// It has no caller to authorize, so no route may reach it with a user id
+// the request chose. An unknown user is 404 not_found, a disabled one 403
+// forbidden, and one who waits for approval 403 pending_approval (D81).
+func (s *Service) IssueSession(ctx context.Context, userID string, transport Transport) (IssuedSession, error) {
+	var f fieldErrors
+	transport = transportOf(transport, &f)
+	if err := f.err(); err != nil {
+		return IssuedSession{}, err
+	}
+	// As Login does, without the roles, which a tenant's request reads.
+	rec, err := s.store.FindCredential(ctx, userID)
+	user := rec.User
+	switch {
+	case err != nil:
+		return IssuedSession{}, storeError(err, "User")
+	case user.Disabled:
+		return IssuedSession{}, forbidden(disabledMessage, nil)
+	case user.Pending:
+		return IssuedSession{}, pendingApproval()
+	}
+	if _, err := s.loginIdentity(ctx, user.ID); err != nil {
+		return IssuedSession{}, err
+	}
+	return s.issue(ctx, user, transport)
+}
+
 // loginIdentity is the user's live email identity for their login, written
 // with the service's trust when they have none (#815); nil when the store
 // keeps no channel identities or the login is no email address.
@@ -669,6 +732,9 @@ func (s *Service) ChangeLogin(ctx context.Context, userID, newLogin string) (*Us
 // waits for an administrator and no session starts, unless they are the
 // first administrator (D81). A taken login is 409 conflict.
 func (s *Service) Register(ctx context.Context, in RegisterInput) (Registered, error) {
+	if err := s.RequirePasswords(); err != nil {
+		return Registered{}, err
+	}
 	var f fieldErrors
 	transport := transportOf(in.Session, &f)
 	if in.Login == "" {
@@ -695,13 +761,17 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (Registered, e
 	return out, nil
 }
 
-// createUser hashes password and creates nu with the hash.
+// createUser creates nu with password's hash, or with none on a service
+// without passwords.
 func (s *Service) createUser(ctx context.Context, nu NewUser, password string) (User, error) {
-	hash, err := HashPassword(password, s.params)
-	if err != nil {
-		return User{}, err
+	if !s.noPasswords {
+		hash, err := HashPassword(password, s.params)
+		if err != nil {
+			return User{}, err
+		}
+		nu.PasswordHash = hash
 	}
-	nu.PasswordHash, nu.At = hash, s.now()
+	nu.At = s.now()
 	user, err := s.store.CreateUser(ctx, nu)
 	var invalidLogin *InvalidLoginError
 	var invalidName *InvalidNameError
@@ -1127,6 +1197,9 @@ func (s *Service) Capabilities(p Principal) Capabilities {
 // invalid_credentials otherwise), and revokes the user's other sessions.
 // The user's API keys live on. An API key's principal is 403 forbidden.
 func (s *Service) ChangePassword(ctx context.Context, p Principal, in ChangePasswordInput) error {
+	if err := s.RequirePasswords(); err != nil {
+		return err
+	}
 	if err := sessionOnly(p); err != nil {
 		return err
 	}
@@ -1368,7 +1441,8 @@ func identityRole(r Role) IdentityRole {
 	return IdentityRole{ID: r.ID, Name: r.Name, Permissions: permissions}
 }
 
-// CreateUser creates a user with a password (users.write).
+// CreateUser creates a user with a password (users.write), or with none on
+// a service without passwords (WithoutPasswords), which refuses one.
 func (s *Service) CreateUser(ctx context.Context, p Principal, in CreateUserInput) (IdentityUser, error) {
 	if err := s.require(p, PermissionUsersWrite); err != nil {
 		return IdentityUser{}, err
@@ -1377,7 +1451,11 @@ func (s *Service) CreateUser(ctx context.Context, p Principal, in CreateUserInpu
 	if in.Login == "" {
 		f.add("login", "required", "login is required")
 	}
-	checkPasswordField(&f, "password", in.Password)
+	if !s.noPasswords {
+		checkPasswordField(&f, "password", in.Password)
+	} else if in.Password != "" {
+		f.add("password", "unknown", noPasswordsMessage)
+	}
 	if err := f.err(); err != nil {
 		return IdentityUser{}, err
 	}
@@ -1478,6 +1556,9 @@ func (s *Service) ApproveUser(ctx context.Context, p Principal, id string) (Iden
 // (users.write). The user's API keys live on. The caller's permissions
 // must cover each of the user's.
 func (s *Service) SetUserPassword(ctx context.Context, p Principal, id string, in SetPasswordInput) error {
+	if err := s.RequirePasswords(); err != nil {
+		return err
+	}
 	if err := s.require(p, PermissionUsersWrite); err != nil {
 		return err
 	}

@@ -5,7 +5,7 @@ import type { OperationSpec } from '../operation.js';
 import { readCapped } from '../read-capped.js';
 import { requestHost } from './crossorigin.js';
 import { bearerChallenge, discoveryPaths, publicBaseOf, OAUTH_AUTHORIZE_PATH, OAUTH_CONSENT_PATH, OAUTH_REGISTER_PATH, OAUTH_REVOKE_PATH, OAUTH_TOKEN_PATH } from './oauth-protocol.js';
-import type { OAuthAnswer, OAuthServer } from './oauth.js';
+import type { ConsentSignIn, OAuthAnswer, OAuthServer } from './oauth.js';
 import type { IdentityService } from './service.js';
 
 /*
@@ -207,10 +207,53 @@ export function mountOAuthRoutes<E extends Env = Env>(app: Hono<E>, service: Ide
       const base = oauthBaseOf(service, c.req.raw);
       const nonce = randomBytes(16).toString('base64url');
       const api = `${base}${routesPrefix}/${oauth.sessionsPath}`;
-      return new Response(consentPage(nonce, api), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', ...pageHeaders(nonce) } });
+      return new Response(consentPage(nonce, api, oauth.consentSignIn(base)), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', ...pageHeaders(nonce) } });
     });
   }
 }
+
+/** The consent page's sign-in form, for an API with a login. */
+const LOGIN_FORM = `<form class="card" id="login" hidden>
+<h1>Sign in to continue</h1>
+<p>An app asks to connect to your account.</p>
+<label>Login <input type="text" id="login-name" autocomplete="username" required></label>
+<label>Password <input type="password" id="login-password" autocomplete="current-password" required></label>
+<p class="error" id="login-error" hidden></p>
+<div class="row"><button class="primary" type="submit">Sign in</button></div>
+</form>`;
+
+const LOGIN_SCRIPT = `  $('login').addEventListener('submit', async event => {
+    event.preventDefault();
+    const answer = await call('POST', '/login', { login: $('login-name').value, password: $('login-password').value, session: 'cookie' });
+    if (answer.status !== 200) {
+      $('login-error').textContent = answer.status === 429 ? 'Too many attempts; wait a minute.' : 'The login or the password is not right.';
+      $('login-error').hidden = false;
+      return;
+    }
+    await load();
+  });`;
+
+/** What the page shows in the form's place for an API that takes no passwords. */
+function signInCard(signIn: ConsentSignIn): string {
+  return `<div class="card" id="login" hidden>
+<h1>Sign in to continue</h1>
+<p>An app asks to connect to your account.</p>
+${signIn.path === null ? '<p>Sign in to this site, then open this page again.</p>' : '<p><a id="sign-in">Sign in</a></p>'}
+</div>`;
+}
+
+const SIGN_IN_SCRIPT = `  const signIn = () => {
+    show('login');
+    if (config.signIn.path === null) return;
+    const target = config.signIn.path + '?return_to=' + encodeURIComponent(config.signIn.returnTo + encodeURIComponent(id));
+    $('sign-in').href = target;
+    const key = 'oauth-sign-in:' + id;
+    try {
+      if (sessionStorage.getItem(key) !== null) return;
+      sessionStorage.setItem(key, 'sent');
+    } catch { return; }
+    location.assign(target);
+  };`;
 
 /**
  * The runtime's default consent page. It reads the request it is given as
@@ -219,9 +262,15 @@ export function mountOAuthRoutes<E extends Env = Env>(app: Hono<E>, service: Ide
  * host (and a warning when every redirect is to the person's own machine)
  * and the permissions it asks for, each of which the person may untick,
  * and sends approve or deny, whose answer it follows.
+ *
+ * With signIn, for an API that takes no passwords, it has no form: a person
+ * with no session goes to signIn's path with ?return_to, the page's own
+ * path, once, and then sees a link to it, so a sign-in that starts no
+ * session does not send them around again. Without a path it says to sign
+ * in and open the link again.
  */
-export function consentPage(nonce: string, api: string): string {
-  const config = JSON.stringify({ api }).replace(/</gu, '\\u003c');
+export function consentPage(nonce: string, api: string, signIn?: ConsentSignIn): string {
+  const config = JSON.stringify(signIn ? { api, signIn } : { api }).replace(/</gu, '\\u003c');
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -253,14 +302,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 <body>
 <main>
 <div class="card" id="loading"><p>Loading…</p></div>
-<form class="card" id="login" hidden>
-<h1>Sign in to continue</h1>
-<p>An app asks to connect to your account.</p>
-<label>Login <input type="text" id="login-name" autocomplete="username" required></label>
-<label>Password <input type="password" id="login-password" autocomplete="current-password" required></label>
-<p class="error" id="login-error" hidden></p>
-<div class="row"><button class="primary" type="submit">Sign in</button></div>
-</form>
+${signIn ? signInCard(signIn) : LOGIN_FORM}
 <form class="card" id="consent" hidden>
 <h1 id="title"></h1>
 <p id="who"></p>
@@ -298,7 +340,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
   const load = async () => {
     show('loading');
     const answer = await call('GET', '/oauth/requests/' + encodeURIComponent(id));
-    if (answer.status === 401) { show('login'); $('login-name').focus(); return; }
+    if (answer.status === 401) { ${signIn ? 'signIn();' : "show('login'); $('login-name').focus();"} return; }
     if (answer.status !== 200 || !answer.json || !answer.json.data) {
       fail(answer.status === 404 ? 'This request has ended or was answered already. Start again from the app.' : 'This request could not be read.');
       return;
@@ -329,16 +371,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
     $('none').hidden = request.held.length > 0;
     show('consent');
   };
-  $('login').addEventListener('submit', async event => {
-    event.preventDefault();
-    const answer = await call('POST', '/login', { login: $('login-name').value, password: $('login-password').value, session: 'cookie' });
-    if (answer.status !== 200) {
-      $('login-error').textContent = answer.status === 429 ? 'Too many attempts; wait a minute.' : 'The login or the password is not right.';
-      $('login-error').hidden = false;
-      return;
-    }
-    await load();
-  });
+${signIn ? SIGN_IN_SCRIPT : LOGIN_SCRIPT}
   const decide = async verb => {
     const body = { nonce: request.nonce };
     if (verb === 'approve') body.permissions = [...$('permissions').querySelectorAll('input:checked')].map(box => box.value);

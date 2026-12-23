@@ -428,6 +428,16 @@ for (const kind of databaseKinds) {
       expect((await identityRows(db)).map(row => [row.address, row.trust])).toEqual([['dee@example.com', 'unverified']]);
     });
 
+    test('issueSession writes it as a sign-in does, with or without passwords', async () => {
+      const db = await openWith();
+      const user = await db.store().createUser({ login: 'dee@example.com', name: '', passwordHash: '', at: at() });
+      for (const passwords of [false, true]) {
+        const { service } = serve(db, db.store(withChannelIdentity), { passwords });
+        await service.issueSession(user.id);
+        expect((await identityRows(db)).map(row => [row.address, row.trust])).toEqual([['dee@example.com', 'unverified']]);
+      }
+    });
+
     test('the confirmation routes send a code to the login address and confirm it, and are the caller own', async () => {
       const db = await openWith();
       const { sent, verifier } = fakeVerifier(db);

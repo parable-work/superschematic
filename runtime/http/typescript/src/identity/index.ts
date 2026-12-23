@@ -91,7 +91,7 @@ export {
   newOAuthRefreshToken,
   newToken,
 } from './token.js';
-export type { CredentialOutcome, HeaderSource, Transport } from './token.js';
+export type { CredentialOutcome, HeaderSource, SessionTransport, Transport } from './token.js';
 export { clearCookie, sessionCookie } from './cookie.js';
 export { corsAnswer, crossOriginAllowed, requestHost } from './crossorigin.js';
 export type { CorsAnswer, CrossOriginRequest } from './crossorigin.js';
@@ -225,6 +225,7 @@ export type {
   ApproveOAuthRequestInput,
   AuthorizeOutcome,
   ConnectedApp,
+  ConsentSignIn,
   DenyOAuthRequestInput,
   OAuthAnswer,
   OAuthClientInfo,

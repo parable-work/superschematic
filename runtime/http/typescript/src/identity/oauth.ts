@@ -72,6 +72,13 @@ export interface OAuthOptions {
   readonly clients?: { readonly metadataDocuments?: boolean; readonly registration?: boolean };
   /** The project's own consent page, a path from the site's origin or a URL, which takes ?request=<id>; the runtime's page when absent. */
   readonly consentPath?: string;
+  /**
+   * For a service without passwords (IdentityServiceOptions.passwords): the
+   * path on the API's own origin that signs a person in. The runtime's
+   * consent page sends a browser with no session there with
+   * ?return_to=<path>, the consent page's own path on this origin.
+   */
+  readonly signInPath?: string;
   /** The session set's path, under which the consent routes are (auth by default). */
   readonly sessionsPath?: string;
   /** Fetches a client's metadata document; clientMetadataFetcher's guarded fetch by default. */
@@ -80,6 +87,8 @@ export interface OAuthOptions {
 
 /** What the server reads of the identity service it belongs to. */
 export interface OAuthHost {
+  /** Whether the service takes passwords, and so the consent page has a sign-in form; true when absent. */
+  readonly passwords?: boolean;
   readonly store: IdentityStore;
   readonly config: IdentityConfig;
   readonly now: () => Date;
@@ -204,6 +213,17 @@ export function audienceHolds(resource: string, audience: OAuthAudience): boolea
   return resource.replace(/^https?:/u, '') === expected;
 }
 
+/** One leading slash, not two, then path characters: no scheme, host, backslash, query or fragment (ir.ValidOAuthSignInPath). */
+const SIGN_IN_PATH = /^\/(?:[A-Za-z0-9._~%!$&'()*+,;=:@-][A-Za-z0-9._~%!$&'()*+,;=:@/-]*)?$/u;
+
+/** How the runtime's consent page signs a person in for a service without passwords (OAuthServer.consentSignIn). */
+export interface ConsentSignIn {
+  /** The path on this origin that signs a person in, or null when the API names none. */
+  readonly path: string | null;
+  /** The consent page's path on this origin, up to the request's id. */
+  readonly returnTo: string;
+}
+
 /** The OAuth authorization server of one API. */
 export class OAuthServer {
   readonly accessTokenTtlSeconds: number;
@@ -212,6 +232,7 @@ export class OAuthServer {
   readonly metadataDocuments: boolean;
   readonly registration: boolean;
   readonly consentPath: string | undefined;
+  readonly signInPath: string | undefined;
   readonly sessionsPath: string;
   private readonly fetchMetadata: ClientMetadataFetcher;
 
@@ -235,6 +256,10 @@ export class OAuthServer {
     this.registration = options.clients?.registration !== false;
     if (!this.metadataDocuments && !this.registration) throw new Error('oauth: clients turns off both kinds of client');
     this.consentPath = options.consentPath;
+    this.signInPath = options.signInPath;
+    if (this.signInPath !== undefined && !SIGN_IN_PATH.test(this.signInPath)) {
+      throw new Error(`oauth: signInPath ${JSON.stringify(this.signInPath)} must be a path on the API's own origin: one leading /, then path characters`);
+    }
     this.sessionsPath = (options.sessionsPath ?? 'auth').replace(/^\/+|\/+$/gu, '');
     this.fetchMetadata = options.fetchMetadata ?? clientMetadataFetcher();
   }
@@ -403,6 +428,19 @@ export class OAuthServer {
     if (now.getTime() - this.prunedAt < 60 * 1000) return;
     this.prunedAt = now.getTime();
     await this.store.pruneEnded(new Date(now.getTime() - 24 * 60 * 60 * 1000));
+  }
+
+  /**
+   * How the runtime's consent page, at base, signs in a browser with no
+   * session: undefined for its own form, which posts to login; otherwise at
+   * signInPath, or by itself when there is none, and then comes back to
+   * returnTo, the page's path on this origin with an empty request.
+   */
+  consentSignIn(base: string): ConsentSignIn | undefined {
+    if (this.host.passwords !== false) return undefined;
+    // One leading slash, so the path is never read as another host's.
+    const path = new URL(`${base}${OAUTH_CONSENT_PATH}`).pathname.replace(/^\/+/u, '/');
+    return { path: this.signInPath ?? null, returnTo: `${path}?request=` };
   }
 
   /** Where the browser consents to request id: the project's page, or the runtime's. */

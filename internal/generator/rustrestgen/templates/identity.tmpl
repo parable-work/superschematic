@@ -103,6 +103,11 @@ pub fn store_on_file(
 {{- if .Identity.Registration }}
 /// `register` admits users as `registration` says (D81).
 {{- end }}
+{{- if .Identity.NoPasswords }}
+/// It checks and stores no password, as `@userSessions({ passwords: false
+/// })` declares: the project signs people in and starts their sessions with
+/// `Service::issue_session`.
+{{- end }}
 {{- if .Identity.ExternalSignIn }}
 /// The auth provider signs the API's users in (#1323): the service
 /// authenticates every caller with `auth_provider::external_sign_in`, over
@@ -131,13 +136,17 @@ pub fn service(store: Arc<dyn Store>, config: Config) -> Result<Service, ConfigE
     let service = Service::new(store, config)?
         .with_permission_prefix(PERMISSION_PREFIX)?
         .with_routes(routes())
+{{- if .Identity.NoPasswords }}
+        .without_passwords()
+{{- end }}
 {{- if .Identity.Registration }}
         .with_registration(registration())?
 {{- end }}
 {{- if .Identity.RoleReview }}
         .with_role_review(role_review())?
 {{- end }}
-        .with_oauth(oauth())?;
+        .with_oauth(oauth())?{{ if .Identity.OAuth.SignInPath }}
+        .with_oauth_sign_in_path({{ rustString .Identity.OAuth.SignInPath }})?{{ end }};
 {{- if .Identity.OAuthAdministration }}
     Ok(service.with_oauth_administration())
 {{- else }}
@@ -147,22 +156,32 @@ pub fn service(store: Arc<dyn Store>, config: Config) -> Result<Service, ConfigE
     Service::new(store, config)?
         .with_permission_prefix(PERMISSION_PREFIX)?
         .with_routes(routes())
+{{- if .Identity.NoPasswords }}
+        .without_passwords()
+{{- end }}
         .with_registration(registration())?
         .with_role_review(role_review())
 {{- else if .Identity.Registration }}
     Service::new(store, config)?
         .with_permission_prefix(PERMISSION_PREFIX)?
         .with_routes(routes())
+{{- if .Identity.NoPasswords }}
+        .without_passwords()
+{{- end }}
         .with_registration(registration())
 {{- else if .Identity.RoleReview }}
     Service::new(store, config)?
         .with_permission_prefix(PERMISSION_PREFIX)?
         .with_routes(routes())
+{{- if .Identity.NoPasswords }}
+        .without_passwords()
+{{- end }}
         .with_role_review(role_review())
 {{- else }}
     Ok(Service::new(store, config)?
         .with_permission_prefix(PERMISSION_PREFIX)?
-        .with_routes(routes()))
+        .with_routes(routes()){{ if .Identity.NoPasswords }}
+        .without_passwords(){{ end }})
 {{- end }}
 }
 {{- if .HasDirectorySync }}

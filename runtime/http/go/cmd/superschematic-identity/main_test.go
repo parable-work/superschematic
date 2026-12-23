@@ -322,6 +322,52 @@ func TestBootstrapAtATerminal(t *testing.T) {
 	checkAdministrator(t, identity.SQLite, path, cfg)
 }
 
+// TestBootstrapWithoutAPassword: --no-password reads no password and makes
+// an administrator who has none, whom a service without passwords finds by
+// login and issues a session.
+func TestBootstrapWithoutAPassword(t *testing.T) {
+	path := newSQLite(t)
+	invoke(t, "", nil, &fakeTerminal{}, append(adminArgs("sqlite:"+path, ""), "--no-password")...).
+		expect(t, exitOK, "created user alice@example.com (", ", named Alice Admin, who holds role admin and has no password\n")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	descriptor, err := os.ReadFile(descriptorPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := identity.NewSQLStore(db, identity.SQLite, descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := identity.New(store, identity.Config{}, identity.WithoutPasswords())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	id, found, err := svc.UserOfLogin(ctx, "alice@example.com")
+	if err != nil || !found {
+		t.Fatalf("no user has the administrator's login (%v)", err)
+	}
+	issued, err := svc.IssueSession(ctx, id, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller, err := svc.AuthenticateToken(ctx, issued.Token, identity.TransportBearer)
+	if err != nil || !slices.Equal(caller.Permissions, []string{"identity", "orders.read"}) {
+		t.Errorf("the administrator holds %v (%v), want identity and orders.read", caller.Permissions, err)
+	}
+	if rec, err := store.FindCredential(ctx, id); err != nil || rec.PasswordHash != "" {
+		t.Errorf("the administrator's password hash is %q (%v), want none", rec.PasswordHash, err)
+	}
+
+	config, _ := lowCostConfig(t)
+	invoke(t, "", nil, nil, append(adminArgs("sqlite:"+newSQLite(t), config), "--no-password")...).
+		expect(t, exitUsage, "--config sets the cost of the password's hash, and --no-password sets no password; give one")
+}
+
 // TestBootstrapRefuses: bootstrap refuses, writing nothing and printing no
 // password, flags it cannot run with (exit 2), and a password outside
 // Auth.Password's rule, standard input without one, a descriptor without a

@@ -983,6 +983,9 @@ type IdentityInfo struct {
 	// (#815): "Code" or "Trusted", the runtime's EmailConfirmation variant,
 	// or empty for none.
 	EmailConfirmation string
+	// NoPasswords is the API's @userSessions({ passwords: false }): the
+	// service is built without_passwords.
+	NoPasswords bool
 	// ExternalSignIn reports whether the project's auth provider signs its
 	// users in (#1323, apigen.ExternalUserProvider): the service then
 	// authenticates with auth_provider::external_sign_in alone.
@@ -1016,6 +1019,7 @@ type IdentityOAuthInfo struct {
 	MetadataDocuments bool
 	Registration      bool
 	ConsentPath       string
+	SignInPath        string
 	SessionsPath      string
 }
 
@@ -1612,6 +1616,7 @@ func identityOf(schema *ir.Schema, opts Options, hasAuth bool, registration *ir.
 		ScalarRegistry:   names.ScalarRustRegistryExpr(),
 		Registration:     registration,
 		RoleReview:       roleReview,
+		NoPasswords:      schema.NoPasswords(),
 	}
 	if cfg := apigen.IdentityOAuth(schema); cfg != nil {
 		o := cfg.OAuth
@@ -1622,6 +1627,7 @@ func identityOf(schema *ir.Schema, opts Options, hasAuth bool, registration *ir.
 			MetadataDocuments: o.MetadataDocuments(),
 			Registration:      o.Registration(),
 			ConsentPath:       o.ConsentPath,
+			SignInPath:        o.SignInPath,
 			SessionsPath:      cfg.UserSessionsPath(),
 		}
 		info.OAuthAdministration = apigen.IdentityOAuthAdministration(schema)

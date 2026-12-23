@@ -38,6 +38,8 @@ export const OAUTH_TOKEN_LENGTH = OAUTH_ACCESS_TOKEN_PREFIX.length + TOKEN_LENGT
 
 /** How a session travels: the Authorization header or the cookie. It is also LoginInput's session member. */
 export type Transport = 'bearer' | 'cookie';
+/** Transport by the contract's name for it, as login's session and issueSession take it. */
+export type SessionTransport = Transport;
 
 /** Returns a new session token: TOKEN_BYTES random bytes from random (node:crypto's when absent), in base64url without padding. */
 export function newToken(random: (size: number) => Uint8Array = randomBytes): string {

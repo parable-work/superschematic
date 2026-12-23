@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 use crate::ApiError;
 
 use super::directory::DirectorySettings;
-use super::errors::{forbidden, pending_approval, store_failure};
+use super::errors::{forbidden, pending_approval, store_failure, DISABLED_MESSAGE};
 use super::service::Clock;
 use super::store::{
     ExternalSubject, ExternalUserRecord, LoginIdentityTrust, NewUser, NewUserGrants, Store,
@@ -99,7 +99,6 @@ const EMAIL_TAKEN: &str =
     "A user has the token's email address as their login already, and this sign-in is not linked to them";
 const CLIENT_TOKEN: &str = "The token is a client's own, and only a person signs in as a user";
 const NOT_IN_DIRECTORY: &str = "The issuer's directory has not added the user here";
-const DISABLED: &str = "The user is disabled";
 
 /// The address and the name a token would change its user's to.
 type Changes = (Option<String>, Option<String>);
@@ -195,7 +194,7 @@ impl ExternalUsers {
         };
         let user = record.user;
         if user.disabled {
-            return Err(forbidden(DISABLED));
+            return Err(forbidden(DISABLED_MESSAGE));
         }
         if user.pending {
             return Err(pending_approval());

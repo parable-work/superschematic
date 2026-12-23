@@ -152,6 +152,18 @@ func TestTheIdentityPagesAreWrittenAsDeclared(t *testing.T) {
 		t.Errorf("pages.identity false: identity pages written %v, log:\n%s", ok, log)
 	}
 
+	noPasswords := identityPagesCopy(t, func(schema string) string {
+		return strings.Replace(schema, "userSessions: {}", "userSessions: { noPasswords: true }", 1)
+	})
+	refused := "  - topcoat: no sign-in, account, users or roles pages under /console: they sign people in with a password, which this API's @userSessions({ passwords: false }) does not take\n"
+	if log, _, ok := build(noPasswords, pagesOutputs()); ok || !strings.Contains(log, refused) {
+		t.Errorf("@userSessions({ passwords: false }): identity pages written %v, log:\n%s", ok, log)
+	}
+	var discard strings.Builder
+	if _, err := buildDir(t, registry.DefaultNaming(), noPasswords, testpaths.TempDir(t), signUpOutputs(), &discard); err == nil || !strings.Contains(err.Error(), "pages.identity.signUp registers users with a password") {
+		t.Errorf("@userSessions({ passwords: false }) with pages.identity.signUp: %v", err)
+	}
+
 	taken := identityPagesCopy(t, func(schema string) string {
 		return strings.ReplaceAll(schema, "restPath: notes", "restPath: users")
 	})

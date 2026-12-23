@@ -1,0 +1,30 @@
+[package]
+name = "schemas-fixture-issued-sessions-api-api"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99.0"
+
+# The doc comments carry the schema's descriptions, which are text, not
+# examples: no doctest runs them (#1223).
+[lib]
+doctest = false
+
+[features]
+default = ["server"]
+# The HTTP server transport (build_router, axum, and tokio). Turn off with
+# `default-features = false` for hostless `Api::handle` builds (D116).
+server = ["dep:axum", "dep:tokio", "superschematic-http-runtime/server"]
+# The identity store's SQL client (D50): a service turns one on, or binds a
+# client of its own (`runtime::identity::Client`).
+identity-postgres = ["superschematic-http-runtime/identity-postgres"]
+identity-sqlite = ["superschematic-http-runtime/identity-sqlite"]
+
+[dependencies]
+async-trait = "0.1.89"
+axum = { version = "0.8.9", features = ["json", "matched-path"], optional = true }
+http = "1"
+serde_json = "1.0.149"
+tokio = { version = "1.52.2", features = ["macros", "rt-multi-thread"], optional = true }
+superschematic-http-runtime = { path = "../../../../runtime/http/rust", default-features = false, features = ["identity"] }
+schemas-fixture-issued-sessions-api-types = { path = "../../types/rust/fixture-issued-sessions-api" }
+superscalar = { path = "../../../../third_party/superscalar/crates/core" }

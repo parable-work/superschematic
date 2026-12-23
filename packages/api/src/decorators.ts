@@ -711,7 +711,15 @@ export function source(_target: unknown): ClassDecorator {
  * The routes @userSessions adds. `path` prefixes them, "auth" by default.
  * `login`, true by default, adds login, logout and changePassword; false
  * leaves me and capabilities, for an API whose users sign in through
- * another API of the same authDb. `register`, false by default, adds
+ * another API of the same authDb. `passwords`, true by default, says
+ * whether the API takes passwords; false is for a project that signs
+ * people in itself, at Google or Okta for one, and starts their session
+ * with the identity service's issueSession. The API then has no login,
+ * register or changePassword, @userAdministration has no setUserPassword
+ * and its createUser takes no password, and the identity runtime checks
+ * and stores none. logout, me, capabilities, listSessions, revokeSession
+ * and the routes of `apiKeys`, `oauth` and `emailConfirmation` stay.
+ * `register`, false by default, adds
  * register, which anyone may call, and needs the login; the
  * RegistrationConfig members shape it. `apiKeys`, false by default, adds
  * createApiKey, listApiKeys and revokeApiKey (D114), with which a user
@@ -735,6 +743,7 @@ export type UserSessionsConfig =
   | {
       readonly path?: string;
       readonly login?: true;
+      readonly passwords?: boolean;
       readonly register?: false;
       readonly apiKeys?: boolean;
       readonly oauth?: boolean | OAuthConfig;
@@ -743,6 +752,7 @@ export type UserSessionsConfig =
   | ({
       readonly path?: string;
       readonly login?: true;
+      readonly passwords?: true;
       readonly register: true;
       readonly apiKeys?: boolean;
       readonly oauth?: boolean | OAuthConfig;
@@ -751,6 +761,7 @@ export type UserSessionsConfig =
   | {
       readonly path?: string;
       readonly login: false;
+      readonly passwords?: true;
       readonly register?: false;
     };
 
@@ -792,6 +803,12 @@ export type RegistrationConfig = {
  * - `consentPath`: the project's own consent page, a path from the site's
  *   origin or a URL, which takes `?request=<id>` and drives the consent
  *   routes; the runtime's page by default.
+ * - `signInPath`: with `passwords: false`, the path on the API's own
+ *   origin that signs a person in, such as "/auth/start". The runtime's
+ *   consent page sends a browser with no session there with
+ *   `?return_to=<path>`, the page's own path, to go back to once the
+ *   session cookie is set. Without it the page asks the person to sign in
+ *   and open the link again. It takes no `consentPath`.
  */
 export type OAuthConfig = {
   readonly accessTokenTtlSeconds?: number;
@@ -799,6 +816,7 @@ export type OAuthConfig = {
   readonly grantMaxTtlSeconds?: number;
   readonly clients?: { readonly metadataDocuments?: boolean; readonly registration?: boolean };
   readonly consentPath?: string;
+  readonly signInPath?: string;
 };
 
 /**
@@ -833,7 +851,8 @@ export type UserAdministrationConfig = {
  * superschematic adds login, logout, me, capabilities and changePassword
  * under the path, register with `register: true`, the API key routes
  * with `apiKeys: true`, and the OAuth consent and connected-app routes
- * with `oauth`. The identity runtime
+ * with `oauth`. With `passwords: false` it adds no route that takes a
+ * password. The identity runtime
  * serves them, so the implementation has no method for them. The API's
  * authDb must name a DB schema with a User table, and an API takes one
  * such class. The class takes no Authenticated or Encrypted base and no
@@ -847,7 +866,8 @@ export function userSessions(_cfg?: UserSessionsConfig): ClassDecorator {
  * The user model's administration routes, on a class with no methods:
  * superschematic adds the routes that create, list, disable and enable
  * users and set a password; list, create, update and delete roles; and
- * grant and revoke them. Each needs a permission under the naming key
+ * grant and revoke them. Beside `@userSessions({ passwords: false })` none
+ * takes or sets a password. Each needs a permission under the naming key
  * identity_permission_prefix: identity.users.read or .users.write,
  * identity.roles.read or .roles.write. The identity runtime serves them,
  * so the implementation has no method for them. The API's authDb must name

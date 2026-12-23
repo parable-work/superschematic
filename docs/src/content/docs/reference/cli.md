@@ -2054,6 +2054,7 @@ superschematic identity bootstrap --descriptor ./schemas/dist/types/go/shop-db/i
 | `--database-url` | `$DATABASE_URL` | the database URL |
 | `--dialect` | the URL's | `postgres` or `sqlite` |
 | `--config` | the runtime's cost | an identity config JSON file |
+| `--no-password` | off | create the administrator with no password, for a project that signs people in itself; nothing is read from standard input, and `--config` is refused beside it |
 | `--descriptor` | none | the identity descriptor file, in place of a service directory |
 | `--naming` | `<db-service-dir>/../../superschematic.toml` | naming config file; the command reads it and the runner does not |
 
@@ -2082,7 +2083,10 @@ pipe it in. It must be an `Auth.Password`, 8 to 128 characters. It is
 hashed with argon2id at the cost the identity config file `--config`
 sets under `password.argon2`, else at the runtime's default. The runner
 prints the role and the user it created, with their ids, and never the
-password or its hash. It exits 0 when it created them, 1 when it refused
+password or its hash. With `--no-password` it asks for none, and the user
+has none: a project whose API has
+[`passwords: false`](/superschematic/guides/users-and-sessions/#serve-sessions-without-passwords)
+signs them in by its own code. It exits 0 when it created them, 1 when it refused
 or failed, and 2 for flags it cannot run with.
 
 ```

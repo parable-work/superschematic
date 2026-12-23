@@ -42,7 +42,7 @@ use crate::response::error_bytes_response;
 use crate::{request_ids, OperationInfo, RouteControls, RouterOptions};
 
 use super::cross_origin::request_host;
-use super::oauth::{AuthorizeOutcome, OAuthAnswer};
+use super::oauth::{AuthorizeOutcome, ConsentSignIn, OAuthAnswer};
 use super::oauth_protocol::{
     bearer_challenge, discovery_paths, parse_form_urlencoded, public_base_of, OAUTH_AUTHORIZE_PATH,
     OAUTH_CONSENT_PATH, OAUTH_REGISTER_PATH, OAUTH_REVOKE_PATH, OAUTH_TOKEN_PATH,
@@ -637,7 +637,11 @@ fn handle_consent_bytes(service: &Service, parts: &Parts) -> http::Response<Byte
     let base = oauth_base_of(service, parts);
     let nonce = random_nonce();
     let api = format!("{base}{ROUTES_PREFIX}/{}", oauth.sessions_path());
-    html_page(StatusCode::OK, consent_page(&nonce, &api), &nonce)
+    let page = match oauth.consent_sign_in(service, &base) {
+        None => consent_page(&nonce, &api),
+        Some(sign_in) => consent_page_without_passwords(&nonce, &api, &sign_in),
+    };
+    html_page(StatusCode::OK, page, &nonce)
 }
 
 fn random_nonce() -> String {
@@ -755,6 +759,48 @@ fn html_page(status: StatusCode, body: String, nonce: &str) -> http::Response<By
     response
 }
 
+/// The consent page's sign-in form, for an API with a login.
+const LOGIN_FORM: &str = r#"<form class="card" id="login" hidden>
+<h1>Sign in to continue</h1>
+<p>An app asks to connect to your account.</p>
+<label>Login <input type="text" id="login-name" autocomplete="username" required></label>
+<label>Password <input type="password" id="login-password" autocomplete="current-password" required></label>
+<p class="error" id="login-error" hidden></p>
+<div class="row"><button class="primary" type="submit">Sign in</button></div>
+</form>"#;
+
+const LOGIN_SCRIPT: &str = r"  $('login').addEventListener('submit', async event => {
+    event.preventDefault();
+    const answer = await call('POST', '/login', { login: $('login-name').value, password: $('login-password').value, session: 'cookie' });
+    if (answer.status !== 200) {
+      $('login-error').textContent = answer.status === 429 ? 'Too many attempts; wait a minute.' : 'The login or the password is not right.';
+      $('login-error').hidden = false;
+      return;
+    }
+    await load();
+  });";
+
+/// What the page shows in the form's place for an API that takes no
+/// passwords.
+const SIGN_IN_CARD: &str = r#"<div class="card" id="login" hidden>
+<h1>Sign in to continue</h1>
+<p>An app asks to connect to your account.</p>
+__SIGN_IN_TEXT__
+</div>"#;
+
+const SIGN_IN_SCRIPT: &str = r"  const signIn = () => {
+    show('login');
+    if (config.signIn.path === null) return;
+    const target = config.signIn.path + '?return_to=' + encodeURIComponent(config.signIn.returnTo + encodeURIComponent(id));
+    $('sign-in').href = target;
+    const key = 'oauth-sign-in:' + id;
+    try {
+      if (sessionStorage.getItem(key) !== null) return;
+      sessionStorage.setItem(key, 'sent');
+    } catch { return; }
+    location.assign(target);
+  };";
+
 const CONSENT_PAGE_TEMPLATE: &str = r##"<!doctype html>
 <html lang="en">
 <head>
@@ -786,14 +832,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 <body>
 <main>
 <div class="card" id="loading"><p>Loading...</p></div>
-<form class="card" id="login" hidden>
-<h1>Sign in to continue</h1>
-<p>An app asks to connect to your account.</p>
-<label>Login <input type="text" id="login-name" autocomplete="username" required></label>
-<label>Password <input type="password" id="login-password" autocomplete="current-password" required></label>
-<p class="error" id="login-error" hidden></p>
-<div class="row"><button class="primary" type="submit">Sign in</button></div>
-</form>
+__SIGN_IN__
 <form class="card" id="consent" hidden>
 <h1 id="title"></h1>
 <p id="who"></p>
@@ -831,7 +870,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
   const load = async () => {
     show('loading');
     const answer = await call('GET', '/oauth/requests/' + encodeURIComponent(id));
-    if (answer.status === 401) { show('login'); $('login-name').focus(); return; }
+    if (answer.status === 401) { __UNAUTHENTICATED__ return; }
     if (answer.status !== 200 || !answer.json || !answer.json.data) {
       fail(answer.status === 404 ? 'This request has ended or was answered already. Start again from the app.' : 'This request could not be read.');
       return;
@@ -862,16 +901,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
     $('none').hidden = request.held.length > 0;
     show('consent');
   };
-  $('login').addEventListener('submit', async event => {
-    event.preventDefault();
-    const answer = await call('POST', '/login', { login: $('login-name').value, password: $('login-password').value, session: 'cookie' });
-    if (answer.status !== 200) {
-      $('login-error').textContent = answer.status === 429 ? 'Too many attempts; wait a minute.' : 'The login or the password is not right.';
-      $('login-error').hidden = false;
-      return;
-    }
-    await load();
-  });
+__SIGN_IN_SCRIPT__
   const decide = async verb => {
     const body = { nonce: request.nonce };
     if (verb === 'approve') body.permissions = [...$('permissions').querySelectorAll('input:checked')].map(box => box.value);
@@ -893,13 +923,47 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 </html>
 "##;
 
+fn consent_config(config: &Value) -> String {
+    serde_json::to_string(config)
+        .unwrap_or_else(|_| "{}".to_owned())
+        .replace('<', "\\u003c")
+}
+
 /// The runtime's default consent page, with CSP `nonce` and session API URL
 /// `api`.
 pub fn consent_page(nonce: &str, api: &str) -> String {
-    let config = serde_json::to_string(&json!({ "api": api }))
-        .unwrap_or_else(|_| "{}".to_owned())
-        .replace('<', "\\u003c");
     CONSENT_PAGE_TEMPLATE
+        .replace("__SIGN_IN__", LOGIN_FORM)
+        .replace("__SIGN_IN_SCRIPT__", LOGIN_SCRIPT)
+        .replace(
+            "__UNAUTHENTICATED__",
+            "show('login'); $('login-name').focus();",
+        )
         .replace("__NONCE__", nonce)
-        .replace("__CONFIG__", &config)
+        .replace("__CONFIG__", &consent_config(&json!({ "api": api })))
+}
+
+/// [`consent_page`] for an API that takes no passwords. It has no form: a
+/// person with no session goes to `sign_in`'s path with `?return_to`, the
+/// page's own path, once, and then sees a link to it, so a sign-in that
+/// starts no session does not send them around again. Without a path it says
+/// to sign in and open the link again.
+pub fn consent_page_without_passwords(nonce: &str, api: &str, sign_in: &ConsentSignIn) -> String {
+    let text = match &sign_in.path {
+        None => "<p>Sign in to this site, then open this page again.</p>",
+        Some(_) => r#"<p><a id="sign-in">Sign in</a></p>"#,
+    };
+    let config = json!({
+        "api": api,
+        "signIn": { "path": sign_in.path, "returnTo": sign_in.return_to },
+    });
+    CONSENT_PAGE_TEMPLATE
+        .replace(
+            "__SIGN_IN__",
+            &SIGN_IN_CARD.replace("__SIGN_IN_TEXT__", text),
+        )
+        .replace("__SIGN_IN_SCRIPT__", SIGN_IN_SCRIPT)
+        .replace("__UNAUTHENTICATED__", "signIn();")
+        .replace("__NONCE__", nonce)
+        .replace("__CONFIG__", &consent_config(&config))
 }

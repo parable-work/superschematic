@@ -151,6 +151,48 @@ func TestExpandRoutesWithoutLogin(t *testing.T) {
 	}
 }
 
+// TestExpandRoutesWithoutPasswords: passwords: false leaves out every
+// operation that takes a password, on the administration set too, whose
+// createUser is then a tool as createRole is and takes a login and a name.
+func TestExpandRoutesWithoutPasswords(t *testing.T) {
+	sessions := &ir.UserSessionsConfig{NoPasswords: true, APIKeys: true, OAuth: &ir.IdentityOAuthConfig{}}
+	api := routesAPI(sessions, &ir.UserAdministrationConfig{APIKeys: true})
+	ExpandRoutes(api, routesDB(), ir.DefaultIdentityPermissionPrefix)
+	all := routesAPI(&ir.UserSessionsConfig{APIKeys: true, OAuth: &ir.IdentityOAuthConfig{}}, &ir.UserAdministrationConfig{APIKeys: true})
+	ExpandRoutes(all, routesDB(), ir.DefaultIdentityPermissionPrefix)
+	for i, dropped := range [][]string{{ir.IdentityOpLogin, ir.IdentityOpChangePassword}, {ir.IdentityOpSetUserPassword}} {
+		got := routesOf(t, api.OperationSets[i])
+		var want []route
+		for _, r := range routesOf(t, all.OperationSets[i]) {
+			if slices.Contains(dropped, r.name) {
+				continue
+			}
+			if r.name == ir.IdentityOpCreateUser {
+				r.hidden = false
+			}
+			want = append(want, r)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s with passwords: false:\n got %+v\nwant %+v", api.OperationSets[i].Name, got, want)
+		}
+	}
+	for _, name := range []string{ir.IdentityLoginInputType, ir.IdentityLoginResultType, ir.IdentityRegisterInputType, ir.IdentityChangePasswordInputType, ir.IdentitySetPasswordInputType} {
+		if api.Types[name] != nil {
+			t.Errorf("%s added with passwords: false", name)
+		}
+	}
+	for name, td := range api.Types {
+		for _, fd := range td.Fields {
+			if fd.TypeRef.Name == "Auth.Password" || fd.Name == "password" {
+				t.Errorf("%s.%s takes a password", name, fd.Name)
+			}
+		}
+	}
+	if len(api.Enums) != 0 {
+		t.Errorf("enums = %v, want none: no input takes a session", api.Enums)
+	}
+}
+
 // TestExpandRoutesWithoutRegister: the default config has no register,
 // and so no RegisterInput.
 func TestExpandRoutesWithoutRegister(t *testing.T) {

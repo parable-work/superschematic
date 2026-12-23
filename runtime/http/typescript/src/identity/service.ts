@@ -16,7 +16,10 @@ import { clearCookie, sessionCookie } from './cookie.js';
 import { crossOriginAllowed, type CrossOriginRequest } from './crossorigin.js';
 import {
   API_KEY_NOT_HELD_MESSAGE,
+  DISABLED_MESSAGE,
+  EXTERNAL_SESSIONS_MESSAGE,
   FieldErrors,
+  NO_PASSWORDS_MESSAGE,
   OAUTH_TOKEN_NOT_HELD_MESSAGE,
   SELF_APPROVAL_MESSAGE,
   SESSION_ONLY_MESSAGE,
@@ -52,7 +55,7 @@ import {
   type LoginIdentityTrust,
   type StoredLoginIdentity,
 } from './store.js';
-import { apiKeyHint, extractCredential, hashToken, isApiKey, isOAuthAccessToken, newApiKey, newToken, type Transport } from './token.js';
+import { apiKeyHint, extractCredential, hashToken, isApiKey, isOAuthAccessToken, newApiKey, newToken, type SessionTransport, type Transport } from './token.js';
 import { OAuthServer, type OAuthOptions } from './oauth.js';
 import { userDirectory, type UserDirectory } from './directory.js';
 import { ExternalUsers, type ExternalCaller, type ExternalSignIn } from './external.js';
@@ -180,7 +183,8 @@ export interface IdentitySession {
 export interface CreateUserInput {
   readonly login: string;
   readonly name?: string;
-  readonly password: string;
+  /** Required, and refused by a service without passwords (IdentityServiceOptions.passwords). */
+  readonly password?: string;
 }
 
 export interface SetPasswordInput {
@@ -358,6 +362,16 @@ export interface IdentityServiceOptions {
   readonly capabilities?: (principal: IdentityPrincipal) => Readonly<Record<string, boolean>> | Promise<Readonly<Record<string, boolean>>>;
   /** How register admits users (D81); open registration with no roles when absent. */
   readonly registration?: RegistrationOptions;
+  /**
+   * Whether the service takes passwords; true when absent. false is the
+   * API's @userSessions({ passwords: false }): it checks no password and
+   * stores none, for a server that verifies who a person is itself and
+   * starts their session with issueSession. login, register,
+   * changePassword, setUserPassword and resetPassword refuse with 403
+   * forbidden whatever a user's credential holds, createUser makes a user
+   * with no password, and identityRoutes leaves their routes out.
+   */
+  readonly passwords?: boolean;
   /**
    * Turns on the session set's API key operations (D114), as the API's
    * @userSessions({ apiKeys: true }) declares them: createApiKey,
@@ -602,6 +616,8 @@ export class IdentityService {
   private readonly dummy: Promise<string>;
   /** How register admits users. */
   readonly registration: RegistrationOptions;
+  /** Whether the service takes passwords (IdentityServiceOptions.passwords). */
+  readonly passwords: boolean;
   /** Whether the session set's API key operations are turned on (IdentityServiceOptions.apiKeys). */
   readonly apiKeys: boolean;
   /** Whether the administration set's API key operations are turned on (IdentityServiceOptions.apiKeyAdministration). */
@@ -637,6 +653,10 @@ export class IdentityService {
     this.routes = [...(options.routes ?? [])];
     this.capabilitiesOf = options.capabilities;
     this.registration = checkRegistration(options.registration ?? {});
+    this.passwords = options.passwords !== false;
+    if (this.passwords && options.oauth?.signInPath !== undefined) {
+      throw new Error('identity: oauth.signInPath needs passwords: false, without which the consent page has a sign-in form of its own');
+    }
     this.apiKeys = options.apiKeys === true;
     this.apiKeyAdministration = options.apiKeyAdministration === true;
     if (options.roleReview) {
@@ -652,6 +672,7 @@ export class IdentityService {
     this.oauth = options.oauth
       ? new OAuthServer(
           {
+            passwords: this.passwords,
             store: this.store,
             config: this.config,
             now: () => this.now(),
@@ -683,7 +704,7 @@ export class IdentityService {
         })
       : undefined;
     this.params = this.config.password.argon2;
-    this.dummy = dummyHash(this.params);
+    this.dummy = this.passwords ? dummyHash(this.params) : Promise.resolve('');
     // A failure surfaces on the first login that needs the hash.
     this.dummy.catch(() => undefined);
   }
@@ -713,6 +734,11 @@ export class IdentityService {
     return crossOriginAllowed(this.config.trustedOrigins, request);
   }
 
+  /** Refuses with 403 forbidden on a service that takes no passwords (IdentityServiceOptions.passwords). */
+  requirePasswords(): void {
+    if (!this.passwords) throw identityForbidden(NO_PASSWORDS_MESSAGE);
+  }
+
   private async verifyDummy(password: string): Promise<void> {
     await verifyPassword(await this.dummy, password, this.params);
   }
@@ -727,6 +753,7 @@ export class IdentityService {
    * at the config's.
    */
   async login(input: LoginInput): Promise<IssuedSession> {
+    this.requirePasswords();
     const f = new FieldErrors();
     const transport = transportOf(input.session, f);
     if (input.login === '') f.add('login', 'required', 'login is required');
@@ -762,6 +789,54 @@ export class IdentityService {
   }
 
   /**
+   * Starts a session for the user with the id userId, as login does once
+   * the password verifies: it is for server code that has verified who the
+   * person is itself, at an identity provider for one. It reads and writes
+   * no password and ends no other session, and writes the login's channel
+   * identity as a login does (#815). A 'cookie' session's token goes into
+   * the Set-Cookie value sessionCookie(token) answers.
+   *
+   * It has no caller to authorize, so no route may reach it with a user id
+   * the request chose. An unknown user is 404 not_found, a disabled one
+   * 403 forbidden, and one who waits for approval 403 pending_approval
+   * (D81). A service whose auth provider signs its users in
+   * (IdentityServiceOptions.signIn) accepts no session of its own, so it
+   * refuses with 403 forbidden.
+   */
+  async issueSession(userId: string, transport: SessionTransport = 'bearer'): Promise<IssuedSession> {
+    if (this.signIn) throw identityForbidden(EXTERNAL_SESSIONS_MESSAGE);
+    const f = new FieldErrors();
+    const travels = transportOf(transport, f);
+    f.throwIfAny();
+    let user: StoredUser;
+    try {
+      // As login does, without the roles, which a tenant's request reads.
+      user = (await this.store.findCredential(userId)).user;
+    } catch (error) {
+      throw storeProblem(error, 'User');
+    }
+    if (user.disabled) throw identityForbidden(DISABLED_MESSAGE);
+    if (user.pending) throw pendingApproval();
+    await this.loginIdentity(user.id);
+    return this.issue(user, travels);
+  }
+
+  /**
+   * The id of the user whose login is login, and undefined for a login of
+   * no user, one the login scalar refuses included. It has no caller to
+   * authorize: it is for server code that has verified the login itself,
+   * such as a sign-in callback about to call issueSession.
+   */
+  async userOfLogin(login: string): Promise<string | undefined> {
+    try {
+      return (await this.store.findLogin(login)).user.id;
+    } catch (error) {
+      if (isStoreError(error, 'not_found') || isStoreError(error, 'invalid_login')) return undefined;
+      throw error;
+    }
+  }
+
+  /**
    * The user's live email identity for their login, written with the
    * service's trust when they have none (#815); null when the store keeps
    * no channel identities or the login is no email address.
@@ -778,6 +853,7 @@ export class IdentityService {
    * administrator (D81). A taken login is 409 conflict.
    */
   async register(input: RegisterInput): Promise<Registered> {
+    this.requirePasswords();
     const f = new FieldErrors();
     const transport = transportOf(input.session, f);
     if (input.login === '') f.add('login', 'required', 'login is required');
@@ -794,13 +870,14 @@ export class IdentityService {
     return { pending: false, user: sessionUserOf(user), session: await this.issue(user, transport) };
   }
 
+  /** Creates a user with password's hash, or with none on a service without passwords. */
   private async createStoredUser(
     login: string,
     name: string,
     password: string,
     registration: Pick<NewUser, 'pending' | 'roles' | 'first' | 'identityTrust'> = { identityTrust: this.identityTrust }
   ): Promise<StoredUser> {
-    const hash = await hashPassword(password, this.params);
+    const hash = this.passwords ? await hashPassword(password, this.params) : '';
     try {
       return await this.store.createUser({ login, name, passwordHash: hash, at: this.now(), ...registration });
     } catch (error) {
@@ -1038,6 +1115,7 @@ export class IdentityService {
    * The user's API keys live on. An API key's principal is 403 forbidden.
    */
   async changePassword(p: IdentityPrincipal, input: ChangePasswordInput): Promise<void> {
+    this.requirePasswords();
     sessionOnly(p);
     const f = new FieldErrors();
     checkPasswordField(f, 'current', input.current);
@@ -1108,9 +1186,11 @@ export class IdentityService {
    * the code the notifier sent to the user's address was given back
    * (passwordReset in ./postgres, D153). It holds the password to the
    * service's rules, hashes it at the config's cost, and ends every
-   * session of the user. A user that does not exist is not_found.
+   * session of the user. A user that does not exist is not_found, and a
+   * service without passwords refuses with 403 forbidden.
    */
   async resetPassword(userId: string, password: string): Promise<void> {
+    this.requirePasswords();
     const f = new FieldErrors();
     checkPasswordField(f, 'password', password);
     f.throwIfAny();
@@ -1209,14 +1289,16 @@ export class IdentityService {
     if (!this.matcher(p.permissions, [this.permission(name)])) throw identityForbidden('Insufficient permissions');
   }
 
-  /** Creates a user with a password (users.write). */
+  /** Creates a user with a password (users.write), or with none on a service without passwords, which refuses one. */
   async createUser(p: IdentityPrincipal, input: CreateUserInput): Promise<IdentityUser> {
     this.require(p, PERMISSION_USERS_WRITE);
     const f = new FieldErrors();
     if (input.login === '') f.add('login', 'required', 'login is required');
-    checkPasswordField(f, 'password', input.password);
+    const password = input.password ?? '';
+    if (this.passwords) checkPasswordField(f, 'password', password);
+    else if (password !== '') f.add('password', 'unknown', NO_PASSWORDS_MESSAGE);
     f.throwIfAny();
-    return identityUserOf(await this.createStoredUser(input.login, input.name ?? '', input.password));
+    return identityUserOf(await this.createStoredUser(input.login, input.name ?? '', password));
   }
 
   /**
@@ -1296,6 +1378,7 @@ export class IdentityService {
    * the user's.
    */
   async setUserPassword(p: IdentityPrincipal, id: string, input: SetPasswordInput): Promise<void> {
+    this.requirePasswords();
     this.require(p, PERMISSION_USERS_WRITE);
     const f = new FieldErrors();
     checkPasswordField(f, 'password', input.password);

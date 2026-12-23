@@ -568,6 +568,13 @@ of the core user model. It does what the Go runtime's
   `Service::routes`, the axum handlers of `ir/identity_routes.go`; and
   `IdentityAuthenticator`, the router's `Authenticator`, so `admit`,
   `RouteControls` and `OperationInfo::admit` work unchanged
+- `Service::issue_session` starts the session `login` does, for server
+  code that has verified who the person is itself, and
+  `Service::user_of_login` finds the user. `issue_session` has no
+  caller, so no route may pass it an id a request chose. `Service::without_passwords`
+  makes a service that checks and stores no password: `login`,
+  `register`, `change_password`, `set_user_password` and `reset_password`
+  are 403, and its routes leave them out.
 - API keys (D114), over the `UserApiKey` table a descriptor's `apiKey`
   names: a bearer key authenticates as its user whenever the store has the
   table, with the user's roles narrowed to the permissions the key names,

@@ -323,6 +323,10 @@ name = "identity_email"
 required-features = ["server", "identity-sqlite"]
 
 [[test]]
+name = "identity_passwords"
+required-features = ["server", "identity-sqlite"]
+
+[[test]]
 name = "identity_registration"
 required-features = ["server", "identity-sqlite"]
 

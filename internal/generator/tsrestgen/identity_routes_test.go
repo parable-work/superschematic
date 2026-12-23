@@ -46,6 +46,9 @@ const (
 	// withEmailConfirmation is @userSessions({ emailConfirmation: true })
 	// (#815): sendEmailConfirmation and confirmEmail.
 	withEmailConfirmation
+	// withoutPasswords is @userSessions({ passwords: false, oauth: {
+	// signInPath } }), with the MCP endpoint.
+	withoutPasswords
 )
 
 // userRoutesFixture is fixture-user-routes-api in shape, with its authDb
@@ -76,6 +79,13 @@ func userRoutesFixture(t *testing.T, shape userRoutesShape) apiFixture {
 			}
 		}
 		loaderidentity.ExpandRoutes(schema, authDB, ir.DefaultIdentityPermissionPrefix)
+	case withoutPasswords:
+		for _, set := range schema.OperationSets {
+			if set.UserSessions != nil {
+				set.UserSessions = &ir.UserSessionsConfig{NoPasswords: true, OAuth: &ir.IdentityOAuthConfig{SignInPath: "/auth/start"}}
+			}
+		}
+		loaderidentity.ExpandRoutes(schema, authDB, ir.DefaultIdentityPermissionPrefix)
 	case withEmailConfirmation:
 		for _, set := range schema.OperationSets {
 			if set.UserSessions != nil {
@@ -92,7 +102,7 @@ func userRoutesFixture(t *testing.T, shape userRoutesShape) apiFixture {
 	if err != nil {
 		t.Fatalf("apigen.Generate: %v", err)
 	}
-	return apiFixture{name: userRoutesAPI, schema: schema, authDB: authDB, endpoints: endpoints, mcp: shape == withOAuth}
+	return apiFixture{name: userRoutesAPI, schema: schema, authDB: authDB, endpoints: endpoints, mcp: shape == withOAuth || shape == withoutPasswords}
 }
 
 // TestWriteAPIGoldenUserRoutes pins the package for

@@ -741,6 +741,13 @@ runtime's `identity` package, held to the same parity vectors
   `Authenticator`: the principal's subject is the user's id, its
   permissions the roles', and its claims carry the session id, login,
   name, transport and roles.
+- `issueSession(userId, transport)` starts the session `login` does, for
+  server code that has verified who the person is itself, and
+  `userOfLogin(login)` finds the user. `issueSession` has no caller, so
+  no route may pass it an id a request chose. `passwords: false` builds a
+  service that checks and stores no password: `login`, `register`,
+  `changePassword`, `setUserPassword` and `resetPassword` are 403, and
+  `identityRoutes` leaves their routes out.
 - An API key (D114) is `key_` and 43 characters of base64url, which a
   request carries as its bearer token wherever a session token goes, never
   in the cookie. It authenticates as its user whenever the store has the

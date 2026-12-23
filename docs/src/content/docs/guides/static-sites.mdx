@@ -492,6 +492,9 @@ the pages a Topcoat app has over them:
   (`session="bearer"` answers the token instead), and says why a sign-in
   fails: a wrong login or password, an account that waits for approval,
   or too many tries.
+  With `@userSessions({ passwords: false })` neither renders: the project
+  signs people in
+  [itself](/superschematic/guides/users-and-sessions/#sign-people-in-yourself).
 - `SignOut`, a button that ends the session.
 - `Account`: the caller's name, login, roles and permissions; a password
   change, which signs them out of every other session; their sessions,

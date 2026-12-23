@@ -72,6 +72,15 @@ export function notCovered(permissions: string[]): HttpProblem {
   return identityForbidden('No one administers a user holding a permission they do not hold', { permissions });
 }
 
+/** The 403 of an operation that takes a password on a service without them (IdentityServiceOptions.passwords), the same text in every runtime. */
+export const NO_PASSWORDS_MESSAGE = 'This API takes no passwords';
+
+/** The 403 of issueSession for a disabled user, the same text in every runtime. */
+export const DISABLED_MESSAGE = 'The user is disabled';
+
+/** The 403 of issueSession on a service whose auth provider signs its users in (#1323), the same text in every runtime. */
+export const EXTERNAL_SESSIONS_MESSAGE = 'This API issues no session: its auth provider signs its users in';
+
 // The refusals of the API key operations (D114), the same text in every
 // runtime.
 
