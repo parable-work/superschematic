@@ -229,6 +229,10 @@ func (ctx *validateContext) typeBody(typ TypeInfo) string {
 func (ctx *validateContext) sizeChecks(b *strings.Builder, field FieldInfo, path string) {
 	rustType, expr, indent := field.RustType, "field", 3
 	inner, optional := unwrapRustType(rustType, "Option<")
+	some := "Some(sized)"
+	if held, ok := unwrapRustType(inner, "Option<"); ok {
+		inner, some = held, "Some(Some(sized))"
+	}
 	if optional {
 		rustType, expr, indent = inner, "sized", indent+1
 	}
@@ -262,7 +266,7 @@ func (ctx *validateContext) sizeChecks(b *strings.Builder, field FieldInfo, path
 		return
 	}
 	if optional {
-		writeLine(b, indent-1, "if let Some(sized) = field {")
+		writeLine(b, indent-1, "if let "+some+" = field {")
 	}
 	b.WriteString(checks.String())
 	if optional {
@@ -276,12 +280,17 @@ func (ctx *validateContext) sizeChecks(b *strings.Builder, field FieldInfo, path
 func (ctx *validateContext) leafChecks(b *strings.Builder, field FieldInfo, rustType, expr, path string, indent, depth int) {
 	if inner, ok := unwrapRustType(rustType, "Option<"); ok {
 		value := fmt.Sprintf("value%d", depth)
+		some := "Some(" + value + ")"
+		// One pattern for both, which clippy asks for.
+		if held, ok := unwrapRustType(inner, "Option<"); ok {
+			inner, some = held, "Some("+some+")"
+		}
 		var body strings.Builder
 		ctx.leafChecks(&body, field, inner, value, path, indent+1, depth+1)
 		if body.Len() == 0 {
 			return
 		}
-		writeLine(b, indent, fmt.Sprintf("if let Some(%s) = %s {", value, expr))
+		writeLine(b, indent, fmt.Sprintf("if let %s = %s {", some, expr))
 		b.WriteString(body.String())
 		writeLine(b, indent, "}")
 		return

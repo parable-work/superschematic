@@ -34,6 +34,7 @@ type StreamFieldSpec struct {
 	OrderedKeys      bool // BTreeMap when true, HashMap when false
 	MapValOptional   bool // map values are Option<T>
 	Optional         bool // Rust struct field is Option<...>
+	KeepsNull        bool // Rust struct field is Option<Option<...>>, a null Some(None)
 	Required         bool // schema field is required
 	ElementRequired  bool // list/map element requiredness for scalar/enum
 	OmitEmpty        bool // @omitEmpty required list or map: skip validation when absent
@@ -152,6 +153,9 @@ func buildStreamTypeSpec(
 
 		optional := strings.HasPrefix(rf.RustType, "Option<")
 		innerType := unwrapOption(rf.RustType)
+		if rf.KeepsNull {
+			innerType = unwrapOption(innerType)
+		}
 		elemRustType := innerType
 		mapValOptional := false
 		if fv.IsMap {
@@ -180,6 +184,7 @@ func buildStreamTypeSpec(
 			OrderedKeys:      rf.OrderedKeys,
 			MapValOptional:   mapValOptional,
 			Optional:         optional,
+			KeepsNull:        rf.KeepsNull,
 			Required:         fv.Required,
 			ElementRequired:  fv.ElementRequired,
 			OmitEmpty:        fv.OmitEmpty,
@@ -854,6 +859,20 @@ func elemSlotValEnum(f StreamFieldSpec) string {
 
 func emitStreamFieldExtract(idx int, f StreamFieldSpec) string {
 	field := fmt.Sprintf("raw.f_%d", idx)
+	if !f.KeepsNull {
+		return emitStreamValueExtract(field, f)
+	}
+	slot := elemSlotValEnum(f)
+	switch {
+	case f.IsMap:
+		slot = "rt::stream::MapVal"
+	case f.IsArray:
+		slot = "rt::stream::ListVal"
+	}
+	return fmt.Sprintf("match %s { %s::Absent => None, sent => Some(%s) }", field, slot, emitStreamValueExtract("sent", f))
+}
+
+func emitStreamValueExtract(field string, f StreamFieldSpec) string {
 	wire := rustutil.Quote(f.WireName)
 	missingErr := fmt.Sprintf("return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field(%s)))", wire)
 
