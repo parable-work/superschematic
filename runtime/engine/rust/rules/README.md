@@ -1000,7 +1000,9 @@ writes. For each command:
    it answers the layout's spec of the type, or none for a type the layout
    lacks. A soft-deletable table's reads see its live rows alone (the
    layout's `live`), so a row the repository holds deleted is `not_found`
-   to the core. It records each answer with the locks it held when it read.
+   to the core, unless the read asks for a `deleted` one (#1360, Soft
+   deletes, below). It records each answer with the locks it held when it
+   read.
 3. For a lock key it takes the lock, on Postgres
    `pg_advisory_xact_lock(hashtextextended(key, 0))`, which the
    transaction holds until it ends, before the reads it guards. SQLite and
@@ -1041,15 +1043,18 @@ writes. For each command:
    sub-table rows, in order, skipping a deleted row's (an insert `ON
    CONFLICT (row, key) DO NOTHING`, an update of the values present and a
    delete, each held to one row, so one a raw write moved runs the command
-   again; an update with no values writes nothing); the deadline changes, in
-   order, skipping a deleted row's (an arm deletes the key's ready and
-   claimed messages and inserts one due at its time, a clear deletes them);
-   and, for each row a write deletes, every message of the row and, on a
-   hard delete, each of its uses' sub-table rows (SQLite enforces no foreign
-   key unless the connection turned it on). A soft-deleted row keeps its
+   again; an update with no values writes nothing); the events (below); for
+   each row a write deletes or purges, every deadline message of the row and,
+   on a hard delete and a purge, each of its uses' sub-table rows (SQLite
+   enforces no foreign key unless the connection turned it on); and the
+   deadline changes, in order, skipping those of a row that is no longer
+   there (an arm deletes the key's ready and claimed messages and inserts
+   one due at its time, a clear deletes them), so the deadline a soft delete
+   arms on its row stays (#1360). A soft-deleted row keeps its
    sub-table rows. A row a change command found gone (`Gone`) it applies in
    the row writes' place, with no fence and no count expected: the row's
-   deadline messages are deleted unless a live row of its key exists, and
+   deadline messages are deleted unless a live row of its key exists (those
+   its `keeps` names unless any row of its key does, #1360), and
    its sub-table rows unless any row of its key does, so a soft-deleted
    row keeps its sub-table rows and a row that came back keeps everything.
    It writes each event of the change set to its row's table's event queue
@@ -1108,6 +1113,44 @@ command's value of that field binds, live rows alone. A type the layout
 lacks answers no rows; a use or a field the layout lacks is refused as
 `internal`. On SQLite and D1 one made under a lock is checked as a linked
 read's page is.
+
+Soft deletes (#1360). A `row` read with `deleted` holds the row to its
+soft-delete column being set, and answers none for a table that has none.
+An `above` or `below` read is one recursive query over the column of the own
+field it names, which carries each row's key and depth alone and then reads
+the rows it answers: `above` walks live rows to `depth` rows, and `below`
+live rows, or soft-deleted ones reached through soft-deleted ones, to `depth`
+levels, each key once at its least depth and never the walk's own, so a cycle
+ends. The caller's filters are conditions on the rows answered and never on
+the walk. A read with `asCaller` alone goes by the host's read filter
+(`readFilter`), and one with `write` too by its write filter
+(`writeFilter`): a host that gives the first and not the second refuses the
+read as `internal`, since answering it by the read filter would let a delete
+take rows its caller may only read. On SQLite and D1 a walk made under a lock
+is checked in the unit by walking again: the same keys at the same versions
+and no others.
+
+A delete stamps every row of the command's type its change set deletes with
+the same columns and the same time, and with the owned fields each write
+gives. A restore clears the soft-delete column and the columns the host names
+beside it (`restoreClears`, a repository's `deletedBy`), sets the write's own
+and owned fields, and is held to the version and to the row being
+soft-deleted; the repository's encoding of the patch binds on the command's
+own row alone. A purge deletes a soft-deleted row held to its version. Writes
+of one kind that set the same columns to the same values go in one statement
+that names each row's key and version and is held to their number, as many
+rows to a statement as leave it under D1's 100 bound values, so a thousand
+rows are deleted in about twenty statements; on SQLite and D1 a hard delete
+and a purge take one statement each, since a foreign key's cascade is not in
+the number of rows changed there. A D1 batch counts as one query and may run
+30 seconds, which is what bounds a delete on D1, not a number of statements.
+
+A deadline a declaration names among its `purges` runs on a soft-deleted row,
+so no host looks for a live row before it runs one, and a change set with no
+writes spends its message. When the core answers `not_found` for such a
+deadline the message is spent as `gone` only when no row of the key is left,
+deleted or live. Every row a command deletes or restores wakes its table's
+search queue and change queue; a row it purges the search queue alone.
 
 A command's `preconditions` pass through the adapter as the command's
 member, from the repository's option to the core: the adapter maps no
