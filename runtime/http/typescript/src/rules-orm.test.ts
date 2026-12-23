@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from 'bun:test';
 import pg from 'pg';
 import { ormOf } from './orm-postgres';
-import { NotFoundError, type Clauses, type Orm, type OrmDefinition, type TableDefinition, type WriteOptions } from './orm';
+import { NotFoundError, VersionConflictError, type Clauses, type Orm, type OrmDefinition, type TableDefinition, type WriteOptions } from './orm';
 import { RulesRefusal, withRulesCore, type BehaviorEvents, type CoreReadRequest, type CoreRowWrite, type RulesCallOptions, type RulesCore, type RulesLayout, type RulesTableCallOptions } from './rules';
 import { bumpVersion, rulesCore, rulesDsn } from './rules.testing';
 import { uuidToDb } from './uuid';
@@ -895,5 +895,196 @@ describe.skipIf(rulesCore === undefined || rulesDsn === '')('an upsert of a tabl
       ['inserted', 's8', 'Bowl', 1],
       ['updated', 's6', 'Vase', 3],
     ]);
+  });
+});
+
+// A table whose rows hang below one another, a caller's audience on each
+// (#1360), over a core this test writes: Nest's delete takes the rows right
+// below along, its restore brings them back, and its deadline purges them.
+const leafColumns = '"id", "title", "parent_id", "readers", "editors", "agents", "updated_by", "deleted_at", "deleted_by", "_version"';
+const leafTable: TableDefinition = {
+  ...orderTable,
+  name: 'Leaf',
+  table: 'leaf',
+  softDelete: true,
+  hasVersion: true,
+  historyActor: true,
+  audience: {
+    effective: 'leaf.readers',
+    agents: 'leaf.agents',
+    levels: [
+      { level: 'read', effective: 'leaf.readers' },
+      { level: 'edit', effective: 'leaf.editors' },
+    ],
+  },
+  columns: [
+    { name: 'id', column: 'id', field: 'id', qualified: 'leaf.id', uuid: true, key: true, auto: true, required: true, filter: ['eq', 'in'] },
+    { name: 'title', column: 'title', field: 'title', qualified: 'leaf.title', required: true },
+    { name: 'parentId', column: 'parent_id', field: 'parentId', qualified: 'leaf.parent_id', uuid: true },
+    { name: 'updatedBy', column: 'updated_by', field: 'updatedBy', qualified: 'leaf.updated_by', uuid: true, audit: 'updatedBy' },
+    { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: 'leaf.deleted_at', timestamp: true, audit: 'deletedAt' },
+    { name: 'deletedBy', column: 'deleted_by', field: 'deletedBy', qualified: 'leaf.deleted_by', uuid: true, audit: 'deletedBy' },
+    { name: '_version', column: '_version', field: '_version', qualified: 'leaf._version', int64: true, auto: true, required: true, internal: true },
+  ],
+  statements: {
+    ...orderTable.statements,
+    columns: leafColumns,
+    getOne: `SELECT ${leafColumns} FROM leaf WHERE id = $1`,
+    live: ' AND deleted_at IS NULL',
+    liveCondition: 'leaf.deleted_at IS NULL',
+    deleted: ' AND deleted_at IS NOT NULL',
+    deletedCondition: 'leaf.deleted_at IS NOT NULL',
+    findOne: 'SELECT %s FROM leaf%s%s LIMIT 1',
+    update: 'UPDATE leaf SET %s WHERE id = $%d',
+    returning: ` RETURNING ${leafColumns}`,
+    softDelete: 'UPDATE leaf SET deleted_at = $1 WHERE id = $2 AND deleted_at IS NULL',
+  },
+};
+
+const leafRules: RulesLayout = {
+  types: {
+    Leaf: {
+      type: 'Leaf',
+      table: 'leaf',
+      key: { field: 'id', column: 'id', type: 'Identity.UUID' },
+      version: '_version',
+      live: { column: 'deleted_at' },
+      own: [
+        { field: 'title', column: 'title', type: 'string' },
+        { field: 'parentId', column: 'parent_id', type: 'Identity.UUID' },
+      ],
+      uses: [{ id: 'Nest', behavior: 'Nest', member: 'nest', fields: [], operations: [{ name: 'may', writes: false }] }],
+      deadlines: { queue: 'LeafDeadline', table: 'leaf_deadline_queue', rowKey: 'row_key', use: 'use_id', name: 'name', at: 'at', payload: 'payload' },
+      spec: { name: 'Leaf', uses: [{ behavior: 'Nest', anchor: 'type' }] },
+    },
+  },
+};
+
+const nestCore: RulesCore = {
+  declarations: () => [{ name: 'Nest', purges: ['purge'] }],
+  run(_spec, command, answers = {}) {
+    const action = command.action;
+    if (!('key' in action)) throw new Error(`nest runs no ${action.kind}`);
+    const { key } = action;
+    const type = 'Leaf';
+    const deleted = action.kind === 'restore' || action.kind === 'deadline' ? { deleted: true } : {};
+    const requests: CoreReadRequest[] =
+      action.kind === 'operation'
+        ? [{ kind: 'row', type, key, asCaller: true }, { kind: 'row', type, key, asCaller: true, write: true }]
+        : [{ kind: 'row', type, key, ...deleted }, { kind: 'below', type, field: 'parentId', key, depth: 2, limit: 10, ...deleted }];
+    const found = requests.map(request => (answers.reads ?? []).find(read => JSON.stringify(read.request) === JSON.stringify(request))?.answer);
+    if (found.some(answer => answer === undefined)) return { read: requests };
+    const done = (rows: CoreRowWrite[], result: unknown = null) => ({ done: { changed: { rows, subRows: [], events: [], deadlines: [], result } } });
+    const rowOf = (n: number) => { const answer = found[n]!; return 'row' in answer ? answer.row : null; };
+    if (action.kind === 'operation') return done([], { read: rowOf(0) !== null, write: rowOf(1) !== null });
+    const row = rowOf(0);
+    if (row === null) return { done: { refused: { code: 'not_found', status: 404, class: 'EngineError', message: `${type} ${key} does not exist` } } };
+    const below = 'linked' in found[1]! ? found[1].linked.rows : [];
+    const rows = [...below, { key, row }];
+    switch (action.kind) {
+      case 'delete':
+        return done(rows.map(each => ({ kind: 'delete', type, key: each.key, expectedVersion: each.row.version })));
+      case 'restore':
+        return done([...rows].reverse().map(each => ({ kind: 'restore', type, key: each.key, expectedVersion: each.row.version, own: each.key === key ? (action.patch ?? {}) : {}, owned: {} })));
+      case 'deadline':
+        return done(rows.map(each => ({ kind: 'purge', type, key: each.key, expectedVersion: each.row.version })));
+      default:
+        throw new Error(`nest runs no ${action.kind}`);
+    }
+  },
+};
+
+describe.skipIf(rulesDsn === '')('a repository whose core deletes and restores more than one row, on Postgres (#1360)', () => {
+  const schema = `rules_leaf_${process.pid}_${Date.now()}`;
+  const ALICE = '00000000-0000-4000-8000-00000000000a';
+  const BOB = '00000000-0000-4000-8000-00000000000b';
+  const ROOT = '00000000-0000-4000-8000-000000000001';
+  const CHILD = '00000000-0000-4000-8000-000000000002';
+  let admin: pg.Pool;
+  let pool: pg.Pool;
+
+  interface Leaves {
+    readonly leaf: {
+      deleteOne(id: string): Promise<void>;
+      restore(id: string, patch?: { title?: string }, options?: WriteOptions): Promise<{ title: string; deletedAt: Date | null }>;
+      runDeadline(due: { rowKey: string; useId: string; name: string; at: number }): Promise<unknown>;
+      readonly nest: { may(key: string, params: object): Promise<{ read: boolean; write: boolean }> };
+    };
+  }
+  const as = (user: string) =>
+    ormOf<Leaves>(
+      pool,
+      {
+        clauses,
+        defaultLimit: 100,
+        historyActorCTE: "WITH history_actor AS MATERIALIZED (\n\tSELECT set_config('superschematic.history_actor_id', COALESCE($1::text, ''), true) AS _history_actor\n)\n",
+        clearHistoryActor: "SELECT set_config('superschematic.history_actor_id', '', true)",
+        tables: { leaf: leafTable },
+        rules: leafRules,
+      },
+      withRulesCore(user, () => nestCore)
+    ).leaf;
+  const stored = async () => (await pool.query('SELECT title, deleted_at IS NOT NULL AS deleted, deleted_by, updated_by, _version::int AS version FROM leaf ORDER BY id')).rows;
+
+  beforeAll(async () => {
+    admin = new pg.Pool({ connectionString: rulesDsn, max: 1 });
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    pool = new pg.Pool({ connectionString: rulesDsn, max: 4, options: `-c search_path=${schema}` });
+    await pool.query(`CREATE TABLE leaf (
+  id UUID NOT NULL PRIMARY KEY,
+  title TEXT NOT NULL,
+  parent_id UUID REFERENCES leaf (id) ON DELETE CASCADE,
+  readers UUID[],
+  editors UUID[],
+  agents TEXT DEFAULT 'followRole' NOT NULL,
+  updated_by UUID,
+  deleted_at TIMESTAMPTZ,
+  deleted_by UUID,
+  _version BIGINT DEFAULT 1 NOT NULL
+)`);
+    for (const ddl of bumpVersion('leaf')) await pool.query(ddl);
+    await pool.query("CREATE TABLE leaf_deadline_queue (id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY, row_key UUID NOT NULL, use_id TEXT NOT NULL, name TEXT NOT NULL, at BIGINT NOT NULL, payload JSONB, state TEXT DEFAULT 'ready' NOT NULL)");
+    await pool.query('CREATE TABLE purged (id UUID NOT NULL, actor TEXT)');
+    await pool.query("CREATE FUNCTION purged() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO purged VALUES (OLD.id, current_setting('superschematic.history_actor_id', true)); RETURN OLD; END $$");
+    await pool.query('CREATE TRIGGER purged AFTER DELETE ON leaf FOR EACH ROW EXECUTE FUNCTION purged()');
+    await pool.query('INSERT INTO leaf (id, title, parent_id, readers, editors) VALUES ($1, $5, NULL, ARRAY[$3, $4]::uuid[], ARRAY[$3]::uuid[]), ($2, $6, $1, NULL, NULL)', [ROOT, CHILD, ALICE, BOB, 'Root', 'Child']);
+  });
+  afterAll(async () => {
+    await pool?.end();
+    await admin?.query(`DROP SCHEMA ${schema} CASCADE`);
+    await admin?.end();
+  });
+
+  test('the core asks what the caller may write apart from what it reads', async () => {
+    expect(await as(ALICE).nest.may(ROOT, {})).toEqual({ read: true, write: true });
+    expect(await as(BOB).nest.may(ROOT, {})).toEqual({ read: true, write: false });
+  });
+
+  test('a delete stamps who deleted each row, and a restore clears both and sets its patch on its own row alone', async () => {
+    await as(ALICE).deleteOne(ROOT);
+    expect(await stored()).toEqual([
+      { title: 'Root', deleted: true, deleted_by: ALICE, updated_by: null, version: 2 },
+      { title: 'Child', deleted: true, deleted_by: ALICE, updated_by: null, version: 2 },
+    ]);
+    await expect(as(ALICE).restore(ROOT, {}, { expectedVersion: 1 })).rejects.toBeInstanceOf(VersionConflictError);
+    expect(await as(ALICE).restore(ROOT, { title: 'Again' })).toMatchObject({ title: 'Again' });
+    expect(await stored()).toEqual([
+      { title: 'Again', deleted: false, deleted_by: null, updated_by: ALICE, version: 3 },
+      { title: 'Child', deleted: false, deleted_by: null, updated_by: null, version: 3 },
+    ]);
+    await expect(as(ALICE).restore(ROOT)).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  test('a restore with no patch leaves who updated the row, and a purge records who ran it for every row', async () => {
+    await as(ALICE).deleteOne(ROOT);
+    await as(ALICE).restore(ROOT);
+    expect((await stored())[0]).toMatchObject({ updated_by: ALICE, deleted: false, version: 5 });
+    await as(ALICE).deleteOne(ROOT);
+    await pool.query("INSERT INTO leaf_deadline_queue (row_key, use_id, name, at) VALUES ($1, 'Nest', 'purge', 1)", [ROOT]);
+    await as(BOB).runDeadline({ rowKey: ROOT, useId: 'Nest', name: 'purge', at: 1 });
+    expect(await stored()).toEqual([]);
+    expect((await pool.query('SELECT 1 FROM leaf_deadline_queue')).rows).toEqual([]);
+    const { rows } = await pool.query('SELECT id, actor FROM purged ORDER BY id');
+    expect(rows.map(row => [row.id, uuidToDb(row.actor)])).toEqual([[ROOT, BOB], [CHILD, BOB]]);
   });
 });
