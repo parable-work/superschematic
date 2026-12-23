@@ -533,9 +533,10 @@ var tenantStatements = []string{"tenantColumn", "tenantCondition", "tenantAnd", 
 var versionStatements = []string{"version", "versionFence", "softDeleteIfVersion", "deleteIfVersion"}
 
 // softDeleteStatements are the statements a soft-deletable table adds beside
-// its soft delete's (#1042), emitted only when non-empty, so a table without
+// its soft delete's, which a restore and a list of deleted rows read
+// (#1042, #1360), emitted only when non-empty, so a table without
 // deletedAt keeps its definition as it was.
-var softDeleteStatements = []string{"restore"}
+var softDeleteStatements = []string{"deleted", "deletedCondition"}
 
 // materializedStatements are the statements a materialized projection view adds
 // (#664), emitted only when non-empty.

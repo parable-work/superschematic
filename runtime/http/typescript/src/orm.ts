@@ -87,12 +87,15 @@ and the upserts take no times.
 A soft-deletable table, one with deletedAt, stamps deletedAt (and
 deletedBy) on deleteOne and deleteMany, and leaves its deleted rows out of
 every read unless the options include them; hardDeleteOne removes a row,
-and restore(id) clears a deleted row's deletedAt and deletedBy, held to
-what deleteOne is (#1042). With includeDeleted, a filter on deletedAt
-tells the deleted rows from the live ones ({ deletedAt: { isNull: false }
-}) or keeps those deleted in a range (#1049). A filter never drops a
-member: one on a column that has no filter operators throws, naming the
-column.
+and restore(id, patch) clears a deleted row's deletedAt and deletedBy, held
+to what deleteOne is (#1042), and sets patch's own fields in the same
+statement, held to what updateOne is (#1360). With includeDeleted, a filter
+on deletedAt tells the deleted rows from the live ones ({ deletedAt: {
+isNull: false } }) or keeps those deleted in a range (#1049). With
+deletedOnly, findOne, findMany and findPage read the deleted rows alone,
+the last deleted first unless the options order them (#1360). A filter
+never drops a member: one on a column that has no filter operators throws,
+naming the column.
 
 orm.transaction(fn) runs fn with repositories bound to one connection, and
 query and exec for raw SQL on it, and rolls back when fn throws. Its query
@@ -315,8 +318,10 @@ export interface TableStatements {
   /** A soft delete of one row and of many, which also advance a fence that covers a column they stamp (D119). */
   readonly softDelete: string;
   readonly softDeleteMany: string;
-  /** A restore of the deleted row whose key is $1 (#1042), which advances the fences its soft delete does; absent for a table without deletedAt, and in types written before it. */
-  readonly restore?: string;
+  /** Keeps a statement that names a row by its key to a deleted one, as live does to a live one: a restore's (#1042); absent for a table without deletedAt, and in types written before it. */
+  readonly deleted?: string;
+  /** The condition of a list of deleted rows (deletedOnly, #1360), without the rows another row's delete took along (Tree); absent as deleted is. */
+  readonly deletedCondition?: string;
   readonly delete: string;
   readonly deleteMany: string;
   /** A table with an Encrypted<T> column's: the rows another key sealed, and their reseal (D85). */
@@ -1653,6 +1658,12 @@ export interface FindOptions<F extends string, Row = unknown, R = unknown> exten
   readonly offset?: number;
   /** Reads soft-deleted rows too. */
   readonly includeDeleted?: boolean;
+  /**
+   * Reads soft-deleted rows alone (#1360), the last deleted first unless
+   * orderBy orders them. On a table that composes Tree it leaves out the
+   * rows another row's delete took along. A table without deletedAt throws.
+   */
+  readonly deletedOnly?: boolean;
   /** false reads the rows without counting them first: findMany's total is then undefined (D89). */
   readonly count?: boolean;
 }
@@ -1681,6 +1692,13 @@ export interface PageOptions<S extends string, K, Row = unknown, R = unknown> ex
   readonly limit?: number;
   /** Reads soft-deleted rows too. */
   readonly includeDeleted?: boolean;
+  /**
+   * Reads soft-deleted rows alone (#1360), the last deleted first unless
+   * sort orders them, as findMany's option does. A page after a key whose
+   * row was restored since is a PageKeyError in that order, which the row
+   * has no place in.
+   */
+  readonly deletedOnly?: boolean;
 }
 
 /** A page of rows in findPage's order, and the key of its last row when more follow. */
@@ -2070,16 +2088,18 @@ export interface SoftDeleteRepository<
   hardDeleteOne(id: Key): Promise<void>;
   /**
    * Restores the soft-deleted row whose key is id (#1042): clears its
-   * deletedAt and deletedBy, so every read holds it again; getOne reads it.
-   * It is held to what deleteOne is: a row the caller may write (D156), and
-   * an acting user, without whom it throws NoUserError. NotFoundError when
-   * the key holds no deleted row, a live row's among them. A unique key
-   * another live row took while this one was deleted fails the restore, as
-   * it fails any write. A table that composes behaviors deletes through the
-   * behaviors' core, whose guards a restore would not run, so its
-   * repository throws for one.
+   * deletedAt and deletedBy, so every read holds it again, and resolves to
+   * the row. It is held to what deleteOne is: a row the caller may write
+   * (D156), and an acting user, without whom it throws NoUserError. patch
+   * sets own fields in the same statement, held to what updateOne holds
+   * them to, a new parent's audience among them (#1360): a unique key
+   * another live row took while this one was deleted fails a restore, as it
+   * fails any write, unless patch gives another value.
+   * options.expectedVersion fences it as a delete's does. NotFoundError when
+   * the key holds no deleted row, a live row's among them. A table that
+   * composes behaviors restores through the behaviors' core.
    */
-  restore(id: Key): Promise<void>;
+  restore(id: Key, patch?: Update, options?: WriteOptions<Preconditions>): Promise<Row>;
 }
 
 /**
@@ -2615,6 +2635,7 @@ interface ReadSpec {
   readonly select?: readonly string[];
   readonly include?: Readonly<Record<string, unknown>>;
   readonly includeDeleted?: boolean;
+  readonly deletedOnly?: boolean;
   readonly orderBy?: readonly OrderBy<string>[];
   readonly limit?: number;
 }
@@ -3020,20 +3041,21 @@ class TableRepository implements PlainRepository<Values> {
    * owner, or a caller who holds the @audience's sharePermission. A member
    * given the value it holds changes nothing, so a client that writes back
    * a row it read is held to neither. caller is whose permissions are
-   * asked, the one a behavior's operation runs as.
+   * asked, the one a behavior's operation runs as. deleted is the change of
+   * a deleted row, which a restore makes (#1360).
    */
-  private async requireChange(id: unknown, change: Values, caller: CoreCaller = this.caller()): Promise<void> {
+  private async requireChange(id: unknown, change: Values, caller: CoreCaller = this.caller(), deleted = false): Promise<void> {
     const sees = this.sees;
     const audience = this.def.audience;
     if (audience === undefined || sees === ALL) return;
     const parent = audience.parent;
-    if (parent !== undefined && change[parent.column] !== undefined && change[parent.column] !== null && !(await this.holdsValues(id, change, [parent.column]))) {
+    if (parent !== undefined && change[parent.column] !== undefined && change[parent.column] !== null && !(await this.holdsValues(id, change, [parent.column], undefined, deleted))) {
       await this.requireParents([change]);
     }
     const sharing = audience.sharing;
     const shared = sharing?.fields.filter(name => change[name] !== undefined) ?? [];
     if (sharing === undefined || shared.length === 0 || this.sharesAny(sharing, caller)) return;
-    if (await this.holdsValues(id, change, shared, sharing.owner)) return;
+    if (await this.holdsValues(id, change, shared, sharing.owner, deleted)) return;
     throw new AccessRefusedError(`${this.def.name} ${String(id)}: ${this.shareRule(sharing)}`, 'share');
   }
 
@@ -3049,9 +3071,9 @@ class TableRepository implements PlainRepository<Values> {
   /**
    * Whether the row whose key is id holds the value change gives each of
    * the members named, or, with owner, is one whose owner's column names
-   * the caller.
+   * the caller. includeDeleted asks it of a deleted row too.
    */
-  private async holdsValues(id: unknown, change: Values, members: readonly string[], owner?: string): Promise<boolean> {
+  private async holdsValues(id: unknown, change: Values, members: readonly string[], owner?: string, includeDeleted = false): Promise<boolean> {
     const sees = this.sees;
     const tenant = this.resolveTenantForReadOrModify();
     const key = this.keyColumn();
@@ -3088,7 +3110,7 @@ class TableRepository implements PlainRepository<Values> {
       conditions.push(this.tenantConditionSql(args.length));
     }
     const s = this.def.statements;
-    const { rows } = await run(this.runner, fill(s.findOne, s.columns, this.liveWhere(this.whereOf(conditions), false), ''), args);
+    const { rows } = await run(this.runner, fill(s.findOne, s.columns, this.liveWhere(this.whereOf(conditions), includeDeleted), ''), args);
     return rows.length > 0;
   }
 
@@ -3101,9 +3123,9 @@ class TableRepository implements PlainRepository<Values> {
    * is not there, as for a read of it, and with no tenant and no system
    * bypass it is NoTenantError, as a read is.
    */
-  private async requireTenantReach(id: unknown, write: AudienceNeed): Promise<void> {
+  private async requireTenantReach(id: unknown, write: AudienceNeed, includeDeleted = false): Promise<void> {
     if (!this.held && !this.def.tenantScoped) return;
-    if (!(await this.reachesRow(id, write))) throw await this.unreached(id, write);
+    if (!(await this.reachesRow(id, write, includeDeleted))) throw await this.unreached(id, write, includeDeleted);
   }
 
   /**
@@ -3999,6 +4021,27 @@ class TableRepository implements PlainRepository<Values> {
     return conditions.length === 0 ? '' : this.clauses.where + conditions.join(this.clauses.and);
   }
 
+  /** The condition of a list of deleted rows (deletedOnly, #1360); a table that keeps none throws. */
+  private deletedCondition(): string {
+    const condition = this.def.statements.deletedCondition;
+    if (condition) return condition;
+    if (this.audit('deletedAt')) throw new Error(`orm: ${this.def.name}: these types hold no statement for deletedOnly: build them again`);
+    throw new Error(`orm: ${this.def.name} keeps no deleted rows of its own, so it lists none (deletedOnly)`);
+  }
+
+  /** The WHERE of a filter, then what the options say of deleted rows: the live rows alone, the deleted ones alone (#1360), or both. */
+  private readWhere(where: string, options: ReadSpec, qualified: boolean): string {
+    if (!options.deletedOnly) return this.liveWhere(where, options.includeDeleted, qualified);
+    return (where === '' ? this.clauses.where : where + this.clauses.and) + this.deletedCondition();
+  }
+
+  /** The order of a list that names none: a list of deleted rows is the last deleted first (#1360). */
+  private readOrder(options: ReadSpec): readonly OrderBy<string>[] | undefined {
+    if (!options.deletedOnly || (options.orderBy && options.orderBy.length > 0)) return options.orderBy;
+    this.deletedCondition();
+    return [{ field: this.audit('deletedAt')!.name, desc: true }, { field: this.def.key, desc: true }];
+  }
+
   /** The WHERE of a filter, then the soft-delete condition unless deleted rows are asked for, as Go's FindMany writes it. */
   private liveWhere(where: string, includeDeleted: boolean | undefined, qualified = false): string {
     if (!this.def.softDelete || includeDeleted) return where;
@@ -4136,8 +4179,8 @@ class TableRepository implements PlainRepository<Values> {
       // field selection does; one that does neither selects every column.
       const selection = TableRepository.selects(options) ? repo.selection(options, [], false) : undefined;
       const args: unknown[] = [];
-      const order = repo.orderBy(options.orderBy);
-      const where = repo.liveWhere(repo.whereOf(repo.conditions(filter, args, 0)), options.includeDeleted, order.joins !== '');
+      const order = repo.orderBy(repo.readOrder(options));
+      const where = repo.readWhere(repo.whereOf(repo.conditions(filter, args, 0)), options, order.joins !== '');
       const s = repo.def.statements;
       const columns = selection ? repo.selectText(selection) : order.joins !== '' ? s.qualifiedColumns : s.columns;
       const { rows } = await run(repo.runner, fill(s.findOne, columns, order.joins + where, order.clause), args);
@@ -4152,8 +4195,8 @@ class TableRepository implements PlainRepository<Values> {
     return this.withTenantTransaction(async repo => {
       const selection = TableRepository.selects(options) ? repo.selection(options, [], false) : undefined;
       const args: unknown[] = [];
-      const order = repo.orderBy(options.orderBy);
-      const where = repo.liveWhere(repo.whereOf(repo.conditions(filter, args, 0)), options.includeDeleted, order.joins !== '');
+      const order = repo.orderBy(repo.readOrder(options));
+      const where = repo.readWhere(repo.whereOf(repo.conditions(filter, args, 0)), options, order.joins !== '');
       const c = repo.clauses;
       const limit = options.limit !== undefined && options.limit > 0 ? options.limit : repo.orm.defaultLimit;
       let limitOffset = fill(c.limit, limit);
@@ -4208,7 +4251,16 @@ class TableRepository implements PlainRepository<Values> {
     // reads them by the key: the table's order, then the key, which the
     // keyset below appends.
     const tableOrder = this.def.tableOrder;
-    if (unsorted && tableOrder && tableOrder.length > 0) {
+    // One of deleted rows reads the last deleted first (#1360). Every row it
+    // reads holds a deletedAt, so the order needs no place for nulls.
+    const byDeletedAt = unsorted && options.deletedOnly === true;
+    if (byDeletedAt) {
+      const deletedAt = this.audit('deletedAt');
+      if (deletedAt) {
+        resolved.push({ sql: deletedAt.qualified, desc: true, nulls: false, pageKey: fill(this.clauses.pageKey, deletedAt.column) });
+        rawSorts = [];
+      }
+    } else if (unsorted && tableOrder && tableOrder.length > 0) {
       for (const term of tableOrder) {
         const nulls = Boolean(term.nulls);
         if (nulls && (!s.pageAfterNulls || !s.pageOrderNulls)) {
@@ -4248,7 +4300,8 @@ class TableRepository implements PlainRepository<Values> {
     const firstIsKey = keyIndex === 0;
     const args: unknown[] = [];
     const conditions = this.conditions(filter, args, 0);
-    if (this.def.softDelete && !options.includeDeleted) conditions.push(s.liveCondition);
+    if (options.deletedOnly) conditions.push(this.deletedCondition());
+    else if (this.def.softDelete && !options.includeDeleted) conditions.push(s.liveCondition);
     const [comparison, direction] = primary.desc ? ['<', 'DESC'] : ['>', 'ASC'];
     let after: unknown;
     let useNullsUnion = false;
@@ -4338,9 +4391,11 @@ class TableRepository implements PlainRepository<Values> {
       const { rows } = await run(repo.runner, pageSql, args);
       if (rows.length === 0 && options.after && !firstIsKey) {
         // A key whose row no longer exists places no row: only then is the
-        // page empty without being the last.
+        // page empty without being the last. In the order rows were deleted
+        // in, one restored since places none either (#1360).
         let existsSql = s.pageKeyExists;
         const existsArgs: unknown[] = [after];
+        if (byDeletedAt && s.deleted) existsSql = `${existsSql.trimEnd().slice(0, -1)}${s.deleted})`;
         if (tenant) {
           existsArgs.push(tenant.tenantId);
           const trimmed = existsSql.trimEnd();
@@ -4934,10 +4989,11 @@ class TableRepository implements PlainRepository<Values> {
     return this.def.hasVersion ?? this.def.columns.some(column => column.name === '_version');
   }
 
-  /** Throws VersionConflictError if a live row holds encodedKey, otherwise NotFoundError (#679). */
-  private async versionMiss(id: unknown, encodedKey: unknown, tenant: TenantContext | undefined): Promise<never> {
+  /** Throws VersionConflictError if a live row holds encodedKey, or one deleted keeps, a restore's (#1360); otherwise NotFoundError (#679). */
+  private async versionMiss(id: unknown, encodedKey: unknown, tenant: TenantContext | undefined, deleted?: string): Promise<never> {
     const args: unknown[] = [encodedKey];
-    let sql = this.def.statements.version ?? `SELECT 1 FROM ${this.def.table} WHERE ${this.keyColumn().column} = ${fill(this.clauses.placeholder, 1)}${this.def.statements.live}`;
+    const held = `SELECT 1 FROM ${this.def.table} WHERE ${this.keyColumn().column} = ${fill(this.clauses.placeholder, 1)}`;
+    let sql = deleted === undefined ? (this.def.statements.version ?? held + this.def.statements.live) : held + deleted;
     if (tenant) {
       args.push(tenant.tenantId);
       sql += this.tenantAndSql(args.length);
@@ -6268,36 +6324,58 @@ class TableRepository implements PlainRepository<Values> {
 
   /**
    * Restores the soft-deleted row whose key is id (#1042): its deletedAt and
-   * deletedBy cleared by the table's restore statement, so every read holds
-   * it again. It is held to what deleteOne is: the tenant, a row the caller
-   * may write (D156), read among the deleted rows, and an acting user. A key
-   * that holds no deleted row, a live row's among them, is NotFoundError, as
-   * deleteOne's of a row already deleted is. A table that composes behaviors
-   * deletes through the behaviors' core, whose guards a restore would not
-   * run, so its repository refuses one.
+   * deletedBy cleared, so every read holds it again, and the own fields
+   * patch names set by the same statement (#1360), which one that failed on
+   * a unique key another live row took could not do in two. It is held to
+   * what deleteOne is: the tenant, a row the caller may write (D156), read
+   * among the deleted rows, and an acting user; and patch to what updateOne
+   * holds it to, a new parent and a change of whom the row is shared with
+   * among it. A key that holds no deleted row, a live row's among them, is
+   * NotFoundError, as deleteOne's of a row already deleted is.
    */
-  async restore(id: unknown): Promise<void> {
+  async restore(id: unknown, patch: Values = {}, options: WriteOptions = {}): Promise<Values> {
     if (!this.def.softDelete || this.def.readOnly) {
       throw new Error(`orm: ${this.def.name} keeps no deleted rows of its own, so its repository has no restore`);
     }
-    if (this.behaviors) {
-      throw new Error(`orm: ${this.def.name} composes behaviors, whose core guards its delete and has no restore to guard (D103): its repository restores no row`);
-    }
-    const restore = this.def.statements.restore;
-    if (!restore) throw new Error(`orm: ${this.def.name}: these types hold no statement for restore: build them again`);
+    const expectedVersion = this.assertExpectedVersion(options.expectedVersion, 'restore');
+    refuseExpectedFences(this.def.name, options.expectedFences, 'restore');
     const tenant = this.resolveTenantForReadOrModify();
     return this.withTenantTransaction(async repo => {
-      await repo.requireReach(id, true, true);
+      await (repo.behaviors ? repo.requireTenantReach(id, true, true) : repo.requireReach(id, true, true));
       repo.requireUser();
-      const args: unknown[] = [repo.encode(id, repo.keyColumn(), 'key')];
-      let sql = restore;
+      await repo.requireChange(id, patch, repo.caller(), true);
+      if (repo.behaviors) return repo.atomically(r => r.restoreThroughCore(id, patch, options.preconditions, expectedVersion));
+      repo.refusePreconditions(options.preconditions);
+      const s = repo.def.statements;
+      const deletedAt = repo.audit('deletedAt');
+      const deletedBy = repo.audit('deletedBy');
+      if (!s.deleted || !deletedAt) throw new Error(`orm: ${repo.def.name}: these types hold no statement for restore: build them again`);
+      const args: unknown[] = [];
+      const sets = repo.setClauses(await repo.sealedUpdate(patch, id, 'restore'), args, false, undefined, 'restore');
+      // A restore that sets nothing leaves the row as its delete found it,
+      // so only one with a patch stamps who updated it.
+      if (sets.length > 0) repo.stamp(sets, patch, args);
+      for (const column of deletedBy ? [deletedAt, deletedBy] : [deletedAt]) sets.push(fill(repo.clauses.setNull, column.column));
+      sets.push(...fenceBumps(repo.def.fences, sets));
+      const key = repo.encode(id, repo.keyColumn(), 'key');
+      args.push(key);
+      let sql = fill(s.update, sets.join(', '), args.length);
+      if (expectedVersion !== undefined) {
+        args.push(expectedVersion);
+        sql += s.versionFence ? fill(s.versionFence, args.length) : ` AND _version = ${fill(repo.clauses.placeholder, args.length)}`;
+      }
+      sql += s.deleted;
       if (tenant) {
         args.push(tenant.tenantId);
         sql += repo.tenantAndSql(args.length);
       }
-      const { rowCount } = await run(repo.runner, sql, args);
-      if (rowCount === 0) throw new NotFoundError(`${repo.def.name} ${String(id)} not found among its deleted rows`);
-      repo.wakeSearch(rowCount);
+      const { rows } = await run(repo.runner, sql + s.returning, args);
+      if (rows.length === 0) {
+        if (expectedVersion !== undefined) await repo.versionMiss(id, key, tenant, s.deleted);
+        throw new NotFoundError(`${repo.def.name} ${String(id)} not found among its deleted rows`);
+      }
+      repo.wakeSearch(1);
+      return repo.decode(rows[0]!);
     });
   }
 
@@ -7119,6 +7197,16 @@ class TableRepository implements PlainRepository<Values> {
       throw this.notFound(error, id);
     }
     if (!this.def.softDelete) await this.clearActor();
+  }
+
+  /**
+   * restore through the core, in a transaction (this repository's), its
+   * caller held to the row, to an acting user and to patch's audience
+   * already (#1360). The core has no restore to run yet, whose guards one
+   * past it would not ask (D103), so it is refused.
+   */
+  private async restoreThroughCore(_id: unknown, _patch: Values, _preconditions?: Readonly<Record<string, unknown>>, _expectedVersion?: number): Promise<Values> {
+    throw new Error(`orm: ${this.def.name} composes behaviors, whose core guards its delete and has no restore to guard (D103): its repository restores no row`);
   }
 
   /** error as the repository throws it: the core's not_found of the row as NotFoundError, as the repository's own statements throw it. */
