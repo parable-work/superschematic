@@ -12,7 +12,6 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { Authenticator, Principal } from './auth.js';
 import type { RequestContext } from './operation.js';
 import type { ExternalCaller, ExternalSignIn, ExternalUser } from './identity/external.js';
-import { isStoreError } from './identity/store.js';
 import { forbidden, HttpProblem, serviceUnavailable, unauthorized } from './problem.js';
 import { fetchKeySet, type PublicJwk } from './serviceauth.js';
 
@@ -1229,10 +1228,8 @@ export interface OidcSessionService {
   issueSession(userId: string, transport?: 'bearer' | 'cookie'): Promise<{ readonly token: string }>;
   /** The Set-Cookie value of the service's session cookie. */
   sessionCookie(token: string): string;
-  /** Where the default resolveUser looks a login up. */
-  readonly store?: {
-    findLogin(login: string): Promise<{ readonly user: { readonly id: string; readonly disabled: boolean; readonly pending: boolean } }>;
-  };
+  /** The id of the user whose login it is, which the default resolveUser asks for. */
+  userOfLogin?(login: string): Promise<string | undefined>;
 }
 
 export interface OidcSignInRoutesOptions extends OidcVerifierOptions {
@@ -1291,17 +1288,6 @@ function checkDomains(domains: readonly string[] | undefined): ReadonlySet<strin
   );
 }
 
-/** The user whose login the address is, or null for one who may not sign in. */
-async function userByLogin(store: NonNullable<OidcSessionService['store']>, email: string): Promise<string | null> {
-  try {
-    const { user } = await store.findLogin(email);
-    return user.disabled || user.pending ? null : user.id;
-  } catch (error) {
-    if (isStoreError(error, 'not_found') || isStoreError(error, 'invalid_login')) return null;
-    throw error;
-  }
-}
-
 /** The path on this origin a sign-in ends at: sanitizeReturnTo's, of one with no control character. */
 function signInPath(raw: string | undefined, fallback: string): string {
   return raw !== undefined && /[\u0000-\u001f\u007f]/u.test(raw) ? fallback : sanitizeReturnTo(raw, fallback);
@@ -1331,9 +1317,8 @@ export function createOidcSignInRoutes(options: OidcSignInRoutesOptions): Hono {
     throw new Error('oidc: anyone can have a Google account, so the sign-in routes need allowedDomains or resolveUser');
   }
   const { identity, redirectUri } = options;
-  const store = identity.store;
-  if (!options.resolveUser && !store) throw new Error('oidc: the sign-in routes need resolveUser, or an identity service with a store');
-  const resolveUser = options.resolveUser ?? (({ email }: OidcSignInClaims) => userByLogin(store!, email));
+  const resolveUser = options.resolveUser ?? (({ email }: OidcSignInClaims) => identity.userOfLogin!(email));
+  if (!options.resolveUser && !identity.userOfLogin) throw new Error('oidc: the sign-in routes need resolveUser, or an identity service with userOfLogin');
 
   const cipher = new OidcSessionCipher(options.sessionSecret);
   const fetchImpl = options.fetch ?? globalThis.fetch;

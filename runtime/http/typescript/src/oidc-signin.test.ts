@@ -12,9 +12,9 @@ import {
   type OidcSessionService,
   type OidcSignInRoutesOptions,
 } from './oidc.js';
-import { forbidden, HttpProblem, notFound } from './problem.js';
+import { forbidden, HttpProblem } from './problem.js';
 import type { PublicJwk } from './serviceauth.js';
-import { bunSqlite, hashToken, IdentityService, newToken, sqliteIdentityStore, type IssuedSession } from './identity/index.js';
+import { bunSqlite, IdentityService, sqliteIdentityStore, type IssuedSession } from './identity/index.js';
 import { descriptorJSON, sqliteDDL } from './identity/fixture.testing.js';
 
 const GOOGLE = 'https://accounts.google.com';
@@ -290,7 +290,7 @@ afterEach(() => {
   for (const db of databases.splice(0)) db.close();
 });
 
-/** The built-in user model over SQLite, with Ada, a disabled and a pending user, and an issueSession as the service's. */
+/** The built-in user model over SQLite, with Ada, a disabled and a pending user, and a service without passwords. */
 async function builtInUsers() {
   const db = new Database(':memory:');
   databases.push(db);
@@ -303,19 +303,16 @@ async function builtInUsers() {
   const [ada, disabled] = [await user('ada@acme.test'), await user('gone@acme.test')];
   await user('waits@acme.test', { pending: true });
   await store.setDisabled(disabled, true, at);
-  const service = new IdentityService({ store, now, config: { password: { argon2: { memoryKiB: 64, iterations: 1, parallelism: 1 } } } });
+  const service = new IdentityService({ store, now, passwords: false });
+  /** The sessions started: a refused call is not one. */
   const issued: { userId: string; transport?: string }[] = [];
   const identity: OidcSessionService = {
-    store,
     sessionCookie: token => service.sessionCookie(token),
+    userOfLogin: login => service.userOfLogin(login),
     async issueSession(userId, transport) {
+      const session = await service.issueSession(userId, transport);
       issued.push({ userId, transport });
-      const found = await store.getUser(userId).catch(() => null);
-      if (!found) throw notFound('No user has the id');
-      if (found.disabled || found.pending) throw forbidden('The user may not sign in');
-      const token = newToken();
-      await store.createSession({ userId, tokenHash: hashToken(token), createdAt: at, expiresAt: new Date(NOW + 3_600_000) });
-      return { token };
+      return session;
     },
   };
   return { ada, disabled, service, store, identity, issued };
@@ -410,7 +407,7 @@ describe('oidc sign-in into built-in sessions', () => {
     const { identity } = await builtInUsers();
     const claims = { iss: 'accounts.google.com' };
     let seen = '';
-    const options = { resolveUser: async (c: { iss: string; email: string }) => ((seen = c.iss), (await identity.store!.findLogin(c.email)).user.id) };
+    const options = { resolveUser: async (c: { iss: string; email: string }) => ((seen = c.iss), identity.userOfLogin!(c.email)) };
     expect((await signIn(identity, { claims, options })).answer.status).toBe(302);
     expect(seen).toBe(GOOGLE);
     expect((await signIn(identity, { claims, options: { issuerAliases: [] } })).answer.status).toBe(401);

@@ -10,7 +10,7 @@ use super::{
     OidcVerifier, TX_COOKIE_TTL_SECS,
 };
 #[cfg(feature = "identity")]
-use crate::identity::{IssuedSession, Service, StoreError};
+use crate::identity::{Service, Transport};
 use crate::jwt::KeyFetcher;
 use crate::ApiError;
 use async_trait::async_trait;
@@ -18,8 +18,6 @@ use http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
-#[cfg(feature = "identity")]
-use std::future::Future;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -32,8 +30,8 @@ const NOT_HERE: &str = "The account may not sign in here";
 /// [`IdentitySessions`] is one over the built-in user model.
 #[async_trait]
 pub trait OidcSessions: Send + Sync + 'static {
-    /// The id of the user whose login is `login`, `None` when no user who
-    /// may sign in has it. Read when the flow has no [`OidcUserResolver`].
+    /// The id of the user whose login is `login`, `None` when no user has
+    /// it. Read when the flow has no [`OidcUserResolver`].
     async fn find_user(&self, login: &str) -> Result<Option<String>, ApiError>;
 
     /// Starts a cookie session for the user and returns the `Set-Cookie`
@@ -50,57 +48,20 @@ pub trait OidcUserResolver: Send + Sync + 'static {
     async fn resolve_user(&self, claims: &OidcClaims) -> Result<Option<String>, ApiError>;
 }
 
-/// [`OidcSessions`] over the built-in user model's service and the call that
-/// issues a session:
-///
-/// ```text
-/// IdentitySessions::new(service, |service, user| async move {
-///     service.issue_session(&user, Transport::Cookie).await
-/// })
-/// ```
+/// [`OidcSessions`] over the built-in user model's service.
 #[cfg(feature = "identity")]
-pub struct IdentitySessions<F> {
-    service: Arc<Service>,
-    issue: F,
-}
-
-#[cfg(feature = "identity")]
-impl<F, Fut> IdentitySessions<F>
-where
-    F: Fn(Arc<Service>, String) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<IssuedSession, ApiError>> + Send + 'static,
-{
-    pub fn new(service: Arc<Service>, issue: F) -> Self {
-        Self { service, issue }
-    }
-}
+pub struct IdentitySessions(pub Arc<Service>);
 
 #[cfg(feature = "identity")]
 #[async_trait]
-impl<F, Fut> OidcSessions for IdentitySessions<F>
-where
-    F: Fn(Arc<Service>, String) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<IssuedSession, ApiError>> + Send + 'static,
-{
+impl OidcSessions for IdentitySessions {
     async fn find_user(&self, login: &str) -> Result<Option<String>, ApiError> {
-        match self.service.store().find_login(login).await {
-            Ok(found) if found.user.disabled || found.user.pending => Ok(None),
-            Ok(found) => Ok(Some(found.user.id)),
-            Err(StoreError::NotFound | StoreError::InvalidLogin { .. }) => Ok(None),
-            Err(StoreError::Busy(_)) => {
-                Err(ApiError::service_unavailable("The user could not be read"))
-            }
-            Err(err) => Err(ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                err.to_string(),
-            )),
-        }
+        self.0.user_of_login(login).await
     }
 
     async fn start_session(&self, user_id: &str) -> Result<String, ApiError> {
-        let issued = (self.issue)(Arc::clone(&self.service), user_id.to_string()).await?;
-        let config = self.service.config();
+        let issued = self.0.issue_session(user_id, Transport::Cookie).await?;
+        let config = self.0.config();
         Ok(config.session_cookie(&issued.token, config.session_ttl()))
     }
 }

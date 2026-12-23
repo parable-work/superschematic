@@ -15,12 +15,12 @@ use axum::body::Body;
 use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use http::Request;
+use http::{Request, StatusCode};
 use serde_json::{json, Value};
 use superschematic_http_runtime::identity::{
-    hash_password, Config, ExternalSubject, IdentityAuthenticator, IdentityPrincipal, LoginInput,
-    NewSession, NewUser, NewUserGrants, Service, SqlStore, SqlValue, Store, StoreError, Transport,
-    UserAdministration, UserSessions,
+    Config, ExternalSubject, IdentityAuthenticator, IdentityPrincipal, NewSession, NewUser,
+    NewUserGrants, Service, SqlStore, SqlValue, Store, StoreError, Transport, UserAdministration,
+    UserSessions,
 };
 use superschematic_http_runtime::oidc::{
     oidc_router, IdentitySessions, OidcBff, OidcConfig, OidcSession, OidcSessionCipher,
@@ -911,20 +911,15 @@ async fn a_tenants_requests_need_a_membership() {
 /// the built-in sessions find a user by their address and start a session.
 #[tokio::test]
 async fn sign_in_routes_start_a_session_of_the_service() {
-    const PASSWORD: &str = "correct horse battery";
     for db in databases().await {
-        let config =
-            r#"{"password": {"argon2": {"memoryKiB": 64, "iterations": 1, "parallelism": 1}}}"#;
-        let config = Config::parse(config.as_bytes()).unwrap();
-        let hash = hash_password(PASSWORD, config.argon2_params()).unwrap();
         let store = Arc::new(db.store(&support::descriptor(|_| {})));
-        let service = Arc::new(Service::new(store.clone(), config).unwrap());
-        let with_password = |login: &str| NewUser {
-            password_hash: hash.clone(),
-            ..new_user(login)
-        };
+        let service = Arc::new(
+            Service::new(store.clone(), Config::default())
+                .unwrap()
+                .without_passwords(),
+        );
         let ada = store
-            .create_user(with_password("ada@example.com"))
+            .create_user(new_user("ada@example.com"))
             .await
             .unwrap();
         let gone = store
@@ -939,32 +934,27 @@ async fn sign_in_routes_start_a_session_of_the_service() {
             pending: true,
             ..NewUserGrants::default()
         };
-        store
+        let waiting = store
             .create_user_with(new_user("waits@example.com"), waits)
             .await
             .unwrap();
 
-        // Any call of the service that answers an IssuedSession will do.
-        let sessions = IdentitySessions::new(Arc::clone(&service), |service, _user| async move {
-            let input = LoginInput {
-                login: "ada@example.com".to_owned(),
-                password: PASSWORD.to_owned(),
-                session: "cookie".to_owned(),
-            };
-            service.login(&input).await
-        });
-        let sessions: Arc<dyn OidcSessions> = Arc::new(sessions);
+        let sessions: Arc<dyn OidcSessions> = Arc::new(IdentitySessions(Arc::clone(&service)));
         for (login, expected) in [
             ("ada@example.com", Some(ada.id.clone())),
             ("nobody@example.com", None),
-            ("gone@example.com", None),
-            ("waits@example.com", None),
+            ("gone@example.com", Some(gone.id.clone())),
+            ("waits@example.com", Some(waiting.id.clone())),
             ("not an address", None),
         ] {
             let found = sessions.find_user(login).await.unwrap();
             assert_eq!(found, expected, "{}: {login}", db.name);
         }
 
+        for refused in [&gone.id, &waiting.id] {
+            let err = sessions.start_session(refused).await.unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN, "{}", db.name);
+        }
         let set_cookie = sessions.start_session(&ada.id).await.unwrap();
         assert!(set_cookie.contains("HttpOnly"), "{set_cookie}");
         let request = Request::get("https://app.example.com/api/me")
