@@ -189,7 +189,7 @@ var symbolPackages = map[string]string{
 	"versionGraph": "@superschematic/db", "graphMember": "@superschematic/db", "conflictUnit": "@superschematic/db",
 	"AutoGenerate": "@superschematic/db", "HasMany": "@superschematic/db", "JsonField": "@superschematic/db",
 	"ManyToMany": "@superschematic/db", "Relation": "@superschematic/db",
-	"User": "@superschematic/db", "UserRole": "@superschematic/db", "Mergeable": "@superschematic/db",
+	"User": "@superschematic/db", "UserRole": "@superschematic/db", "Mergeable": "@superschematic/db", "IdempotencyKeys": "@superschematic/db",
 	// @superschematic/api
 	"Authenticated": "@superschematic/api", "Encrypted": "@superschematic/api",
 	"auth": "@superschematic/api", "publicRoute": "@superschematic/api",
@@ -203,7 +203,7 @@ var symbolPackages = map[string]string{
 	"FileUpload": "@superschematic/api", "FileDownload": "@superschematic/api",
 	"mcp": "@superschematic/api", "userSessions": "@superschematic/api", "userAdministration": "@superschematic/api", "behaviorOperations": "@superschematic/api", "graphOperations": "@superschematic/api", "rowFeatureOperations": "@superschematic/api", "triageOperations": "@superschematic/api", "accessGrantsOperations": "@superschematic/api",
 	"job": "@superschematic/api", "worker": "@superschematic/api", "behaviorWorker": "@superschematic/api", "deriver": "@superschematic/api", "app": "@superschematic/api",
-	"paginated": "@superschematic/api", "tableOperation": "@superschematic/api", "autonomy": "@superschematic/api", "subscribable": "@superschematic/api",
+	"paginated": "@superschematic/api", "tableOperation": "@superschematic/api", "idempotent": "@superschematic/api", "autonomy": "@superschematic/api", "subscribable": "@superschematic/api",
 	// @superschematic/schema-config
 	"envVars": "@superschematic/schema-config", "providers": "@superschematic/schema-config",
 	// @superschematic/stack

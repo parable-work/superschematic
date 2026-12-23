@@ -11,6 +11,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/identitydesc/identitytest"
 	"github.com/parable-work/superschematic/internal/generator/patterndialect"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/loader/access"
 	"github.com/parable-work/superschematic/internal/loader/identity"
 	"github.com/parable-work/superschematic/internal/loader/tenancy"
 	ir "github.com/parable-work/superschematic/ir"
@@ -1005,5 +1006,48 @@ func TestDescribeExternalIdentity(t *testing.T) {
 		if !strings.Contains(string(create), want) {
 			t.Errorf("create.sql misses %q:\n%s", want, create)
 		}
+	}
+}
+
+// TestDescribeDirectory: the descriptor names the times and the tables the
+// directory sync writes (#1323) where the loader adds them, and none of them
+// where the project's sign-ins create its users.
+func TestDescribeDirectory(t *testing.T) {
+	schema := func() *ir.Schema {
+		schema := ir.NewSchema("auth-db", ir.SchemaKindDB)
+		schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
+		schema.Scalars["Contact.Email"] = &ir.ScalarDef{Name: "Contact.Email", LanguagePrimitive: ir.LanguageString, CaseInsensitive: true, TypeMappings: map[string]string{"sql": "CITEXT"}}
+		key := func() *ir.FieldDef {
+			return &ir.FieldDef{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true}
+		}
+		schema.Types["Account"] = &ir.TypeDef{
+			Name: "Account", Role: ir.RoleDBTable, User: &ir.UserTrait{Login: "email"},
+			Fields: []*ir.FieldDef{key(), {Name: "email", TypeRef: ir.TypeRef{Name: "Contact.Email"}, Required: true, Unique: true}},
+		}
+		schema.Types["Team"] = &ir.TypeDef{Name: "Team", Role: ir.RoleDBTable, Team: &ir.TeamDef{}, Fields: []*ir.FieldDef{key(), {Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true}}}
+		schema.Types["TeamMember"] = &ir.TypeDef{Name: "TeamMember", Role: ir.RoleDBTable, TeamMembers: &ir.TeamMembersDef{}}
+		access.Expand(schema)
+		return schema
+	}
+
+	login := schema()
+	identity.Expand(login, identity.Options{ExternalUsers: true})
+	if d := describe(t, login); d.Directory != nil || d.ExternalIdentity == nil || d.ExternalIdentity.Columns.RemovedAt != "" {
+		t.Errorf("a project with no directory sync has directory = %+v, externalIdentity = %+v", d.Directory, d.ExternalIdentity)
+	}
+
+	synced := schema()
+	identity.Expand(synced, identity.Options{ExternalUsers: true, DirectoryUsers: true})
+	d := describe(t, synced)
+	if x := d.ExternalIdentity; x == nil || x.Columns.DeactivatedAt != "deactivated_at" || x.Columns.RemovedAt != "removed_at" {
+		t.Errorf("externalIdentity = %+v", x)
+	}
+	want := identitydesc.Directory{
+		Team:       identitydesc.DirectoryTeam{Table: "team", NameScalar: "string", Columns: identitydesc.DirectoryTeamColumns{Key: "id", Name: "name", ExternalID: "directory_external_id", SyncedAt: "directory_synced_at"}},
+		TeamMember: identitydesc.DirectoryTeamMember{Table: "team_member", Columns: identitydesc.DirectoryTeamMemberColumns{ID: "id", Team: "team", Member: "member", CreatedAt: "created_at", SyncedAt: "directory_synced_at"}},
+		Sync:       identitydesc.DirectorySync{Table: "directory_sync", Columns: identitydesc.DirectorySyncColumns{ID: "id", StartedAt: "started_at"}},
+	}
+	if d.Directory == nil || *d.Directory != want {
+		t.Errorf("directory = %+v, want %+v", d.Directory, want)
 	}
 }

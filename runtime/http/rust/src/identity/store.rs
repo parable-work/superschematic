@@ -36,6 +36,17 @@ pub enum StoreError {
     /// The issuer's subject is another user's, or the user signs in as
     /// another subject of the issuer (#1323).
     ExternalIdentityTaken,
+    /// The schema has no `@team` table for the directory's groups (#1323).
+    NoDirectoryTeams,
+    /// Another team has the name, or the external id, the directory sync
+    /// would write, which the reason says (#1323).
+    TeamTaken(&'static str),
+    /// A row the app keeps holds the team the directory sync would delete
+    /// (#1323).
+    TeamInUse,
+    /// A member the directory sync would write is neither a user nor a team
+    /// of the directory's: its id (#1323).
+    InvalidMember(String),
     /// `approve_user` found the user not waiting for approval (D81), or
     /// `approve_role_proposal`/`deny_role_proposal` found a proposal already
     /// decided (#625).
@@ -46,7 +57,9 @@ pub enum StoreError {
     /// or one the login field's `Validate` rules refuse (#1035): `scalar`
     /// is then empty and `reason` says which rule.
     InvalidLogin { scalar: String, reason: String },
-    /// A display name the name scalar does not parse, with its reason.
+    /// A display name the name scalar does not parse, with its reason, or
+    /// one a rule of its column refuses: `scalar` is then empty and `reason`
+    /// says so.
     InvalidName { scalar: String, reason: String },
     /// A descriptor the store cannot be built from.
     Descriptor(String),
@@ -84,6 +97,14 @@ impl fmt::Display for StoreError {
             StoreError::ExternalIdentityTaken => {
                 f.write_str("identity: the external identity is another user's")
             }
+            StoreError::NoDirectoryTeams => f.write_str("identity: the schema has no @team table"),
+            StoreError::TeamTaken(reason) => write!(f, "identity: {reason}"),
+            StoreError::TeamInUse => f.write_str("identity: a row holds the team"),
+            StoreError::InvalidMember(id) => write!(
+                f,
+                "identity: {} is not the id of a user or a team of the directory's",
+                serde_json::Value::from(id.as_str())
+            ),
             StoreError::NotPending => f.write_str("identity: not pending"),
             StoreError::SelfApproval => {
                 f.write_str("identity: the proposer cannot approve their own role proposal")
@@ -93,6 +114,9 @@ impl fmt::Display for StoreError {
             }
             StoreError::InvalidLogin { scalar, reason } => {
                 write!(f, "identity: the login is not a {scalar}: {reason}")
+            }
+            StoreError::InvalidName { scalar, reason } if scalar.is_empty() => {
+                write!(f, "identity: {reason}")
             }
             StoreError::InvalidName { scalar, reason } => {
                 write!(f, "identity: the name is not a {scalar}: {reason}")
@@ -616,6 +640,14 @@ pub trait Store: Send + Sync + 'static {
         None
     }
 
+    /// The storage of the users and teams an issuer's directory keeps
+    /// (#1323), over the same database; `None` when the descriptor's
+    /// `externalIdentity` has no `deactivatedAt` and `removedAt`, or for a
+    /// store that keeps none.
+    fn directory(&self) -> Option<&dyn super::directory_store::DirectoryStore> {
+        None
+    }
+
     /// Whether the descriptor names a `UserExternalIdentity` table (#1323).
     /// Without one the methods below answer
     /// [`StoreError::NoExternalIdentities`].
@@ -623,7 +655,8 @@ pub trait Store: Send + Sync + 'static {
         false
     }
     /// The user the issuer's subject signs in as, in one indexed read.
-    /// [`StoreError::NotFound`] for a subject no user has.
+    /// [`StoreError::NotFound`] for a subject no user has. One who left the
+    /// issuer's directory reads as disabled, whatever their credential says.
     async fn find_external_user(
         &self,
         _external: &ExternalSubject,

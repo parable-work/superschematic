@@ -26,10 +26,11 @@ const (
 	// the row's id.
 	UsersLogin = "login"
 
-	// usersDirectory is the value users will take when the issuer's
-	// directory creates the users. Nothing reads a directory yet, so it is
-	// refused by name.
-	usersDirectory = "directory"
+	// UsersDirectory signs a caller in as UsersLogin does, and only the
+	// issuer's directory creates the row (#1323): the SCIM routes and the
+	// syncDirectory job write the users, and a sign-in that finds none is
+	// refused.
+	UsersDirectory = "directory"
 )
 
 // DefaultScopes are the default OIDC scopes requested during login.
@@ -48,11 +49,13 @@ type Config struct {
 	RolePermissionPrefix      string
 	SessionCookieName         string
 	AuthRoutePrefix           string
-	// Users is UsersNone or UsersLogin; empty is UsersNone.
+	// Users is UsersNone, UsersLogin or UsersDirectory; empty is UsersNone.
 	Users string
 	// LinkByEmail lets a first sign-in take over the user who already has
 	// the token's email address as their login, when the token says the
-	// issuer verified it. Only with UsersLogin.
+	// issuer verified it. With UsersDirectory it is the sync that links the
+	// user, by the directory's userName, and no sign-in does. Only with
+	// UsersLogin or UsersDirectory.
 	LinkByEmail bool
 }
 
@@ -167,12 +170,10 @@ func DecodeConfig(table map[string]any) (Config, error) {
 				return Config{}, fmt.Errorf("[extension.%s] users must be a string, got %T", Name, val)
 			}
 			switch s {
-			case UsersNone, UsersLogin:
+			case UsersNone, UsersLogin, UsersDirectory:
 				cfg.Users = s
-			case usersDirectory:
-				return Config{}, fmt.Errorf("[extension.%s] users = %q needs the directory sync, which is not built yet; use %q, which creates a user at their first sign-in, or %q", Name, usersDirectory, UsersLogin, UsersNone)
 			default:
-				return Config{}, fmt.Errorf("[extension.%s] users must be %q or %q, got %q", Name, UsersNone, UsersLogin, s)
+				return Config{}, fmt.Errorf("[extension.%s] users must be %q, %q or %q, got %q", Name, UsersNone, UsersLogin, UsersDirectory, s)
 			}
 		case "link_by_email":
 			b, ok := val.(bool)
@@ -188,8 +189,8 @@ func DecodeConfig(table map[string]any) (Config, error) {
 			)
 		}
 	}
-	if cfg.LinkByEmail && cfg.Users != UsersLogin {
-		return Config{}, fmt.Errorf("[extension.%s] link_by_email links a first sign-in to a user of the project's User table, which needs users = %q", Name, UsersLogin)
+	if cfg.LinkByEmail && cfg.Users != UsersLogin && cfg.Users != UsersDirectory {
+		return Config{}, fmt.Errorf("[extension.%s] link_by_email links a first sign-in to a user of the project's User table, which needs users = %q or %q", Name, UsersLogin, UsersDirectory)
 	}
 	return cfg, nil
 }

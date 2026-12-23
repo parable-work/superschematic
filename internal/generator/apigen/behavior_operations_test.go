@@ -10,6 +10,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
+	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/ormgen"
 	"github.com/parable-work/superschematic/internal/generator/typegen"
@@ -91,6 +92,9 @@ func generatePairAPI(t *testing.T, f behaviorFixtures, api, db *ir.Schema) *apig
 	}
 	if output == nil {
 		t.Fatalf("no API output for %s", f.api)
+	}
+	if output.Deps.StateEnums, err = behaviortypes.FieldEnumNames(db, registry.New(naming.Default())); err != nil {
+		t.Fatalf("the state fields of %s: %v", f.db, err)
 	}
 	return output
 }

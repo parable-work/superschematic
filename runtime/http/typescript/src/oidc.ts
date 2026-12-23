@@ -576,6 +576,13 @@ export interface OidcSignInOptions extends OidcVerifierOptions {
    * email_verified is true. Without it, such a sign-in is refused.
    */
   readonly linkByEmail?: boolean;
+  /**
+   * Set when the issuer's directory creates the users (#1323): a sign-in
+   * then finds a user or is refused, and it is the directory that
+   * linkByEmail lets link one. secret opens the SCIM routes, which are not
+   * served without it.
+   */
+  readonly directory?: { readonly secret?: string };
 }
 
 /** createOidcSignIn's result: what an identity service takes as signIn. */
@@ -595,6 +602,7 @@ export function createOidcSignIn(options: OidcSignInOptions): OidcSignIn {
 
   return {
     linkByEmail: options.linkByEmail === true,
+    ...(options.directory ? { directory: { issuer: verifier.issuerUrl, ...(options.directory.secret === undefined ? {} : { secret: options.directory.secret }) } } : {}),
     async authenticate({ authorization, cookie }) {
       if (authorization !== null) {
         const token = /^bearer +(\S+)$/iu.exec(authorization.trim())?.[1];

@@ -429,6 +429,22 @@ func (c *HTTPClient) DoStream(
 	}, nil
 }
 
+{{- if .HasExports}}
+
+// ProblemError decodes a problem an export ended with (#820) into the error
+// DoJSON returns for an answer of its status.
+func (c *HTTPClient) ProblemError(problem []byte) error {
+	var sent struct {
+		Status    int    `json:"status"`
+		RequestID string `json:"requestId"`
+	}
+	if err := json.Unmarshal(problem, &sent); err != nil {
+		return fmt.Errorf("decode the problem an export ended with: %w", err)
+	}
+	return decodeError(sent.Status, problem, http.Header{"X-Request-Id": {sent.RequestID}})
+}
+{{- end}}
+
 // unwrapEnvelope enforces the success response contract and returns
 // the inner data payload from {data, meta: {requestId}}.
 // SYNC: keep strict envelope validation in sync with

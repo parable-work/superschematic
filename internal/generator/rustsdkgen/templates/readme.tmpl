@@ -88,6 +88,18 @@ let request_options = RequestOptions {
     ..Default::default()
 };
 ```
+{{- if .HasExports}}
+
+## Exports
+
+A list's export answers every row, as the server sends them, as an
+`ExportRows`: `while let Some(row) = rows.next().await`, where `row` is a
+`Result`. It ends with `None` only after the last row. One the server could
+not finish yields its problem as `SDKError::Api`, one that was cut an
+`SDKError::Contract` or an `SDKError::Network`, and dropping it ends the
+request. The client's timeout bounds the whole export: give a long one
+`RequestOptions::timeout_ms`.
+{{- end}}
 {{- if .HasFilteredEndpoints}}
 
 ## Filters

@@ -782,12 +782,25 @@ func TestBehaviorOperationsApply(t *testing.T) {
 		t.Errorf("behaviorOperations(Order, { mcp }) = %+v, want %+v", withMCP.BehaviorOperations, wantMCP)
 	}
 
+	// The operations that also take a batch of rows (#819).
+	withBatch := &ir.OperationSet{}
+	if err := apply("behaviorOperations", withBatch, map[string]any{"class": "Order"}, map[string]any{
+		"batch": map[string]any{"status.transition": true, "statusHold": map[string]any{"max": float64(20)}},
+	}); err != nil {
+		t.Fatalf("behaviorOperations(Order, { batch }): %v", err)
+	}
+	if want := map[string]*ir.BatchConfig{"status.transition": {}, "statusHold": {Max: 20}}; !reflect.DeepEqual(withBatch.BehaviorOperations.Batch, want) {
+		t.Errorf("behaviorOperations(Order, { batch }) = %+v, want %+v", withBatch.BehaviorOperations.Batch, want)
+	}
+
 	for _, c := range []struct {
 		options any
 		want    string
 	}{
-		{"bad", "@behaviorOperations takes its options as an object, { mcp? }"},
-		{map[string]any{"other": true}, "@behaviorOperations takes mcp, not other"},
+		{"bad", "@behaviorOperations takes its options as an object, { mcp?, batch? }"},
+		{map[string]any{"other": true}, "@behaviorOperations takes mcp and batch, not other"},
+		{map[string]any{"batch": map[string]any{}}, "@behaviorOperations: batch is an object of the operations that take a batch, by \"<use>.<op>\" or operation name: { batch: { \"status.transition\": true } }"},
+		{map[string]any{"batch": map[string]any{"status.transition": false}}, "@behaviorOperations: batch.status.transition is true, for at most 100 rows a request, or { max }, a whole number of rows from 1 to 1000"},
 		{map[string]any{"mcp": "yes"}, "@behaviorOperations: mcp must be an object literal"},
 		{map[string]any{"mcp": map[string]any{"hidden": true}}, "@behaviorOperations: mcp: hidden: true requires a non-empty reason"},
 		{map[string]any{"mcp": map[string]any{"reason": "orphan"}}, "@behaviorOperations: mcp: reason applies only when hidden is true"},

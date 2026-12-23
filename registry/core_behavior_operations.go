@@ -12,7 +12,8 @@ import (
 // behaviorOperationsDecorator registers @behaviorOperations(Type, options?) from
 // @superschematic/api (D103): on a class with no members, which the walker
 // reads as an operation set, the table whose behaviors' operations the set
-// serves, and optional MCP overrides. A class takes it once, and not beside
+// serves, optional MCP overrides, and the operations that also take a
+// batch of rows (#819). A class takes it once, and not beside
 // a user model's route set (D50). The loader adds the set's operations; the
 // rules that read the API's database are the verification pass's.
 func behaviorOperationsDecorator(invocation func() ToolInvocationPolicy) DecoratorSpec {
@@ -25,7 +26,7 @@ func behaviorOperationsDecorator(invocation func() ToolInvocationPolicy) Decorat
 }
 
 // applyBehaviorOperations reads @behaviorOperations(Type, options?), the table
-// as a class reference and optional { mcp } overrides.
+// as a class reference and its optional { mcp, batch }.
 func applyBehaviorOperations(args []any, set *ir.OperationSet, invocation ToolInvocationPolicy) error {
 	switch {
 	case set.BehaviorOperations != nil:
@@ -58,7 +59,7 @@ func applyBehaviorOperations(args []any, set *ir.OperationSet, invocation ToolIn
 	if len(args) == 2 {
 		options, ok := args[1].(map[string]any)
 		if !ok {
-			return ArgErrorf(1, "@behaviorOperations takes its options as an object, { mcp? }")
+			return ArgErrorf(1, "@behaviorOperations takes its options as an object, { mcp?, batch? }")
 		}
 		for _, key := range slices.Sorted(maps.Keys(options)) {
 			switch key {
@@ -68,8 +69,21 @@ func applyBehaviorOperations(args []any, set *ir.OperationSet, invocation ToolIn
 					return err
 				}
 				cfg.MCP = mcp
+			case "batch":
+				named, ok := options[key].(map[string]any)
+				if !ok || len(named) == 0 {
+					return ArgErrorf(1, "@behaviorOperations: batch is an object of the operations that take a batch, by \"<use>.<op>\" or operation name: { batch: { \"status.transition\": true } }")
+				}
+				cfg.Batch = make(map[string]*ir.BatchConfig, len(named))
+				for _, name := range slices.Sorted(maps.Keys(named)) {
+					batch, err := batchConfig("@behaviorOperations: batch."+name, named[name])
+					if err != nil {
+						return ArgErrorf(1, "%s", err)
+					}
+					cfg.Batch[name] = batch
+				}
 			default:
-				return ArgErrorf(1, "@behaviorOperations takes mcp, not %s", key)
+				return ArgErrorf(1, "@behaviorOperations takes mcp and batch, not %s", key)
 			}
 		}
 	}

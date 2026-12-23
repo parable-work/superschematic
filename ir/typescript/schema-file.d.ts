@@ -133,6 +133,10 @@ export interface AuditChainDef {
   signingKeyEnv?: string;
 }
 
+export interface BatchConfig {
+  max?: number;
+}
+
 export interface BehaviorOperationMCP {
   hidden?: boolean;
   invocationPolicy?: string;
@@ -141,6 +145,7 @@ export interface BehaviorOperationMCP {
 }
 
 export interface BehaviorOperationsConfig {
+  batch?: { [key: string]: BatchConfig };
   mcp?: BehaviorOperationsMCP;
   type: string;
 }
@@ -1241,9 +1246,11 @@ export interface SubscribableWatchKeyMember {
 }
 
 export interface TableOperation {
+  batch?: BatchConfig;
   behaviors?: string[];
   by?: string[];
   database?: string;
+  export?: boolean;
   include?: TableOperationInclude[];
   input?: string;
   key?: string;

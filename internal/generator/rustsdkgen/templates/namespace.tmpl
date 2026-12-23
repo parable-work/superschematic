@@ -320,6 +320,12 @@ pub struct {{.FilesStructName}} {
     /// ones its type adds), and all of them hold at once.{{if .Page}} A cursor carries no filter:
     /// the next page is asked with the same one, as `{{.AllMethodName}}` does.{{end}}
 {{- end}}
+{{- if .Export}}
+    ///
+    /// Answers every row, as the server sends them (#820):
+    /// `while let Some(row) = rows.next().await`. The timeout bounds the
+    /// whole export, its rows included: give a long one `options.timeout_ms`.
+{{- end}}
 {{- if .HasEncryptedBody}}
     ///
     /// - `options.public_encryption_key`: optional per-request encryption key override.
@@ -653,7 +659,8 @@ pub struct {{.FilesStructName}} {
 {{- end}}
         self.client
             {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, {{rustString .BinaryStreamContentType}}, options){{else if .FileDownload}}.request_file("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, options){{else}}.request_json{{if .Idempotent}}_idempotent{{end}}("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, options{{if .Idempotent}}, &idempotency_key{{end}}){{end}}
-            .await
+            .await{{if .Export}}
+            .map(|stream| runtime::ExportRows::new("{{.MethodName}}", stream)){{end}}
 {{- else if .HasScalarArgs}}
         let body = Some(serde_json::to_value(input)?);
         self.client
@@ -662,7 +669,8 @@ pub struct {{.FilesStructName}} {
 {{- else}}
         self.client
             {{if .BinaryStreamContentType}}.request_stream("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, {{rustString .BinaryStreamContentType}}, options){{else if .FileDownload}}.request_file("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, options){{else}}.request_json{{if .Idempotent}}_idempotent{{end}}("{{.HTTPMethod}}", {{if .PathArgs}}&path{{else}}path{{end}}, &query_params, None, options{{if .Idempotent}}, &idempotency_key{{end}}){{end}}
-            .await
+            .await{{if .Export}}
+            .map(|stream| runtime::ExportRows::new("{{.MethodName}}", stream)){{end}}
 {{- end}}
 {{- end}}
     }

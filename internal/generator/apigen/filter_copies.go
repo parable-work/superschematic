@@ -17,6 +17,7 @@ type FilterCopiesInfo struct {
 	Database     string
 	Methods      []FilterCopyMethod
 	UsesTexts    bool
+	UsesStates   bool
 	UsesTime     bool
 	UsesContains bool
 }
@@ -146,6 +147,7 @@ func planFilterCopies(output *APIOutput) (*FilterCopiesInfo, error) {
 		Database:     dbName,
 		Methods:      methods,
 		UsesTexts:    b.info.UsesTexts,
+		UsesStates:   b.info.UsesStates,
 		UsesTime:     b.info.UsesTime,
 		UsesContains: b.info.UsesContains,
 	}, nil

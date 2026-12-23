@@ -32,6 +32,11 @@ type RepositoryOutput struct {
 	// through (D103).
 	RulesGoModule string
 
+	// QueryPackage is ORMOutput.QueryPackage: the filters
+	// are in the package query/, so the repository calls their clause
+	// builders through filterWhereClause and filterConditions.
+	QueryPackage bool
+
 	// HeldByAccess is a repository of a database whose reads keep to the
 	// operation's caller (D156, D180, ORMOutput.HeldByAccess).
 	HeldByAccess bool
@@ -104,13 +109,27 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 		codegen.WithSkipFormat(skipFormat),
 	)
 
+	// query.go and search.go go to the package query/ under
+	// go.orm_query_package = "on", and the files the other
+	// value wrote go.
+	queryDir, queryFile := outputDir, "query.go"
+	if output.QueryPackage {
+		queryDir, queryFile = filepath.Join(outputDir, "query"), filepath.Join("query", "query.go")
+		if err := os.MkdirAll(queryDir, 0o755); err != nil {
+			return fmt.Errorf("failed to create query directory: %w", err)
+		}
+	}
+	if err := removeQueryFiles(outputDir, output.QueryPackage); err != nil {
+		return err
+	}
+
 	staticFiles := []struct {
 		template string
 		filename string
 	}{
 		{"database.tmpl", "database.go"},
 		{"interfaces.tmpl", "interfaces.go"},
-		{"query.tmpl", "query.go"},
+		{"query.tmpl", queryFile},
 		{"utils.tmpl", "utils.go"},
 		{"upsert.tmpl", "upsert.go"},
 		{"transaction.tmpl", "transaction.go"},
@@ -272,7 +291,7 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 	// search.go writes the words of a filter's SearchText and their LIKE
 	// patterns (D62, amended); a schema without search fields has none, so a
 	// file an earlier build wrote goes.
-	searchFile := filepath.Join(outputDir, "search.go")
+	searchFile := filepath.Join(queryDir, "search.go")
 	if output.HasSearch {
 		if err := generateFile(generator, "search.tmpl", searchFile, output); err != nil {
 			return fmt.Errorf("failed to write search.go: %w", err)
@@ -361,6 +380,7 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 			DefaultLimit:          output.DefaultLimit,
 			SearchQueues:          searchQueues,
 			DefaultNearestK:       output.DefaultNearestK,
+			QueryPackage:          output.QueryPackage,
 		}
 		repoOutput.SchemaHasBlindIndexFields = output.HasBlindIndexFields
 		repositoryTasks = append(repositoryTasks, func() error {
@@ -398,7 +418,43 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 		})
 	}
 
-	return codegen.RunParallel(repositoryTasks)
+	if err := codegen.RunParallel(repositoryTasks); err != nil {
+		return err
+	}
+	if output.QueryPackage {
+		if err := generateFile(generator, "query_exports.tmpl", filepath.Join(queryDir, "exports.go"), output); err != nil {
+			return fmt.Errorf("failed to write query/exports.go: %w", err)
+		}
+		if err := writeQueryAliases(outputDir, queryDir, output.ModulePath+"/query", skipFormat); err != nil {
+			return fmt.Errorf("failed to write query_aliases.go: %w", err)
+		}
+	}
+	return nil
+}
+
+// removeQueryFiles removes the files the other go.orm_query_package value
+// wrote: with the option on, the ORM's package's query.go and search.go;
+// with it off, query_aliases.go and the package query/.
+func removeQueryFiles(outputDir string, queryPackage bool) error {
+	var paths []string
+	if queryPackage {
+		paths = []string{filepath.Join(outputDir, "query.go"), filepath.Join(outputDir, "search.go")}
+	} else {
+		queryDir := filepath.Join(outputDir, "query")
+		paths = []string{filepath.Join(outputDir, "query_aliases.go"), filepath.Join(queryDir, "query.go"), filepath.Join(queryDir, "search.go"), filepath.Join(queryDir, "exports.go")}
+	}
+	for _, path := range paths {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("failed to remove %s: %w", filepath.Base(path), err)
+		}
+	}
+	queryDir := filepath.Join(outputDir, "query")
+	if entries, err := os.ReadDir(queryDir); !queryPackage && err == nil && len(entries) == 0 {
+		if err := os.Remove(queryDir); err != nil {
+			return fmt.Errorf("failed to remove %s: %w", queryDir, err)
+		}
+	}
+	return nil
 }
 
 func versionGraphFileName(graph VersionGraph) string {

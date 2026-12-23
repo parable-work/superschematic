@@ -1,6 +1,6 @@
 import { Identity, Temporal } from "superscalar";
 import { Nullable } from "@superschematic/schema";
-import { Authenticated, HttpMethod, rest, source, tableOperation } from "@superschematic/api";
+import { Authenticated, FilterBy, HttpMethod, paginated, rest, source, tableOperation } from "@superschematic/api";
 import { Order } from "@schemas/fixture-workflow-db";
 
 // An order as a list shows it: its title and where its status Workflow
@@ -24,6 +24,15 @@ export abstract class PlaceOrderInput {
 export class OrderViews extends Authenticated {
   @rest(HttpMethod.GET, "orders/{id}")
   getOrderView(id: Identity.UUID): OrderView {
+    throw new Error("schema declaration only");
+  }
+
+  // Lists the orders, by the state their status Workflow holds among
+  // other fields.
+  @rest(HttpMethod.GET, "orders")
+  @paginated({ defaultLimit: 20, maxLimit: 50 })
+  @tableOperation()
+  listOrders(filter: FilterBy<OrderView, ["title", "status"]>): OrderView[] {
     throw new Error("schema declaration only");
   }
 

@@ -93,6 +93,39 @@ func binaryStreamResponse(stream *ir.HTTPBinaryStreamDef) map[string]interface{}
 	return response
 }
 
+// exportResponse is the 200 of an export (#820): a stream of lines whose
+// schema is a line's, since an OpenAPI 3.0 media type has none for its
+// items. A line is a row of the list, or the last, which says how the
+// export ended.
+func exportResponse(contentType string, row map[string]interface{}) map[string]interface{} {
+	last := func(name, description string, schema map[string]interface{}) map[string]interface{} {
+		return map[string]interface{}{
+			"type":        "object",
+			"description": description,
+			"required":    []string{name},
+			"properties":  map[string]interface{}{name: schema},
+		}
+	}
+	return map[string]interface{}{
+		"description": "Every row of the list, one JSON value a line, each as the list's items are, with no envelope. " +
+			"The last line is no row: `{\"$end\":{\"rows\":N}}` after every row, or `{\"$error\":…}` with the problem the server could not go on for. " +
+			"A stream that ends without either was cut. The schema is a line's.",
+		"content": map[string]interface{}{
+			contentType: map[string]interface{}{
+				"schema": map[string]interface{}{"anyOf": []interface{}{
+					row,
+					last("$end", "The last line of an export that sent every row.", map[string]interface{}{
+						"type":       "object",
+						"required":   []string{"rows"},
+						"properties": map[string]interface{}{"rows": map[string]interface{}{"type": "integer", "description": "How many rows came before it"}},
+					}),
+					last("$error", "The last line of an export that stopped short.", map[string]interface{}{"$ref": "#/components/schemas/" + problemDetailsSchemaName}),
+				}},
+			},
+		},
+	}
+}
+
 // fileNotModifiedResponse is the 304 of a FileDownload<C> result read by
 // GET (D141): the answer to a request whose If-None-Match names the file's
 // entity tag, or whose If-Modified-Since is not before the file's time,

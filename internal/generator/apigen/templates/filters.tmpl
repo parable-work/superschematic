@@ -45,6 +45,31 @@ func filterCopyTexts[T ~string](values []T) []string {
 	return texts
 }
 {{- end }}
+{{- if .FilterCopies.UsesStates }}
+
+// filterCopyState converts a pointer to text to one to a state's enum S for
+// repository filters, or nil for none.
+func filterCopyState[S, T ~string](value *T) *S {
+	if value == nil {
+		return nil
+	}
+	state := S(*value)
+	return &state
+}
+
+// filterCopyStates converts a slice of text to one of a state's enum S for
+// repository filters.
+func filterCopyStates[S, T ~string](values []T) []S {
+	if values == nil {
+		return nil
+	}
+	states := make([]S, len(values))
+	for i, value := range values {
+		states[i] = S(value)
+	}
+	return states
+}
+{{- end }}
 {{- if .FilterCopies.UsesTime }}
 
 // filterCopyTime converts a TemporalDateTime pointer to *time.Time for

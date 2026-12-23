@@ -29,6 +29,9 @@ pub use runtime::{EncryptedPayloadEnvelope, EncryptedRequestOptions, PublicEncry
 {{- if .HasFilteredEndpoints}}
 pub use runtime::{Equals, Ordered, Text};
 {{- end}}
+{{- if .HasExports}}
+pub use runtime::ExportRows;
+{{- end}}
 {{- if .HasPagedEndpoints}}
 pub use runtime::{Page, Pager};
 {{- end}}

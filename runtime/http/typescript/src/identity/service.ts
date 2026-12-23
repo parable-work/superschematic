@@ -54,6 +54,7 @@ import {
 } from './store.js';
 import { apiKeyHint, extractCredential, hashToken, isApiKey, isOAuthAccessToken, newApiKey, newToken, type Transport } from './token.js';
 import { OAuthServer, type OAuthOptions } from './oauth.js';
+import { userDirectory, type UserDirectory } from './directory.js';
 import { ExternalUsers, type ExternalCaller, type ExternalSignIn } from './external.js';
 import type { AccessLog } from '../access.js';
 
@@ -585,6 +586,8 @@ export class IdentityService {
   /** What an external issuer's users sign in with, and the users it signs in (#1323); undefined when the service's own sessions and keys do. */
   readonly signIn: ExternalSignIn | undefined;
   readonly externalUsers: ExternalUsers | undefined;
+  /** The users and teams the issuer's directory keeps, when it creates the users (#1323). */
+  readonly directory: UserDirectory | undefined;
   readonly config: IdentityConfig;
   readonly store: IdentityStore;
   readonly permissionPrefix: string;
@@ -666,9 +669,18 @@ export class IdentityService {
     this.identityTrust = confirmation === 'trusted' ? 'entered' : 'unverified';
     this.verifier = options.verifier;
     this.pushDevices = options.pushDevices;
+    this.directory = options.signIn?.directory
+      ? userDirectory({ store: this.store, signIn: options.signIn, identityTrust: this.identityTrust, pushDevices: this.pushDevices, now: () => this.now() })
+      : undefined;
     this.signIn = options.signIn;
     this.externalUsers = options.signIn
-      ? new ExternalUsers({ store: this.store, linkByEmail: options.signIn.linkByEmail, identityTrust: this.identityTrust, now: () => this.now() })
+      ? new ExternalUsers({
+          store: this.store,
+          linkByEmail: options.signIn.linkByEmail,
+          identityTrust: this.identityTrust,
+          now: () => this.now(),
+          directory: options.signIn.directory !== undefined,
+        })
       : undefined;
     this.params = this.config.password.argon2;
     this.dummy = dummyHash(this.params);

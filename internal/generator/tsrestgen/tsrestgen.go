@@ -242,6 +242,12 @@ type EndpointInfo struct {
 	// for every other: the router mounts it with moderationOperation over
 	// RouterOptions.moderation, and the implementation has no method for it.
 	Moderation *ModerationRoute
+	// Batch is the operation the endpoint runs for each id of its request
+	// (#819), and Export the list it streams (#820), nil for every other:
+	// the router mounts each over the handler of that operation, and the
+	// implementation has no method for it.
+	Batch  *BatchRoute
+	Export *ExportRoute
 }
 
 // TableRoute is a table operation (D106) as the router mounts it: the
@@ -846,6 +852,27 @@ type IdentityInfo struct {
 	// needs the provider's sign-in, which its module exports as
 	// externalSignIn(env).
 	ExternalSignIn bool
+	// Directory is true when the issuer's directory creates those users
+	// (apigen.DirectoryUserProvider): the router then mounts the SCIM
+	// routes. DirectoryTeams is whether it keeps teams as well.
+	Directory      bool
+	DirectoryTeams bool
+}
+
+// DirectoryFile is the module of the API package that holds syncDirectory.
+const DirectoryFile = "directory.ts"
+
+// HasDirectorySync reports whether the package writes directory.ts: the
+// issuer's directory creates the users (#1323), and the database Deps
+// holds is the one they are in.
+func (o *APIOutput) HasDirectorySync() bool {
+	return o.Identity != nil && o.Identity.Directory && (o.DepsPool() || o.DepsSQLite()) && o.Deps.Database == o.Identity.AuthDB
+}
+
+// DirectoryPushDevices reports whether a user the directory disables has
+// push devices for syncDirectory to revoke.
+func (o *APIOutput) DirectoryPushDevices() bool {
+	return o.HasNotifier() && o.Deps.Notifier != nil && o.Deps.Notifier.PushDevices
 }
 
 // oauthLiteral renders cfg's oauth as the identity runtime's
@@ -1395,6 +1422,9 @@ func (o *APIOutput) RuntimeImport() string {
 			values = append(values, "behaviorPreconditions")
 		}
 	}
+	if o.HasBatches() {
+		values = append(values, "batchCheck", "batchOperation")
+	}
 	if o.HasPages && o.HasSortedPages {
 		values = append(values, "bindPage")
 	}
@@ -1573,6 +1603,8 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			Registration:     registrationLiteral(apiOutput.Registration),
 			RoleReview:       roleReviewLiteral(apiOutput.RoleReview),
 			ExternalSignIn:   apigen.ExternalUsers(apiOutput.Provider),
+			Directory:        apigen.DirectoryUsers(apiOutput.Provider),
+			DirectoryTeams:   opts.AuthDB.TeamTable() != nil,
 		}
 		output.Identity.EmailConfirmation = apigen.IdentityEmailConfirmation(schema)
 		if cfg := apigen.IdentityOAuth(schema); cfg != nil {
@@ -1601,6 +1633,8 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 	byNamespace := map[string]*NamespaceInfo{}
 	webhookProviders := map[string]struct{}{}
 	filterTableCache := map[string]map[string]*sqlutil.TableModel{}
+	// The operation each batch and export runs, by their keys.
+	repeats := map[string]string{}
 	for _, ep := range apiOutput.Endpoints {
 		// The user model's operations are the identity runtime's (D50): the
 		// implementation interfaces leave them out, and the router mounts
@@ -1613,6 +1647,20 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			endpoint.Key = keyOf(ep)
 			output.Endpoints = append(output.Endpoints, endpoint)
 			output.Identity.Routes++
+			continue
+		}
+		// A batch (#819) and an export (#820) run through the handler of
+		// the operation they repeat, and have no implementation method.
+		if op := ep.Operation; op != nil && (op.BatchOperation != nil || op.ExportOperation != nil) {
+			endpoint, err := b.repeatedEndpoint(ep)
+			if err != nil {
+				return nil, err
+			}
+			endpoint.Key = keyOf(ep)
+			row := ep
+			row.Name = schema.RepeatedOperation(op).Name
+			repeats[endpoint.Key] = keyOf(row)
+			output.Endpoints = append(output.Endpoints, endpoint)
 			continue
 		}
 		// A behavior operation runs through the database's repositories
@@ -1748,6 +1796,9 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 		if fc, ok := buildFilterCopy(schema, opts.Dependencies, ep, endpoint, filterTableCache); ok {
 			output.FilterCopies = append(output.FilterCopies, fc)
 		}
+	}
+	if err := output.bindRepeated(repeats); err != nil {
+		return nil, err
 	}
 	for _, name := range slices.Sorted(maps.Keys(byNamespace)) {
 		ns := *byNamespace[name]
@@ -3236,6 +3287,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 	}{
 		{output.HasProviders(), "providers.tmpl", ProvidersFile},
 		{output.HasRuntime(), "runtime.tmpl", RuntimeFile},
+		{output.HasDirectorySync(), "directory.tmpl", DirectoryFile},
 		{output.HasAudienceQueues(), "audience.tmpl", AudienceFile},
 		{output.HasFilterCopies(), "filters.tmpl", FiltersFile},
 	} {

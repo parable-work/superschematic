@@ -221,6 +221,12 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 		t := c.SQLiteTrigger(qs)
 		m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: c.Origin})
 	}
+	// The guards on the teams an issuer's directory keeps (#1323).
+	for _, g := range out.DirectoryGuards {
+		for _, t := range g.SQLiteTriggers(qs) {
+			m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: g.Origin, Refuses: t.Refuses})
+		}
+	}
 	for _, imm := range out.AuditImmutabilities {
 		for _, t := range imm.SQLiteTriggers(qs) {
 			m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: imm.Origin, Refuses: t.Refuses})

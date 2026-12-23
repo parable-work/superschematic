@@ -135,6 +135,14 @@ DROP TRIGGER IF EXISTS {{ quote $audience.TriggerName }} ON {{ $audience.QuotedT
 DROP FUNCTION IF EXISTS {{ quote $audience.FunctionName }}();
 {{- end }}
 {{- end }}
+{{- if .DirectoryGuards }}
+
+-- Drop the triggers and functions that guard the directory's teams
+{{- range $guard := .DirectoryGuards }}
+DROP TRIGGER IF EXISTS {{ quote $guard.TriggerName }} ON {{ $guard.QuotedTable }};
+DROP FUNCTION IF EXISTS {{ quote $guard.FunctionName }}();
+{{- end }}
+{{- end }}
 {{- if or .TeamMemberChecks .TeamMemberClears }}
 
 -- Drop the triggers and functions of @teamMembers

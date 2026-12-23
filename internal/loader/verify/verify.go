@@ -31,6 +31,7 @@ import (
 	"fmt"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/loader/batchops"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -359,6 +360,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkAccessGrantsOperations(schema, in, r)
 	checkErasureOperations(schema, in, r)
 	checkModerationOperations(schema, in, r)
+	checkBatchOperations(schema, in, r)
 	checkWritableBy(schema, in, r)
 	checkProjections(schema, in, r)
 	checkArraysOfArrays(schema, r)
@@ -424,6 +426,9 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkSorts(schema, in, r)
 	checkFilters(schema, in, r)
 	checkTableOperations(schema, in, r)
+	// A batch and an export take the documents and the tool of the
+	// operation they repeat, which the check above filled (#819, #820).
+	batchops.Document(schema)
 	checkMCPCollisions(schema, r)
 	checkMCPHygiene(schema, in, r)
 	checkSchemaHygiene(schema, in, r)

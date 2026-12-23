@@ -125,6 +125,7 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 	view.TriageEndpoints = nil
 	view.ErasureEndpoints = nil
 	view.ModerationEndpoints = nil
+	view.RepeatedEndpoints = nil
 	view.Graphs = graphs
 	if graphs != nil && graphs.DBTypesModule != "" {
 		view.AddIndirectModules([]string{graphs.DBTypesModule})
@@ -157,6 +158,11 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 		default:
 			view.Endpoints = append(view.Endpoints, endpoint)
 		}
+	}
+	// The batches (#819) and the exports (#820) of what the generated
+	// handlers serve go to RepeatedEndpoints.
+	if err := view.bindRepeated(); err != nil {
+		return nil, err
 	}
 	if err := view.summarizeEndpoints(); err != nil {
 		return nil, err
@@ -202,6 +208,10 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 	}
 	// And the moderation operations' (#931).
 	for _, endpoint := range view.ModerationEndpoints {
+		view.summarizeRoute(endpoint)
+	}
+	// And the batches' and the exports'.
+	for _, endpoint := range view.RepeatedEndpoints {
 		view.summarizeRoute(endpoint)
 	}
 	if table {

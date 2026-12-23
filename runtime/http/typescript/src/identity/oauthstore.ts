@@ -904,11 +904,4 @@ export class SqlOAuthStore implements OAuthStore {
       },
     ];
   }
-
-  /** Revokes every live grant of the user with the database key user, and their tokens: a disable's revocation, in its transaction. */
-  *revokeUserGrants(user: string, at: Date): SqlWork<void> {
-    for (const stmt of this.revokeUserGrantsStatements(user, at)) {
-      yield* exec(stmt.sql, stmt.params);
-    }
-  }
 }

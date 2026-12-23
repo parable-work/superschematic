@@ -2,6 +2,7 @@ import { backend } from 'superscalar/backend';
 import { VALID_SCALARS } from 'superscalar/scalars';
 import { parseIdentityDescriptor, type IdentityDescriptor } from './descriptor.js';
 import { compileLoginRules, type LoginRuleCheck } from './loginrules.js';
+import { SqlDirectoryStore } from './directorystore.js';
 import { SqlOAuthStore } from './oauthstore.js';
 import { compareCodePoints } from './permissions.js';
 import { quoteIdentifier as quote } from '../sql-text.js';
@@ -288,6 +289,7 @@ interface Names {
   externalSubject: string;
   externalCreatedAt: string;
   externalLastSeenAt: string;
+  externalRemovedAt: string;
 }
 
 /** A role read with the database key of a user who holds it. */
@@ -313,6 +315,7 @@ export class SqlIdentityStore implements IdentityStore {
   private readonly loginRule: LoginRuleCheck;
   private readonly t: Names;
   private readonly oauthStore: SqlOAuthStore | undefined;
+  private readonly directoryStore: SqlDirectoryStore | undefined;
 
   constructor(runner: SqlRunner, descriptor: string | unknown) {
     if (runner.dialect !== 'postgres' && runner.dialect !== 'sqlite') {
@@ -411,8 +414,26 @@ export class SqlIdentityStore implements IdentityStore {
       externalSubject: ex ? quote(ex.columns.subject) : '',
       externalCreatedAt: ex ? quote(ex.columns.createdAt) : '',
       externalLastSeenAt: ex ? quote(ex.columns.lastSeenAt) : '',
+      externalRemovedAt: ex?.columns.removedAt ? quote(ex.columns.removedAt) : '',
     };
     this.oauthStore = d.oauth ? new SqlOAuthStore(runner, d, this.userKey) : undefined;
+    this.directoryStore = ex?.columns.removedAt
+      ? new SqlDirectoryStore(runner, d, {
+          userKey: this.userKey,
+          nameIsLogin: this.nameIsLogin,
+          parseLogin: login => this.parseLogin(login),
+          parseNewLogin: login => this.parseNewLogin(login),
+          parseName: name => this.parseName(name),
+          loginChangeStatements: (key, oldLogin, login, trust, at) => this.loginChangeStatements(key, oldLogin, login, trust, at),
+          loginIdentityStatement: (key, login, trust, at) => this.loginIdentityStatement(key, login, trust, at),
+          revokeStatements: (key, at) => this.revokeStatements(key, at),
+        })
+      : undefined;
+  }
+
+  /** The store of the users and teams the issuer's directory keeps (#1323), or undefined for a descriptor of a project with none. */
+  directory(): SqlDirectoryStore | undefined {
+    return this.directoryStore;
   }
 
   /** The OAuth store over the descriptor's OAuth tables (#695), or undefined for a descriptor without them. */
@@ -960,7 +981,8 @@ export class SqlIdentityStore implements IdentityStore {
     return this.run(function* () {
       const found = yield* rows(
         `SELECT x.${t.externalUser} AS "user_key", x.${t.externalLastSeenAt} AS "last_seen_at", u.${t.userLogin} AS "user_login", u.${t.userName} AS "user_name", ` +
-          `c.${t.disabledAt} AS "disabled_at", c.${t.pendingAt} AS "pending_at" ` +
+          // Someone who left the directory signs in as nobody (#1323).
+          `${t.externalRemovedAt === '' ? `c.${t.disabledAt}` : `COALESCE(x.${t.externalRemovedAt}, c.${t.disabledAt})`} AS "disabled_at", c.${t.pendingAt} AS "pending_at" ` +
           `FROM ${t.external} x JOIN ${t.user} u ON u.${t.userKey} = x.${t.externalUser} ` +
           `LEFT JOIN ${t.credential} c ON c.${t.credentialUser} = x.${t.externalUser} ` +
           `WHERE x.${t.externalIssuer} = ? AND x.${t.externalSubject} = ?`,
@@ -1179,18 +1201,8 @@ export class SqlIdentityStore implements IdentityStore {
             ` ON CONFLICT (${t.credentialUser}) DO UPDATE SET ${t.disabledAt} = excluded.${t.disabledAt}`,
           params: [key, atParam, atParam, key],
         },
-        this.revokeSessionsStatement(key, '', at),
+        ...this.revokeStatements(key, at),
       ];
-      if (this.hasApiKeys()) {
-        stmts.push({
-          kind: 'exec',
-          sql: `UPDATE ${t.apiKey} SET ${t.apiKeyRevokedAt} = ? WHERE ${t.apiKeyUser} = ? AND ${t.apiKeyRevokedAt} IS NULL`,
-          params: [atParam, key],
-        });
-      }
-      if (this.oauthStore) {
-        stmts.push(...this.oauthStore.revokeUserGrantsStatements(key, at));
-      }
       return batch(stmts).then(([found]) => {
         if (found!.rows.length === 0) throw store.notFound('user');
       });
@@ -1208,10 +1220,23 @@ export class SqlIdentityStore implements IdentityStore {
           ` ON CONFLICT (${t.credentialUser}) DO UPDATE SET ${t.disabledAt} = excluded.${t.disabledAt}`,
         [key, timeParam(at), timeParam(at)]
       );
-      yield* store.revokeSessionsOf(key, '', at);
-      yield* store.revokeApiKeysOf(key, at);
-      if (store.oauthStore) yield* store.oauthStore.revokeUserGrants(key, at);
+      for (const statement of store.revokeStatements(key, at)) yield* exec(statement.sql, statement.params);
     }, true);
+  }
+
+  /** The statements that revoke what a disabled user, with the database key key, signs in with: their sessions, API keys and OAuth grants. */
+  private revokeStatements(key: string, at: Date): SqlStatement[] {
+    const t = this.t;
+    const stmts = [this.revokeSessionsStatement(key, '', at)];
+    if (this.hasApiKeys()) {
+      stmts.push({
+        kind: 'exec',
+        sql: `UPDATE ${t.apiKey} SET ${t.apiKeyRevokedAt} = ? WHERE ${t.apiKeyUser} = ? AND ${t.apiKeyRevokedAt} IS NULL`,
+        params: [timeParam(at), key],
+      });
+    }
+    if (this.oauthStore) stmts.push(...this.oauthStore.revokeUserGrantsStatements(key, at));
+    return stmts;
   }
 
   createSession(session: NewSession): Promise<StoredSession> {
@@ -1520,44 +1545,45 @@ export class SqlIdentityStore implements IdentityStore {
         }
         throw error;
       }
-      if (store.hasLoginIdentities() && newAddress !== undefined) {
-        const oldAddress = loginAddress(rec.user.login);
-        if (t.identityLoginOwned !== '' && oldAddress !== undefined) {
-          yield* exec(
-            `UPDATE ${t.identity} SET ${t.identityRevokedAt} = ? ` +
-              `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityRevokedAt} IS NULL ` +
-              `AND ${t.identityAddress} <> ? AND (${t.identityLoginOwned} = ${store.boolTrue()} OR ${t.identityAddress} = ?)`,
-            [timeParam(at), key, 'email', newAddress, oldAddress]
-          );
-        } else if (t.identityLoginOwned !== '') {
-          yield* exec(
-            `UPDATE ${t.identity} SET ${t.identityRevokedAt} = ? ` +
-              `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityRevokedAt} IS NULL ` +
-              `AND ${t.identityAddress} <> ? AND ${t.identityLoginOwned} = ${store.boolTrue()}`,
-            [timeParam(at), key, 'email', newAddress]
-          );
-        } else if (oldAddress !== undefined) {
-          yield* exec(
-            `UPDATE ${t.identity} SET ${t.identityRevokedAt} = ? ` +
-              `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityRevokedAt} IS NULL ` +
-              `AND ${t.identityAddress} <> ? AND ${t.identityAddress} = ?`,
-            [timeParam(at), key, 'email', newAddress, oldAddress]
-          );
-        }
-        const existing = yield* rows(
-          `SELECT ${t.identityId} AS "identity_id" FROM ${t.identity} ` +
-            `WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL LIMIT 1`,
-          ['email', newAddress, key]
-        );
-        if (existing.length === 0) {
-          const insert = store.loginIdentityStatement(key, parsed, trust, at)!;
-          yield* exec(insert.sql, insert.params);
-        }
+      for (const statement of yield* store.loginChangeStatements(key, rec.user.login, parsed, trust, at)) {
+        yield* exec(statement.sql, statement.params);
       }
       const updated = yield* store.findUser(t.userKey, key);
       const roles = yield* store.rolesOfUser(key);
       return { ...updated.user, roles };
     }, true);
+  }
+
+  /**
+   * The statements that follow a login's change from oldLogin to login on
+   * the email identities of the user with the database key key (#815): the
+   * old address's is revoked, and the new one's written when they have none.
+   */
+  private *loginChangeStatements(key: string, oldLogin: string, login: string, trust: LoginIdentityTrust, at: Date): SqlWork<SqlStatement[]> {
+    const t = this.t;
+    const newAddress = loginAddress(login);
+    if (!this.hasLoginIdentities() || newAddress === undefined) return [];
+    const stmts: SqlStatement[] = [];
+    const oldAddress = loginAddress(oldLogin);
+    const owned = t.identityLoginOwned === '' ? undefined : `${t.identityLoginOwned} = ${this.boolTrue()}`;
+    const old = oldAddress === undefined ? undefined : `${t.identityAddress} = ?`;
+    if (owned !== undefined || old !== undefined) {
+      stmts.push({
+        kind: 'exec',
+        sql:
+          `UPDATE ${t.identity} SET ${t.identityRevokedAt} = ? ` +
+          `WHERE ${t.identityPrincipal} = ? AND ${t.identityKind} = ? AND ${t.identityRevokedAt} IS NULL ` +
+          `AND ${t.identityAddress} <> ? AND ${owned !== undefined && old !== undefined ? `(${owned} OR ${old})` : (owned ?? old)}`,
+        params: [timeParam(at), key, 'email', newAddress, ...(oldAddress === undefined ? [] : [oldAddress])],
+      });
+    }
+    const existing = yield* rows(
+      `SELECT ${t.identityId} AS "identity_id" FROM ${t.identity} ` +
+        `WHERE ${t.identityKind} = ? AND ${t.identityAddress} = ? AND ${t.identityPrincipal} = ? AND ${t.identityRevokedAt} IS NULL LIMIT 1`,
+      ['email', newAddress, key]
+    );
+    if (existing.length === 0) stmts.push(this.loginIdentityStatement(key, login, trust, at)!);
+    return stmts;
   }
 
   private async changeLoginBatch(
@@ -1884,13 +1910,6 @@ export class SqlIdentityStore implements IdentityStore {
       if (updated.length === 0) throw store.notFound('API key');
       return store.apiKeyOf(updated[0]!);
     });
-  }
-
-  /** Revokes the live API keys of the user with the database key key, when the descriptor names their table. */
-  private *revokeApiKeysOf(key: string, at: Date): SqlWork<void> {
-    if (!this.hasApiKeys()) return;
-    const t = this.t;
-    yield* exec(`UPDATE ${t.apiKey} SET ${t.apiKeyRevokedAt} = ? WHERE ${t.apiKeyUser} = ? AND ${t.apiKeyRevokedAt} IS NULL`, [timeParam(at), key]);
   }
 
   hasRoles(): boolean {

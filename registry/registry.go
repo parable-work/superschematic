@@ -529,6 +529,17 @@ func (r *Registry) ExternalUsers() bool {
 	return err == nil && apigen.ExternalUsers(p)
 }
 
+// DirectoryUsers reports whether the selected auth provider's issuer keeps
+// the project's users from its directory (#1323, DirectoryUserProvider),
+// which the loader reads as it reads ExternalUsers.
+func (r *Registry) DirectoryUsers() bool {
+	if r == nil {
+		return false
+	}
+	p, err := r.SelectedAuthProvider()
+	return err == nil && apigen.DirectoryUsers(p)
+}
+
 // RegisterBuildAllHook adds a hook `superschematic build-all` runs once every
 // service's output is in place, whether built, restored from the cache or
 // up to date. Hooks run in registration order. Like every other

@@ -49,6 +49,41 @@ type Descriptor struct {
 	// runtime reads no external token, so its store holds the table's names
 	// to the descriptor's rules and writes no row of it.
 	ExternalIdentity *ExternalIdentityDescriptor `json:"externalIdentity,omitempty"`
+	// Directory is the tables an issuer's directory keeps teams in (#1323),
+	// which this runtime holds to the descriptor's rules and does not write.
+	Directory *DirectoryDescriptor `json:"directory,omitempty"`
+}
+
+// DirectoryDescriptor is the @team, @teamMembers and DirectorySync tables of
+// a schema whose teams an issuer's directory keeps some of (#1323).
+type DirectoryDescriptor struct {
+	Team struct {
+		Table      string `json:"table"`
+		NameScalar string `json:"nameScalar"`
+		Columns    struct {
+			Key        string `json:"key"`
+			Name       string `json:"name"`
+			ExternalID string `json:"externalId"`
+			SyncedAt   string `json:"syncedAt"`
+		} `json:"columns"`
+	} `json:"team"`
+	TeamMember struct {
+		Table   string `json:"table"`
+		Columns struct {
+			ID        string `json:"id"`
+			Team      string `json:"team"`
+			Member    string `json:"member"`
+			CreatedAt string `json:"createdAt"`
+			SyncedAt  string `json:"syncedAt"`
+		} `json:"columns"`
+	} `json:"teamMember"`
+	Sync struct {
+		Table   string `json:"table"`
+		Columns struct {
+			ID        string `json:"id"`
+			StartedAt string `json:"startedAt"`
+		} `json:"columns"`
+	} `json:"sync"`
 }
 
 // ExternalIdentityDescriptor is the UserExternalIdentity table (#1323).
@@ -61,6 +96,10 @@ type ExternalIdentityDescriptor struct {
 		Subject    string `json:"subject"`
 		CreatedAt  string `json:"createdAt"`
 		LastSeenAt string `json:"lastSeenAt"`
+		// DeactivatedAt and RemovedAt are the directory sync's, and go
+		// together: a project without one has neither.
+		DeactivatedAt string `json:"deactivatedAt,omitempty"`
+		RemovedAt     string `json:"removedAt,omitempty"`
 	} `json:"columns"`
 }
 
@@ -393,6 +432,19 @@ func ParseDescriptor(data []byte) (Descriptor, error) {
 		names["externalIdentity.table"], names["externalIdentity.columns.id"], names["externalIdentity.columns.user"] = x.Table, x.Columns.ID, x.Columns.User
 		names["externalIdentity.columns.issuer"], names["externalIdentity.columns.subject"] = x.Columns.Issuer, x.Columns.Subject
 		names["externalIdentity.columns.createdAt"], names["externalIdentity.columns.lastSeenAt"] = x.Columns.CreatedAt, x.Columns.LastSeenAt
+		if x.Columns.DeactivatedAt != "" || x.Columns.RemovedAt != "" {
+			names["externalIdentity.columns.deactivatedAt"], names["externalIdentity.columns.removedAt"] = x.Columns.DeactivatedAt, x.Columns.RemovedAt
+		}
+	}
+	if x := d.Directory; x != nil {
+		team, member, sync := x.Team, x.TeamMember, x.Sync
+		names["directory.team.nameScalar"] = team.NameScalar
+		names["directory.team.table"], names["directory.team.columns.key"], names["directory.team.columns.name"] = team.Table, team.Columns.Key, team.Columns.Name
+		names["directory.team.columns.externalId"], names["directory.team.columns.syncedAt"] = team.Columns.ExternalID, team.Columns.SyncedAt
+		names["directory.teamMember.table"], names["directory.teamMember.columns.id"] = member.Table, member.Columns.ID
+		names["directory.teamMember.columns.team"], names["directory.teamMember.columns.member"] = member.Columns.Team, member.Columns.Member
+		names["directory.teamMember.columns.createdAt"], names["directory.teamMember.columns.syncedAt"] = member.Columns.CreatedAt, member.Columns.SyncedAt
+		names["directory.sync.table"], names["directory.sync.columns.id"], names["directory.sync.columns.startedAt"] = sync.Table, sync.Columns.ID, sync.Columns.StartedAt
 	}
 	if td := d.Tenancy; td != nil {
 		names["tenancy.tenantTable"], names["tenancy.tenantKey"] = td.TenantTable, td.TenantKey

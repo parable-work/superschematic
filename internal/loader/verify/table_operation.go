@@ -614,6 +614,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		By: op.TableOperation.By, OverridePermission: op.TableOperation.OverridePermission,
 		Starts: starts, Behaviors: behaviors,
 		Member: op.TableOperation.Member, Of: op.TableOperation.Of, Max: op.TableOperation.Max,
+		Batch: op.TableOperation.Batch, Export: op.TableOperation.Export,
 		Include: includes,
 	}
 	if keyArg != nil {

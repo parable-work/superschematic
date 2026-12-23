@@ -285,12 +285,31 @@ type {{.FilesStructName}} struct {
 // query.{{.FilterGoName}} keeps the rows its members find (D106){{if .Page}}; a cursor holds no
 // filter, so each next page is asked with the same one, as {{.AllMethodName}} does{{end}}.
 {{- end}}
-{{- if .BinaryStreamContentType}}
+{{- if .ExportGoType}}
+//
+// It yields every row as the server sends them (#820). The request is made
+// when the loop begins, and leaving the loop ends it. An error ends the
+// iteration, yielded with the zero row: a refusal, the problem the server
+// could not go on for, or a stream that was cut (io.ErrUnexpectedEOF). A
+// loop that ends without one had every row.
+func (n *{{$.Namespace.StructName}}) {{.MethodName}}(
+	{{- template "parameters" .}}
+) iter.Seq2[{{.ExportGoType}}, error] {
+	return runtime.ExportRows[{{.ExportGoType}}]("{{.MethodName}}", func() (*runtime.BinaryStream, error) {
+		return n.{{.StreamMethodName}}(ctx
+			{{- range .PathParams}}, {{.GoName}}{{end}}
+			{{- if or .HasInput .HasScalarArgs}}, input{{end}}
+			{{- if .HasQueryParams}}, query{{end}})
+	}, n.client.ProblemError)
+}
+
+// {{.StreamMethodName}} opens the stream {{.MethodName}} reads.
+{{- else if .BinaryStreamContentType}}
 //
 // It returns the {{.BinaryStreamContentType}} success body unread (D167): read
 // stream.Body and close it.
 {{- end}}
-func (n *{{$.Namespace.StructName}}) {{.MethodName}}(
+func (n *{{$.Namespace.StructName}}) {{if .ExportGoType}}{{.StreamMethodName}}{{else}}{{.MethodName}}{{end}}(
 	{{- template "parameters" .}}
 ) ({{.OutputGoType}}, error) {
 	{{- if .PathArgs}}

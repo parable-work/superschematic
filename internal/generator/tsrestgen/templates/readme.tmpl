@@ -78,6 +78,23 @@ Generated TypeScript API server for the `{{ .SchemaName }}` schema. Built on
   operation makes it a method of the implementation, with the same route
   and types.
 {{- end }}
+{{- if .HasBatches }}
+  A batch (#819) has no implementation method: it runs an operation's own
+  handler once for each of `ids`, in the order asked and in one
+  transaction, a savepoint of it for each row, and answers
+  `{ results: [{ id, ok, value? | problem? }] }`. With `onError` `abort`,
+  the default, the first row refused rolls the batch back and its problem
+  is the answer, `details.batch` naming the row; with `continue` the others
+  are written.
+{{- end }}
+{{- if .HasExports }}
+  An export (#820) has no implementation method: it streams every row its
+  list holds for the caller, one JSON value a line, each page read as the
+  client takes the one before. Its last line is `{"$end":{"rows":n}}`, or
+  `{"$error":<problem>}` when a read failed under way; a stream with
+  neither was cut. A binder that opens a transaction for each request keeps
+  it open until the response's body has ended.
+{{- end }}
 {{- if .HasGraphs }}
   The operations of its `@graphOperations` sets (D138) have no
   implementation method: each runs an operation of a version graph of
@@ -134,7 +151,7 @@ stack's build (or `build --scaffold`) writes once when it is missing. Its
 | Method | Path | Operation | Auth |
 | --- | --- | --- | --- |
 {{- range .Endpoints }}
-| `{{ .Method }}` | `{{ .Path }}` | `{{ .Namespace }}.{{ .Name }}`{{ if .IdentityOperation }} (identity){{ end }}{{ if .Behavior }} (behavior: {{ .Behavior.Type }}.{{ .Behavior.Use }}, a {{ .Behavior.Behavior }}){{ end }}{{ if .Table }} (table: {{ .Table.Type }}, {{ .Table.Kind }}){{ end }}{{ if .Filter }} (filtered){{ end }}{{ if .Page }} (paged){{ end }}{{ if .ManualRouteRegistration }} (manual){{ end }}{{ if .WebhookProvider }} (signed: {{ .WebhookProvider }}){{ end }} | {{ .AuthSummary }} |
+| `{{ .Method }}` | `{{ .Path }}` | `{{ .Namespace }}.{{ .Name }}`{{ if .IdentityOperation }} (identity){{ end }}{{ if .Behavior }} (behavior: {{ .Behavior.Type }}.{{ .Behavior.Use }}, a {{ .Behavior.Behavior }}){{ end }}{{ if .Table }} (table: {{ .Table.Type }}, {{ .Table.Kind }}){{ end }}{{ if .Filter }} (filtered){{ end }}{{ if .Page }} (paged){{ end }}{{ if .Batch }} (a batch of {{ .Batch.Of.Name }}){{ end }}{{ if .Export }} (every row of {{ .Export.Of.Name }}, as NDJSON){{ end }}{{ if .ManualRouteRegistration }} (manual){{ end }}{{ if .WebhookProvider }} (signed: {{ .WebhookProvider }}){{ end }} | {{ .AuthSummary }} |
 {{- end }}
 
 ## Usage

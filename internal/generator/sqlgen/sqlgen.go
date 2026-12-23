@@ -417,6 +417,10 @@ type DDLOutput struct {
 	// teams (team_members.go, #809).
 	TeamMemberChecks []TeamMemberCheck
 	TeamMemberClears []TeamMemberClear
+	// DirectoryGuards refuse a write of a team an issuer's directory keeps,
+	// or of its members, that is not the directory sync's (directory.go,
+	// #1323).
+	DirectoryGuards []DirectoryGuard
 
 	// AuditImmutabilities enforce append-only immutability on @auditChain,
 	// chained @accessLog, and decision receipt tables (#925).
@@ -827,6 +831,10 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 	if err != nil {
 		return nil, err
 	}
+	directoryGuards, err := buildDirectoryGuards(schema, tableTypes, tables)
+	if err != nil {
+		return nil, err
+	}
 	auditImmutabilities, err := buildAuditImmutabilities(tableTypes, tables)
 	if err != nil {
 		return nil, err
@@ -938,6 +946,7 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 		AudienceCascades:     audienceCascades,
 		TeamMemberChecks:     teamMemberChecks,
 		TeamMemberClears:     teamMemberClears,
+		DirectoryGuards:      directoryGuards,
 		AuditImmutabilities:  auditImmutabilities,
 
 		ReferencesClears:    referencesClears,

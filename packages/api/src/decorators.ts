@@ -532,6 +532,28 @@ export function subscribable(_options?: SubscribableOptions): MethodDecorator {
 }
 
 /**
+ * A batch of an operation that writes one row (#819): `true` for at most
+ * 100 rows a request, or `{ max }`, from 1 to 1000.
+ */
+export type BatchOption = true | { readonly max?: number };
+
+/** The routes a table operation adds beside its own. */
+export type TableOperationRoutes = {
+  /**
+   * On an update or a delete: a second route, `POST <collection>/batch-<operation>`,
+   * that runs it for each id of `{ ids, input, onError? }` in one
+   * transaction (#819).
+   */
+  readonly batch?: BatchOption;
+  /**
+   * On a list: a second route, `GET <list>/export-<rows>`, that streams
+   * every row the list holds under its filter, order and guards, one JSON
+   * value a line (#820).
+   */
+  readonly export?: true;
+};
+
+/**
  * A table operation's options: its row rule (D108) and/or member-list
  * mutation target (#814).
  */
@@ -594,8 +616,10 @@ export type TableOperationRule =
  * and the operation then reads, lists, updates, deletes, adds or removes
  * only on the rows one of them names the caller in, a row it does not
  * being the 404 of one that is not there, and a create sets each of them
- * but `createdBy` to the caller. Take the decorator off and the operation
- * is one you implement, with the same route and types.
+ * but `createdBy` to the caller. `batch: true` on an update or a delete
+ * adds a route that runs it for a list of ids (#819), and `export: true` on
+ * a list one that streams every row (#820). Take the decorator off and the
+ * operation is one you implement, with the same route and types.
  *
  * ```ts
  * @rest(HttpMethod.PATCH, "issues/{id}")
@@ -613,6 +637,13 @@ export type TableOperationRule =
  *   throw new Error("schema declaration only");
  * }
  *
+ * // Close up to 200 issues in one request: POST issues/batch-close-issue.
+ * @rest(HttpMethod.PATCH, "issues/{id}/closed")
+ * @tableOperation({ batch: { max: 200 } })
+ * closeIssue(id: Identity.UUID, input: CloseIssueInput): IssueView {
+ *   throw new Error("schema declaration only");
+ * }
+ *
  * // Self-subscribe to an issue's watchers list (#814).
  * @rest(HttpMethod.PUT, "issues/{id}/watch")
  * @tableOperation({ member: "watchers", of: "caller" })
@@ -621,7 +652,7 @@ export type TableOperationRule =
  * }
  * ```
  */
-export function tableOperation(_rule?: TableOperationRule): MethodDecorator {
+export function tableOperation(_options?: (TableOperationRule & TableOperationRoutes) | TableOperationRoutes): MethodDecorator {
   return noopMethodDecorator;
 }
 
@@ -894,6 +925,14 @@ export type BehaviorOperationsMCP = (
 export type BehaviorOperationsOptions = {
   /** MCP visibility and invocation policy overrides for the set's generated tools. */
   readonly mcp?: BehaviorOperationsMCP;
+  /**
+   * The operations that also take a batch of rows (#819), keyed by
+   * `"<use>.<operation>"` (`"status.transition"`) or expanded name
+   * (`"statusTransition"`): each gains a route,
+   * `POST <table>/<use>/batch-<operation>`, that runs it for each id of
+   * `{ ids, input, onError? }` in one transaction.
+   */
+  readonly batch?: Readonly<Record<string, BatchOption>>;
 };
 
 /**
@@ -910,7 +949,9 @@ export type BehaviorOperationsOptions = {
  * service clause, rate limit, body limit and timeout apply to every route it
  * serves; a permission the behavior's config names (a Workflow transition's)
  * is the core's to check. Optional `options.mcp` controls MCP visibility and
- * invocation policy at the set, behavior, or operation level. Name the class
+ * invocation policy at the set, behavior, or operation level, and
+ * `options.batch` names the operations that also take a batch of rows
+ * (#819). Name the class
  * <Table>Actions to put the SDK methods under the table's name.
  *
  * ```ts

@@ -1,0 +1,12 @@
+# The database of the users = "directory" fixture: the issuer's directory
+# writes its User table, and groups in its @team and @teamMembers tables,
+# beside the app's own teams (#1323). It lists sqlite first, so the servers
+# run on a file.
+name: people-db
+kind: DB
+outputs:
+  types:
+    go: { enabled: true }
+    typescript: { enabled: true }
+    rust: { enabled: true }
+  sql: { dialects: [sqlite, postgres] }

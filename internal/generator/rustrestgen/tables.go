@@ -547,7 +547,7 @@ func (o *APIOutput) TableFilterShapes() []string {
 // src/tables.rs imports them.
 func (o *APIOutput) TableArgs() []string {
 	var names []string
-	for _, endpoint := range o.TableEndpoints() {
+	for _, endpoint := range append(o.TableEndpoints(), o.TableBatches()...) {
 		if endpoint.HasArgs() {
 			names = append(names, endpoint.ArgsName)
 		}
@@ -561,7 +561,7 @@ func (o *APIOutput) TableArgs() []string {
 // table operation, which it serves from the table's repository (D106).
 // Its namespace's trait has no method for it.
 func (e EndpointInfo) RouterServed() bool {
-	return e.Behavior != nil || e.Table != nil || e.Graph != nil || e.RowFeature != nil || e.AccessGrants != nil || e.Triage != nil || e.Erasure != nil || e.Moderation != nil
+	return e.Behavior != nil || e.Table != nil || e.Graph != nil || e.RowFeature != nil || e.AccessGrants != nil || e.Triage != nil || e.Erasure != nil || e.Moderation != nil || e.BatchOf != nil || e.ExportOf != nil
 }
 
 // checkTableDeps refuses table operations the crate cannot serve: an API

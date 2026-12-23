@@ -1321,8 +1321,9 @@ pub enum Error {
     /// foreign key that names no row, a column that takes no null, or a
     /// check.
     Constraint(Constraint),
-    /// SQLite's writer was held past the busy timeout: the write may be
-    /// tried again (D58).
+    /// SQLite's writer was held past the busy timeout, or Postgres ended
+    /// the transaction to break a deadlock or a serialization failure: the
+    /// write may be tried again (D58, #819).
     Busy(String),
     /// The behaviors' core refused the command (D103), as its `Rules`
     /// says it. Boxed, so a result that may hold one stays small.

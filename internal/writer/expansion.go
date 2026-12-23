@@ -14,11 +14,11 @@ import (
 // @optimistic that use implies, and so do the sub-tables, the deadline
 // queue, the change queue and the event queue a table's behaviors keep, and
 // the queues and events a @behaviorWorker is given (D103, D104), with the
-// types of those events, which carry an Origin, and the uses a bundle adds
-// for the bundle a table lists (D103, step 5), and what a RichText field's
+// types of those events, which carry an Origin, the operations and types a
+// batch and an export option add (#819, #820), the uses a bundle adds for
+// the bundle a table lists (D103, step 5), and what a RichText field's
 // blocks hold, with the key each reference of a block became (#1348). The
-// declarations stay, so
-// a written schema file expands to the
+// declarations stay, so a written schema file expands to the
 // same IR when it is read back. schema itself is not modified.
 func withoutExpansion(schema *ir.Schema) *ir.Schema {
 	expanded := false

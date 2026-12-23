@@ -1,6 +1,7 @@
 //! References and attachments on Postgres: the repositories' client runs
 //! each statement as written, asynchronously, in the caller's transaction.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -11,7 +12,7 @@ use super::{
     Attachment, AttachmentBucketRef, AttachmentsHolder, Backlinks, Download, FileRef,
     FinishProcessingInput, PendingFile, Processed, ProcessingKind, Reference, RowRef, Upload,
 };
-use crate::orm::postgres::{cell_value, failure, CoreClient, Repositories};
+use crate::orm::postgres::{apply_tenant_local, cell_value, failure, CoreClient, Repositories};
 use crate::orm::{Column, Definition, Error, FindOptions, Values};
 use crate::providers::FileProcessor;
 use crate::queue::codec::{param_text, Text};
@@ -19,14 +20,39 @@ use crate::queue::codec::{param_text, Text};
 /// The Postgres repositories as the members' host.
 pub(super) struct PgHost<'r, 'a, C> {
     repositories: &'r Repositories<'a, C>,
+    tenant_local_applied: AtomicBool,
 }
 
-impl<C: CoreClient> PgHost<'_, '_, C> {
+impl<'r, 'a, C: CoreClient> PgHost<'r, 'a, C> {
+    fn new(repositories: &'r Repositories<'a, C>) -> Self {
+        Self {
+            repositories,
+            tenant_local_applied: AtomicBool::new(false),
+        }
+    }
+
+    /// Sets the tenant row-level security holds a statement's rows to,
+    /// once, as a repository does before its first statement: a statement
+    /// here may be its transaction's first.
+    async fn ensure_tenant_local(&self) -> Result<(), Error> {
+        if self.tenant_local_applied.swap(true, Ordering::Relaxed)
+            || !self
+                .definition()
+                .tables
+                .iter()
+                .any(|table| table.tenant_scoped)
+        {
+            return Ok(());
+        }
+        apply_tenant_local(self.repositories.client(), self.repositories.session()).await
+    }
+
     async fn prepared(
         &self,
         sql: &str,
         args: &[Value],
     ) -> Result<(tokio_postgres::Statement, Vec<Text>), Error> {
+        self.ensure_tenant_local().await?;
         let client = self.repositories.client();
         self.repositories.session().traced(sql);
         let prepared = client
@@ -151,7 +177,7 @@ pub struct References<'r, 'a, C>(ReferencesIn<'a, PgHost<'r, 'a, C>>);
 impl<'r, 'a, C: CoreClient> References<'r, 'a, C> {
     pub(in crate::orm) fn new(repositories: &'r Repositories<'a, C>) -> Result<Self, Error> {
         let definition = repositories.definition().references.as_ref();
-        ReferencesIn::new(PgHost { repositories }, definition).map(Self)
+        ReferencesIn::new(PgHost::new(repositories), definition).map(Self)
     }
 
     /// Makes `from` point at `to` with `role` (`""` for none), once per
@@ -204,7 +230,7 @@ pub struct Attachments<'r, 'a, C>(AttachmentsIn<'a, PgHost<'r, 'a, C>>);
 impl<'r, 'a, C: CoreClient> Attachments<'r, 'a, C> {
     pub(in crate::orm) fn new(repositories: &'r Repositories<'a, C>) -> Result<Self, Error> {
         let definition = repositories.definition().attachments.as_ref();
-        AttachmentsIn::new(PgHost { repositories }, definition).map(Self)
+        AttachmentsIn::new(PgHost::new(repositories), definition).map(Self)
     }
 
     /// Starts an upload of a file to its row: a pending file, held to the

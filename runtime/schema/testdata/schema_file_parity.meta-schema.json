@@ -328,6 +328,16 @@
       },
       "type": "object"
     },
+    "BatchConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "max": {
+          "default": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "BehaviorOperationMCP": {
       "additionalProperties": false,
       "properties": {
@@ -353,6 +363,13 @@
     "BehaviorOperationsConfig": {
       "additionalProperties": false,
       "properties": {
+        "batch": {
+          "additionalProperties": {
+            "$ref": "#/$defs/BatchConfig"
+          },
+          "default": {},
+          "type": "object"
+        },
         "mcp": {
           "$ref": "#/$defs/BehaviorOperationsMCP"
         },
@@ -9784,6 +9801,9 @@
     "TableOperation": {
       "additionalProperties": false,
       "properties": {
+        "batch": {
+          "$ref": "#/$defs/BatchConfig"
+        },
         "behaviors": {
           "default": [],
           "items": {
@@ -9801,6 +9821,10 @@
         "database": {
           "default": "",
           "type": "string"
+        },
+        "export": {
+          "default": false,
+          "type": "boolean"
         },
         "include": {
           "default": [],

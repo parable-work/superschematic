@@ -47,6 +47,13 @@ This crate provides:
   router's decode and an in-process call each unbind once and bind once,
   and a cursor sent with another sort is the 400 `SORTED_CURSOR_DETAIL`.
   `tests/page_parity.rs` runs `runtime/http/testdata/page_parity.json`
+- `batch` and `export`: a batch of a table or behavior operation, each id
+  in one transaction, all or nothing or each row in a savepoint, run again
+  from its start when the database ends it to break a deadlock (#819); and
+  `export_response`, a list's pages as NDJSON, a page each time its client
+  has taken the one before, ending with an `$end` or an `$error` line; a
+  generated export establishes its caller anew before each page after the
+  first (#820). The twins of Go's `batch` and `paging.Export`.
 - `filter`: the filters of a list operation (`FilterBy`, D106), the twin
   of Go's `filterparse` and TypeScript's `filter.ts`. An operation's spec
   is `FilterSpec::new(&[FieldSpec::new("stateId", &[Operator::Eq,
@@ -141,7 +148,9 @@ This crate provides:
   `/callback`, `/refresh`, `/logout` and `/me`, calling the issuer through
   an `OidcTokenClient`, `ReqwestOidcTokenClient` with `http-client`.
   With `identity`, `OidcSignIn` is what `Service::with_external_sign_in`
-  takes to keep the issuer's users in the project's `User` table (#1323).
+  takes to keep the issuer's users in the project's `User` table, and
+  `with_directory` lets the issuer's directory alone create them, by
+  `identity::mount_scim_routes` and `identity::sync_directory` (#1323).
   `OidcConfig::with_env_overrides` reads the `OIDC_*` variables
   ([OpenID Connect sign-in](https://parable-work.github.io/superschematic/guides/oidc/))
 - `perceptions`: `PerceptionsClient`, a read-only client of a Perceptions
