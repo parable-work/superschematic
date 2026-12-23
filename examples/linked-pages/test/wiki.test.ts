@@ -1,6 +1,7 @@
 // The wiki end to end: the generated server over a SQLite file, and two
 // people in the web page's own editor, each with the generated SDK.
 import './dom.ts';
+import { Database } from 'bun:sqlite';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,15 +10,19 @@ import { commentRanges } from '@superschematic/richtext';
 import { people } from '../server/people.ts';
 import { startWiki, type Wiki as Server } from '../server/server.ts';
 import { addCard, commentOn, linkTo, openPage, resolveThread, type OpenPage } from '../web/src/editor.ts';
+import { refusal } from '../web/src/refusals.ts';
+import { showTrash } from '../web/src/trash.ts';
+import { PageTree } from '../web/src/tree.ts';
 import { Wiki } from '../web/src/wiki.ts';
 
 const folder = mkdtempSync(join(tmpdir(), 'linked-pages-'));
+const file = join(folder, 'wiki.db');
 let server: Server;
 let ann: Wiki;
 let bob: Wiki;
 
 beforeAll(async () => {
-  server = await startWiki({ file: join(folder, 'wiki.db'), port: 0 });
+  server = await startWiki({ file, port: 0 });
   [ann, bob] = people.map(person => new Wiki(server.url, person)) as [Wiki, Wiki];
 });
 afterAll(async () => {
@@ -136,4 +141,245 @@ test('a search finds a page by its body', async () => {
   const id = await newPage('Harbour', 'Bring a periscope.');
   await until('the page indexed', async () => (await bob.search('periscope')).length > 0, 2000);
   expect(await bob.search('periscope')).toMatchObject([{ key: id, title: 'Harbour', snippet: [{ text: 'Bring a ' }, { text: 'periscope', match: true }, { text: '.' }] }]);
+});
+
+/** A page with others inside it: { Plan: { Goals: {}, Risks: {} } }. Answers the ids by title. */
+interface Outline {
+  readonly [title: string]: Outline;
+}
+async function outline(pages: Outline, parent?: string, ids: Record<string, string> = {}): Promise<Record<string, string>> {
+  for (const [title, inside] of Object.entries(pages)) {
+    ids[title] = (await ann.sdk.pages.createPage({ title, parentId: parent as never })).id;
+    await outline(inside, ids[title], ids);
+  }
+  return ids;
+}
+const titles = async (parent: string) => (await bob.pagesIn(parent)).map(page => page.title);
+const inTrash = async (title: string) => (await bob.trash()).some(page => page.title === title);
+
+/** The sidebar of a person, with what it said and asked. */
+function sidebar(wiki: Wiki, agree = true) {
+  const place = document.body.appendChild(document.createElement('ul'));
+  const said: string[] = [];
+  const opened: string[] = [];
+  let gone = 0;
+  const say = (words: string) => void said.push(words);
+  const ask = (question: string) => (say(question), agree);
+  const open = (id: string) => void opened.push(id);
+  const tree = new PageTree({ wiki, place, onOpen: open, onAdded: open, onGone: () => void gone++, say, ask });
+  const item = (title: string) => [...place.querySelectorAll('li')].find(one => one.getAttribute('aria-label') === title);
+  /** The pages inside one as the sidebar shows them. */
+  const inside = (title: string) => [...(item(title)?.querySelectorAll(':scope > ul > li') ?? [])].map(one => one.getAttribute('aria-label'));
+  const focused = () => document.activeElement?.getAttribute('aria-label');
+  const press = (key: string, altKey = false) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, altKey, bubbles: true, cancelable: true }));
+  return { tree, place, said, opened, item, inside, focused, press, gone: () => gone };
+}
+
+test('the sidebar lists the pages inside a page once it is opened', async () => {
+  const ids = await outline({ Handbook: { Holidays: { Forms: {} }, Expenses: {} } });
+  const { tree, item, inside, focused, press, opened } = sidebar(ann);
+  await tree.refresh();
+  expect(item('Handbook')!.getAttribute('aria-expanded')).toBe('false');
+  expect(item('Holidays')).toBeUndefined();
+
+  tree.focus(ids['Handbook']);
+  press('ArrowRight');
+  await until('the page opened', () => inside('Handbook').length > 0);
+  expect(inside('Handbook')).toEqual(['Holidays', 'Expenses']);
+  expect(item('Holidays')!.getAttribute('aria-level')).toBe('2');
+  press('ArrowRight');
+  press('ArrowDown');
+  expect(focused()).toBe('Expenses');
+  press('ArrowRight');
+  await until('the page known to have none inside', () => !item('Expenses')!.hasAttribute('aria-expanded'));
+  press('Enter');
+  expect(opened).toEqual([ids['Expenses']!]);
+  press('h');
+  expect(focused()).not.toBe('Expenses');
+  tree.focus(ids['Expenses']);
+  press('ArrowLeft');
+  expect(focused()).toBe('Handbook');
+
+  // A page opened by a link is shown where it is.
+  const above = await ann.above(ids['Forms']!);
+  expect(above.map(page => page.title)).toEqual(['Handbook', 'Holidays']);
+  await tree.show(ids['Forms']!, above.map(page => page.id));
+  expect(inside('Holidays')).toEqual(['Forms']);
+  expect(item('Forms')!.getAttribute('aria-current')).toBe('page');
+});
+
+test('a page is moved by the keys, and keeps the focus', async () => {
+  const ids = await outline({ Kitchen: { Bread: {}, Soup: {}, Salad: {} } });
+  const { tree, inside, focused, press, said } = sidebar(ann);
+  await tree.show(ids['Kitchen']!, [ids['Kitchen']!]);
+  tree.focus(ids['Salad']);
+  press('ArrowUp', true);
+  await until('Salad above Soup', () => inside('Kitchen').join() === 'Bread,Salad,Soup');
+  expect(focused()).toBe('Salad');
+  press('ArrowRight', true);
+  await until('Salad in Bread', () => inside('Bread').join() === 'Salad');
+  expect(focused()).toBe('Salad');
+  expect(await titles(ids['Kitchen']!)).toEqual(['Bread', 'Soup']);
+  press('ArrowLeft', true);
+  await until('Salad out again', () => inside('Kitchen').join() === 'Bread,Salad,Soup');
+  tree.focus(ids['Bread']);
+  press('ArrowLeft', true);
+  await until('Bread at the top', async () => (await bob.pagesIn(null)).some(page => page.title === 'Bread'));
+  expect(said).toEqual([]);
+});
+
+test('a page is dragged before, after and onto another', async () => {
+  const ids = await outline({ Garden: { Beans: {}, Peas: {}, Roses: {} } });
+  const { tree, item, inside, said } = sidebar(ann);
+  await tree.show(ids['Garden']!, [ids['Garden']!]);
+  /** Drags a page to a part of another's row, 0 its top edge and 1 its bottom one. */
+  const drag = (from: string, to: string, down: number) => {
+    const row = item(to)!.querySelector<HTMLElement>('.row')!;
+    row.getBoundingClientRect = () => ({ top: 100, height: 20 }) as DOMRect;
+    const send = (type: string, target: Element) => target.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { clientY: 100 + down * 20 }));
+    send('dragstart', item(from)!.querySelector('.row')!);
+    send('dragover', row);
+    const shown = row.dataset['drop'];
+    send('drop', row);
+    return shown;
+  };
+  expect(drag('Roses', 'Beans', 0.1)).toBe('before');
+  await until('Roses first', () => inside('Garden').join() === 'Roses,Beans,Peas');
+  expect(drag('Roses', 'Peas', 0.9)).toBe('after');
+  await until('Roses last', () => inside('Garden').join() === 'Beans,Peas,Roses');
+  expect(drag('Peas', 'Beans', 0.5)).toBe('inside');
+  await until('Peas in Beans', () => inside('Beans').join() === 'Peas');
+  expect(await titles(ids['Beans']!)).toEqual(['Peas']);
+
+  // Onto a page inside it is refused, in words.
+  expect(said).toEqual([]);
+  drag('Beans', 'Peas', 0.5);
+  await until('the refusal', () => said.length > 0);
+  expect(said).toEqual(['A page cannot go inside itself, or inside a page that is in it.']);
+  expect(inside('Garden')).toEqual(['Beans', 'Roses']);
+});
+
+test('two people moving pages at once close no cycle', async () => {
+  const ids = await outline({ Chicken: {}, Egg: {} });
+  const [chicken, egg] = [ids['Chicken']!, ids['Egg']!];
+  for (let round = 0; round < 5; round++) {
+    const moves = await Promise.allSettled([ann.sdk.page.tree.moveTo(chicken, { parent: egg }), bob.sdk.page.tree.moveTo(egg, { parent: chicken })]);
+    const refused = moves.flatMap(move => (move.status === 'rejected' ? [refusal(move.reason)] : []));
+    expect(refused).toEqual(['A page cannot go inside itself, or inside a page that is in it.']);
+    const depths = await Promise.all([ann.above(chicken), ann.above(egg)]);
+    expect(depths.map(above => above.length).sort()).toEqual([0, 1]);
+    for (const id of [chicken, egg]) await ann.sdk.page.tree.moveTo(id, { parent: null });
+  }
+});
+
+test('a page is deleted with those inside it, and restored with them', async () => {
+  const ids = await outline({ Trip: { Flights: {}, Hotels: { Booking: {} }, Museums: {} }, Tools: {} });
+  await ann.sdk.pages.deletePage(ids['Museums']!);
+
+  const { tree, said, focused, gone, item } = sidebar(ann);
+  await tree.show(ids['Booking']!, [ids['Trip']!, ids['Hotels']!]);
+  tree.focus(ids['Trip']);
+  await tree.remove(ids['Trip']!);
+  expect(said).toEqual(['Move “Trip” and 3 pages inside it to the trash? You can restore from the trash for 30 days.', '“Trip” is in the trash.']);
+  expect(gone()).toBe(1);
+  expect(item('Trip')).toBeUndefined();
+  expect(focused()).toBe('Tools');
+  // What went along is not listed; what was deleted before is.
+  expect((await bob.trash()).slice(0, 2).map(page => [page.title, page.by])).toEqual([['Trip', 'Ann'], ['Museums', 'Ann']]);
+
+  const place = document.createElement('ul');
+  const restored: string[] = [];
+  const say = (words: string) => void said.push(words);
+  const show = () => showTrash({ wiki: bob, place, onRestored: id => void restored.push(id), say });
+  const restore = async (title: string) => {
+    await show();
+    place.querySelector<HTMLElement>(`[aria-label="Restore ${title}"]`)!.click();
+    await until(`${title} back`, () => restored.includes(ids[title]!));
+  };
+  // Museums was in Trip, which is in the trash, so it goes to the top.
+  await restore('Museums');
+  expect(await bob.above(ids['Museums']!)).toEqual([]);
+  await restore('Trip');
+  expect(await titles(ids['Trip']!)).toEqual(['Flights', 'Hotels']);
+  expect(await titles(ids['Hotels']!)).toEqual(['Booking']);
+  expect(await inTrash('Trip')).toBe(false);
+});
+
+test('a page deleted earlier stays in the trash', async () => {
+  const ids = await outline({ Album: { Summer: {}, Winter: {} } });
+  await ann.sdk.pages.deletePage(ids['Summer']!);
+  await ann.sdk.pages.deletePage(ids['Album']!);
+  await ann.sdk.pages.restorePage(ids['Album']!, {});
+  expect(await titles(ids['Album']!)).toEqual(['Winter']);
+  expect(await inTrash('Summer')).toBe(true);
+  await ann.sdk.pages.restorePage(ids['Summer']!, {});
+  expect(await titles(ids['Album']!)).toEqual(['Summer', 'Winter']);
+});
+
+test('a page is deleted only when the person agrees', async () => {
+  const ids = await outline({ Keepsake: {} });
+  const { tree, said, item } = sidebar(ann, false);
+  await tree.refresh();
+  await tree.remove(ids['Keepsake']!);
+  expect(said).toEqual(['Move “Keepsake” to the trash? You can restore from the trash for 30 days.']);
+  expect(item('Keepsake')).toBeDefined();
+});
+
+test('a person who has a deleted page open is told', async () => {
+  const id = await newPage('Fleeting', 'Not for long.');
+  let gone = false;
+  const page = await openPage({ wiki: bob, id, place: document.createElement('div'), onGone: () => (gone = true) });
+  await ann.sdk.pages.deletePage(id);
+  await until('Bob told', () => gone);
+  page.close();
+});
+
+test('the search and the backlinks leave out what is deleted', async () => {
+  const to = await newPage('Lighthouse', 'A light.');
+  const { Coast: coast } = await outline({ Coast: {} });
+  const link = { type: 'text', text: 'the marmalade lamp', marks: [{ type: 'rowLink', attrs: { table: 'Page', key: to } }] };
+  await ann.sdk.pages.createPage({ title: 'Walks', parentId: coast as never, body: { type: 'doc', content: [{ type: 'paragraph', content: [link] }] } as never });
+  const found = async () => [(await bob.search('marmalade')).map(hit => hit.title), (await bob.backlinks(to)).map(page => page.title)].flat().join();
+  await until('the page found', async () => (await found()) === 'Walks,Walks');
+  await ann.sdk.pages.deletePage(coast!);
+  await until('it left out', async () => (await found()) === '');
+  await ann.sdk.pages.restorePage(coast!, {});
+  await until('it found again', async () => (await found()) === 'Walks,Walks');
+});
+
+test('a link inside what is duplicated names the copy', async () => {
+  const { Recipe: recipe, Sauce: sauce } = await outline({ Recipe: { Sauce: {} } });
+  const outside = await newPage('Shop', 'Open.');
+  const card = (page: string) => ({ type: 'PageCard', attrs: { page } });
+  await ann.sdk.pages.createPage({ title: 'Steps', parentId: recipe as never, body: { type: 'doc', content: [card(sauce!), card(outside)] } as never });
+  const { tree, opened, said } = sidebar(ann);
+  await tree.refresh();
+  await tree.duplicate(recipe!, true);
+  const copies = await bob.pagesIn(opened[0]!);
+  expect(copies.map(page => page.title)).toEqual(['Sauce', 'Steps']);
+  expect(said).toEqual(['Duplicated 3 pages.']);
+  const { body } = await bob.sdk.pages.getPage(copies[1]!.id);
+  expect(body!.content).toMatchObject([card(copies[0]!.id), card(outside)]);
+
+  await tree.duplicate(recipe!, false);
+  expect(await bob.pagesIn(opened[1]!)).toEqual([]);
+});
+
+test('the trash is emptied after 30 days', async () => {
+  const { Attic: attic } = await outline({ Attic: { Box: {} } });
+  const before = Date.now();
+  await ann.sdk.pages.deletePage(attic!);
+  // The worker empties it when the message of its deadline is due, so the
+  // test brings that forward.
+  const db = new Database(file);
+  const [due] = db.query<{ due_at: string }, []>(`SELECT due_at FROM page_deadline_queue ORDER BY due_at DESC`).all();
+  const days = (new Date(due!.due_at).getTime() - before) / 86_400_000;
+  expect(days).toBeCloseTo(30, 2);
+  expect(await inTrash('Attic')).toBe(true);
+  db.run(`UPDATE page_deadline_queue SET due_at = ? WHERE due_at = ?`, [new Date(before - 1000).toISOString(), due!.due_at]);
+  const rows = () => db.query<{ rows: number }, []>(`SELECT count(*) AS rows FROM page WHERE title IN ('Attic', 'Box')`).get()!.rows;
+  expect(rows()).toBe(2);
+  await until('the pages gone for good', () => rows() === 0);
+  expect(await inTrash('Attic')).toBe(false);
+  db.close();
 });

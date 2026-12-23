@@ -1,6 +1,6 @@
 // The wiki's server: the router superschematic generates for wiki-api, over
 // a SQLite file, with the search route, the worker that keeps the search
-// index, and the web page.
+// index and empties the trash, and the web page.
 //
 //   bun server/server.ts            http://127.0.0.1:4180, data in wiki.db
 //   PORT=5000 WIKI_DB=other.db bun server/server.ts
@@ -11,8 +11,8 @@ import { attachSqliteSubscriptions, behaviorSignalHook, createSubscriptionHub, t
 import { indexSearch, searchRoutes } from '@superschematic/http-runtime/d1';
 import { errorHandler, notFoundHandler } from '@superschematic/http-runtime/hono';
 import { claimsOver, openSqlite, workerQueueOf } from '@superschematic/http-runtime/sqlite';
-import { runWorker } from '@superschematic/http-runtime/worker';
-import { buildRouter } from '@schemas/wiki-api-api';
+import { runWorkers } from '@superschematic/http-runtime/worker';
+import { buildRouter, pageTimersQueues } from '@schemas/wiki-api-api';
 import { createOrm } from '@schemas/wiki-db-types/orm/sqlite';
 import { searchIndexingQueue } from '@schemas/wiki-db-types/queues';
 import { people } from './people.ts';
@@ -47,15 +47,14 @@ export async function startWiki(options: { file: string; port: number }): Promis
   attachSqliteSubscriptions(db, subscriptions);
   const orm = createOrm(db, { onBehaviorSignals: behaviorSignalHook(subscriptions) });
 
-  // A write that changes a page's text enqueues the page, and this worker
-  // indexes it.
+  // A write that changes a page's text enqueues the page, and a delete sets
+  // the time its page leaves the trash. The worker indexes the one and
+  // deletes the other for good.
   const stopping = new AbortController();
-  const worker = runWorker(
-    workerQueueOf(claimsOver(db, searchIndexingQueue), async message => {
-      await indexSearch(orm, message);
-    }),
-    { signal: stopping.signal, idleMs: 200 }
-  );
+  const indexing = workerQueueOf(claimsOver(db, searchIndexingQueue), async message => {
+    await indexSearch(orm, message);
+  });
+  const worker = runWorkers([indexing, ...pageTimersQueues(db, orm)], { signal: stopping.signal, idleMs: 200 });
 
   const app = new Hono();
   const search = searchRoutes({ orm, authenticate: async request => callerOf(request.headers) });
