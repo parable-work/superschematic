@@ -517,8 +517,8 @@ export const erasureOperations = {
 {{- if .HasModeration }}
 
 /**
- * What each @moderationOperations route runs (#931): the reportable target
- * table and the operation (report, queue, or act).
+ * What each @moderationOperations route runs (#931): the reportable table,
+ * its key field and the operation.
  */
 export const moderationOperations = {
 {{- range .Endpoints }}
@@ -526,7 +526,7 @@ export const moderationOperations = {
   {{ .Key }}: {{ .Moderation.Literal }},
 {{- end }}
 {{- end }}
-} as const satisfies Partial<Record<OperationName, ModerationOperation>>;
+} as const satisfies Partial<Record<OperationName, ModerationRouteOp>>;
 {{- end }}
 
 {{- if .HasBehaviorPermissions }}
@@ -1225,7 +1225,11 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.{{ .Key }},
+{{- if .Page }}
+    (ctx, request) => moderationOperation(options.moderation, moderationOperations.{{ .Key }}, ctx, request, readPage(ctx.query, operationSpecs.{{ .Key }}.page)),
+{{- else }}
     (ctx, request) => moderationOperation(options.moderation, moderationOperations.{{ .Key }}, ctx, request),
+{{- end }}
     {{ $runtime }},
     {
       bodyLimitBytes: bodyLimits.{{ .Key }},

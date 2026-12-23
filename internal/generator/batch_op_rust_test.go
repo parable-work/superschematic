@@ -54,18 +54,31 @@ func runRustBatchOp(t *testing.T, dialect, store string, cases []string, env ...
 	}
 	const crate = "server/batch"
 	outputRoot := batchOpBuild(t, dialect, APILanguageRust, crate+"/create.sql")
-	apiDir, crateDir := APIDir(outputRoot, batchOpAPI), filepath.Join(outputRoot, filepath.FromSlash(crate))
+	out := runRustServed(t, cargo, outputRoot, batchOpAPI, crate, map[string]string{
+		"Cargo.toml":         fmt.Sprintf(batchOpRustManifest, naming.Default().RustAPICrate(batchOpAPI), filepath.ToSlash(APIDir(outputRoot, batchOpAPI))),
+		"tests/batch.rs":     batchOpRustTest,
+		"tests/store/mod.rs": store,
+	}, env...)
+	for _, name := range cases {
+		if !strings.Contains(out, "case: "+name+"\n") {
+			t.Errorf("the case %q did not run:\n%s", name, out)
+		}
+	}
+}
+
+// runRustServed lints the generated crate of api, and lints and runs the
+// tests of the crate of files beside it, at crate below outputRoot, with
+// the variables env. It returns what the tests print.
+func runRustServed(t *testing.T, cargo, outputRoot, api, crate string, files map[string]string, env ...string) string {
+	t.Helper()
+	apiDir, crateDir := APIDir(outputRoot, api), filepath.Join(outputRoot, filepath.FromSlash(crate))
 	lock, err := os.ReadFile(filepath.Join(testpaths.Local(t).HTTPRuntimeRust, "Cargo.lock"))
 	if err != nil {
 		t.Fatalf("the HTTP runtime's lockfile: %v", err)
 	}
-	for name, content := range map[string]string{
-		"Cargo.toml":         fmt.Sprintf(batchOpRustManifest, naming.Default().RustAPICrate(batchOpAPI), filepath.ToSlash(apiDir)),
-		"Cargo.lock":         string(lock),
-		"src/lib.rs":         "//! The generated Rust server of " + batchOpAPI + ": see tests/.\n",
-		"tests/batch.rs":     batchOpRustTest,
-		"tests/store/mod.rs": store,
-	} {
+	files["Cargo.lock"] = string(lock)
+	files["src/lib.rs"] = "//! The generated Rust server of " + api + ": see tests/.\n"
+	for name, content := range files {
 		path := filepath.Join(crateDir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -92,11 +105,7 @@ func runRustBatchOp(t *testing.T, dialect, store string, cases []string, env ...
 			t.Fatalf("cargo %s in %s: %v\n%s", args[0], crateDir, err, out)
 		}
 	}
-	for _, name := range cases {
-		if !strings.Contains(string(out), "case: "+name+"\n") {
-			t.Errorf("the case %q did not run:\n%s", name, out)
-		}
-	}
+	return string(out)
 }
 
 // batchOpRustManifest is the test crate's Cargo.toml, given the API crate's

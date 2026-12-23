@@ -741,6 +741,9 @@ func (o *APIOutput) NewSignature() string {
 	if o.HasTenancy {
 		params = append(params, "tenancy: TenantResolutionConfig")
 	}
+	if o.HasModerationOperations() {
+		params = append(params, "moderation: Arc<dyn crate::runtime::moderation::ModerationHandler>")
+	}
 	return rustFn("    ", "pub fn new", params, "Self")
 }
 

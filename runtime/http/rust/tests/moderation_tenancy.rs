@@ -33,7 +33,7 @@ fn open() -> Arc<Mutex<Connection>> {
             CREATE TABLE moderation_report (
                 tenant_id TEXT NOT NULL, id TEXT PRIMARY KEY, scope_id TEXT NOT NULL DEFAULT '',
                 target_type TEXT NOT NULL, target_id TEXT NOT NULL, target_author_id TEXT,
-                reporter_id TEXT NOT NULL, reason TEXT NOT NULL, details TEXT, note TEXT,
+                reporter_id TEXT NOT NULL, reason TEXT NOT NULL, note TEXT,
                 status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL,
                 resolved_at TEXT, resolved_by TEXT
             );
@@ -52,8 +52,10 @@ fn open() -> Arc<Mutex<Connection>> {
                 internal_reason TEXT, report_ids TEXT NOT NULL, enforced_at TEXT NOT NULL
             );
             CREATE TABLE escalation (
-                tenant_id TEXT NOT NULL, id TEXT PRIMARY KEY, payload TEXT NOT NULL,
-                status TEXT NOT NULL, created_at TEXT NOT NULL
+                tenant_id TEXT NOT NULL, id TEXT PRIMARY KEY, report_ids TEXT NOT NULL,
+                scope_id TEXT NOT NULL, target_type TEXT NOT NULL, target_id TEXT NOT NULL,
+                target_snapshot TEXT NOT NULL, escalated_by TEXT NOT NULL, reason TEXT NOT NULL,
+                internal_note TEXT
             );
             INSERT INTO post (tenant_id, id, created_by)
                 VALUES ('{ALPHA}', 'post-1', 'ada'), ('{BETA}', 'post-1', 'ada');"
@@ -67,6 +69,14 @@ fn service(connection: &Arc<Mutex<Connection>>) -> SqliteModerationService {
         let row = json!({ "id": id, "createdBy": "ada" });
         Box::pin(async move { Ok(row.as_object().cloned()) })
     });
+    service_reading(connection, Some(read_target))
+}
+
+/// The service, which for no `read_target` reads a target's row itself.
+fn service_reading(
+    connection: &Arc<Mutex<Connection>>,
+    read_target: Option<ReadTargetFn>,
+) -> SqliteModerationService {
     let post = TargetConfig {
         table: "Post".to_owned(),
         sql_table: "post".to_owned(),
@@ -86,7 +96,7 @@ fn service(connection: &Arc<Mutex<Connection>>) -> SqliteModerationService {
         audit_table: "moderation_decision".to_owned(),
         escalations_table: Some("escalation".to_owned()),
         targets: BTreeMap::from([("Post".to_owned(), post)]),
-        read_target: Some(read_target),
+        read_target,
         permissions_of: None,
         memory_store: None,
         notifier: None,
@@ -228,5 +238,77 @@ async fn with_no_tenant_the_service_refuses() {
             "SELECT tenant_id FROM moderation_report WHERE status = 'open'"
         ),
         [ALPHA]
+    );
+}
+
+/// With no `read_target` the service reads a target's row itself, and the
+/// queue counts its author's restrictions: each in the tenant alone.
+#[tokio::test]
+async fn a_target_and_its_authors_history_are_the_tenants() {
+    let connection = open();
+    let seed = format!(
+        "UPDATE post SET created_by = 'bea' WHERE tenant_id = '{BETA}';
+         INSERT INTO post (tenant_id, id, created_by) VALUES ('{ALPHA}', 'post-a', 'ada');
+         INSERT INTO moderation_restriction
+            (tenant_id, id, principal_id, kind, sanitized_reason, issued_by, starts_at)
+         VALUES ('{ALPHA}', 'ban-a', 'bea', 'ban', 'Spam', 'mod', '2026-01-01T00:00:00Z');"
+    );
+    connection.lock().unwrap().execute_batch(&seed).unwrap();
+    let service = service_reading(&connection, None);
+
+    // Both tenants have a post-1: each report names its own post's author.
+    for tenant in [ALPHA, BETA] {
+        scope_tenant(within(tenant), report(&service))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        column(
+            &connection,
+            "SELECT tenant_id || ' ' || target_author_id FROM moderation_report ORDER BY tenant_id"
+        ),
+        [format!("{ALPHA} ada"), format!("{BETA} bea")]
+    );
+
+    // Alpha's ban of bea is no part of bea's history in beta.
+    let page = scope_tenant(
+        within(BETA),
+        service.queue(&moderator(), Default::default()),
+    )
+    .await
+    .unwrap();
+    let history = &page.items[0].author_history;
+    assert_eq!(history.prior_restrictions_count, 0);
+    assert!(history.active_restriction_kind.is_none());
+
+    // Alpha's post is not found in beta, nor anywhere with no tenant.
+    let input = json!({ "targetType": "Post", "targetId": "post-a", "reason": "spam" });
+    let report_a = || serde_json::from_value(input.clone()).unwrap();
+    let reporter = Principal::new("ben", ["posts.read"]);
+    let missing = scope_tenant(within(BETA), service.report(&reporter, report_a()));
+    assert_eq!(missing.await.unwrap_err().status, StatusCode::NOT_FOUND);
+    let refused = service.report(&reporter, report_a()).await.unwrap_err();
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+
+    // A ban in beta is of beta's author, and a removal marks beta's row.
+    scope_tenant(within(BETA), act(&service, "ban"))
+        .await
+        .unwrap();
+    scope_tenant(within(BETA), act(&service, "remove"))
+        .await
+        .unwrap();
+    assert_eq!(
+        column(
+            &connection,
+            &format!("SELECT principal_id FROM moderation_restriction WHERE tenant_id = '{BETA}'")
+        ),
+        ["bea"]
+    );
+    assert_eq!(
+        column(
+            &connection,
+            "SELECT tenant_id FROM post WHERE moderation_removed_at IS NOT NULL"
+        ),
+        [BETA]
     );
 }

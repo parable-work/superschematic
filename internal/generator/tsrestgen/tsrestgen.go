@@ -1252,11 +1252,11 @@ func (o *APIOutput) ORMDecisions() string {
 
 // ImplementsPages reports whether an operation the implementation writes,
 // or a @manualRouteRegistration one, is @paginated (D60): interfaces.ts
-// then imports the runtime's Page and PageRequest. A paged behavior or
-// table operation is the router's alone.
+// then imports the runtime's Page and PageRequest. A paged behavior, table
+// or moderation operation is the router's alone.
 func (o *APIOutput) ImplementsPages() bool {
 	for _, endpoint := range o.Endpoints {
-		if endpoint.Page != nil && endpoint.Behavior == nil && endpoint.Table == nil {
+		if endpoint.Page != nil && endpoint.Behavior == nil && endpoint.Table == nil && endpoint.Moderation == nil {
 			return true
 		}
 	}
@@ -1500,7 +1500,7 @@ func (o *APIOutput) RuntimeImport() string {
 		types = append(types, "TriageInbound", "TriageOperation")
 	}
 	if o.HasModeration() {
-		types = append(types, "ModerationOperation", "ModerationService")
+		types = append(types, "ModerationRouteOp", "ModerationService")
 	}
 	if len(values) == 0 {
 		return "import type { " + strings.Join(types, ", ") + " } from " + tsString(o.RuntimePackage) + ";"
@@ -1751,6 +1751,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			}
 			endpoint.Key = keyOf(ep)
 			output.Endpoints = append(output.Endpoints, endpoint)
+			output.HasPages = output.HasPages || endpoint.Page != nil
 			continue
 		}
 		if ep.Operation != nil && ep.Operation.TableOperation != nil {

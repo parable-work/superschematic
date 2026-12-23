@@ -578,6 +578,10 @@ impl Implementations {
     /// `inbound` is the inbound path of {{ .TriageDatabase }}, through which the
     /// triage operations run (#746): what `Deps.inbound` holds.
 {{- end }}
+{{- if .HasModerationOperations }}
+    ///
+    /// `moderation` serves the moderation operations (#931).
+{{- end }}
 {{ .NewSignature }}
 {{- if and (not $handlers) (not .WebhookProviders) }}
         let Handlers {} = handlers;
@@ -625,6 +629,9 @@ impl Implementations {
 {{- end }}
 {{- if .HasTenancy }}
             tenancy,
+{{- end }}
+{{- if .HasModerationOperations }}
+            moderation,
 {{- end }}
         }
     }

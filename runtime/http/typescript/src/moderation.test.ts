@@ -13,8 +13,10 @@ import {
   type BanRevocationEvent,
 } from './moderation.js';
 import type { OperationSpec } from './operation.js';
+import { NotFoundError } from './orm.js';
 import { HttpProblem } from './problem.js';
 import { tableRead, type TableOperation } from './table-routes.js';
+import { uuidFromDb } from './uuid.js';
 
 /** Minimal SQLite-backed ORM wrapper matching the shape read by moderation.ts and table-routes.ts. */
 function makeSqliteModerationOrm(db: Database) {
@@ -191,12 +193,16 @@ function initModerationDb(): Database {
     );
     CREATE TABLE platform_escalation_queue (
       id TEXT PRIMARY KEY,
-      payload TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'ready',
-      run_at TEXT NOT NULL,
-      attempts INTEGER NOT NULL DEFAULT 0,
-      max_attempts INTEGER NOT NULL DEFAULT 5,
-      created_at TEXT NOT NULL
+      report_ids TEXT NOT NULL,
+      scope_id TEXT NOT NULL DEFAULT '',
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      target_snapshot TEXT NOT NULL,
+      escalated_by TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      internal_note TEXT,
+      state TEXT NOT NULL DEFAULT 'ready',
+      attempts INTEGER NOT NULL DEFAULT 0
     );
   `);
   return db;
@@ -636,20 +642,11 @@ describe('moderation runtime and auth seam (#931)', () => {
     expect(escRes.escalationId).toBeDefined();
     expect(escRes.resolvedReportIds).toEqual([receipt.reportId]);
 
-    const escRows = db.query('SELECT payload, status FROM platform_escalation_queue').all() as {
-      payload: string;
-      status: string;
-    }[];
+    const escRows = db.query('SELECT * FROM platform_escalation_queue').all() as Record<string, string>[];
     expect(escRows).toHaveLength(1);
-    expect(escRows[0]?.status).toBe('ready');
-    const escPayload = JSON.parse(escRows[0]!.payload) as {
-      scopeId: string;
-      targetSnapshot: { body: string };
-      reportIds: string[];
-    };
-    expect(escPayload.scopeId).toBe('scope-a');
-    expect(escPayload.targetSnapshot.body).toBe('bad content');
-    expect(escPayload.reportIds).toEqual([receipt.reportId]);
+    expect(escRows[0]).toMatchObject({ state: 'ready', scope_id: 'scope-a', target_type: 'Post', target_id: 'post-public', reason: 'Requires platform safety review' });
+    expect((JSON.parse(escRows[0]!.target_snapshot!) as { body: string }).body).toBe('bad content');
+    expect(JSON.parse(escRows[0]!.report_ids!)).toEqual([receipt.reportId]);
 
     // Reporter received closed-loop notice without internalNote
     const reporterNotice = notices.find(n => n.kind === 'moderation.reportResolved' && n.recipient === 'rep-1');
@@ -691,5 +688,107 @@ describe('moderation runtime and auth seam (#931)', () => {
     const modRead = (await tableRead(orm, readOp, fakeCtx(moderator), { path: { id: 'post-public' }, query: {} })) as Record<string, unknown>;
     expect(modRead.body).toBe('bad content');
     expect(modRead.tombstone).toBeUndefined();
+  });
+
+  it('holds an author whose field is a UUID, which a row holds hyphenated and a subject in base62', async () => {
+    const hyphenated = '0f8b6c4e-1b2a-4c3d-9e8f-123456789abc';
+    const base62 = 'TKbHsHDO6x9RCjbs5c2u4';
+    const db = initModerationDb();
+    const orm = makeSqliteModerationOrm(db);
+    const now = () => new Date('2026-06-01T12:00:00.000Z');
+    const mod = createModeration({ orm, dialect: 'sqlite', now });
+    db.query('INSERT INTO post (id, body, created_by) VALUES (?, ?, ?)').run('post-1', 'hello world', hyphenated);
+
+    const write = async (principal: Principal) => {
+      const authenticate = moderationAuthenticator({ inner: async () => principal, orm, dialect: 'sqlite', now });
+      const ctx = { method: 'POST', path: '/api/posts' } as never;
+      return Promise.resolve(authenticate(ctx)).then(
+        () => 'ok',
+        (err: HttpProblem) => err.code
+      );
+    };
+    const user = (subject: string): Principal => ({ subject, permissions: [] });
+    const agentFor = (subject: string): Principal => ({ subject: 'agent-1', kind: 'agent', actingFor: { kind: 'user', subject }, permissions: [] });
+    const restrict = (principal: string) =>
+      db
+        .query(`INSERT INTO moderation_restriction (id, principal_id, kind, sanitized_reason, issued_by, starts_at) VALUES (?, ?, 'ban', 'Before', 'mod-1', '2026-05-01T00:00:00.000Z')`)
+        .run(crypto.randomUUID(), principal);
+    const moderator: Principal = { subject: 'mod-1', permissions: ['moderation.act'] };
+
+    for (const [action, code] of [
+      ['timeout', ModerationErrorCode.ACCOUNT_TIMED_OUT],
+      ['ban', ModerationErrorCode.ACCOUNT_BANNED],
+    ] as const) {
+      db.exec('DELETE FROM moderation_restriction');
+      await mod.act(moderator, { targetType: 'Post', targetId: 'post-1', action, durationSeconds: 60, sanitizedReason: 'Spam' });
+      for (const subject of [base62, hyphenated, hyphenated.toUpperCase()]) {
+        expect(await write(user(subject))).toBe(code);
+        expect(await write(agentFor(subject))).toBe(code);
+      }
+      expect(await write(user('1JwchoUsfFfo9IGmolouwH'))).toBe('ok');
+    }
+
+    // A restriction written by the subject's own form holds too, and the queue's history of the author counts both.
+    db.exec('DELETE FROM moderation_restriction');
+    restrict(base62);
+    for (const subject of [base62, hyphenated]) expect(await write(user(subject))).toBe(ModerationErrorCode.ACCOUNT_BANNED);
+    restrict(hyphenated);
+    await mod.report(user('reporter'), { targetType: 'Post', targetId: 'post-1', reason: 'spam' });
+    expect((await mod.queue(moderator))[0]?.authorHistory).toEqual({ priorRestrictionsCount: 2, activeRestrictionKind: 'ban' });
+
+    // A moderator cannot restrict themselves, whose subject is base62.
+    await expect(
+      mod.act({ subject: base62, permissions: ['moderation.act'] }, { targetType: 'Post', targetId: 'post-1', action: 'ban', sanitizedReason: 'Spam' })
+    ).rejects.toMatchObject({ code: ModerationErrorCode.CANNOT_RESTRICT_PEER_OR_OWNER });
+
+    // Two subjects that are no UUIDs stay two, though base62 reads them as one number.
+    restrict('7');
+    expect(await write(user('7'))).toBe(ModerationErrorCode.ACCOUNT_BANNED);
+    expect(await write(user('007'))).toBe('ok');
+  });
+
+  it("reads a target through its generated repository, whose getOne refuses a row the caller does not see", async () => {
+    const hyphenated = '0f8b6c4e-1b2a-4c3d-9e8f-123456789abc';
+    const base62 = 'TKbHsHDO6x9RCjbs5c2u4';
+    const author = '00000000-0000-4000-8000-0000000000a1';
+    const db = initModerationDb();
+    db.query('INSERT INTO post (id, body, created_by, private_to) VALUES (?, ?, ?, ?)').run(hyphenated, 'hello', author, 'friend');
+    const generated = (principal?: Principal): object => ({
+      ...(makeSqliteModerationOrm(db) as object),
+      as: generated,
+      post: {
+        def: {
+          name: 'Post',
+          table: 'post',
+          key: 'id',
+          columns: [
+            { name: 'id', field: 'id', column: 'id', key: true, uuid: true },
+            { name: 'createdBy', field: 'createdBy', column: 'created_by', uuid: true },
+          ],
+        },
+        getOne: async (id: string) => {
+          const row = db.query('SELECT private_to, created_by FROM post WHERE id = ?').get(id) as { private_to: string; created_by: string } | null;
+          if (row?.private_to !== principal?.subject) throw new NotFoundError(`Post ${id} not found`);
+          return { id: base62, createdBy: uuidFromDb(row!.created_by) };
+        },
+      },
+    });
+    const targets = {
+      Post: { table: 'Post', sqlTable: 'post', reasons: ['spam'], moderatorPermission: 'moderation.act', tombstoneField: 'body', authorField: 'createdBy' },
+    };
+    const mod = createModeration({ orm: generated(), targets, dialect: 'sqlite' });
+    const user = (subject: string): Principal => ({ subject, permissions: [] });
+    for (const targetId of [base62, hyphenated]) {
+      await expect(mod.report(user('stranger'), { targetType: 'Post', targetId, reason: 'spam' })).rejects.toMatchObject({ status: 404 });
+    }
+    // A text that is no UUID names no post.
+    await expect(mod.report(user('friend'), { targetType: 'Post', targetId: 'no-uuid', reason: 'spam' })).rejects.toMatchObject({ status: 404 });
+    const { reportId } = await mod.report(user('friend'), { targetType: 'Post', targetId: base62, reason: 'spam' });
+    expect(db.query('SELECT target_id, target_author_id FROM moderation_report').all()).toEqual([{ target_id: base62, target_author_id: author }]);
+    // A decision by either form of the post's id resolves the report, named by either form of its own.
+    const moderator: Principal = { subject: 'mod-1', permissions: ['moderation.act'] };
+    const decision = await mod.act(moderator, { targetType: 'Post', targetId: hyphenated, action: 'remove', reportIds: [uuidFromDb(reportId)], sanitizedReason: 'Spam' });
+    expect(decision.resolvedReportIds).toEqual([reportId]);
+    expect(db.query('SELECT moderation_tombstone_reason AS reason FROM post').all()).toEqual([{ reason: 'Spam' }]);
   });
 });

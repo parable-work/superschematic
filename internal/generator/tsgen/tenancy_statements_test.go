@@ -76,6 +76,7 @@ var tenancyStatementsCases = []string{
 	"a caller's restriction is the tenant's alone, on Postgres",
 	"a report is written to the tenant, and its queue shows the tenant alone, on Postgres",
 	"a decision reads the tenant's row and reports, and is written to the tenant, on Postgres",
+	"a ban and a timeout hold the author of a post, whose field is a UUID, on Postgres",
 }
 
 // everyTableAWorkspaces makes each table of a fixture a Workspace's.

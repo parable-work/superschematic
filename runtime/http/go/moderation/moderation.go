@@ -22,13 +22,16 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/parable-work/superschematic/runtime/http/go/memorystore"
+	"github.com/parable-work/superschematic/runtime/http/go/paging"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
 )
 
 // Application error codes matching the TypeScript and Rust runtimes (#931).
@@ -107,6 +110,28 @@ func RestrictionSubjects(caller session.Caller) []string {
 	}
 	if caller.ActingFor != nil && caller.ActingFor.Subject != "" && caller.ActingFor.Subject != caller.Subject {
 		out = append(out, caller.ActingFor.Subject)
+	}
+	return out
+}
+
+// storedForms are the texts a restriction may name subjects by. A row holds a
+// UUID author hyphenated, which Act writes as it reads it, and a subject
+// holds the same UUID in base62. So a subject is looked for as it is, and a
+// UUID in its other form too. A text that is only shaped as base62 keeps its
+// spelling: 007 and 7 are two subjects.
+func storedForms(subjects ...string) []string {
+	var out []string
+	add := func(form string) {
+		if form != "" && !slices.Contains(out, form) {
+			out = append(out, form)
+		}
+	}
+	for _, subject := range subjects {
+		add(subject)
+		add(rowrefs.UUIDToDB(subject))
+		if len(subject) == 36 {
+			add(rowrefs.UUIDFromDB(subject))
+		}
 	}
 	return out
 }
@@ -261,7 +286,7 @@ func (e *ProblemError) Error() string {
 // a moderator cannot restrict themselves, an owner, or a peer moderator unless
 // the actor holds explicit ownerPermission (and target is not an owner).
 func CheckRestrictionHierarchy(actorID string, actorPerms []string, targetID string, targetPerms []string, moderatorPerm, ownerPerm string) error {
-	if actorID == targetID {
+	if slices.Contains(storedForms(actorID), targetID) {
 		return &ProblemError{
 			Status:  http.StatusForbidden,
 			Code:    CodeCannotRestrictPeerOrOwner,
@@ -353,7 +378,7 @@ func (r *pgxRestrictionReader) ActiveRestriction(ctx context.Context, subjects [
 		 LIMIT 1`,
 		quoteIdent(r.table),
 	)
-	rows, err := r.db.Query(ctx, q, subjects, scopeID, nowIso)
+	rows, err := r.db.Query(ctx, q, storedForms(subjects...), scopeID, nowIso)
 	if err != nil {
 		return nil, err
 	}
@@ -396,9 +421,10 @@ func (r *SQLRestrictionReader) ActiveRestriction(ctx context.Context, subjects [
 	if len(subjects) == 0 || r.DB == nil {
 		return nil, nil
 	}
-	placeholders := make([]string, len(subjects))
-	args := make([]any, 0, len(subjects)+1)
-	for i, s := range subjects {
+	principals := storedForms(subjects...)
+	placeholders := make([]string, len(principals))
+	args := make([]any, 0, len(principals)+1)
+	for i, s := range principals {
 		if r.Postgres {
 			placeholders[i] = fmt.Sprintf("$%d", i+1)
 		} else {
@@ -408,7 +434,7 @@ func (r *SQLRestrictionReader) ActiveRestriction(ctx context.Context, subjects [
 	}
 	scopePlaceholder := "?"
 	if r.Postgres {
-		scopePlaceholder = fmt.Sprintf("$%d", len(subjects)+1)
+		scopePlaceholder = fmt.Sprintf("$%d", len(principals)+1)
 	}
 	args = append(args, scopeID)
 
@@ -478,7 +504,8 @@ func parseTS(raw string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("cannot parse timestamp %q", raw)
 }
 
-// TargetConfig describes a reportable table implementing Moderation.
+// TargetConfig describes a reportable table implementing Moderation. The
+// service reads from the table whether KeyColumn holds a UUID.
 type TargetConfig struct {
 	Table               string
 	SQLTable            string
@@ -525,6 +552,9 @@ type ServiceOptions struct {
 type Service struct {
 	opts   ServiceOptions
 	reader *SQLRestrictionReader
+	// uuidKeys holds, by a target's SQL table, whether its key column is a
+	// UUID on Postgres, once a statement has asked.
+	uuidKeys sync.Map
 }
 
 // NewService creates a moderation Service.
@@ -653,14 +683,61 @@ type AuthorHistory struct {
 
 // Queue lists open reports grouped by (target_type, target_id), newest first.
 func (s *Service) Queue(ctx context.Context, actorPerms []string, scopeID, targetType string) ([]QueueItem, error) {
+	items, _, err := s.queue(ctx, actorPerms, scopeID, targetType, 0, 0)
+	return items, err
+}
+
+// queueCursor is the position of a page of the queue: how many items come
+// before it.
+type queueCursor struct {
+	Offset *int `json:"offset"`
+}
+
+// QueuePage is the page of Queue that page asks for: what the generated
+// GET /api/moderation/queue route answers.
+func (s *Service) QueuePage(ctx context.Context, actorPerms []string, scopeID, targetType string, page paging.Request) (paging.Page[QueueItem], error) {
+	none := paging.Page[QueueItem]{}
+	offset := 0
+	if page.Cursor != "" {
+		var cursor queueCursor
+		if err := paging.DecodeCursor(page.Cursor, &cursor); err != nil {
+			return none, err
+		}
+		if cursor.Offset == nil || *cursor.Offset < 0 {
+			return none, paging.RefusedCursor()
+		}
+		offset = *cursor.Offset
+	}
+	limit := page.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	items, more, err := s.queue(ctx, actorPerms, scopeID, targetType, offset, limit)
+	if err != nil {
+		return none, err
+	}
+	if !more {
+		return paging.Last(items), nil
+	}
+	following := offset + limit
+	next, err := paging.EncodeCursor(queueCursor{Offset: &following})
+	if err != nil {
+		return none, err
+	}
+	return paging.More(items, next), nil
+}
+
+// queue is the limit items of the queue after the first offset, all of them
+// for a limit of 0, and whether more follow.
+func (s *Service) queue(ctx context.Context, actorPerms []string, scopeID, targetType string, offset, limit int) (items []QueueItem, more bool, err error) {
 	if targetType != "" {
 		if cfg, ok := s.opts.Targets[targetType]; ok && !session.HasAnyPermission(actorPerms, []string{cfg.ModeratorPermission}) {
-			return nil, &ProblemError{Status: http.StatusForbidden, Code: "forbidden", Message: "Insufficient permissions"}
+			return nil, false, &ProblemError{Status: http.StatusForbidden, Code: "forbidden", Message: "Insufficient permissions"}
 		}
 	} else {
 		for _, cfg := range s.opts.Targets {
 			if !session.HasAnyPermission(actorPerms, []string{cfg.ModeratorPermission}) {
-				return nil, &ProblemError{Status: http.StatusForbidden, Code: "forbidden", Message: "Insufficient permissions"}
+				return nil, false, &ProblemError{Status: http.StatusForbidden, Code: "forbidden", Message: "Insufficient permissions"}
 			}
 			break
 		}
@@ -672,10 +749,10 @@ func (s *Service) Queue(ctx context.Context, actorPerms []string, scopeID, targe
 		args = append(args, targetType)
 		where += fmt.Sprintf(" AND target_type = %s", s.ph(len(args)))
 	}
-	q := fmt.Sprintf(`SELECT id, target_type, target_id, target_author_id, reporter_id, reason, note, created_at FROM %s WHERE %s ORDER BY created_at DESC`, quoteIdent(s.opts.ReportsTable), where)
+	q := fmt.Sprintf(`SELECT id, target_type, target_id, target_author_id, reporter_id, reason, note, created_at FROM %s WHERE %s ORDER BY created_at DESC, id DESC`, quoteIdent(s.opts.ReportsTable), where)
 	rows, err := s.opts.DB.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -689,7 +766,7 @@ func (s *Service) Queue(ctx context.Context, actorPerms []string, scopeID, targe
 		var id, tType, tID, reporter, reason, created string
 		var author, note sql.NullString
 		if err := rows.Scan(&id, &tType, &tID, &author, &reporter, &reason, &note, &created); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		key := tType + "\x00" + tID
 		g, ok := grouped[key]
@@ -719,7 +796,11 @@ func (s *Service) Queue(ctx context.Context, actorPerms []string, scopeID, targe
 		})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	order = order[min(offset, len(order)):]
+	if limit > 0 && len(order) > limit {
+		order, more = order[:limit], true
 	}
 
 	now := s.opts.Now()
@@ -732,8 +813,15 @@ func (s *Service) Queue(ctx context.Context, actorPerms []string, scopeID, targe
 		}
 		sort.Strings(g.item.Reasons)
 		if g.item.TargetAuthorID != "" {
-			cntQ := fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE principal_id = %s AND (scope_id = '' OR scope_id = %s)`, quoteIdent(s.opts.RestrictionsTable), s.ph(1), s.ph(2))
-			_ = s.opts.DB.QueryRowContext(ctx, cntQ, g.item.TargetAuthorID, scopeID).Scan(&g.item.AuthorHistory.PriorRestrictionsCount)
+			var authors []string
+			var cntArgs []any
+			for i, form := range storedForms(g.item.TargetAuthorID) {
+				authors = append(authors, s.ph(i+1))
+				cntArgs = append(cntArgs, form)
+			}
+			cntArgs = append(cntArgs, scopeID)
+			cntQ := fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE principal_id IN (%s) AND (scope_id = '' OR scope_id = %s)`, quoteIdent(s.opts.RestrictionsTable), strings.Join(authors, ", "), s.ph(len(cntArgs)))
+			_ = s.opts.DB.QueryRowContext(ctx, cntQ, cntArgs...).Scan(&g.item.AuthorHistory.PriorRestrictionsCount)
 			if active, _ := s.reader.ActiveRestriction(ctx, []string{g.item.TargetAuthorID}, scopeID, now); active != nil {
 				g.item.AuthorHistory.ActiveRestrictionKind = active.Kind
 				if active.ExpiresAt != nil {
@@ -743,7 +831,7 @@ func (s *Service) Queue(ctx context.Context, actorPerms []string, scopeID, targe
 		}
 		out = append(out, g.item)
 	}
-	return out, nil
+	return out, more, nil
 }
 
 // ActInput is the payload for an atomic moderation decision.
@@ -812,14 +900,25 @@ func (s *Service) Act(ctx context.Context, actor session.Caller, actorPerms []st
 		}
 	}
 
-	// Collect matching open reports.
-	repQ := fmt.Sprintf(`SELECT id, reporter_id, target_author_id FROM %s WHERE scope_id = %s AND target_type = %s AND target_id = %s AND status = %s`, quoteIdent(s.opts.ReportsTable), s.ph(1), s.ph(2), s.ph(3), s.ph(4))
-	repRows, err := s.opts.DB.QueryContext(ctx, repQ, in.ScopeID, in.TargetType, in.TargetID, "open")
+	// Collect matching open reports. A report holds the target's id as its
+	// reporter gave it, in either form of a UUID.
+	repArgs := []any{in.ScopeID, in.TargetType, "open"}
+	var targetIDs []string
+	forms, err := s.keyForms(ctx, target, in.TargetID)
+	if err != nil {
+		return nil, err
+	}
+	for _, form := range forms {
+		repArgs = append(repArgs, form)
+		targetIDs = append(targetIDs, s.ph(len(repArgs)))
+	}
+	repQ := fmt.Sprintf(`SELECT id, reporter_id, target_author_id FROM %s WHERE scope_id = %s AND target_type = %s AND status = %s AND target_id IN (%s)`, quoteIdent(s.opts.ReportsTable), s.ph(1), s.ph(2), s.ph(3), strings.Join(targetIDs, ", "))
+	repRows, err := s.opts.DB.QueryContext(ctx, repQ, repArgs...)
 	if err != nil {
 		return nil, err
 	}
 	wantIDs := map[string]bool{}
-	for _, id := range in.ReportIDs {
+	for _, id := range storedForms(in.ReportIDs...) {
 		wantIDs[id] = true
 	}
 	var resolvedIDs []string
@@ -860,6 +959,13 @@ func (s *Service) Act(ctx context.Context, actor session.Caller, actorPerms []st
 		}
 	}
 
+	var removedKey string
+	if in.Action == "remove" {
+		if removedKey, err = s.targetKey(ctx, target, in.TargetID); err != nil {
+			return nil, err
+		}
+	}
+
 	now := s.opts.Now().UTC()
 	nowIso := now.Format(time.RFC3339Nano)
 	decisionID := uuid.NewString()
@@ -873,12 +979,11 @@ func (s *Service) Act(ctx context.Context, actor session.Caller, actorPerms []st
 
 	switch in.Action {
 	case "remove":
-		keyCol := target.KeyColumn
-		if keyCol == "" {
-			keyCol = "id"
+		if removedKey == "" {
+			break
 		}
-		q := fmt.Sprintf(`UPDATE %s SET moderation_removed_at = %s, moderation_tombstone_reason = %s, moderation_removed_by = %s WHERE %s = %s`, quoteIdent(target.SQLTable), s.ph(1), s.ph(2), s.ph(3), quoteIdent(keyCol), s.ph(4))
-		if _, err := tx.ExecContext(ctx, q, nowIso, in.SanitizedReason, actor.Subject, in.TargetID); err != nil {
+		q := fmt.Sprintf(`UPDATE %s SET moderation_removed_at = %s, moderation_tombstone_reason = %s, moderation_removed_by = %s WHERE %s = %s`, quoteIdent(target.SQLTable), s.ph(1), s.ph(2), s.ph(3), quoteIdent(target.keyColumn()), s.ph(4))
+		if _, err := tx.ExecContext(ctx, q, nowIso, in.SanitizedReason, actor.Subject, removedKey); err != nil {
 			return nil, err
 		}
 	case "timeout", "ban":
@@ -902,21 +1007,22 @@ func (s *Service) Act(ctx context.Context, actor session.Caller, actorPerms []st
 		if snapshot == nil {
 			snapshot = map[string]any{}
 		}
-		payloadBytes, err := json.Marshal(map[string]any{
-			"reportIds":      nonNilSlice(resolvedIDs),
-			"scopeId":        in.ScopeID,
-			"targetType":     in.TargetType,
-			"targetId":       in.TargetID,
-			"targetSnapshot": snapshot,
-			"escalatedBy":    actor.Subject,
-			"reason":         in.SanitizedReason,
-			"internalNote":   in.InternalNote,
-		})
+		snapshotJSON, err := json.Marshal(snapshot)
 		if err != nil {
 			return nil, err
 		}
-		q := fmt.Sprintf(`INSERT INTO %s (id, payload, status, run_at, attempts, max_attempts, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s)`, quoteIdent(s.opts.EscalationsTable), s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7))
-		if _, err := tx.ExecContext(ctx, q, escalationID, string(payloadBytes), "ready", nowIso, 0, 5, nowIso); err != nil {
+		escalatedJSON, err := json.Marshal(nonNilSlice(resolvedIDs))
+		if err != nil {
+			return nil, err
+		}
+		var noteArg sql.NullString
+		if in.InternalNote != "" {
+			noteArg = sql.NullString{String: in.InternalNote, Valid: true}
+		}
+		// A message of the queue, a column per field: the queue's own columns
+		// take their defaults, so it is due at once.
+		q := fmt.Sprintf(`INSERT INTO %s (id, report_ids, scope_id, target_type, target_id, target_snapshot, escalated_by, reason, internal_note) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)`, quoteIdent(s.opts.EscalationsTable), s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7), s.ph(8), s.ph(9))
+		if _, err := tx.ExecContext(ctx, q, escalationID, string(escalatedJSON), in.ScopeID, in.TargetType, in.TargetID, string(snapshotJSON), actor.Subject, in.SanitizedReason, noteArg); err != nil {
 			return nil, err
 		}
 	case "dismiss":
@@ -1009,6 +1115,83 @@ func (s *Service) Act(ctx context.Context, actor session.Caller, actorPerms []st
 	}, nil
 }
 
+func (t TargetConfig) keyColumn() string {
+	if t.KeyColumn == "" {
+		return "id"
+	}
+	return t.KeyColumn
+}
+
+// keyedByUUID reports whether target's key column is a UUID on Postgres,
+// which refuses a base62 text as one. SQLite holds each key as a text, so
+// the column does not say.
+func (s *Service) keyedByUUID(ctx context.Context, target TargetConfig) (bool, error) {
+	if held, ok := s.uuidKeys.Load(target.SQLTable); ok {
+		return held.(bool), nil
+	}
+	rows, err := s.opts.DB.QueryContext(ctx, fmt.Sprintf(`SELECT %s FROM %s LIMIT 0`, quoteIdent(target.keyColumn()), quoteIdent(target.SQLTable)))
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	columns, err := rows.ColumnTypes()
+	if err != nil {
+		return false, err
+	}
+	held := columns[0].DatabaseTypeName() == "UUID"
+	s.uuidKeys.Store(target.SQLTable, held)
+	return held, nil
+}
+
+// keyForms are the texts a report or a row of target may hold the key id by:
+// on Postgres id alone unless the key is a UUID, and on SQLite, whose column
+// does not say, id and the other form of a UUID.
+func (s *Service) keyForms(ctx context.Context, target TargetConfig, id string) ([]string, error) {
+	if s.opts.Postgres {
+		held, err := s.keyedByUUID(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		if !held {
+			return []string{id}, nil
+		}
+	}
+	if forms := storedForms(id); len(forms) > 0 {
+		return forms, nil
+	}
+	return []string{id}, nil
+}
+
+// targetKey is the key of the row of target id names, as its column holds
+// it: a UUID hyphenated. It is empty when id names no row a statement can
+// look for.
+func (s *Service) targetKey(ctx context.Context, target TargetConfig, id string) (string, error) {
+	if s.opts.Postgres {
+		held, err := s.keyedByUUID(ctx, target)
+		if err != nil || !held {
+			return id, err
+		}
+		return rowrefs.UUIDToDB(id), nil
+	}
+	// A text key is matched as it is before a UUID it is only shaped as.
+	forms := storedForms(id)
+	if len(forms) == 0 {
+		return "", nil
+	}
+	marks, args := make([]string, len(forms)), make([]any, len(forms), len(forms)+1)
+	for i, form := range forms {
+		marks[i], args[i] = "?", form
+	}
+	column := quoteIdent(target.keyColumn())
+	q := fmt.Sprintf(`SELECT CAST(%s AS TEXT) FROM %s WHERE %s IN (%s) ORDER BY %s = ? DESC LIMIT 1`, column, quoteIdent(target.SQLTable), column, strings.Join(marks, ", "), column)
+	var key string
+	err := s.opts.DB.QueryRowContext(ctx, q, append(args, id)...).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return key, err
+}
+
 func (s *Service) readTarget(ctx context.Context, actor session.Caller, targetType, targetID string, enforceVisibility bool) (map[string]any, error) {
 	if enforceVisibility && s.opts.ReadTarget != nil {
 		return s.opts.ReadTarget(ctx, actor, targetType, targetID)
@@ -1017,12 +1200,12 @@ func (s *Service) readTarget(ctx context.Context, actor session.Caller, targetTy
 	if !ok {
 		return nil, nil
 	}
-	keyCol := target.KeyColumn
-	if keyCol == "" {
-		keyCol = "id"
+	key, err := s.targetKey(ctx, target, targetID)
+	if err != nil || key == "" {
+		return nil, err
 	}
-	q := fmt.Sprintf(`SELECT * FROM %s WHERE %s = %s LIMIT 1`, quoteIdent(target.SQLTable), quoteIdent(keyCol), s.ph(1))
-	rows, err := s.opts.DB.QueryContext(ctx, q, targetID)
+	q := fmt.Sprintf(`SELECT * FROM %s WHERE %s = %s LIMIT 1`, quoteIdent(target.SQLTable), quoteIdent(target.keyColumn()), s.ph(1))
+	rows, err := s.opts.DB.QueryContext(ctx, q, key)
 	if err != nil {
 		return nil, err
 	}
