@@ -234,7 +234,7 @@ func tableReadError(err error, rows tableRows) error {
 }
 {{- if .TablesWrite }}
 
-// tableWriteError is tableReadError for a write of a row's columns, which
+// tableWriteError is tableReadError for a create and an update, whose row
 // the database may refuse (D106, D42): 409 conflict for a unique key
 // another row holds, naming the key's members when the database names its
 // columns; for a foreign key that names no row, 404 not_found when the

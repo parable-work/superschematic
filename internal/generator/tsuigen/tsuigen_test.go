@@ -527,8 +527,8 @@ func TestPtRoutesAResourceTakesNoDeletedRows(t *testing.T) {
 		t.Fatal("no resource Folder")
 	}
 	r := f.pkg.Resources[i]
-	if r.List == nil || r.List.Operation != "folderListFoldersOperation" {
-		t.Errorf("the resource's list is %+v, want folderListFoldersOperation", r.List)
+	if r.List == nil || r.List.Operation != "foldersListFoldersOperation" {
+		t.Errorf("the resource's list is %+v, want foldersListFoldersOperation", r.List)
 	}
 	if len(r.Parents) != 0 {
 		t.Errorf("the resource's parents are %q, those of its deleted rows' operations", r.Parents)
@@ -539,7 +539,7 @@ func TestPtRoutesAResourceTakesNoDeletedRows(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"listDeletedFolders", "restoreFolder"} {
-		note := "the resource Folder shows its live rows: folder." + name + ", over its deleted ones, is an operation model alone"
+		note := "the resource Folder shows its live rows: folders." + name + ", over its deleted ones, is an operation model alone"
 		if !slices.Contains(f.notes, note) {
 			t.Errorf("notes %q lack %q", f.notes, note)
 		}
