@@ -18,13 +18,13 @@ use base64::Engine;
 use http::Request;
 use serde_json::{json, Value};
 use superschematic_http_runtime::identity::{
-    Config, ExternalSubject, IdentityAuthenticator, IdentityPrincipal, NewSession, NewUser,
-    NewUserGrants, Service, SqlStore, SqlValue, Store, StoreError, Transport, UserAdministration,
-    UserSessions,
+    hash_password, Config, ExternalSubject, IdentityAuthenticator, IdentityPrincipal, LoginInput,
+    NewSession, NewUser, NewUserGrants, Service, SqlStore, SqlValue, Store, StoreError, Transport,
+    UserAdministration, UserSessions,
 };
 use superschematic_http_runtime::oidc::{
-    oidc_router, OidcBff, OidcConfig, OidcSession, OidcSessionCipher, OidcSignIn, OidcTokenClient,
-    OidcVerifier, TokenResponse,
+    oidc_router, IdentitySessions, OidcBff, OidcConfig, OidcSession, OidcSessionCipher,
+    OidcSessions, OidcSignIn, OidcTokenClient, OidcVerifier, TokenResponse,
 };
 use superschematic_http_runtime::KeyFetcher;
 use superschematic_http_runtime::{request_ids, Authenticator, CredentialKind, PrincipalKind};
@@ -905,4 +905,75 @@ async fn a_tenants_requests_need_a_membership() {
         .unwrap();
     let inside = call(Some(&tenant)).await.unwrap().unwrap();
     assert_eq!(inside.id, outside.id);
+}
+
+/// `IdentitySessions`, over which the sign-in routes of a project that keeps
+/// the built-in sessions find a user by their address and start a session.
+#[tokio::test]
+async fn sign_in_routes_start_a_session_of_the_service() {
+    const PASSWORD: &str = "correct horse battery";
+    for db in databases().await {
+        let config =
+            r#"{"password": {"argon2": {"memoryKiB": 64, "iterations": 1, "parallelism": 1}}}"#;
+        let config = Config::parse(config.as_bytes()).unwrap();
+        let hash = hash_password(PASSWORD, config.argon2_params()).unwrap();
+        let store = Arc::new(db.store(&support::descriptor(|_| {})));
+        let service = Arc::new(Service::new(store.clone(), config).unwrap());
+        let with_password = |login: &str| NewUser {
+            password_hash: hash.clone(),
+            ..new_user(login)
+        };
+        let ada = store
+            .create_user(with_password("ada@example.com"))
+            .await
+            .unwrap();
+        let gone = store
+            .create_user(new_user("gone@example.com"))
+            .await
+            .unwrap();
+        store
+            .set_disabled(&gone.id, true, at(Duration::ZERO))
+            .await
+            .unwrap();
+        let waits = NewUserGrants {
+            pending: true,
+            ..NewUserGrants::default()
+        };
+        store
+            .create_user_with(new_user("waits@example.com"), waits)
+            .await
+            .unwrap();
+
+        // Any call of the service that answers an IssuedSession will do.
+        let sessions = IdentitySessions::new(Arc::clone(&service), |service, _user| async move {
+            let input = LoginInput {
+                login: "ada@example.com".to_owned(),
+                password: PASSWORD.to_owned(),
+                session: "cookie".to_owned(),
+            };
+            service.login(&input).await
+        });
+        let sessions: Arc<dyn OidcSessions> = Arc::new(sessions);
+        for (login, expected) in [
+            ("ada@example.com", Some(ada.id.clone())),
+            ("nobody@example.com", None),
+            ("gone@example.com", None),
+            ("waits@example.com", None),
+            ("not an address", None),
+        ] {
+            let found = sessions.find_user(login).await.unwrap();
+            assert_eq!(found, expected, "{}: {login}", db.name);
+        }
+
+        let set_cookie = sessions.start_session(&ada.id).await.unwrap();
+        assert!(set_cookie.contains("HttpOnly"), "{set_cookie}");
+        let request = Request::get("https://app.example.com/api/me")
+            .header("cookie", set_cookie.split(';').next().unwrap())
+            .body(())
+            .unwrap();
+        let (parts, ()) = request.into_parts();
+        let caller = service.authenticate(&parts).await.unwrap().unwrap();
+        assert_eq!(caller.id, ada.id);
+        db.close().await;
+    }
 }

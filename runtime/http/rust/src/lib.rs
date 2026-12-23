@@ -78,8 +78,9 @@ pub mod keysig;
 /// Live Data Lake HTTP protocol (`/.well-known/superschematic-lake` and
 /// `/_lake/query`) for exposing read-only application tables.
 pub mod lake;
-/// Standard OIDC / OAuth 2.1 ES256 JWT verifier, encrypted HTTP-only
-/// session cookie cipher, `Authenticator`, and optional Axum BFF routes.
+/// Standard OIDC / OAuth 2.1 JWT verifier (ES256, RS256), encrypted HTTP-only
+/// session cookie cipher, `Authenticator`, optional Axum BFF routes, and
+/// sign-in routes that start a session of the project's own.
 pub mod oidc;
 /// Read-only Perceptions API client authenticated with a delegated OIDC
 /// Bearer access token (`perceptions:read` scope).

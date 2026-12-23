@@ -340,12 +340,15 @@ Its entry points:
   (#1084). Each opens a pool per `withHyperdrive` scope and ends it when
   the scope settles, so no socket crosses requests.
 - `@superschematic/http-runtime/oidc`, the `oidc` auth provider's runtime
-  (#1195): `OidcTokenVerifier`, which verifies ES256 access and ID tokens
-  against the issuer's JWKS; `createOidcAuthenticator`, an `Authenticator`
+  (#1195): `OidcTokenVerifier`, which verifies ES256 and RS256 access and
+  ID tokens against the issuer's JWKS, with the issuer's endpoints fixed or
+  from its discovery document; `createOidcAuthenticator`, an `Authenticator`
   over a Bearer token or the encrypted session cookie;
   `createOidcAuthRoutes`, the `/login`, `/callback`, `/refresh`, `/logout`
   and `/me` routes as a Hono app; `OidcSessionCipher`, AES-256-GCM over
-  WebCrypto; `extractOidcAccessToken`; and `createOidcSignIn`, which an
+  WebCrypto; `extractOidcAccessToken`; `createOidcSignInRoutes`, `/login`
+  and `/callback` that start a session of the project's own identity
+  service, with `googleOidc` for Google; and `createOidcSignIn`, which an
   identity service takes as `signIn` to keep the issuer's users in the
   project's `User` table, and with `directory` to let the issuer's
   directory alone create them, by `mountScimRoutes` and `syncDirectory` of
