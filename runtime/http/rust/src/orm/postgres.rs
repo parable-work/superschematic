@@ -220,6 +220,36 @@ pub async fn apply_tenant_local<C: GenericClient + Sync>(
     Ok(())
 }
 
+/// The tenant a read made for a request sets (#923), in a transaction of
+/// its own ([`begin_in_tenant`]): `tenant`, where the database holds a
+/// tenant's tables; none where it holds none, whose reads need neither.
+pub(crate) fn tenant_to_set<'t>(
+    definition: &Definition,
+    tenant: Option<&'t TenantContext>,
+) -> Option<&'t TenantContext> {
+    tenant.filter(|_| definition.tables.iter().any(|table| table.tenant_scoped))
+}
+
+/// Opens a transaction that names `tenant` to row-level security (#923),
+/// which holds its statements to the tenant's rows: the setting lasts no
+/// longer than a transaction, so on a client outside one it is lost.
+pub(crate) async fn begin_in_tenant<'c>(
+    client: &'c mut deadpool_postgres::Client,
+    tenant: &TenantContext,
+) -> Result<deadpool_postgres::Transaction<'c>, Error> {
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|err| failure("BEGIN", &err))?;
+    apply_tenant_local(&tx, &Session::default().with_tenant(tenant.clone())).await?;
+    Ok(tx)
+}
+
+/// Commits a transaction [`begin_in_tenant`] opened.
+pub(crate) async fn commit(tx: deadpool_postgres::Transaction<'_>) -> Result<(), Error> {
+    tx.commit().await.map_err(|err| failure("COMMIT", &err))
+}
+
 /// The repositories of a database on a Postgres client, acting as a user
 /// or as no one.
 pub struct Repositories<'a, C> {
@@ -264,6 +294,19 @@ impl<'a, C: GenericClient + Sync> Repositories<'a, C> {
         self.session.access = None;
         self.session.system_bypass = true;
         self
+    }
+
+    /// The repositories acting as the system actor in `tenant`'s rows alone
+    /// (#923), as what runs for a request reads. With no tenant they refuse
+    /// a tenant's table ([`Error::NoTenant`]), where
+    /// [`Repositories::as_system`] bypasses row-level security, which would
+    /// answer one tenant's rows to another.
+    #[must_use]
+    pub(crate) fn system_in(self, tenant: Option<&TenantContext>) -> Self {
+        let mut system = self.as_system();
+        system.session.system_bypass = false;
+        system.session.tenant = tenant.cloned();
+        system
     }
 
     /// Scopes the repositories to `tenant` for `@tenantScoped` tables and

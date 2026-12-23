@@ -359,6 +359,14 @@ CREATE POLICY "project_tenant_isolation" ON "project"
   the tenant middleware does before authentication. With no tenant resolved
   they find none, and never bypass the policies: a caller is not held to
   another tenant's restriction.
+- In Rust, `TeamAuthenticator`, `ModerationAuthenticator` and
+  `GrantAuthenticator` do the same, in the tenant on the request's `Parts`: a
+  grant's token is refused in any tenant but the grant's. The access log's
+  entry, the calendar's routes and its MCP tool run in that tenant too, so a
+  calendar feed's URL is one of its own tenant's host. A `TeamReader` or
+  `RestrictionReader` of your own that reads a tenant's rows implements
+  `teams_in` or `active_restriction_in`, which take the tenant; the default
+  of each calls the method without it.
 
 ### Fail-closed ORM operations and explicit scoping
 

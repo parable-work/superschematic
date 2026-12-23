@@ -24,6 +24,7 @@ use http::Method;
 
 use crate::auth::{Authenticator, Principal, PrincipalKind};
 use crate::orm::{Definition, Error, ACCESS_TEAM_MEMBERS};
+use crate::tenancy::{tenant_of, TenantContext};
 use crate::uuid62::parse_uuid;
 use crate::ApiError;
 
@@ -58,6 +59,20 @@ pub trait TeamReader: Send + Sync + 'static {
     /// The teams `ids` are members of, directly or through another team,
     /// once each, hyphenated.
     async fn teams(&self, ids: Vec<uuid::Uuid>) -> Result<Vec<String>, ApiError>;
+
+    /// The teams `ids` are members of in `tenant`, the one the request
+    /// resolved, which [`TeamAuthenticator`] reads (#923). A reader of a
+    /// tenant's teams implements it, and answers none with no tenant; one
+    /// that does not, whose teams are no tenant's, answers its
+    /// [`TeamReader::teams`].
+    async fn teams_in(
+        &self,
+        tenant: Option<&TenantContext>,
+        ids: Vec<uuid::Uuid>,
+    ) -> Result<Vec<String>, ApiError> {
+        let _ = tenant;
+        self.teams(ids).await
+    }
 }
 
 /// The router's [`Authenticator`] of a database's teams (#735): `inner`
@@ -120,28 +135,32 @@ impl Authenticator for TeamAuthenticator {
         if ids.is_empty() {
             return Ok(Some(principal));
         }
+        let tenant = tenant_of(&request.extensions);
         #[cfg(feature = "server")]
         let teams = if let Some(cache) = self.cache.as_ref() {
             let mut key_parts: Vec<String> =
                 ids.iter().map(|id| id.hyphenated().to_string()).collect();
             key_parts.sort();
+            // One tenant's teams never answer for another's.
+            let of = tenant.as_ref().map_or("", TenantContext::tenant_id);
+            key_parts.insert(0, of.to_owned());
             let cache_key = key_parts.join(",");
             let reader = Arc::clone(&self.reader);
             cache
                 .get_or_load(&cache_key, move |load_ctx| {
                     let reader = Arc::clone(&reader);
-                    let ids = ids.clone();
+                    let (tenant, ids) = (tenant.clone(), ids.clone());
                     async move {
                         load_ctx.mark_checkout();
-                        reader.teams(ids).await
+                        reader.teams_in(tenant.as_ref(), ids).await
                     }
                 })
                 .await?
         } else {
-            self.reader.teams(ids).await?
+            self.reader.teams_in(tenant.as_ref(), ids).await?
         };
         #[cfg(not(feature = "server"))]
-        let teams = self.reader.teams(ids).await?;
+        let teams = self.reader.teams_in(tenant.as_ref(), ids).await?;
         if !teams.is_empty() {
             principal.teams = Some(teams);
         }
@@ -175,13 +194,15 @@ mod postgres {
     use deadpool_postgres::GenericClient;
 
     use super::{teams_statement, TeamReader};
-    use crate::orm::postgres::Tables;
-    use crate::orm::{Definition, Error};
+    use crate::orm::postgres::{begin_in_tenant, commit, Tables};
+    use crate::orm::{Definition, Error, ACCESS_TEAM_MEMBERS};
+    use crate::tenancy::{current_tenant, TenantContext};
     use crate::ApiError;
 
     /// The teams `ids` are members of, directly or through another team,
     /// once each, hyphenated, read through the definition's `@teamMembers`
-    /// table on `client` (#735).
+    /// table on `client` (#735). Row-level security holds a tenant's teams
+    /// to the tenant the transaction `client` is names.
     pub async fn teams_of<C: GenericClient + Sync>(
         client: &C,
         definition: &Definition,
@@ -203,7 +224,8 @@ mod postgres {
 
     /// The teams of the database `tables` reaches, read on a connection of
     /// the pool for each call: what [`super::TeamAuthenticator`] takes on
-    /// Postgres.
+    /// Postgres. Where they are a tenant's, a call reads the request's
+    /// tenant's, and none with no tenant.
     pub struct PostgresTeams {
         tables: Tables,
     }
@@ -220,12 +242,33 @@ mod postgres {
     #[async_trait]
     impl TeamReader for PostgresTeams {
         async fn teams(&self, ids: Vec<uuid::Uuid>) -> Result<Vec<String>, ApiError> {
+            self.teams_in(current_tenant().as_ref(), ids).await
+        }
+
+        async fn teams_in(
+            &self,
+            tenant: Option<&TenantContext>,
+            ids: Vec<uuid::Uuid>,
+        ) -> Result<Vec<String>, ApiError> {
             let definition = self.tables.definition()?;
-            let client = self.tables.pool().get().await.map_err(|err| {
+            let scoped = definition
+                .access_table(ACCESS_TEAM_MEMBERS)
+                .is_some_and(|table| table.tenant_scoped);
+            let tenant = tenant.filter(|_| scoped);
+            if scoped && tenant.is_none() {
+                return Ok(Vec::new());
+            }
+            let mut client = self.tables.pool().get().await.map_err(|err| {
                 tracing::error!(error = %err, "Database unreachable");
                 ApiError::service_unavailable("The database is temporarily unavailable")
             })?;
-            Ok(teams_of(&client, definition, &ids).await?)
+            let Some(tenant) = tenant else {
+                return Ok(teams_of(&client, definition, &ids).await?);
+            };
+            let tx = begin_in_tenant(&mut client, tenant).await?;
+            let teams = teams_of(&tx, definition, &ids).await?;
+            commit(tx).await?;
+            Ok(teams)
         }
     }
 }

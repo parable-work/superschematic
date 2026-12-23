@@ -29,6 +29,7 @@ use serde_json::{json, Map, Value};
 use crate::auth::{covers, Authenticator, Principal};
 use crate::civil;
 use crate::memorystore::{self, MemoryStore, Ref, Subscription};
+use crate::tenancy::{tenant_of, TenantContext};
 use crate::ApiError;
 
 /// Canonical error codes raised by moderation enforcement and actions.
@@ -159,6 +160,22 @@ pub trait RestrictionReader: Send + Sync + 'static {
         scope_id: &str,
         now: SystemTime,
     ) -> Result<Option<ActiveRestriction>, ApiError>;
+
+    /// Reads as [`RestrictionReader::active_restriction`] does, in `tenant`,
+    /// the one the request resolved, which [`ModerationAuthenticator`] reads
+    /// (#923). A reader of a tenant's restrictions implements it, and finds
+    /// none with no tenant; one that does not, whose restrictions are no
+    /// tenant's, answers its `active_restriction`.
+    async fn active_restriction_in(
+        &self,
+        tenant: Option<&TenantContext>,
+        subjects: &[String],
+        scope_id: &str,
+        now: SystemTime,
+    ) -> Result<Option<ActiveRestriction>, ApiError> {
+        let _ = tenant;
+        self.active_restriction(subjects, scope_id, now).await
+    }
 }
 
 /// Clock callback used for restriction expiry and audit timestamps.
@@ -254,9 +271,10 @@ impl Authenticator for ModerationAuthenticator {
         }
         let scope_id = self.scope_id(request);
         let now = (self.clock)();
+        let tenant = tenant_of(&request.extensions);
         let Some(active) = self
             .reader
-            .active_restriction(&subjects, &scope_id, now)
+            .active_restriction_in(tenant.as_ref(), &subjects, &scope_id, now)
             .await?
         else {
             return Ok(Some(principal));
@@ -1458,70 +1476,92 @@ pub mod postgres {
     use std::time::SystemTime;
 
     use async_trait::async_trait;
-    use deadpool_postgres::Pool;
+    use deadpool_postgres::{GenericClient, Pool};
 
     use super::{
         format_rfc3339, quote_ident, ActiveRestriction, RestrictionKind, RestrictionReader,
     };
+    use crate::orm::postgres::{begin_in_tenant, commit, Tables};
+    use crate::orm::Table;
+    use crate::tenancy::{current_tenant, TenantContext};
     use crate::ApiError;
 
     /// Reads active moderation restrictions from Postgres on every call.
+    /// Where they are a tenant's, a call reads the request's tenant's, and
+    /// finds none with no tenant.
     pub struct PostgresRestrictions {
         pool: Pool,
         restrictions_table: String,
+        /// The database's tables, which say whether the restrictions are a
+        /// tenant's; none for a reader of a pool alone.
+        tables: Option<Tables>,
     }
 
     impl PostgresRestrictions {
+        /// The reader of a table by its SQL name. It names a request's
+        /// tenant to row-level security, and holds a read to it by that
+        /// alone; [`PostgresRestrictions::from_tables`] also does under a
+        /// role that bypasses the policies.
         #[must_use]
         pub fn new(pool: Pool, restrictions_table: String) -> Self {
             Self {
                 pool,
                 restrictions_table,
+                tables: None,
             }
         }
 
         #[must_use]
-        pub fn from_tables(
-            tables: &crate::orm::postgres::Tables,
-            restrictions_table: impl Into<String>,
-        ) -> Self {
+        pub fn from_tables(tables: &Tables, restrictions_table: impl Into<String>) -> Self {
             Self {
                 pool: tables.pool().clone(),
                 restrictions_table: restrictions_table.into(),
+                tables: Some(tables.clone()),
             }
         }
-    }
 
-    #[async_trait]
-    impl RestrictionReader for PostgresRestrictions {
-        async fn active_restriction(
+        /// The restrictions' table as the database defines it, if known.
+        fn table(&self) -> Result<Option<&'static Table>, ApiError> {
+            let Some(tables) = &self.tables else {
+                return Ok(None);
+            };
+            let mut defined = tables.definition()?.tables.iter();
+            Ok(defined.find(|t| t.table.trim_matches('"') == self.restrictions_table))
+        }
+
+        /// Reads the restriction on `client`, in the tenant's column's
+        /// tenant, by its id, where `tenant` names one.
+        async fn read<C: GenericClient + Sync>(
             &self,
+            client: &C,
+            tenant: Option<(&str, &str)>,
             subjects: &[String],
             scope_id: &str,
             now: SystemTime,
         ) -> Result<Option<ActiveRestriction>, ApiError> {
-            if subjects.is_empty() {
-                return Ok(None);
-            }
-            let client = self.pool.get().await.map_err(|err| {
-                ApiError::service_unavailable(format!("the database is unreachable: {err}"))
-            })?;
             let now_iso = format_rfc3339(now);
+            let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+                vec![&subjects, &scope_id, &now_iso];
+            let mut in_tenant = String::new();
+            if let Some((column, id)) = &tenant {
+                params.push(id);
+                in_tenant = format!("AND {} = $4::text::uuid ", quote_ident(column));
+            }
             let sql = format!(
                 "SELECT id::text, principal_id::text, kind::text, sanitized_reason, starts_at::text, expires_at::text \
                  FROM {} \
                  WHERE principal_id::text = ANY($1) \
                    AND (scope_id = $2 OR scope_id = '') \
                    AND revoked_at IS NULL \
-                   AND starts_at <= $3::timestamptz \
-                   AND (expires_at IS NULL OR expires_at > $3::timestamptz) \
+                   AND starts_at <= $3::text::timestamptz \
+                   AND (expires_at IS NULL OR expires_at > $3::text::timestamptz) \
+                   {in_tenant}\
                  ORDER BY CASE WHEN kind::text = 'ban' THEN 0 ELSE 1 END, starts_at DESC \
                  LIMIT 1",
                 quote_ident(&self.restrictions_table)
             );
-            let subject_vec: Vec<String> = subjects.to_vec();
             let row = client
-                .query_opt(&sql, &[&subject_vec, &scope_id, &now_iso])
+                .query_opt(&sql, &params)
                 .await
                 .map_err(|err| ApiError::internal(format!("read active restriction: {err}")))?;
             let Some(row) = row else {
@@ -1536,6 +1576,50 @@ pub mod postgres {
                 starts_at: row.get(4),
                 expires_at: row.get(5),
             }))
+        }
+    }
+
+    #[async_trait]
+    impl RestrictionReader for PostgresRestrictions {
+        async fn active_restriction(
+            &self,
+            subjects: &[String],
+            scope_id: &str,
+            now: SystemTime,
+        ) -> Result<Option<ActiveRestriction>, ApiError> {
+            self.active_restriction_in(current_tenant().as_ref(), subjects, scope_id, now)
+                .await
+        }
+
+        async fn active_restriction_in(
+            &self,
+            tenant: Option<&TenantContext>,
+            subjects: &[String],
+            scope_id: &str,
+            now: SystemTime,
+        ) -> Result<Option<ActiveRestriction>, ApiError> {
+            if subjects.is_empty() {
+                return Ok(None);
+            }
+            let table = self.table()?;
+            let tenant = tenant.filter(|_| table.is_none_or(|t| t.tenant_scoped));
+            let column = table
+                .filter(|t| t.tenant_scoped)
+                .map(Table::tenant_column_name);
+            if column.is_some() && tenant.is_none() {
+                return Ok(None);
+            }
+            let mut client = self.pool.get().await.map_err(|err| {
+                ApiError::service_unavailable(format!("the database is unreachable: {err}"))
+            })?;
+            let Some(tenant) = tenant else {
+                return self.read(&client, None, subjects, scope_id, now).await;
+            };
+            let tx = begin_in_tenant(&mut client, tenant).await?;
+            let column = column.map(|column| (column, tenant.tenant_id()));
+            let active = self.read(&tx, column, subjects, scope_id, now).await?;
+            commit(tx).await?;
+            Ok(active)
         }
     }
 }
