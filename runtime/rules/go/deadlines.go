@@ -182,8 +182,7 @@ func releaseVetoed(ctx context.Context, host Host, typeName string, refusal *Ref
 // one. A not_found the core gave while both are there is of something a rule
 // reached, which the run refuses rather than spends.
 func deadlineGone(ctx context.Context, host Host, table *Table, action Action) (bool, error) {
-	use := useOf(table, action.UseID)
-	if use == nil {
+	if useOf(table, action.UseID) == nil {
 		return true, nil
 	}
 	request := ReadRequest{Kind: ReadKindRow, Type: table.Type, Key: action.Key}
@@ -191,18 +190,37 @@ func deadlineGone(ctx context.Context, host Host, table *Table, action Action) (
 	if err != nil || row != nil {
 		return false, err
 	}
-	declarations, err := host.core().Declarations()
+	purges, err := host.Purges(table.Type, action.UseID, action.Name)
+	if err != nil || !purges {
+		return err == nil, err
+	}
+	request.Deleted = true
+	row, err = readRow(ctx, host, table, request)
+	return row == nil, err
+}
+
+// Purges reports whether a use's deadline of a name purges a soft-deleted
+// row (#1360), as its behavior declares: a repository records who deletes
+// for good before it runs one.
+func (h Host) Purges(typeName, useID, name string) (bool, error) {
+	table, err := h.Layout.table(typeName)
+	if err != nil {
+		return false, err
+	}
+	use := useOf(table, useID)
+	if use == nil {
+		return false, nil
+	}
+	declarations, err := h.core().Declarations()
 	if err != nil {
 		return false, err
 	}
 	for _, declaration := range declarations {
-		if declaration.Name == use.Behavior && slices.Contains(declaration.Purges, action.Name) {
-			request.Deleted = true
-			row, err = readRow(ctx, host, table, request)
-			return row == nil, err
+		if declaration.Name == use.Behavior {
+			return slices.Contains(declaration.Purges, name), nil
 		}
 	}
-	return true, nil
+	return false, nil
 }
 
 // claimSpend is the statement that completes a claimed message of the

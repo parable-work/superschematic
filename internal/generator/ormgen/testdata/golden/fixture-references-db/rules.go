@@ -666,7 +666,7 @@ func behaviorCaller(ctx context.Context) rules.Caller {
 // D151) through what OnEnqueue was given, and whose transaction holds
 // the signals a command sends until it commits (signalsIn, #1169).
 func rulesHost(tx pgx.Tx) rules.Host {
-	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewStore(tx), Wake: wakeQueue, ReadFilter: rulesReadFilter, Signals: signalsIn(tx)}
+	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewStore(tx), Wake: wakeQueue, ReadFilter: rulesReadFilter, WriteFilter: rulesWriteFilter, Signals: signalsIn(tx)}
 }
 
 // BehaviorSignal is one signal a committed transaction's behaviors sent
@@ -775,6 +775,13 @@ func reportBehaviorSignals(ctx context.Context, commit *txCommit) {
 // grants (D156, D180).
 func rulesReadFilter(ctx context.Context, typeName string, args *[]any, offset int) ([]string, error) {
 	return AccessConditions(ctx, typeName, args, offset, false), nil
+}
+
+// rulesWriteFilter restricts a read of what ctx's caller may write (#1360),
+// the rows a delete or a restore of its takes along, to the rows of the
+// type an update or a delete of its reaches.
+func rulesWriteFilter(ctx context.Context, typeName string, args *[]any, offset int) ([]string, error) {
+	return AccessConditions(ctx, typeName, args, offset, true), nil
 }
 
 // viewOf is the fields of the use useID of a typeName row the core's read

@@ -7189,7 +7189,7 @@ class TableRepository implements PlainRepository<Values> {
       if (deletedAt) softDelete[columnKey(deletedAt.column)] = new Date();
       const deletedBy = this.audit('deletedBy');
       if (deletedBy) softDelete[columnKey(deletedBy.column)] = this.encode(user, deletedBy, 'deletedBy');
-    } else if (this.def.historyActor) {
+    } else if (this.recordsActor()) {
       await run(this.runner, `${this.orm.historyActorCTE}SELECT _history_actor FROM history_actor`, [this.actor()]);
     }
     try {
@@ -7401,7 +7401,7 @@ class TableRepository implements PlainRepository<Values> {
       // The deadline that purges a soft-deleted row deletes it and the rows
       // below it for good (#1360), which a @versioned table's history
       // records the actor of, as it does a hard delete's.
-      const purges = repo.def.historyActor === true && this.rules?.declarations?.().some(known => (known.purges ?? []).includes(due.name) && repo.behaviors?.uses.some(use => use.id === due.useId && use.behavior === known.name)) === true;
+      const purges = repo.recordsActor() && this.rules?.declarations?.().some(known => (known.purges ?? []).includes(due.name) && repo.behaviors?.uses.some(use => use.id === due.useId && use.behavior === known.name)) === true;
       if (purges) await run(repo.runner, `${repo.orm.historyActorCTE}SELECT _history_actor FROM history_actor`, [repo.actor()]);
       const ran = await runDeadline(repo.rulesHost(), repo.def.name, due, options.caller ?? repo.caller(), { claim: options.claim, ownColumns: repo.operationColumns(), nowColumns: repo.nowColumns() });
       if (purges) await repo.clearActor();
@@ -7672,9 +7672,14 @@ class TableRepository implements PlainRepository<Values> {
     return this.user === undefined ? null : uuidToDb(this.user);
   }
 
+  /** Whether a hard delete names its actor in a statement of its own: a @versioned table's, but SQLite's, whose ORM has no setting to name one in. */
+  private recordsActor(): boolean {
+    return this.def.historyActor === true && this.orm.historyActorCTE !== '';
+  }
+
   /** Empties the history actor after a hard delete in a transaction, so a later statement in it does not record the same actor. */
   private async clearActor(): Promise<void> {
-    if (this.def.historyActor && this.runner.inTransaction) await run(this.runner, this.orm.clearHistoryActor, []);
+    if (this.recordsActor() && this.runner.inTransaction) await run(this.runner, this.orm.clearHistoryActor, []);
   }
 }
 
