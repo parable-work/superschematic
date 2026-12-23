@@ -430,7 +430,7 @@ var temp{{ toGoName $member.Field.Name }} []pgtype.Point
 var temp{{ toGoName $member.Field.Name }} pgtype.Point
 {{- else if and $member.Field.IsInterval $member.Field.IsNullableScalar }}
 var temp{{ toGoName $member.Field.Name }} *time.Duration
-{{- else if and (not $member.Field.IsPrimaryKey) (not $member.Field.IsAuditField) (not $member.Field.IsArray) $member.Field.IsDateLike }}
+{{- else if $member.Field.ScansCalendar }}
 var temp{{ toGoName $member.Field.Name }} {{ $member.Field.CalendarScanType }}
 {{- else if and (not $member.Field.IsRequired) (not $member.Field.IsPrimaryKey) (not $member.Field.IsAuditField) (not $member.Field.IsArray) (eq $member.Field.GoType "string") (not $member.Field.IsNullableBool) }}
 var temp{{ toGoName $member.Field.Name }} sql.NullString
@@ -485,10 +485,12 @@ if temp{{ toGoName $member.Field.Name }}.Valid {
 // An INTERVAL reads as a time.Duration: its microseconds, a day 24 hours
 // and a month 30 days. A NULL leaves it nil.
 result.{{ toGoName $member.Field.Name }} = (*{{ $member.Field.GoType }})(temp{{ toGoName $member.Field.Name }})
-{{- else if and (not $member.Field.IsPrimaryKey) (not $member.Field.IsAuditField) (not $member.Field.IsArray) $member.Field.IsDateLike }}
+{{- else if $member.Field.ScansCalendar }}
 if temp{{ toGoName $member.Field.Name }}.Valid {
+	{{- if $member.Field.GoPointer }}
 	{{- if $member.Field.IsNullableScalar }}
 	// Nullable date scalar: typegen emits *Scalar, take address of converted value
+	{{- end }}
 	tmp{{ toGoName $member.Field.Name }} := {{ $member.Field.GoType }}(temp{{ toGoName $member.Field.Name }}.Time.Format({{ $member.Field.CalendarLayout }}))
 	result.{{ toGoName $member.Field.Name }} = &tmp{{ toGoName $member.Field.Name }}
 	{{- else }}
@@ -561,10 +563,12 @@ if temp{{ toGoName $member.Field.Name }}.Valid {
 // An INTERVAL reads as a time.Duration: its microseconds, a day 24 hours
 // and a month 30 days. A NULL leaves it nil.
 entity.{{ toGoName $member.Field.Name }} = (*{{ $member.Field.GoType }})(temp{{ toGoName $member.Field.Name }})
-{{- else if and (not $member.Field.IsPrimaryKey) (not $member.Field.IsAuditField) (not $member.Field.IsArray) $member.Field.IsDateLike }}
+{{- else if $member.Field.ScansCalendar }}
 if temp{{ toGoName $member.Field.Name }}.Valid {
+	{{- if $member.Field.GoPointer }}
 	{{- if $member.Field.IsNullableScalar }}
 	// Nullable date scalar: typegen emits *Scalar, take address of converted value
+	{{- end }}
 	tmp{{ toGoName $member.Field.Name }} := {{ $member.Field.GoType }}(temp{{ toGoName $member.Field.Name }}.Time.Format({{ $member.Field.CalendarLayout }}))
 	entity.{{ toGoName $member.Field.Name }} = &tmp{{ toGoName $member.Field.Name }}
 	{{- else }}
@@ -609,7 +613,7 @@ vectorListScanner{field: {{ printf "%q" $member.Field.Name }}, dst: &result.{{ t
 &temp{{ toGoName $member.Field.Name }},
 {{- else if and $member.Field.IsInterval (not $member.Field.IsNullableScalar) }}
 (*time.Duration)(&result.{{ toGoName $member.Field.Name }}),
-{{- else if and (not $member.Field.IsPrimaryKey) (not $member.Field.IsAuditField) (not $member.Field.IsArray) $member.Field.IsDateLike }}
+{{- else if $member.Field.ScansCalendar }}
 &temp{{ toGoName $member.Field.Name }},
 {{- else if and (not $member.Field.IsRequired) (not $member.Field.IsPrimaryKey) (not $member.Field.IsAuditField) (not $member.Field.IsArray) }}
 &temp{{ toGoName $member.Field.Name }},
@@ -638,7 +642,7 @@ vectorListScanner{field: {{ printf "%q" $member.Field.Name }}, dst: &entity.{{ t
 &temp{{ toGoName $member.Field.Name }},
 {{- else if and $member.Field.IsInterval (not $member.Field.IsNullableScalar) }}
 (*time.Duration)(&entity.{{ toGoName $member.Field.Name }}),
-{{- else if and (not $member.Field.IsPrimaryKey) (not $member.Field.IsAuditField) (not $member.Field.IsArray) $member.Field.IsDateLike }}
+{{- else if $member.Field.ScansCalendar }}
 &temp{{ toGoName $member.Field.Name }},
 {{- else if and (not $member.Field.IsRequired) (not $member.Field.IsPrimaryKey) (not $member.Field.IsAuditField) (not $member.Field.IsArray) }}
 &temp{{ toGoName $member.Field.Name }},
@@ -662,7 +666,7 @@ var temp{{ toGoName $field.Name }} []pgtype.Point
 var temp{{ toGoName $field.Name }} pgtype.Point
 {{- else if and $field.IsInterval $field.IsNullableScalar }}
 var temp{{ toGoName $field.Name }} *time.Duration
-{{- else if and (not $field.IsPrimaryKey) (not $field.IsAuditField) (not $field.IsArray) $field.IsDateLike }}
+{{- else if $field.ScansCalendar }}
 var temp{{ toGoName $field.Name }} {{ $field.CalendarScanType }}
 {{- else if and (not $field.IsRequired) (not $field.IsPrimaryKey) (not $field.IsAuditField) (not $field.IsArray) (eq $field.GoType "string") (not $field.IsNullableBool) }}
 var temp{{ toGoName $field.Name }} sql.NullString
@@ -674,8 +678,10 @@ var temp{{ toGoName $field.Name }} *{{ $field.GoType }}
 
 {{- define "nullableSelectedFlagsFields" -}}
 {{- range $field := . }}
-{{- if and (not $field.IsPrimaryKey) (not $field.IsAuditField) (not $field.IsArray) (not $field.IsJSONField) (not $field.IsVector) (not $field.IsTypedEncrypted) }}
-{{- if or (not $field.IsRequired) (and $field.IsRequired (or $field.IsDateLike $field.IsGeoPoint)) }}
+{{- if $field.ScansCalendar }}
+var selected{{ toGoName $field.Name }} bool
+{{- else if and (not $field.IsPrimaryKey) (not $field.IsAuditField) (not $field.IsArray) (not $field.IsJSONField) (not $field.IsVector) (not $field.IsTypedEncrypted) }}
+{{- if or (not $field.IsRequired) $field.IsGeoPoint }}
 var selected{{ toGoName $field.Name }} bool
 {{- end }}
 {{- end }}
@@ -705,7 +711,7 @@ case "{{ $field.DBName }}":
 	// An INTERVAL reads as a time.Duration: its microseconds, a day 24 hours
 	// and a month 30 days.
 	scanDest[i] = (*time.Duration)(&result.{{ toGoName $field.Name }})
-	{{- else if and (not $field.IsPrimaryKey) (not $field.IsAuditField) (not $field.IsArray) $field.IsDateLike }}
+	{{- else if $field.ScansCalendar }}
 	scanDest[i] = &temp{{ toGoName $field.Name }}
 	selected{{ toGoName $field.Name }} = true
 	{{- else if and (not $field.IsRequired) (not $field.IsPrimaryKey) (not $field.IsAuditField) (not $field.IsArray) }}
@@ -763,10 +769,12 @@ if selected{{ toGoName $field.Name }} {
 	// hours and a month 30 days. A NULL leaves it nil.
 	result.{{ toGoName $field.Name }} = (*{{ $field.GoType }})(temp{{ toGoName $field.Name }})
 }
-{{- else if and (not $field.IsPrimaryKey) (not $field.IsAuditField) (not $field.IsArray) $field.IsDateLike }}
+{{- else if $field.ScansCalendar }}
 if selected{{ toGoName $field.Name }} && temp{{ toGoName $field.Name }}.Valid {
+	{{- if $field.GoPointer }}
 	{{- if $field.IsNullableScalar }}
 	// Nullable date scalar: typegen emits *Scalar, take address of converted value
+	{{- end }}
 	tmp{{ toGoName $field.Name }} := {{ $field.GoType }}(temp{{ toGoName $field.Name }}.Time.Format({{ $field.CalendarLayout }}))
 	result.{{ toGoName $field.Name }} = &tmp{{ toGoName $field.Name }}
 	{{- else }}
@@ -2279,7 +2287,7 @@ func (r *{{ .Name }}) getManyByIDs(ctx context.Context, uniqueIDs []{{ .LookupKe
 		resultMap[entityID] = entity
 		{{- else }}
 
-		resultMap[entity.{{ toGoName .PrimaryKeyField }}] = entity
+		resultMap[{{ if .PrimaryKeyIsPointer }}*{{ end }}entity.{{ toGoName .PrimaryKeyField }}] = entity
 		{{- end }}
 	}
 
@@ -3849,7 +3857,7 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 			{{- else if .IsUUIDScalar }}
 			values = append(values, input.{{ toGoName .Name }}.ToUUID())
 			{{- else if .IsDateTimeScalar }}
-			{{- if .DerefValue }}
+			{{- if .GoPointer }}
 			values = append(values, time.Time(*input.{{ toGoName .Name }}))
 			{{- else }}
 			values = append(values, time.Time(input.{{ toGoName .Name }}))
@@ -4604,7 +4612,7 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 			{{- else if .IsUUIDScalar }}
 			values = append(values, input.{{ toGoName .Name }}.ToUUID())
 			{{- else if .IsDateTimeScalar }}
-			{{- if .DerefValue }}
+			{{- if .GoPointer }}
 			values = append(values, time.Time(*input.{{ toGoName .Name }}))
 			{{- else }}
 			values = append(values, time.Time(input.{{ toGoName .Name }}))
@@ -7530,7 +7538,7 @@ leaves an optional column unset: CreateMany's and UpsertMany's rows (D89).
 				{{- else if .IsUUIDScalar }}
 				cell.value = input.{{ toGoName .Name }}.ToUUID()
 				{{- else if .IsDateTimeScalar }}
-				{{- if .DerefValue }}
+				{{- if .GoPointer }}
 				cell.value = time.Time(*input.{{ toGoName .Name }})
 				{{- else }}
 				cell.value = time.Time(input.{{ toGoName .Name }})
