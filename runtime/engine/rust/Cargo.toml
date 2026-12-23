@@ -17,11 +17,13 @@ resolver = "2"
 # or a database in memory (rules-dev); runtime mode is the same handler
 # over each type's own table, a publish a migration (rules-runtime). The
 # handler's WebAssembly binding (rules-handler-wasm) is what
-# @superschematic/rules-handler loads. The Postgres layer that runtime and
+# @superschematic/rules-handler loads. The evaluator of a formula's source
+# (formulas, #1314) is a crate of its own, which a host takes only when it
+# runs sources. The Postgres layer that runtime and
 # development mode and the adapter share (pg) classifies a server's error
 # and opens a connection with the TLS its sslmode asks. The engine of D58,
 # whose crates sat here beside these, is gone (D103, #587).
-members = ["audit", "ifc", "pg", "rules", "rules-adapter", "rules-behaviors", "rules-dev", "rules-document", "rules-handler", "rules-handler-wasm", "rules-runtime", "rules-testkit", "rules-wasm"]
+members = ["audit", "formulas", "ifc", "pg", "rules", "rules-adapter", "rules-behaviors", "rules-dev", "rules-document", "rules-handler", "rules-handler-wasm", "rules-runtime", "rules-testkit", "rules-wasm"]
 exclude = ["patches/loro-internal"]
 
 # Pure hostless wasm32-unknown-unknown build of Loro for the Collaborative

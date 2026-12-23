@@ -33,8 +33,7 @@ opens with an evaluator when its database has such a field.
 
 ## What a source may do
 
-A source runs in QuickJS built to WebAssembly (`quickjs-wasi`), in an engine
-of its own with nothing of the host's:
+A source runs in QuickJS built to WebAssembly, with nothing of the host's:
 
 | What | In a source |
 |------|-------------|
@@ -42,16 +41,34 @@ of its own with nothing of the host's:
 | Randomness | `Math.random` is not defined |
 | The network, files, the process | `fetch`, `require`, `process` and timers are not defined |
 | Code built from text | `eval` is not defined, and `Function` throws |
-| State kept between calls | The global object and every built-in are frozen, and a source is evaluated again at each call |
-| Time | A call spends at most `budget` interrupt checks (1000, about a tenth of a second), a count and no clock, so a source stops at the same place on every host |
-| Memory | The engine's heap is at most `memoryLimitBytes` (32 MiB) |
-| Its value | JSON of at most `maxResultBytes` (1 MiB); `undefined` and `null` are no value; `NaN`, an infinity, a function, a symbol, a bigint and a promise are failures |
+| State kept between calls | Each call starts from the engine as it was once it had started. The global object and every built-in are frozen |
+| Time | A call takes at most `budget` steps (200,000,000, a second at the most). A turn of a loop, a function entered and 32 bytes copied at once each take one, in the engine's own code too. It is a count and no clock, so a source stops at the same place on every host |
+| Memory | A call's heap is at most `memoryLimitBytes` (32 MiB, and 64 MiB at the most) |
+| Depth | A function that calls itself without end throws a `RangeError`, at the same depth on every host |
+| Its value | JSON of at most `maxResultBytes` (1 MiB), nested at most 100 deep; `undefined` and `null` are no value; `NaN`, an infinity, a function, a symbol, a bigint, a promise and a text with U+0000 or half of a surrogate pair are failures |
 
 A call never throws for what a source does. It answers
 `{ ok: false, error: { class, message } }`, with the class `compile`,
 `threw`, `timeout`, `memory` or `result`, which is what `settle` takes as
-the field's error. The engine is whole after a failure, and the next call
-runs.
+the field's error. The next call runs whatever stopped this one.
+
+## The engine
+
+`engine/quickjs.wasm` is the module `quickjs-wasi` 3.6.2 ships with
+counters added: steps, the depth of calls, and a bound on its memory. The
+Rust hosts run the same file (`runtime/engine/rust/formulas`), so one source
+and one set of inputs give one value on every host, to the bit. Both
+evaluators run the cases of `runtime/engine/testdata/formulas/sources.json`.
+
+A tool of the Rust crate makes the file. After a change of it, of the
+prelude or of `quickjs-wasi`'s version, from the root of the repository:
+
+```sh
+make formulas-engine
+```
+
+`make formulas-engine-check` says whether the file is what the tool makes.
+`engine/LICENSE` holds the licenses of what the engine is built from.
 
 ## TypeScript
 
@@ -63,12 +80,12 @@ class `invalid`.
 
 ## Workers
 
-The main entry imports `quickjs-wasi` alone and reads no file. A Worker
-imports the engine and gives it:
+The main entry imports nothing and reads no file. A Worker imports the
+engine and gives it:
 
 ```ts
 import { createFormulaEvaluator } from '@superschematic/formulas';
-import wasm from 'quickjs-wasi/quickjs.wasm';
+import wasm from '@superschematic/formulas/engine.wasm';
 
 const evaluator = await createFormulaEvaluator({ wasm });
 ```

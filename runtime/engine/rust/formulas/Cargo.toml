@@ -1,0 +1,38 @@
+[package]
+name = "superschematic-formulas"
+description = "Runs a Formulas field's source (#1314) in a Rust host: one JavaScript function of an object of its inputs, in the QuickJS WebAssembly engine the TypeScript evaluator runs, with a step limit and a heap limit per call"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# A host takes this crate behind a feature of its own, or only when its
+# schema gives a source, so a server with no such formula builds no
+# WebAssembly runtime.
+[features]
+default = []
+# The tool that makes the engine, engine/quickjs.wasm, from the module
+# quickjs-wasi ships.
+engine-tool = ["dep:sha2", "dep:wasm-encoder", "dep:wasmparser"]
+
+[[bin]]
+name = "superschematic-formulas-engine"
+path = "src/bin/superschematic-formulas-engine.rs"
+required-features = ["engine-tool"]
+
+[dependencies]
+# The engine's JSON features (D58): a number keeps its text, an object its
+# members' order, so a source reads the inputs a TypeScript host hands it
+# and a value is read back to the bit.
+serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve_order"] }
+# The WebAssembly runtime: Cranelift and nothing else. No WASI, no async, no
+# threads, no component model and no cache on disk.
+wasmtime = { version = "51.0.2", default-features = false, features = ["cranelift", "runtime", "std"] }
+sha2 = { version = "0.11.1", optional = true }
+wasm-encoder = { version = "0.263.0", optional = true }
+wasmparser = { version = "0.263.0", optional = true }
+
+[lints]
+workspace = true
