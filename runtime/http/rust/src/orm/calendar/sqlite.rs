@@ -47,6 +47,9 @@ use crate::orm::sqlite::{query_rows, Repositories, Tables};
 use crate::orm::{AccessCaller, Bound, Definition, Error, FindOptions, Values};
 #[cfg(feature = "server")]
 use crate::response::error_response;
+#[cfg(feature = "server")]
+use crate::tenancy::tenant_of;
+use crate::tenancy::{current_tenant, TenantContext};
 use crate::ApiError;
 
 /// The SQLite repositories as the calendar's host.
@@ -62,6 +65,22 @@ impl<'a> SqliteHost<'a> {
                 .with_session(repositories.session().clone()),
         })
     }
+
+    /// The system's repositories in the session's tenant (#923). With none
+    /// they refuse a tenant's table, and read every tenant's rows only where
+    /// the session does: for a request in no tenant a feed is not found.
+    fn system(&self) -> Result<Repositories<'a>, Error> {
+        let session = self.repositories.session();
+        let system = Repositories::new(
+            self.repositories.connection(),
+            self.repositories.definition(),
+        )?;
+        Ok(if session.tenant.is_none() && session.system_bypass {
+            system.as_system()
+        } else {
+            system.system_in(session.tenant.as_ref())
+        })
+    }
 }
 
 impl CalendarHost for SqliteHost<'_> {
@@ -71,6 +90,10 @@ impl CalendarHost for SqliteHost<'_> {
 
     fn definition(&self) -> &Definition {
         self.repositories.definition()
+    }
+
+    fn statement_tenant(&self) -> Option<&TenantContext> {
+        self.repositories.session().tenant.as_ref()
     }
 
     fn now(&self) -> SystemTime {
@@ -112,10 +135,14 @@ impl CalendarHost for SqliteHost<'_> {
     }
 
     async fn find_system(&self, table: &str, filter: &Values) -> Result<Option<Values>, Error> {
-        Repositories::new(self.repositories.connection(), self.definition())?
-            .as_system()
+        let system = self.system()?;
+        let found = system
             .table(table)?
-            .find_one(Some(filter), &FindOptions::default())
+            .find_one(Some(filter), &FindOptions::default());
+        match found {
+            Err(Error::NoTenant(_)) => Ok(None),
+            found => found,
+        }
     }
 
     async fn query(&self, sql: &str, args: &[Bound]) -> Result<Vec<Vec<Value>>, Error> {
@@ -130,12 +157,7 @@ impl CalendarHost for SqliteHost<'_> {
     }
 
     async fn revoke_grant(&self, id: &str, at: SystemTime) -> Result<(), Error> {
-        crate::access::sqlite::revoke_grant(
-            self.repositories.connection(),
-            self.definition(),
-            id,
-            at,
-        )
+        crate::access::sqlite::revoke_grant_as(&self.system()?, id, at)
     }
 
     async fn grant_ended(
@@ -143,12 +165,7 @@ impl CalendarHost for SqliteHost<'_> {
         grant: &Values,
         now: SystemTime,
     ) -> Result<Option<&'static str>, Error> {
-        crate::access::sqlite::grant_ended(
-            self.repositories.connection(),
-            self.definition(),
-            grant,
-            now,
-        )
+        crate::access::sqlite::grant_ended_as(&self.system()?, grant, now)
     }
 }
 
@@ -205,7 +222,7 @@ pub fn revoke_calendar_feed(
     at: SystemTime,
 ) -> Result<bool, Error> {
     let host = SqliteHost {
-        repositories: Repositories::new(connection, definition)?,
+        repositories: Repositories::new(connection, definition)?.as_system(),
     };
     now(shared::revoke_in(&host, holder, id, at))
 }
@@ -234,7 +251,7 @@ pub fn calendar_feed_of(
     at: SystemTime,
 ) -> Result<Result<CalendarFeedOf, String>, Error> {
     let host = SqliteHost {
-        repositories: Repositories::new(connection, definition)?,
+        repositories: Repositories::new(connection, definition)?.as_system(),
     };
     now(shared::feed_of_in(&host, token, at))
 }
@@ -254,7 +271,8 @@ pub fn call_calendar_tool(
 /// The calendar as a tool of a generated router's MCP endpoint on a SQLite
 /// file (#617, #725), the Postgres `CalendarTool`'s: [`calendar_mcp_tool`],
 /// each call run as the endpoint's caller over the file's repositories on a
-/// reading connection ([`call_calendar_tool`]).
+/// reading connection ([`call_calendar_tool`]), in the task's tenant (#923),
+/// which the tenant layer sets for the endpoint's request.
 ///
 /// [`calendar_mcp_tool`]: super::calendar_mcp_tool
 #[derive(Clone)]
@@ -279,11 +297,15 @@ impl crate::mcp::EndpointTool for CalendarTool {
         let (tables, options) = (self.tables.clone(), self.options.clone());
         let (principal, arguments) = (principal.clone(), arguments.clone());
         let database = Arc::clone(tables.database());
+        let tenant = current_tenant();
         let read = database
             .read_async(move |connection| -> Result<Calendar, Error> {
                 let mut repositories = Repositories::new(connection, tables.definition()?)?;
                 if let Some(keys) = tables.keys() {
                     repositories = repositories.with_keys(&**keys);
+                }
+                if let Some(tenant) = tenant {
+                    repositories = repositories.with_tenant(tenant);
                 }
                 call_calendar_tool(&repositories, Some(&principal), &arguments, &options)
             })
@@ -351,7 +373,8 @@ impl CalendarRoutes {
 /// The calendar's routes on a SQLite file (D152, #615), the Postgres
 /// `calendar_routes`' paths and answers: the caller's read, a feed's
 /// fetch by its token, and the caller's feeds' issue, rotation and
-/// revocation.
+/// revocation. Each runs in the tenant the request resolved (#923): a feed
+/// is read in its own tenant alone, so its URL is one of its tenant's host.
 #[cfg(feature = "server")]
 pub fn calendar_routes(routes: CalendarRoutes) -> Router {
     let base = routes.settings().base();
@@ -368,6 +391,7 @@ async fn serve(State(routes): State<Arc<CalendarRoutes>>, request: Request) -> R
 
 #[cfg(feature = "server")]
 async fn answer(routes: Arc<CalendarRoutes>, request: Request) -> Result<Response, ApiError> {
+    let tenant = tenant_of(request.extensions());
     let call = shared::call_of(&routes.settings(), request).await?;
     if let shared::Call::Answer(response) = call {
         return Ok(response);
@@ -378,6 +402,9 @@ async fn answer(routes: Arc<CalendarRoutes>, request: Request) -> Result<Respons
         let mut repositories = Repositories::new(connection, routes.tables.definition()?)?;
         if let Some(keys) = routes.tables.keys() {
             repositories = repositories.with_keys(&**keys);
+        }
+        if let Some(tenant) = tenant {
+            repositories = repositories.with_tenant(tenant);
         }
         now(shared::answer(
             &routes.settings(),

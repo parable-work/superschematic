@@ -35,6 +35,7 @@ use crate::orm::{
 };
 #[cfg(feature = "server")]
 use crate::response::error_response;
+use crate::tenancy::TenantContext;
 use crate::uuid62::{parse_uuid, uuid_to_base62};
 #[cfg(feature = "server")]
 use crate::ApiError;
@@ -49,6 +50,12 @@ pub(super) trait CalendarHost: Sized {
     fn sqlite(&self) -> bool;
     /// The database's definition.
     fn definition(&self) -> &Definition;
+    /// The tenant a statement of the host's own names itself (#923):
+    /// SQLite's session's, which has no row-level security to hold the
+    /// statement to it, as Postgres has.
+    fn statement_tenant(&self) -> Option<&TenantContext> {
+        None
+    }
     /// The time a write stamps: the session's clock, the system's unless
     /// set.
     fn now(&self) -> SystemTime;
@@ -281,8 +288,13 @@ async fn occurrences_of<H: CalendarHost>(
     } else {
         ("$1::timestamptz", "$2::timestamptz")
     };
+    // The occurrences are the tenant's where their rows are.
+    let tenant = host.statement_tenant().filter(|_| definition.tenant_scoped);
+    let in_tenant = tenant.map_or_else(String::new, |_| {
+        format!(" AND {} = ?3", quote(definition.tenant_column_name()))
+    });
     let sql = format!(
-        "SELECT {row}, {key}, {due}, {due_at}, {state} FROM {table} WHERE {due_at} >= {p1} AND {due_at} < {p2} ORDER BY {due_at}, {order} LIMIT {n}",
+        "SELECT {row}, {key}, {due}, {due_at}, {state} FROM {table} WHERE {due_at} >= {p1} AND {due_at} < {p2}{in_tenant} ORDER BY {due_at}, {order} LIMIT {n}",
         row = quote(&occ.row),
         key = as_text(&quote(&occ.key)),
         due_at = quote(&occ.due_at),
@@ -291,11 +303,13 @@ async fn occurrences_of<H: CalendarHost>(
         order = quote(&occ.key),
         n = limit + 1,
     );
-    let window = |at: i64| Bound {
-        value: Value::String(iso(at)),
+    let bound = |text: String| Bound {
+        value: Value::String(text),
         marks: Marks::TEXT,
     };
-    let rows = host.query(&sql, &[window(from), window(to)]).await?;
+    let mut args = vec![bound(iso(from)), bound(iso(to))];
+    args.extend(tenant.map(|tenant| bound(tenant.tenant_id().to_owned())));
+    let rows = host.query(&sql, &args).await?;
     let more = rows.len() > limit as usize;
     // The row's key in its wire form: SQLite reads a UUID as its text.
     let uuid = definition

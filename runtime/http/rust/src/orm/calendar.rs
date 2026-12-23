@@ -549,7 +549,10 @@ mod pg {
     use deadpool_postgres::GenericClient;
     use serde_json::{Map, Value};
 
-    use super::super::postgres::{apply_tenant_local, query_rows, Repositories, Tables};
+    use super::super::postgres::{
+        apply_tenant_local, begin_in_tenant, commit, query_rows, tenant_to_set, Repositories,
+        Tables,
+    };
     use super::super::{AccessCaller, Bound, Definition, Error, FindOptions, Values};
     #[cfg(feature = "server")]
     use super::shared::Settings;
@@ -561,6 +564,9 @@ mod pg {
     use crate::auth::Principal;
     #[cfg(feature = "server")]
     use crate::response::error_response;
+    use crate::tenancy::current_tenant;
+    #[cfg(feature = "server")]
+    use crate::tenancy::tenant_of;
     use crate::ApiError;
 
     /// The Postgres repositories as the calendar's host.
@@ -574,6 +580,21 @@ mod pg {
             Ok(Self {
                 repositories: Repositories::new(repositories.client(), repositories.definition())?
                     .with_session(repositories.session().clone()),
+            })
+        }
+
+        /// The system's repositories in the session's tenant (#923). With
+        /// none they refuse a tenant's table, and bypass row-level security
+        /// only where the session does: for a request in no tenant a feed
+        /// is not found, and never read past the policies.
+        fn system(&self) -> Result<Repositories<'a, C>, Error> {
+            let session = self.repositories.session();
+            let system =
+                Repositories::new(self.repositories.client(), self.repositories.definition())?;
+            Ok(if session.tenant.is_none() && session.system_bypass {
+                system.as_system()
+            } else {
+                system.system_in(session.tenant.as_ref())
             })
         }
     }
@@ -627,12 +648,15 @@ mod pg {
         }
 
         async fn find_system(&self, table: &str, filter: &Values) -> Result<Option<Values>, Error> {
-            let system =
-                Repositories::new(self.repositories.client(), self.definition())?.as_system();
-            system
+            let system = self.system()?;
+            let found = system
                 .table(table)?
                 .find_one(Some(filter), &FindOptions::default())
-                .await
+                .await;
+            match found {
+                Err(Error::NoTenant(_)) => Ok(None),
+                found => found,
+            }
         }
 
         /// Runs a statement in the session's tenant, which it sets first, as
@@ -652,7 +676,7 @@ mod pg {
         }
 
         async fn revoke_grant(&self, id: &str, at: SystemTime) -> Result<(), Error> {
-            crate::access::revoke_grant(self.repositories.client(), self.definition(), id, at).await
+            crate::access::revoke_grant_as(&self.system()?, id, at).await
         }
 
         async fn grant_ended(
@@ -660,8 +684,7 @@ mod pg {
             grant: &Values,
             now: SystemTime,
         ) -> Result<Option<&'static str>, Error> {
-            crate::access::grant_ended(self.repositories.client(), self.definition(), grant, now)
-                .await
+            crate::access::grant_ended_as(&self.system()?, grant, now).await
         }
     }
 
@@ -705,7 +728,7 @@ mod pg {
         at: SystemTime,
     ) -> Result<bool, Error> {
         let host = PgHost {
-            repositories: Repositories::new(client, definition)?,
+            repositories: Repositories::new(client, definition)?.as_system(),
         };
         shared::revoke_in(&host, holder, id, at).await
     }
@@ -731,7 +754,7 @@ mod pg {
         now: SystemTime,
     ) -> Result<Result<CalendarFeedOf, String>, Error> {
         let host = PgHost {
-            repositories: Repositories::new(client, definition)?,
+            repositories: Repositories::new(client, definition)?.as_system(),
         };
         shared::feed_of_in(&host, token, now).await
     }
@@ -796,6 +819,9 @@ mod pg {
     ///   caller a feed; the answer holds its URL's token once.
     /// - `POST {base}/feeds/{id}/rotate`, `DELETE {base}/feeds/{id}`: the
     ///   caller's own feed.
+    ///
+    /// Each runs in the tenant the request resolved (#923): a feed is read
+    /// in its own tenant alone, so its URL is one of its tenant's host.
     #[cfg(feature = "server")]
     pub fn calendar_routes(routes: CalendarRoutes) -> Router {
         let base = routes.settings().base();
@@ -813,20 +839,38 @@ mod pg {
     #[cfg(feature = "server")]
     async fn answer(routes: &CalendarRoutes, request: Request) -> Result<Response, ApiError> {
         let settings = routes.settings();
+        let resolved = tenant_of(request.extensions());
         let call = shared::call_of(&settings, request).await?;
         if let shared::Call::Answer(response) = call {
             return Ok(response);
         }
         let definition = routes.tables.definition()?;
-        let client = routes.tables.pool().get().await.map_err(|err| {
+        let mut client = routes.tables.pool().get().await.map_err(|err| {
             tracing::error!(error = %err, "Database unreachable");
             ApiError::service_unavailable("The database is temporarily unavailable")
         })?;
-        let mut repositories = Repositories::new(&client, definition)?;
+        let Some(tenant) = tenant_to_set(definition, resolved.as_ref()) else {
+            let repositories = Repositories::new(&client, definition)?;
+            return answer_on(routes, repositories, call).await;
+        };
+        let tx = begin_in_tenant(&mut client, tenant).await?;
+        let repositories = Repositories::new(&tx, definition)?.with_tenant(tenant.clone());
+        let response = answer_on(routes, repositories, call).await?;
+        commit(tx).await?;
+        Ok(response)
+    }
+
+    /// Answers `call` through `repositories`, with the fields' keys.
+    #[cfg(feature = "server")]
+    async fn answer_on<'a, C: GenericClient + Sync>(
+        routes: &'a CalendarRoutes,
+        mut repositories: Repositories<'a, C>,
+        call: shared::Call,
+    ) -> Result<Response, ApiError> {
         if let Some(keys) = routes.tables.keys() {
             repositories = repositories.with_keys(&**keys);
         }
-        shared::answer(&settings, PgHost { repositories }, call).await
+        shared::answer(&routes.settings(), PgHost { repositories }, call).await
     }
 
     /// Runs a call of [`calendar_mcp_tool`] as `principal`: its result, or
@@ -843,7 +887,8 @@ mod pg {
 
     /// The calendar as a tool of a generated router's MCP endpoint (#617):
     /// [`calendar_mcp_tool`], each call run as the endpoint's caller over
-    /// the database's repositories ([`call_calendar_tool`]).
+    /// the database's repositories ([`call_calendar_tool`]), in the task's
+    /// tenant (#923), which the tenant layer sets for the endpoint's request.
     #[derive(Clone)]
     pub struct CalendarTool {
         /// The database's pool and definition.
@@ -866,11 +911,34 @@ mod pg {
             let failed =
                 |err: &dyn std::fmt::Display| crate::mcp::ToolError::Failed(err.to_string().into());
             let definition = self.tables.definition().map_err(|err| failed(&err))?;
-            let client = self.tables.pool().get().await.map_err(|err| failed(&err))?;
-            let repositories =
-                Repositories::new(&client, definition).map_err(|err| failed(&err))?;
-            match call_calendar_tool(&repositories, Some(principal), arguments, &self.options).await
-            {
+            let mut client = self.tables.pool().get().await.map_err(|err| failed(&err))?;
+            let current = current_tenant();
+            let read = match tenant_to_set(definition, current.as_ref()) {
+                Some(tenant) => {
+                    async {
+                        let tx = begin_in_tenant(&mut client, tenant).await?;
+                        let repositories =
+                            Repositories::new(&tx, definition)?.with_tenant(tenant.clone());
+                        let read = call_calendar_tool(
+                            &repositories,
+                            Some(principal),
+                            arguments,
+                            &self.options,
+                        )
+                        .await?;
+                        commit(tx).await?;
+                        Ok(read)
+                    }
+                    .await
+                }
+                None => {
+                    let repositories =
+                        Repositories::new(&client, definition).map_err(|err| failed(&err))?;
+                    call_calendar_tool(&repositories, Some(principal), arguments, &self.options)
+                        .await
+                }
+            };
+            match read {
                 Ok(calendar) => Ok(crate::mcp::CallOutcome::Result(serde_json::json!(calendar))),
                 Err(Error::Invalid(message)) => Ok(crate::mcp::CallOutcome::Problem(
                     crate::response::problem_body(&ApiError::bad_request(message), None),

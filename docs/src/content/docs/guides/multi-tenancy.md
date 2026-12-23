@@ -359,6 +359,22 @@ CREATE POLICY "project_tenant_isolation" ON "project"
   the tenant middleware does before authentication. With no tenant resolved
   they find none, and never bypass the policies: a caller is not held to
   another tenant's restriction.
+- In Rust, `TeamAuthenticator`, `ModerationAuthenticator` and
+  `GrantAuthenticator` do the same, in the tenant on the request's `Parts`: a
+  grant's token is refused in any tenant but the grant's. The access log's
+  entry, the calendar's routes and its MCP tool run in that tenant too, so a
+  calendar feed's URL is one of its own tenant's host. A `TeamReader` or
+  `RestrictionReader` of your own that reads a tenant's rows implements
+  `teams_in` or `active_restriction_in`, which take the tenant; the default
+  of each calls the method without it.
+
+SQLite has no Row Level Security, so there the predicates are all that keeps
+one tenant's rows from another. On a SQLite file the Rust runtime's own
+statements name the tenant themselves, with the same answers: a caller's
+teams, restrictions and grants, the access log's entry, and the calendar's
+routes, MCP tool and occurrences. `SqliteModerationService` runs a report, the
+queue and a decision in the tenant `TenantLayer` or `scope_tenant` set, and
+answers 403 with none; it tells a tenant's table by its `tenant_id` column.
 
 ### Fail-closed ORM operations and explicit scoping
 

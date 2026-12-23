@@ -648,8 +648,9 @@ mod grants {
         GRANT_TOKEN_PREFIX,
     };
     use crate::auth::{bearer_token, Authenticator, Principal};
-    use crate::orm::postgres::{Repositories, Tables};
+    use crate::orm::postgres::{begin_in_tenant, commit, tenant_to_set, Repositories, Tables};
     use crate::orm::{Definition, Error, FindOptions, Values, ACCESS_LOG, ACCESS_ROLES};
+    use crate::tenancy::{current_tenant, tenant_of, TenantContext};
     use crate::ApiError;
 
     /// Makes a grant (D156) and its token, which only the holder is given:
@@ -678,7 +679,17 @@ mod grants {
         at: SystemTime,
     ) -> Result<(), Error> {
         let system = Repositories::new(client, definition)?.as_system();
-        let grants = system.table(grants_of(definition)?)?;
+        revoke_grant_as(&system, id, at).await
+    }
+
+    /// Revokes a grant through `system`, the system's repositories, in the
+    /// tenant they are kept to.
+    pub(crate) async fn revoke_grant_as<C: GenericClient + Sync>(
+        system: &Repositories<'_, C>,
+        id: &str,
+        at: SystemTime,
+    ) -> Result<(), Error> {
+        let grants = system.table(grants_of(system.definition())?)?;
         grants
             .update_one(
                 &serde_json::Value::String(id.to_owned()),
@@ -700,24 +711,35 @@ mod grants {
         grant: &Values,
         now: SystemTime,
     ) -> Result<Option<&'static str>, Error> {
+        let system = Repositories::new(client, definition)?.as_system();
+        grant_ended_as(&system, grant, now).await
+    }
+
+    /// Why `grant` is not active, its target counted through `system`, the
+    /// system's repositories, in the tenant they are kept to: a tenant's
+    /// target is gone to repositories in no tenant.
+    pub(crate) async fn grant_ended_as<C: GenericClient + Sync>(
+        system: &Repositories<'_, C>,
+        grant: &Values,
+        now: SystemTime,
+    ) -> Result<Option<&'static str>, Error> {
         if let Some(ended) = ended_by_row(grant, now) {
             return Ok(Some(ended));
         }
         let Some(ends) = ends_by_state(grant) else {
             return Ok(None);
         };
-        let Ok(target) = definition.table(&ends.target_type) else {
+        let Ok(target) = system.definition().table(&ends.target_type) else {
             return Ok(Some("target gone"));
         };
-        let system = Repositories::new(client, definition)?.as_system();
         let rows = system.table(&target.name)?;
-        if rows
+        match rows
             .count(Some(&target_filter(&target.key, &ends, false)))
-            .await?
-            == 0
+            .await
         {
-            return Ok(Some("target gone"));
-        }
+            Ok(0) | Err(Error::NoTenant(_)) => return Ok(Some("target gone")),
+            counted => counted?,
+        };
         Ok((rows
             .count(Some(&target_filter(&target.key, &ends, true)))
             .await?
@@ -754,7 +776,9 @@ mod grants {
     /// reach; every other request is `inner`'s to establish. The grant is
     /// read on every call, so a grant that ended, by its date or its
     /// target's state, or was revoked is refused 401 at the very next call,
-    /// as an unknown token is.
+    /// as an unknown token is. Where the grants are a tenant's (#923), a
+    /// token is a grant's in the request's tenant alone, and no grant's with
+    /// no tenant.
     pub struct GrantAuthenticator {
         tables: Tables,
         inner: Option<Arc<dyn Authenticator>>,
@@ -807,27 +831,52 @@ mod grants {
             self
         }
 
-        async fn grant(&self, token: &str) -> Result<Principal, ApiError> {
+        async fn grant(
+            &self,
+            token: &str,
+            tenant: Option<&TenantContext>,
+        ) -> Result<Principal, ApiError> {
             let unreachable = |err: &dyn std::error::Error| {
                 tracing::error!(error = %err, "Database unreachable");
                 ApiError::service_unavailable("The database is temporarily unavailable")
             };
             let definition = self.tables.definition()?;
-            let client = self
+            let mut client = self
                 .tables
                 .pool()
                 .get()
                 .await
                 .map_err(|err| unreachable(&err))?;
-            let system = Repositories::new(&client, definition)?.as_system();
-            let grant = system
+            let Some(tenant) = tenant_to_set(definition, tenant) else {
+                let system = Repositories::new(&client, definition)?.system_in(None);
+                return self.grant_as(&system, token).await;
+            };
+            let tx = begin_in_tenant(&mut client, tenant).await?;
+            let system = Repositories::new(&tx, definition)?.system_in(Some(tenant));
+            let principal = self.grant_as(&system, token).await?;
+            commit(tx).await?;
+            Ok(principal)
+        }
+
+        /// The principal of the grant `token` is, read through `system`.
+        async fn grant_as<C: GenericClient + Sync>(
+            &self,
+            system: &Repositories<'_, C>,
+            token: &str,
+        ) -> Result<Principal, ApiError> {
+            let definition = system.definition();
+            let grant = match system
                 .table(grants_of(definition)?)?
                 .find_one(Some(&token_filter(token)), &FindOptions::default())
-                .await?
-                .ok_or_else(|| ApiError::unauthorized("Authentication required"))?;
+                .await
+            {
+                Err(Error::NoTenant(_)) => None,
+                found => found?,
+            }
+            .ok_or_else(|| ApiError::unauthorized("Authentication required"))?;
             let target_type = admit_grant(&grant, self.runs)?;
             let now = self.now.as_ref().map_or_else(SystemTime::now, |now| now());
-            if let Some(ended) = grant_ended(&client, definition, &grant, now).await? {
+            if let Some(ended) = grant_ended_as(system, &grant, now).await? {
                 return Err(ended_refusal(ended));
             }
             let roles = definition
@@ -847,7 +896,8 @@ mod grants {
         async fn authenticate(&self, request: &Parts) -> Result<Option<Principal>, ApiError> {
             match bearer_token(&request.headers) {
                 Some(token) if token.starts_with(GRANT_TOKEN_PREFIX) => {
-                    self.grant(token).await.map(Some)
+                    let tenant = tenant_of(&request.extensions);
+                    self.grant(token, tenant.as_ref()).await.map(Some)
                 }
                 _ => match &self.inner {
                     Some(inner) => inner.authenticate(request).await,
@@ -883,7 +933,9 @@ mod grants {
     }
 
     /// The access log over a database's `@accessLog` table (D156), written
-    /// as the system actor, each entry on a connection of its own.
+    /// as the system actor, each entry on a connection of its own. Where it
+    /// is a tenant's (#923), an entry is written in the task's tenant, which
+    /// the tenant layer sets for a request.
     pub struct TableAccessLog {
         tables: Tables,
     }
@@ -907,16 +959,21 @@ mod grants {
                 .access_table(ACCESS_LOG)
                 .map(|table| table.name.clone())
                 .ok_or_else(|| ApiError::internal("the ORM has no @accessLog table (D156)"))?;
-            let client = self.tables.pool().get().await.map_err(|err| {
+            let mut client = self.tables.pool().get().await.map_err(|err| {
                 tracing::error!(error = %err, "Database unreachable");
                 ApiError::service_unavailable("The database is temporarily unavailable")
             })?;
-            let system = Repositories::new(&client, definition)?.as_system();
-            system
-                .table(&log)?
-                .create_one(&access_log_row(&entry, SystemTime::now()))
-                .await?;
-            Ok(())
+            let row = access_log_row(&entry, SystemTime::now());
+            let current = current_tenant();
+            let Some(tenant) = tenant_to_set(definition, current.as_ref()) else {
+                let system = Repositories::new(&client, definition)?.system_in(None);
+                system.table(&log)?.create_one(&row).await?;
+                return Ok(());
+            };
+            let tx = begin_in_tenant(&mut client, tenant).await?;
+            let system = Repositories::new(&tx, definition)?.system_in(Some(tenant));
+            system.table(&log)?.create_one(&row).await?;
+            Ok(commit(tx).await?)
         }
     }
 }

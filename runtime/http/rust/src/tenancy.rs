@@ -310,6 +310,24 @@ pub fn tenant_from_parts(parts: &http::request::Parts) -> Option<&TenantContext>
     parts.extensions.get::<TenantContext>()
 }
 
+/// The tenant a request runs in: the one the tenancy step put on it, or the
+/// task's, for a request made in process that carries none.
+pub(crate) fn tenant_of(extensions: &Extensions) -> Option<TenantContext> {
+    let resolved = tenant_from_extensions(extensions).cloned();
+    #[cfg(any(
+        feature = "server",
+        feature = "http-client",
+        feature = "identity",
+        feature = "postgres",
+        feature = "sqlite",
+        feature = "gcs",
+        feature = "memorystore-redis",
+        feature = "otel"
+    ))]
+    let resolved = resolved.or_else(current_tenant);
+    resolved
+}
+
 /// Strategy for resolving the active tenant on an incoming HTTP request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TenancyMode {
