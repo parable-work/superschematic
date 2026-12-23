@@ -1,0 +1,179 @@
+{
+  "version": 1,
+  "user": {
+    "type": "Person",
+    "table": "person",
+    "columns": {
+      "key": "id",
+      "login": "email",
+      "name": "display_name"
+    },
+    "keyScalar": "Identity.UUID",
+    "loginScalar": "Contact.Email",
+    "nameScalar": "Identity.Name"
+  },
+  "session": {
+    "table": "session",
+    "columns": {
+      "id": "id",
+      "user": "user_id",
+      "tokenHash": "token_hash",
+      "createdAt": "created_at",
+      "expiresAt": "expires_at",
+      "lastSeenAt": "last_seen_at",
+      "revokedAt": "revoked_at"
+    }
+  },
+  "credential": {
+    "table": "user_credential",
+    "columns": {
+      "id": "id",
+      "user": "user_id",
+      "passwordHash": "password_hash",
+      "passwordChangedAt": "password_changed_at",
+      "disabledAt": "disabled_at",
+      "pendingAt": "pending_at"
+    }
+  },
+  "apiKey": {
+    "table": "user_api_key",
+    "columns": {
+      "id": "id",
+      "user": "user_id",
+      "name": "name",
+      "tokenHash": "token_hash",
+      "tokenHint": "token_hint",
+      "permissions": "permissions",
+      "allowedOrigins": "allowed_origins",
+      "allowedAddresses": "allowed_addresses",
+      "createdAt": "created_at",
+      "expiresAt": "expires_at",
+      "lastUsedAt": "last_used_at",
+      "revokedAt": "revoked_at"
+    }
+  },
+  "oauth": {
+    "client": {
+      "table": "oauth_client",
+      "columns": {
+        "id": "id",
+        "clientId": "client_id",
+        "kind": "kind",
+        "name": "name",
+        "uri": "uri",
+        "redirectUris": "redirect_uris",
+        "createdAt": "created_at",
+        "refreshedAt": "refreshed_at",
+        "freshUntil": "fresh_until",
+        "lastUsedAt": "last_used_at"
+      }
+    },
+    "grant": {
+      "table": "oauth_grant",
+      "columns": {
+        "id": "id",
+        "user": "user_id",
+        "client": "client_id",
+        "permissions": "permissions",
+        "resource": "resource",
+        "createdAt": "created_at",
+        "expiresAt": "expires_at",
+        "lastUsedAt": "last_used_at",
+        "revokedAt": "revoked_at"
+      }
+    },
+    "code": {
+      "table": "oauth_code",
+      "columns": {
+        "id": "id",
+        "client": "client_id",
+        "user": "user_id",
+        "grant": "grant_id",
+        "redirectUri": "redirect_uri",
+        "codeChallenge": "code_challenge",
+        "state": "state",
+        "scope": "scope",
+        "resource": "resource",
+        "nonce": "nonce",
+        "codeHash": "code_hash",
+        "createdAt": "created_at",
+        "expiresAt": "expires_at",
+        "usedAt": "used_at"
+      }
+    },
+    "token": {
+      "table": "oauth_token",
+      "columns": {
+        "id": "id",
+        "grant": "grant_id",
+        "kind": "kind",
+        "tokenHash": "token_hash",
+        "createdAt": "created_at",
+        "expiresAt": "expires_at",
+        "usedAt": "used_at",
+        "revokedAt": "revoked_at"
+      }
+    }
+  },
+  "role": {
+    "type": "Role",
+    "table": "role",
+    "columns": {
+      "key": "id",
+      "name": "name",
+      "permissions": "permissions"
+    },
+    "keyScalar": "Identity.UUID"
+  },
+  "roleGrant": {
+    "table": "user_role_grant",
+    "columns": {
+      "id": "id",
+      "user": "user_id",
+      "role": "role_id",
+      "grantedAt": "granted_at"
+    }
+  },
+  "externalIdentity": {
+    "table": "user_external_identity",
+    "columns": {
+      "id": "id",
+      "user": "user_id",
+      "issuer": "issuer",
+      "subject": "subject",
+      "createdAt": "created_at",
+      "lastSeenAt": "last_seen_at",
+      "deactivatedAt": "deactivated_at",
+      "removedAt": "removed_at"
+    }
+  },
+  "directory": {
+    "team": {
+      "table": "team",
+      "nameScalar": "string",
+      "columns": {
+        "key": "id",
+        "name": "name",
+        "externalId": "directory_external_id",
+        "syncedAt": "directory_synced_at"
+      }
+    },
+    "teamMember": {
+      "table": "team_member",
+      "columns": {
+        "id": "id",
+        "team": "team",
+        "member": "member",
+        "createdAt": "created_at",
+        "syncedAt": "directory_synced_at"
+      }
+    },
+    "sync": {
+      "table": "directory_sync",
+      "columns": {
+        "id": "id",
+        "startedAt": "started_at"
+      }
+    }
+  }
+}

@@ -16,11 +16,13 @@ use std::sync::Arc;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::get;
 use axum::Router;
-use superschematic_http_runtime::postgres::deadpool_postgres::Object;
+use superschematic_http_runtime::batch::{database_busy, run_on_pool, Batch, BatchRows};
+use superschematic_http_runtime::postgres::deadpool_postgres::{Object, Transaction};
 use superschematic_http_runtime::postgres::{
     connect, connect_with, ping, tokio_postgres, ConnectOptions, Pool,
 };
 use superschematic_http_runtime::stackconfig::{CloudSql, Database};
+use superschematic_http_runtime::ApiError;
 
 const URL_ENV: &str = "SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL";
 
@@ -290,4 +292,50 @@ async fn an_abandoned_identity_transaction_closes_its_connection() {
         .execute(&format!("DROP TABLE {table}"), &[])
         .await
         .unwrap();
+}
+
+/// Rows of a batch that each answer `error`.
+struct Unready {
+    error: ApiError,
+    runs: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl BatchRows for Unready {
+    fn begin(&self) {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+    }
+
+    async fn run(
+        &self,
+        _savepoint: &Transaction<'_>,
+        _id: &serde_json::Value,
+    ) -> Result<serde_json::Value, ApiError> {
+        Err(self.error.clone())
+    }
+}
+
+/// A batch (#819) runs again when Postgres ended its transaction, and not
+/// for a 503 of the row's own, which is its answer.
+#[tokio::test]
+async fn a_batch_runs_again_for_the_database_alone() {
+    let Some(url) = database_url() else { return };
+    let pool = connect(&Database::Url(url)).unwrap();
+    let batch = Batch::new("updateTask", &["a"], &Some("continue")).unwrap();
+    let own = ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "warming_up", "not yet");
+    for (error, runs, code) in [(own, 1, "warming_up"), (database_busy(), 5, "busy")] {
+        let rows = Unready {
+            error,
+            runs: AtomicUsize::new(0),
+        };
+        let err = run_on_pool(&pool, &batch, &rows).await.unwrap_err();
+        assert_eq!(
+            (
+                err.status,
+                err.code.as_str(),
+                rows.runs.load(Ordering::SeqCst)
+            ),
+            (StatusCode::SERVICE_UNAVAILABLE, code, runs)
+        );
+    }
 }

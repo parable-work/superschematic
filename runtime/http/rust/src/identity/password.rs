@@ -273,7 +273,7 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
 
 /// Compares two byte strings of one public length in time that does not
 /// depend on where they differ.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(super) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

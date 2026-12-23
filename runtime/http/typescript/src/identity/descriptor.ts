@@ -216,7 +216,27 @@ export interface IdentityDescriptor {
       readonly subject: string;
       readonly createdAt: string;
       readonly lastSeenAt: string;
+      /** Both present when the issuer's directory creates the project's users, and both absent otherwise. */
+      readonly deactivatedAt?: string;
+      readonly removedAt?: string;
     };
+  };
+  /**
+   * The tables the directory sync keeps teams in (#1323). Absent unless the
+   * issuer's directory creates the project's users and the schema has a
+   * @team table.
+   */
+  readonly directory?: {
+    readonly team: {
+      readonly table: string;
+      readonly nameScalar: string;
+      readonly columns: { readonly key: string; readonly name: string; readonly externalId: string; readonly syncedAt: string };
+    };
+    readonly teamMember: {
+      readonly table: string;
+      readonly columns: { readonly id: string; readonly team: string; readonly member: string; readonly createdAt: string; readonly syncedAt: string };
+    };
+    readonly sync: { readonly table: string; readonly columns: { readonly id: string; readonly startedAt: string } };
   };
 }
 
@@ -295,7 +315,15 @@ const SHAPE: Record<string, Shape> = {
       columns: columns('id', 'tenant', 'user', 'createdAt', 'revokedAt'),
     }),
   },
-  externalIdentity: { table: 'name', columns: columns('id', 'user', 'issuer', 'subject', 'createdAt', 'lastSeenAt') },
+  externalIdentity: {
+    table: 'name',
+    columns: { ...columns('id', 'user', 'issuer', 'subject', 'createdAt', 'lastSeenAt'), deactivatedAt: 'optionalName', removedAt: 'optionalName' },
+  },
+  directory: {
+    team: { table: 'name', nameScalar: 'name', columns: columns('key', 'name', 'externalId', 'syncedAt') },
+    teamMember: { table: 'name', columns: columns('id', 'team', 'member', 'createdAt', 'syncedAt') },
+    sync: { table: 'name', columns: columns('id', 'startedAt') },
+  },
 };
 
 function isOptionalShape(shape: Shape): shape is { readonly optional: true; readonly members: { readonly [member: string]: Shape } } {
@@ -366,6 +394,7 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
   const hasChannelIdentity = d.channelIdentity !== undefined && d.channelIdentity !== null;
   const hasTenancy = d.tenancy !== undefined && d.tenancy !== null;
   const hasExternalIdentity = d.externalIdentity !== undefined && d.externalIdentity !== null;
+  const hasDirectory = d.directory !== undefined && d.directory !== null;
   for (const member of [
     'user',
     'session',
@@ -377,10 +406,15 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
     ...(hasChannelIdentity ? ['channelIdentity'] : []),
     ...(hasTenancy ? ['tenancy'] : []),
     ...(hasExternalIdentity ? ['externalIdentity'] : []),
+    ...(hasDirectory ? ['directory'] : []),
   ]) {
     check(d[member], SHAPE[member]!, member);
   }
-  const { apiKey, oauth, role, roleGrant, roleProposal, channelIdentity, tenancy, externalIdentity, ...rest } = d;
+  const externalColumns = hasExternalIdentity ? (d.externalIdentity as { columns: { deactivatedAt?: unknown; removedAt?: unknown } }).columns : {};
+  if ((externalColumns.deactivatedAt === undefined) !== (externalColumns.removedAt === undefined)) {
+    throw new IdentityDescriptorError('externalIdentity.columns names one of deactivatedAt and removedAt, which the directory sync writes together');
+  }
+  const { apiKey, oauth, role, roleGrant, roleProposal, channelIdentity, tenancy, externalIdentity, directory, ...rest } = d;
   return {
     ...rest,
     ...(hasApiKey ? { apiKey } : {}),
@@ -390,5 +424,6 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
     ...(hasChannelIdentity ? { channelIdentity } : {}),
     ...(hasTenancy ? { tenancy } : {}),
     ...(hasExternalIdentity ? { externalIdentity } : {}),
+    ...(hasDirectory ? { directory } : {}),
   } as unknown as IdentityDescriptor;
 }

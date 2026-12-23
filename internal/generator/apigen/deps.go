@@ -55,6 +55,12 @@ type DepsInfo struct {
 	AccessHeld bool
 	AccessLog  bool
 
+	// StateEnums are the enums the ORM types Database's state fields as,
+	// by table and then field (behaviortypes.FieldEnumNames): a Workflow's
+	// state and such fields of other behaviors. The ORM filters one with a
+	// StateFilter of its enum, not a StringFilter.
+	StateEnums map[string]map[string]string
+
 	// Queues reports whether Database declares a queue: its ORM then has
 	// queues.go, whose OnEnqueue an entrypoint gives the wake of the
 	// queues' workers (D145).

@@ -1,0 +1,226 @@
+import { Board, Label, Remark, Task } from "@schemas/fixture-batch-op-db";
+import { Authenticated, FilterBy, HttpMethod, SortBy, auth, behaviorOperations, docs as apiDocs, idempotent, mcp, paginated, requirePermission, rest, tableOperation } from "@superschematic/api";
+import { Nullable, Validate, source } from "@superschematic/schema";
+import { Identity, Temporal } from "superscalar";
+
+// A board.
+@source(Board)
+export abstract class BoardView {
+  id: Identity.UUID;
+
+  name: string;
+}
+
+// What a caller sets to make a board.
+@source(Board)
+export abstract class CreateBoardInput {
+  name: string;
+}
+
+// What a caller sets to make a label.
+@source(Label)
+export abstract class CreateLabelInput {
+  code: Identity.Slug;
+
+  title: string;
+}
+
+// What a caller sets to make a remark.
+@source(Remark)
+export abstract class CreateRemarkInput {
+  body: string;
+}
+
+// What a caller sets to add a task to the board the path names, and whom
+// it shares it with.
+@source(Task)
+export abstract class CreateTaskInput {
+  title: Validate<string, { minLength: 1, maxLength: 40 }>;
+
+  priority: Nullable<number>;
+
+  audience: Nullable<string>;
+
+  audienceEveryone: Nullable<string>;
+
+  audienceNamed: Nullable<Identity.UUID[]>;
+
+  audienceEdit: Nullable<Identity.UUID[]>;
+}
+
+// A label as its readers see it.
+@source(Label)
+export abstract class LabelView {
+  code: Identity.Slug;
+
+  title: string;
+}
+
+// A remark as its readers see it.
+@source(Remark)
+export abstract class RemarkView {
+  id: Identity.UUID;
+
+  body: string;
+}
+
+// A task as its readers see it.
+@source(Task)
+export abstract class TaskView {
+  id: Identity.UUID;
+
+  boardId: Identity.UUID;
+
+  title: string;
+
+  note: Nullable<string>;
+
+  priority: number;
+
+  status: string;
+
+  createdAt: Temporal.DateTime;
+}
+
+// What a caller may change of a label.
+@source(Label)
+export abstract class UpdateLabelInput {
+  title: Nullable<string>;
+}
+
+// What a caller may change of a task.
+@source(Task)
+export abstract class UpdateTaskInput {
+  title: Nullable<Validate<string, { minLength: 1, maxLength: 40 }>>;
+
+  note: Nullable<string>;
+
+  priority: Nullable<number>;
+}
+
+export class Boards extends Authenticated {
+  // A new board.
+  @apiDocs({ title: "Create board", description: "A new board.", capability: "boards.create-board", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "create_board", invocationPolicy: "auto" })
+  @rest(HttpMethod.POST, "boards")
+  @tableOperation()
+  createBoard(input: CreateBoardInput): BoardView {
+    throw new Error("schema declaration only");
+  }
+}
+
+export class Labels extends Authenticated {
+  // A new label.
+  @apiDocs({ title: "Create label", description: "A new label.", capability: "labels.create-label", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "create_label", invocationPolicy: "auto" })
+  @rest(HttpMethod.POST, "labels")
+  @tableOperation()
+  createLabel(input: CreateLabelInput): LabelView {
+    throw new Error("schema declaration only");
+  }
+
+  // One label.
+  @apiDocs({ title: "Get label", description: "One label.", capability: "labels.get-label", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "get_label", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "labels/{code}")
+  @tableOperation()
+  getLabel(code: Identity.Slug): LabelView {
+    throw new Error("schema declaration only");
+  }
+
+  // Changes a label, or up to a hundred of them.
+  @apiDocs({ title: "Update label", description: "Changes a label, or up to a hundred of them.", capability: "labels.update-label", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "update_label", invocationPolicy: "auto" })
+  @rest(HttpMethod.PATCH, "labels/{code}")
+  @tableOperation({ batch: true })
+  updateLabel(code: Identity.Slug, input: UpdateLabelInput): LabelView {
+    throw new Error("schema declaration only");
+  }
+}
+
+export class Remarks extends Authenticated {
+  // A new remark.
+  @apiDocs({ title: "Create remark", description: "A new remark.", capability: "remarks.create-remark", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "create_remark", invocationPolicy: "auto" })
+  @rest(HttpMethod.POST, "remarks")
+  @tableOperation()
+  createRemark(input: CreateRemarkInput): RemarkView {
+    throw new Error("schema declaration only");
+  }
+}
+
+export class Tasks extends Authenticated {
+  // The tasks of a board its caller may read, a page at a time, and every
+  // one of them as a stream.
+  @apiDocs({ title: "List tasks", description: "The tasks of a board its caller may read, a page at a time, and every one of them as a stream.", capability: "tasks.list-tasks", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "list_tasks", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "boards/{boardId}/tasks")
+  @requirePermission(["tasks.read"])
+  @tableOperation({ export: true })
+  @paginated({ defaultLimit: 2, maxLimit: 3, defaultSort: "createdAt" })
+  listTasks(boardId: Identity.UUID, sort: SortBy<TaskView, ["createdAt", "priority", "title"]>, filter: FilterBy<TaskView, ["priority", "title"]>): TaskView[] {
+    throw new Error("schema declaration only");
+  }
+
+  // One task.
+  @apiDocs({ title: "Get task", description: "One task.", capability: "tasks.get-task", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "get_task", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "tasks/{id}")
+  @requirePermission(["tasks.read"])
+  @tableOperation()
+  getTask(id: Identity.UUID): TaskView {
+    throw new Error("schema declaration only");
+  }
+
+  // A new task of the board the path names.
+  @apiDocs({ title: "Create task", description: "A new task of the board the path names.", capability: "tasks.create-task", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "create_task", invocationPolicy: "auto" })
+  @rest(HttpMethod.POST, "boards/{boardId}/tasks")
+  @requirePermission(["tasks.write"])
+  @tableOperation()
+  createTask(boardId: Identity.UUID, input: CreateTaskInput): TaskView {
+    throw new Error("schema declaration only");
+  }
+
+  // Changes a task, or up to four of them.
+  @apiDocs({ title: "Update task", description: "Changes a task, or up to four of them.", capability: "tasks.update-task", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "update_task", invocationPolicy: "auto" })
+  @rest(HttpMethod.PATCH, "tasks/{id}")
+  @requirePermission(["tasks.write"])
+  @tableOperation({ batch: { max: 4 } })
+  @idempotent()
+  updateTask(id: Identity.UUID, input: UpdateTaskInput): TaskView {
+    throw new Error("schema declaration only");
+  }
+
+  // Changes a task the caller made, or up to a hundred of them.
+  @apiDocs({ title: "Update own task", description: "Changes a task the caller made, or up to a hundred of them.", capability: "tasks.update-own-task", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "update_own_task", invocationPolicy: "auto" })
+  @rest(HttpMethod.PATCH, "mine/tasks/{id}")
+  @tableOperation({ by: ["createdBy"], batch: true })
+  updateOwnTask(id: Identity.UUID, input: UpdateTaskInput): TaskView {
+    throw new Error("schema declaration only");
+  }
+
+  // Deletes a task of the board the path names, or up to a hundred of them.
+  @apiDocs({ title: "Delete task", description: "Deletes a task of the board the path names, or up to a hundred of them.", capability: "tasks.delete-task", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "delete_task", invocationPolicy: "auto" })
+  @rest(HttpMethod.DELETE, "boards/{boardId}/tasks/{id}")
+  @requirePermission(["tasks.write"])
+  @tableOperation({ batch: true })
+  deleteTask(boardId: Identity.UUID, id: Identity.UUID): TaskView {
+    throw new Error("schema declaration only");
+  }
+}
+
+// A task's status, for any signed-in caller who may edit the task. Up to
+// three tasks move at once.
+@behaviorOperations(Task, { batch: { "status.transition": { max: 3 } } })
+@auth
+export abstract class TaskActions {}
+
+// The moderation of remarks, for any signed-in caller: who may remove one
+// is the core's to check. Up to a hundred are reported at once.
+@behaviorOperations(Remark, { batch: { "moderation.report": true } })
+@auth
+export abstract class RemarkActions {}

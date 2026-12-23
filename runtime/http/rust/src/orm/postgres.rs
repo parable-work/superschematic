@@ -18,6 +18,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use deadpool_postgres::GenericClient;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -37,6 +38,7 @@ use super::{
     UpsertOptions, Upserted, Values, WriteOptions,
 };
 use crate::auth::Principal;
+use crate::batch::{ended, run_on_pool, Batch, BatchResult, BatchRows};
 use crate::error::{chain, ApiError};
 use crate::queue::codec::{numeric, param_text, Column as Cell, Text};
 use crate::tenancy::TenantContext;
@@ -515,39 +517,90 @@ impl Tables {
             .transaction()
             .await
             .map_err(|err| unreachable(&err))?;
-        let active_tenant = request.tenant.clone().or_else(|| self.tenant.clone());
-        let outcome = {
-            // The route's caller acts, and runs a behavior's command with
-            // the permissions it holds, as the TypeScript server's table
-            // routes bind it.
-            // Every read and write keeps to what the caller sees (D156), the
-            // anonymous caller's for a route with no principal.
-            let mut repositories = Repositories::new(&transaction, (self.definition)()?)?
-                .acting(routes::acting(principal.as_ref()))
-                .with_caller(routes::caller(
-                    principal.as_ref(),
-                    request.service_caller.as_ref(),
-                ))
-                .with_access(AccessCaller::of(principal.as_ref()));
-            if let Some(tenant) = active_tenant {
-                repositories = repositories.with_tenant(tenant);
-            }
-            if let Some(keys) = self.keys.as_deref() {
-                repositories = repositories.with_keys(keys);
-            }
-            if let Some(rules) = self.rules.as_deref() {
-                repositories = repositories.with_rules(rules);
-            }
-            apply_tenant_local(&transaction, repositories.session()).await?;
-            repositories
-                .table_operation(operation, principal.as_ref(), &request)
-                .await?
-        };
+        let outcome = self
+            .serve_on(&transaction, operation, principal.as_ref(), &request)
+            .await?;
         transaction.commit().await.map_err(|err| {
             tracing::error!(error = %chain(&err), "transaction commit failed");
             ApiError::internal("An unexpected error occurred")
         })?;
         Ok(outcome)
+    }
+
+    /// Runs `operation` once for each id of `batch`, each the `key` of the
+    /// request's path, in one transaction of the pool (#819).
+    pub async fn serve_batch(
+        &self,
+        operation: &TableOperation,
+        principal: Option<Principal>,
+        request: TableRequest,
+        key: &str,
+        batch: Batch,
+    ) -> Result<BatchResult, ApiError> {
+        let rows = TableRows {
+            tables: self,
+            operation,
+            principal,
+            request,
+            key,
+        };
+        run_on_pool(&self.pool, &batch, &rows).await
+    }
+
+    /// Runs `operation` for `principal` in `transaction`.
+    async fn serve_on(
+        &self,
+        transaction: &deadpool_postgres::Transaction<'_>,
+        operation: &TableOperation,
+        principal: Option<&Principal>,
+        request: &TableRequest,
+    ) -> Result<TableOutcome, ApiError> {
+        // The route's caller acts, and runs a behavior's command with the
+        // permissions it holds, as the TypeScript server's table routes
+        // bind it. Every read and write keeps to what the caller sees
+        // (D156), the anonymous caller's for a route with no principal.
+        let mut repositories = Repositories::new(transaction, (self.definition)()?)?
+            .acting(routes::acting(principal))
+            .with_caller(routes::caller(principal, request.service_caller.as_ref()))
+            .with_access(AccessCaller::of(principal));
+        if let Some(tenant) = request.tenant.clone().or_else(|| self.tenant.clone()) {
+            repositories = repositories.with_tenant(tenant);
+        }
+        if let Some(keys) = self.keys.as_deref() {
+            repositories = repositories.with_keys(keys);
+        }
+        if let Some(rules) = self.rules.as_deref() {
+            repositories = repositories.with_rules(rules);
+        }
+        apply_tenant_local(transaction, repositories.session()).await?;
+        repositories
+            .table_operation(operation, principal, request)
+            .await
+    }
+}
+
+/// The rows of a batch of a table's operation (#819).
+struct TableRows<'a> {
+    tables: &'a Tables,
+    operation: &'a TableOperation,
+    principal: Option<Principal>,
+    request: TableRequest,
+    key: &'a str,
+}
+
+#[async_trait]
+impl BatchRows for TableRows<'_> {
+    async fn run(
+        &self,
+        savepoint: &deadpool_postgres::Transaction<'_>,
+        id: &Value,
+    ) -> Result<Value, ApiError> {
+        let mut request = self.request.clone();
+        request.path.insert(self.key.to_owned(), id.clone());
+        self.tables
+            .serve_on(savepoint, self.operation, self.principal.as_ref(), &request)
+            .await?
+            .row()
     }
 }
 
@@ -1515,6 +1568,12 @@ pub fn failure(context: &str, err: &tokio_postgres::Error) -> Error {
                 message: "Access denied".to_owned(),
                 needs: None,
             };
+        }
+        // The statement of a transaction Postgres ended so another could go
+        // on: nothing of it was written, and it may run again (#819), as
+        // the engine's client classes both.
+        if ended(err) {
+            return Error::Busy(format!("{context}: {}", chain(err)));
         }
         let kind = match *refused.code() {
             SqlState::UNIQUE_VIOLATION => Some(ConstraintKind::Unique),

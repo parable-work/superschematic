@@ -29,6 +29,11 @@ type Options struct {
 	// (registry.Registry.ExternalUsers). Without it the table is not added
 	// and its name is not reserved, so no other project's schema changes.
 	ExternalUsers bool
+	// DirectoryUsers adds what the directory sync writes (#1323): the
+	// issuer's directory creates the project's users
+	// (registry.Registry.DirectoryUsers). It is set only with
+	// ExternalUsers.
+	DirectoryUsers bool
 }
 
 // Tables are the tables the expansion can add to every schema with a User
@@ -46,7 +51,11 @@ func TablesFor(opts Options) []string {
 	if !opts.ExternalUsers {
 		return Tables
 	}
-	return append(append([]string{}, Tables...), ir.IdentityExternalIdentityTable)
+	tables := append(append([]string{}, Tables...), ir.IdentityExternalIdentityTable)
+	if opts.DirectoryUsers {
+		tables = append(tables, ir.IdentityDirectorySyncTable)
+	}
+	return tables
 }
 
 // Scalars the added fields use.
@@ -201,7 +210,10 @@ func Expand(schema *ir.Schema, opts Options) []string {
 	m.addAPIKey()
 	m.addOAuth()
 	if opts.ExternalUsers {
-		m.addExternalIdentity()
+		m.addExternalIdentity(opts.DirectoryUsers)
+	}
+	if opts.DirectoryUsers {
+		m.addDirectoryTeams()
 	}
 	if role := schema.UserRoleTable(); role != nil {
 		m.addRoleGrant(role)
@@ -441,9 +453,11 @@ func (m *model) addOAuth() {
 // addExternalIdentity adds UserExternalIdentity (#1323): one row per
 // identity a user has at an issuer whose tokens sign them in. The pair of
 // issuer and subject names one user; the user's login and name are kept as
-// the tokens' claims say, on the user's own row.
-func (m *model) addExternalIdentity() {
-	m.addType(&ir.TypeDef{
+// the tokens' claims say, on the user's own row. With directory, the rows
+// are also what the directory sync knows its users by, and hold what the
+// directory last said of each.
+func (m *model) addExternalIdentity(directory bool) {
+	td := &ir.TypeDef{
 		Name:    ir.IdentityExternalIdentityTable,
 		Comment: "A user's identity at an external issuer: the issuer and the subject its tokens name the user by.",
 		Fields: []*ir.FieldDef{
@@ -455,6 +469,45 @@ func (m *model) addExternalIdentity() {
 			dateTime(ir.IdentityExternalIdentityLastSeenAtField, false, "When the identity last authenticated a request, written at most every few minutes."),
 		},
 		Indexes: []ir.IndexDef{externalIdentitySubjectIndex(), externalIdentityUserIndex()},
+	}
+	if directory {
+		td.Fields = append(td.Fields,
+			dateTime(ir.IdentityExternalIdentityDeactivatedAtField, false, "When the issuer's directory said the user is not active; it is the credential's disabledAt while the directory is who disabled the user."),
+			dateTime(ir.IdentityExternalIdentityRemovedAtField, false, "When the user left the issuer's directory; the identity signs no one in while it is set."),
+		)
+	}
+	m.addType(td)
+}
+
+// addDirectoryTeams adds what the directory sync keeps the @team table's
+// teams with (#1323), in a schema that has one: the group's id at the
+// issuer and the mark on a team, the mark on a membership, and
+// DirectorySync, whose row says a sync is writing.
+func (m *model) addDirectoryTeams() {
+	team, members := m.schema.TeamTable(), m.schema.TeamMembersTable()
+	if team == nil || members == nil {
+		return
+	}
+	externalID := text(ir.TeamDirectoryExternalIDField, false, "The id of the group at the issuer whose directory keeps the team.")
+	externalID.Unique = true
+	mark := func(comment string) *ir.FieldDef { return dateTime(ir.TeamDirectorySyncedAtField, false, comment) }
+	added := map[*ir.TypeDef][]*ir.FieldDef{
+		team:    {externalID, mark("When the directory sync last wrote the team; null for a team of the app's own. Only the sync writes a team that has it, or its members.")},
+		members: {mark("When the directory sync wrote the membership; null for one of the app's own. Only the sync writes a membership that has it.")},
+	}
+	for td, fields := range added {
+		for _, fd := range fields {
+			fd.Origin = ir.OriginIdentity
+		}
+		td.Fields = append(td.Fields, fields...)
+	}
+	m.addType(&ir.TypeDef{
+		Name:    ir.IdentityDirectorySyncTable,
+		Comment: "A row while the directory sync writes teams, inside its transaction alone: the table is empty to every other.",
+		Fields: []*ir.FieldDef{
+			keyFieldDef(),
+			dateTime(ir.IdentityDirectorySyncStartedAtField, true, "When the write began."),
+		},
 	})
 }
 

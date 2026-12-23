@@ -99,6 +99,14 @@ Its entry points:
   refusal of the behaviors' core what `behaviorOperation` answers. They
   read a table's columns from the definition its repository holds and
   know an error by its shape, importing neither `pg` nor the repositories.
+  `batchOperation` (`src/batch-routes.ts`) runs one of them, or a behavior
+  operation, once for each id of a batch in one transaction (#819): all or
+  nothing, or each row in a savepoint, and again from its start when the
+  database ends it to break a deadlock. `exportStream`
+  (`src/export-routes.ts`) streams a list's pages as NDJSON, a page each
+  time its client has taken the one before, and ends with an `$end` or an
+  `$error` line; a route's establishes its caller anew before each page
+  after the first (#820).
   `behaviorCaller` and `behaviorOperation` (`src/behavior-routes.ts`) are
   the handlers of a generated router's behavior operations (D103), the
   routes an API's `@behaviorOperations` sets add, which run each operation
@@ -339,7 +347,9 @@ Its entry points:
   and `/me` routes as a Hono app; `OidcSessionCipher`, AES-256-GCM over
   WebCrypto; `extractOidcAccessToken`; and `createOidcSignIn`, which an
   identity service takes as `signIn` to keep the issuer's users in the
-  project's `User` table (#1323)
+  project's `User` table, and with `directory` to let the issuer's
+  directory alone create them, by `mountScimRoutes` and `syncDirectory` of
+  `@superschematic/http-runtime/identity` (#1323)
   ([OpenID Connect sign-in](https://parable-work.github.io/superschematic/guides/oidc/)).
 - `@superschematic/http-runtime/perceptions`, `PerceptionsClient`, a
   read-only client of a Perceptions API over `fetch`, with `list`,

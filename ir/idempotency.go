@@ -40,6 +40,11 @@ const (
 	// 90 days.
 	MaxIdempotencyTTLSeconds = 90 * 24 * 60 * 60
 
+	// DefaultIdempotencyInFlightSeconds is how long a first request holds
+	// its key on a route with no @timeout: the runtimes' own default, past
+	// which a repeat runs the operation again.
+	DefaultIdempotencyInFlightSeconds = 60
+
 	// IdempotencyKeyHeader is the request header that carries the key.
 	IdempotencyKeyHeader = "Idempotency-Key"
 

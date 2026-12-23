@@ -616,6 +616,30 @@ func tableTexts[T ~string](values []T) []string {
 	return texts
 }
 {{- end }}
+{{- if .Tables.UsesStates }}
+
+// tableState is a value of text as the repositories' filters of a state
+// field take it, a value of the state's enum S, or nil for none.
+func tableState[S, T ~string](value *T) *S {
+	if value == nil {
+		return nil
+	}
+	state := S(*value)
+	return &state
+}
+
+// tableStates is tableState of each of values.
+func tableStates[S, T ~string](values []T) []S {
+	if values == nil {
+		return nil
+	}
+	states := make([]S, len(values))
+	for i, value := range values {
+		states[i] = S(value)
+	}
+	return states
+}
+{{- end }}
 {{- if .Tables.UsesTime }}
 
 // tableTime is a time as the repositories' filters take it, or nil for

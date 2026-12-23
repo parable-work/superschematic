@@ -1,0 +1,108 @@
+// Command calls calls the SDK of fixture-batch-op-api (#819, #820).
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+
+	superscalar "github.com/parable-work/superscalar/go"
+	"github.com/parable-work/superschematic/runtime/http/go/filterparse"
+
+	sdk "example.com/schemas/sdk/go/fixture-batch-op-api"
+	"example.com/schemas/sdk/go/fixture-batch-op-api/namespaces"
+	types "example.com/schemas/types/go/fixture-batch-op-api"
+)
+
+const board = "018f0000-0000-7000-8000-00000000000a"
+
+func id(text string) types.IdentityUUID {
+	id, err := superscalar.ParseUUID(text)
+	if err != nil {
+		panic(err)
+	}
+	return id
+}
+
+var ids = []types.IdentityUUID{id("018f0000-0000-7000-8000-000000000001"), id("018f0000-0000-7000-8000-000000000002")}
+
+func query(title string) *namespaces.TasksExportTasksQueryParams {
+	return &namespaces.TasksExportTasksQueryParams{
+		Sort:   namespaces.TasksExportTasksSort{namespaces.TasksExportTasksSortPriorityDesc},
+		Filter: &namespaces.TasksExportTasksFilter{Title: &filterparse.Text[string]{Eq: &title}},
+	}
+}
+
+func main() {
+	ctx := context.Background()
+	url := os.Getenv("BATCH_OP_URL")
+	client, err := sdk.New(sdk.SDKConfig{BaseURL: url})
+	if err != nil {
+		panic(err)
+	}
+
+	for _, title := range []string{"whole", "fails", "cut", "dropped", "refused"} {
+		var said []string
+		end := "."
+		for task, err := range client.TasksNamespace.ExportTasks(ctx, board, query(title)) {
+			if err == nil {
+				said = append(said, task.Title)
+				continue
+			}
+			var refused *sdk.APIError
+			switch {
+			case errors.As(err, &refused) && refused.StatusCode == http.StatusForbidden:
+				end = refused.Code
+			case errors.As(err, &refused):
+				end = fmt.Sprint(refused.Code, " ", refused.StatusCode, " ", refused.RequestID)
+			case errors.Is(err, io.ErrUnexpectedEOF):
+				end = "cut"
+			default:
+				end = err.Error()
+			}
+		}
+		fmt.Printf("%s: %s\n", title, strings.Join(append(said, end), " "))
+	}
+
+	var had []string
+	for task, err := range client.TasksNamespace.ExportTasks(ctx, board, query("left")) {
+		if err != nil {
+			panic(err)
+		}
+		if had = append(had, task.Title); len(had) == 2 {
+			break
+		}
+	}
+	response, err := http.Get(url + "/left")
+	if err != nil {
+		panic(err)
+	}
+	defer response.Body.Close()
+	ended, _ := io.ReadAll(response.Body)
+	fmt.Printf("left: %s, and the request %s\n", strings.Join(had, " "), ended)
+
+	goOn := types.BatchOnError_Continue
+	batch, err := client.TasksNamespace.BatchUpdateTask(ctx, types.UpdateTaskBatchInput{
+		Ids:     ids,
+		Input:   types.UpdateTaskInput{Title: "Renamed"},
+		OnError: types.InputField[*types.BatchOnError]{Set: true, Value: &goOn},
+	})
+	if err != nil {
+		panic(err)
+	}
+	first, second := batch.Results[0], batch.Results[1]
+	fmt.Printf("batch: %s %s, %s %v %q\n", map[bool]string{true: "ok", false: "refused"}[first.Ok], first.Value.Title, second.Problem.Code, second.Problem.Status, second.Problem.Detail)
+
+	_, err = client.TasksNamespace.BatchUpdateTask(ctx, types.UpdateTaskBatchInput{Ids: ids, Input: types.UpdateTaskInput{Title: "Renamed"}})
+	var refused *sdk.APIError
+	if !errors.As(err, &refused) {
+		panic(err)
+	}
+	details, _ := json.Marshal(refused.Details)
+	fmt.Printf("aborted: %s %s\n", refused.Code, details)
+}

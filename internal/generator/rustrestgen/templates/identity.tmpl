@@ -42,6 +42,12 @@ use {{ .RuntimeCrateIdent }}::identity::{
 {{- end }}
 };
 
+{{- if .HasDirectorySync }}
+use {{ .RuntimeCrateIdent }}::identity::{
+    DirectoryListing, DirectorySyncError, DirectorySyncResult, UserDirectory,
+};
+{{- end }}
+
 use crate::operations;
 
 /// The identity descriptor of the `{{ .Identity.AuthDB }}` schema: the tables that
@@ -159,6 +165,42 @@ pub fn service(store: Arc<dyn Store>, config: Config) -> Result<Service, ConfigE
         .with_routes(routes()))
 {{- end }}
 }
+{{- if .HasDirectorySync }}
+
+/// Reads the issuer's directory with `read`, a function of the
+/// implementation's, and writes what differs from the users{{ if .Identity.DirectoryTeams }} and the teams{{ end }} of
+/// `{{ .Identity.AuthDB }}`, through the store the SCIM routes write (#1323): what
+/// the implementation's job runs on a schedule, for an issuer that sends no
+/// SCIM, or beside one that does. A user a complete listing does not name is
+/// disabled. It is an error, and writes nothing, when `read` fails, or when a
+/// complete listing names none of the users the directory has here.
+/// `auth_provider::external_sign_in` reads the environment's configuration.
+pub async fn sync_directory<F, Fut, E>(
+    deps: &crate::deps::Deps,
+    read: F,
+) -> Result<DirectorySyncResult, DirectorySyncError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<DirectoryListing, E>>,
+    E: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+{{- if .Deps.SQLite }}
+    let store = store_on_file(&deps.db)?;
+{{- else }}
+    let store = store({{ .RuntimeCrateIdent }}::identity::PostgresPool::new(deps.db.clone()))?;
+{{- end }}
+    let sign_in = crate::auth_provider::external_sign_in().map_err(DirectorySyncError::Refused)?;
+    let directory = UserDirectory::new(Arc::new(store), sign_in.as_ref())
+        .map_err(|ConfigError(reason)| DirectorySyncError::Refused(reason))?
+{{- if eq .Identity.EmailConfirmation "Trusted" }}
+        .with_identity_trust({{ .RuntimeCrateIdent }}::identity::LoginIdentityTrust::Entered)
+{{- end }}
+{{- if .DirectoryPushDevices }}
+        .with_push_device_revoker(Arc::new(deps.notifier.clone()))
+{{- end }};
+    directory.sync(read).await
+}
+{{- end }}
 {{- with .Identity.OAuth }}
 
 /// The OAuth 2.1 authorization server's options, as the API's

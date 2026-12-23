@@ -472,6 +472,14 @@ fn check_constraint_refusal(
             };
             return ApiError::conflict(detail);
         }
+        // The guard of a team or a membership the issuer's directory keeps
+        // (#1323), which its sync alone writes.
+        if name.ends_with("_directory_guard") {
+            return ApiError::conflict(format!(
+                "the issuer's directory keeps the {}: only the directory sync writes it",
+                operation.table
+            ));
+        }
         // A @fenced trigger refuses a write that did not advance its
         // counter by one (D119), naming <table>_<column>_fence.
         let table_name = table.table.trim_matches('"');
@@ -684,7 +692,7 @@ impl From<Error> for ApiError {
             Error::ListLimit(message) => ApiError::unprocessable_entity(message),
             Error::Invalid(message) => ApiError::bad_request(message),
             Error::Constraint(constraint) => sanitized_constraint_error(&constraint),
-            Error::Busy(_) => ApiError::service_unavailable("The database is busy; try again"),
+            Error::Busy(_) => crate::batch::database_busy(),
             Error::Merge {
                 code: MERGE_OUT_OF_REACH,
                 message,
@@ -2224,6 +2232,36 @@ mod tests {
         assert_eq!(refused(MERGE_OUT_OF_REACH), http::StatusCode::FORBIDDEN);
         assert_eq!(refused("self"), http::StatusCode::CONFLICT);
         assert_eq!(refused("self_reference"), http::StatusCode::CONFLICT);
+    }
+
+    #[test]
+    fn a_write_of_a_row_the_directory_keeps_is_a_conflict() {
+        let operation = TableOperation::parse(
+            r#"{"kind":"update","type":"Team","table":"Team","view":["id"],"body":["name"]}"#,
+        )
+        .unwrap();
+        let table: Table = serde_json::from_value(serde_json::json!({
+            "name": "Team",
+            "table": "team",
+            "key": "id",
+            "columns": [],
+            "statements": {
+                "columns": "", "qualifiedColumns": "", "getOne": "", "findOne": "",
+                "findMany": "", "count": ""
+            }
+        }))
+        .unwrap();
+        let refused = check_constraint_refusal(
+            &operation,
+            &table,
+            Some("team_directory_guard"),
+            "team is the directory's: only the directory sync writes the row".to_owned(),
+        );
+        assert_eq!(refused.status, http::StatusCode::CONFLICT);
+        assert_eq!(
+            refused.message,
+            "the issuer's directory keeps the Team: only the directory sync writes it"
+        );
     }
 
     #[test]

@@ -160,6 +160,17 @@ type EndpointInfo struct {
 	// Implementations.moderation (src/moderation.rs).
 	Moderation *ModerationInfo
 
+	// BatchOf is the operation the endpoint runs once for each id of its
+	// request (#819), nil for every other, and BatchKey the path parameter
+	// that names its row; ExportOf is the list of which the endpoint
+	// streams every row (#820). The router serves both, so its namespace's
+	// trait has no method for either. Batched marks an operation of which
+	// the API has a batch.
+	BatchOf  *EndpointInfo
+	BatchKey string
+	ExportOf *EndpointInfo
+	Batched  bool
+
 	// Autonomy is the operation's @autonomy declaration (D158, #622), nil
 	// when undeclared: the router's handler passes it to RouterOptions.route_gate
 	// when an agent run calls the route directly.
@@ -400,14 +411,14 @@ func (e EndpointInfo) DownloadSpecExpr() string {
 // a paged operation's holds its page, an unpaged sorted one's its sort,
 // and a filtered one's its filter, even without another argument.
 func (e EndpointInfo) HasArgs() bool {
-	return e.Input != nil || len(e.Uploads) > 0 || len(e.PathArgs) > 0 || len(e.QueryArgs) > 0 || len(e.BodyArgs) > 0 || e.Page != nil || e.Sort != nil || e.Filter != nil
+	return e.Input != nil || len(e.Uploads) > 0 || len(e.PathArgs) > 0 || len(e.QueryArgs) > 0 || len(e.BodyArgs) > 0 || e.Page != nil || e.Sort != nil || e.Filter != nil || e.ExportOf != nil
 }
 
 // ReadsQuery reports whether the handler's decode function reads the query
 // string: for a query argument, for the filters, for an unpaged sort, or
 // for the page's cursor and limit.
 func (e EndpointInfo) ReadsQuery() bool {
-	return len(e.QueryArgs) > 0 || e.Page != nil || e.Sort != nil || e.Filter != nil
+	return len(e.QueryArgs) > 0 || e.Page != nil || e.Sort != nil || e.Filter != nil || e.ExportOf != nil
 }
 
 // DecodeSteps are what the handler's decode function reads, in its order,
@@ -436,7 +447,7 @@ func (e EndpointInfo) ReadsBody() bool {
 // directly from raw bytes via parse_<type>_bytes without allocating an
 // intermediate serde_json::Value DOM.
 func (e EndpointInfo) UsesBytesBody() bool {
-	return e.Input != nil && len(e.Uploads) == 0 && len(e.BodyArgs) == 0 && (e.Table == nil || e.Table.Input == "")
+	return e.Input != nil && len(e.Uploads) == 0 && len(e.BodyArgs) == 0 && !e.TakesRawInput()
 }
 
 // DecodeParams are the parameters of the handler's decode function, one
@@ -976,6 +987,24 @@ type IdentityInfo struct {
 	// users in (#1323, apigen.ExternalUserProvider): the service then
 	// authenticates with auth_provider::external_sign_in alone.
 	ExternalSignIn bool
+	// Directory is true when the issuer's directory creates those users
+	// (apigen.DirectoryUserProvider): the router then merges the SCIM
+	// routes. DirectoryTeams is whether it keeps teams as well.
+	Directory      bool
+	DirectoryTeams bool
+}
+
+// HasDirectorySync reports whether src/identity.rs has sync_directory: the
+// issuer's directory creates the users (#1323), and the database Deps holds
+// is the one they are in.
+func (o *APIOutput) HasDirectorySync() bool {
+	return o.Identity != nil && o.Identity.Directory && o.Deps != nil && o.Deps.Database != "" && o.Deps.Database == o.Identity.AuthDB
+}
+
+// DirectoryPushDevices reports whether a user the directory disables has
+// push devices for sync_directory to revoke.
+func (o *APIOutput) DirectoryPushDevices() bool {
+	return o.HasDirectorySync() && o.Deps.Wiring.Notifier() && o.Deps.Wiring.PushDevices
 }
 
 // IdentityOAuthInfo is what src/identity.rs, src/router.rs, src/mcp.rs and
@@ -995,6 +1024,10 @@ type IdentityOAuthInfo struct {
 func (o *APIOutput) Specs() []ParamInfo {
 	var specs []ParamInfo
 	for _, endpoint := range o.Endpoints {
+		if endpoint.ExportOf != nil {
+			// Its arguments are the list's, which has their statics.
+			continue
+		}
 		specs = append(specs, endpoint.PathArgs...)
 		specs = append(specs, endpoint.QueryArgs...)
 		if endpoint.Filter != nil {
@@ -1291,7 +1324,14 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 	graphSets := make(map[string]*GraphSetInfo)
 	filterTableCache := make(map[string]*rustDBTableCache)
 	var err error
+	var repeating []apigen.EndpointInfo
 	for _, endpoint := range implemented {
+		// A batch and an export are bound to what they repeat below (#819,
+		// #820).
+		if repeats(endpoint) != "" {
+			repeating = append(repeating, endpoint)
+			continue
+		}
 		// The Go router decrypts an encrypted operation's body with the
 		// configured PayloadDecryptor before it parses it. The Rust router
 		// has no such step and would hand the envelope to the implementation
@@ -1385,6 +1425,27 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 			output.FilterCopies = append(output.FilterCopies, fc)
 		}
 	}
+	for _, endpoint := range repeating {
+		info := endpointInfo(endpoint, output.HasServiceCallers)
+		applyEndpointTenancy(schema, endpoint, &info)
+		output.HasAuth = output.HasAuth || info.RequiresAuth
+		if err := output.repeated(endpoint, &info); err != nil {
+			return nil, err
+		}
+		if info.ExportOf == nil {
+			if err := b.params(endpoint, &info); err != nil {
+				return nil, err
+			}
+			if fc, ok := buildRustFilterCopy(schema, output.databases, opts.AuthDB, endpoint, info, filterTableCache); ok {
+				output.FilterCopies = append(output.FilterCopies, fc)
+			}
+		}
+		output.HasControls = output.HasControls || info.HasControls()
+		if !info.RouterServed() {
+			namespaceSet[info.Namespace] = struct{}{}
+		}
+		output.Endpoints = append(output.Endpoints, info)
+	}
 	// The runtime's handlers decode their own arguments, so a user model's
 	// operation has no Args struct.
 	for _, endpoint := range identityOps {
@@ -1401,6 +1462,8 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		}
 		if output.Identity != nil {
 			output.Identity.ExternalSignIn = apigen.ExternalUsers(api.Provider)
+			output.Identity.Directory = apigen.DirectoryUsers(api.Provider)
+			output.Identity.DirectoryTeams = opts.AuthDB.TeamTable() != nil
 		}
 	}
 	if rustProvider, ok := api.Provider.(apigen.RustAuthProvider); ok {

@@ -52,6 +52,7 @@ type (
 	TypeScriptAuthProvider = apigen.TypeScriptAuthProvider
 	RustAuthProvider       = apigen.RustAuthProvider
 	ExternalUserProvider   = apigen.ExternalUserProvider
+	DirectoryUserProvider  = apigen.DirectoryUserProvider
 )
 
 const (

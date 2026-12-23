@@ -112,10 +112,22 @@ func (o *APIOutput) TablesMerge() bool {
 // TablesRequireCaller reports whether the handler factory of a table
 // operation of the view checks for a caller itself
 // (routeData.TableRequiresCaller): tables.go then holds requireTableCaller.
+// A batch (#819) or an export (#820) of one checks as it does.
 func (o *APIOutput) TablesRequireCaller() bool {
-	return slices.ContainsFunc(o.TableEndpoints, func(ep EndpointInfo) bool {
-		return newRouteData(o, ep).TableRequiresCaller()
-	})
+	requires := func(ep EndpointInfo) bool { return newRouteData(o, ep).TableRequiresCaller() }
+	return slices.ContainsFunc(o.TableEndpoints, requires) || slices.ContainsFunc(o.RepeatedEndpoints, requires)
+}
+
+// ExportRechecks reports whether the route is an export (#820) that lets
+// some callers in and not others, whom it checks again before each page.
+func (r routeData) ExportRechecks() bool {
+	return r.ExportOf != nil && (r.RequiresAuth || r.ServiceCallers != nil)
+}
+
+// HasExportRechecks reports whether an export of the API checks its caller
+// before each page.
+func (o *APIOutput) HasExportRechecks() bool {
+	return slices.ContainsFunc(o.RepeatedEndpoints, func(ep EndpointInfo) bool { return newRouteData(o, ep).ExportRechecks() })
 }
 
 // tableDatabase is the database the endpoints' table operations read and
@@ -179,6 +191,7 @@ type TablesInfo struct {
 	UsesPaging          bool
 	UsesContains        bool
 	UsesTexts           bool
+	UsesStates          bool
 	UsesMembers         bool
 	UsesStateTransition bool
 	// UsesLiveParents: an operation sits under a parent whose table keeps
@@ -318,13 +331,13 @@ type tableBuilder struct {
 	operation string
 
 	// helperPrefix overrides the "table" prefix on generated filter helper
-	// functions (Text, Texts, Time, Times, Contains) when emitting
-	// filters.go beside tables.go (D112).
+	// functions (Text, Texts, State, States, Time, Times, Contains) when
+	// emitting filters.go beside tables.go (D112).
 	helperPrefix string
 }
 
 // helperName returns the generated filter helper name for suffix ("Text",
-// "Texts", "Time", "Times", "Contains"), defaulting to the "table" prefix.
+// "Texts", "State", "States", "Time", "Times", "Contains"), defaulting to the "table" prefix.
 func (b *tableBuilder) helperName(suffix string) string {
 	if b.helperPrefix != "" {
 		return b.helperPrefix + suffix
@@ -2428,6 +2441,16 @@ func (b *tableBuilder) filterOf(owner string, view *tableView, field FilterField
 		if field.Value.IsInt || field.Value.IsFloat || field.Value.IsBool || field.Value.IsUUID || field.Value.IsDateTime {
 			return "", nil, b.unfiltered(owner, view, field, column)
 		}
+		if enum := b.output.Deps.StateEnums[view.model.Type][column.Field]; enum != "" {
+			filterType = "StateFilter[orm." + enum + "]"
+			convert = func(expr string, list bool) string {
+				b.info.UsesStates = true
+				if list {
+					return b.helperName("States") + "[orm." + enum + "](" + expr + ")"
+				}
+				return b.helperName("State") + "[orm." + enum + "](" + expr + ")"
+			}
+		}
 	case sqlutil.FilterDate:
 		filterType, convert = "DateFilter", text
 	case sqlutil.FilterDecimal:
@@ -3525,6 +3548,8 @@ func (b *tableBuilder) upsert(owner string, h *TableHandler, result, body *table
 // request it let through with no caller, where an operation it wrote would
 // run its implementation.
 func (r routeData) TableRequiresCaller() bool {
-	return r.ServedTable() != nil && r.Output != nil && !r.Output.AuthWired() &&
+	served := r.ServedTable() != nil ||
+		(r.BatchOf != nil && r.BatchOf.ServedTable() != nil) || r.ExportOf != nil
+	return served && r.Output != nil && !r.Output.AuthWired() &&
 		r.RequiresAuth && len(r.RequiredPerms) == 0 && r.ServiceCallers == nil
 }

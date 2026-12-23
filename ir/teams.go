@@ -36,6 +36,21 @@ const (
 	TeamMemberCreatedAtField = "createdAt"
 )
 
+// The fields the loader adds to a @team and a @teamMembers table when the
+// project's auth provider syncs its users from the issuer's directory
+// (#1323). A row whose directorySyncedAt is set is the directory's: only
+// the sync writes it, or the members of a team that has it.
+const (
+	// TeamNameField is the @team table's text field a directory's group
+	// keeps its display name in.
+	TeamNameField = "name"
+	// TeamDirectoryExternalIDField is the group's id at the issuer, unique.
+	TeamDirectoryExternalIDField = "directoryExternalId"
+	// TeamDirectorySyncedAtField is when the sync last wrote the row, null
+	// for a row of the app's own. Both tables have it.
+	TeamDirectorySyncedAtField = "directorySyncedAt"
+)
+
 // TeamMemberFields are the fields of a @teamMembers table beside its key,
 // in order.
 var TeamMemberFields = []string{TeamMemberTeamField, TeamMemberMemberField, TeamMemberCreatedAtField}

@@ -18,7 +18,9 @@ repositories, and the handlers of its table operations (table-routes.ts,
 D106), which read and write a table's rows through the repositories they
 are handed, and the handlers of its graph operations (graph-routes.ts,
 D138), which run a version graph's operations through the graph's facade
-they are handed. It also holds what a generated server's
+they are handed, and the handlers of the routes added beside these: a
+batch (batch-routes.ts, #819) and an export (export-routes.ts, #820). It
+also holds what a generated server's
 entrypoint reads (D51): the readers of the config fields a stack derives
 (stackconfig.ts), which map a loaded credential onto those sources, the
 JSON-lines logger, and the provider-neutral Bucket an API's Deps holds per
@@ -426,6 +428,9 @@ export type {
   SignedTokenSourceOptions,
   TokenFileSourceOptions,
 } from './credentials.js';
+export { batchCheck, batchOperation } from './batch-routes.js';
+export type { BatchOperation, BatchProblem, BatchResult, BatchRow } from './batch-routes.js';
+export { EXPORT_CONTENT_TYPE, exportStream } from './export-routes.js';
 export { behaviorCaller, behaviorOperation, behaviorParams, behaviorPreconditions, principalCaller } from './behavior-routes.js';
 export type { BehaviorCaller, BehaviorCallerOptions } from './behavior-routes.js';
 export {

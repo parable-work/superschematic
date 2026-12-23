@@ -640,7 +640,7 @@ handler puts the caller on `ctx.principal`, where an `@requireOwnership`
 implementation checks that it owns the resource. With `auth_provider =
 "oidc"`, the crate's `auth_provider` module builds one,
 `OidcAuthenticator`, over tokens an OpenID Connect issuer signs, and with
-`users = "login"` the `IdentityAuthenticator` takes those tokens
+`users = "login"` or `"directory"` the `IdentityAuthenticator` takes those tokens
 ([OpenID Connect sign-in](/superschematic/guides/oidc/)).
 
 When an operation declares `@requireService` or `@allowService` (D37),

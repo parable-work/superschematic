@@ -43,6 +43,12 @@ type BehaviorOperationsConfig struct {
 	// ones (Operations > Behaviors > set-level), so a set or behavior can
 	// be hidden while selectively exposing individual operations.
 	MCP *BehaviorOperationsMCP `json:"mcp,omitempty" yaml:"mcp,omitempty"`
+
+	// Batch adds a second route beside each operation it names, which runs
+	// it once for each id of a request in one transaction (#819), keyed as
+	// MCP.Operations is: by "<use>.<op>" ("status.transition") or by the
+	// expanded operation's name ("statusTransition").
+	Batch map[string]*BatchConfig `json:"batch,omitempty" yaml:"batch,omitempty"`
 }
 
 // BehaviorOperationsMCP configures MCP visibility and invocation policy for

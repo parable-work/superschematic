@@ -23,6 +23,8 @@ pub mod audit;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub mod audit_store;
 mod auth;
+// An operation run once for each id a request names (#819).
+pub mod batch;
 mod body;
 // The provider-neutral interface of a bucket an API lists (D54).
 pub mod bucket;
@@ -42,6 +44,8 @@ pub mod download;
 /// `ServingWriteGuard` runtime primitive (#926).
 pub mod erasure;
 mod error;
+// Every row of a list, streamed as lines (#820).
+pub mod export;
 // The filters of a list operation (FilterBy, D106): the router's reader,
 // and the typed filter an implementation takes.
 pub mod filter;

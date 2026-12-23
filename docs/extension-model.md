@@ -2284,7 +2284,7 @@ provider-neutral `keysig` runtime modules, while leaving `session`-provider
 projects untouched. The official `oidc` extension (`extensions/oidc`) does the
 same over the `oidc` and `perceptions` runtime modules, with
 `[extension.oidc]`'s values, and its `Analyze` turns the identity runtime off
-unless `users = "login"`.
+unless `users` is `"login"` or `"directory"`.
 
 A provider whose issuer signs the project's users in may implement
 `registry.ExternalUserProvider` (`ExternalUsers() bool`, #1323). While it
@@ -2299,6 +2299,25 @@ answers true:
   file exports `externalSignIn(env)` and its Rust one `external_sign_in()`,
   which the generated identity service authenticates with;
 - the Go server refuses the API, having no such sign-in.
+
+A provider whose issuer's directory creates those users also implements
+`registry.DirectoryUserProvider` (`DirectoryUsers() bool`, #1323). While it
+answers true:
+
+- the loader adds `deactivatedAt` and `removedAt` to `UserExternalIdentity`,
+  and, in a schema with a `@team` table, `directoryExternalId` and
+  `directorySyncedAt` to it, `directorySyncedAt` to its members' table, and
+  the `DirectorySync` table; sqlgen writes the triggers that let only a
+  transaction with a `DirectorySync` row write a marked one;
+- a schema with a `@tenant` table, or a `User` whose key is no UUID, fails
+  the load;
+- the sign-in the provider's files export has the directory's settings
+  (`ExternalSignIn.directory` in TypeScript, `ExternalSignIn::directory` in
+  Rust), its issuer and its SCIM secret; the identity service then creates
+  no user at a sign-in;
+- the generated routers mount the SCIM routes, and the API package has
+  `syncDirectory`. Both write through the core's `UserDirectory`, so a
+  provider brings the settings and no routes.
 D15 records the core/runtime split.
 
 ## 9. What the core registers

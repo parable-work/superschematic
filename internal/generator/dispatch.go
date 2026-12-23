@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/envgen"
 	"github.com/parable-work/superschematic/internal/generator/gosdkgen"
@@ -1295,7 +1296,8 @@ func (m *runMemo) buildAPIOutput() (*apigen.APIOutput, error) {
 		// operation that updates a row of their table, which the core
 		// checks on the write (D104).
 		WritePermissions: func(op *ir.FieldDef) []string {
-			return behaviorops.WritePermissions(r.Schema, op, deps)
+			// A batch checks what the operation it repeats does (#819).
+			return behaviorops.WritePermissions(r.Schema, r.Schema.RepeatedOperation(op), deps)
 		},
 		ConformanceTrace: r.Outputs.APIConformanceTrace(),
 	})
@@ -1501,6 +1503,9 @@ func (r run) goDeps(output *apigen.APIOutput) (apigen.DepsInfo, []*ir.Schema, er
 		deps.ORMModule = r.Options.Naming.GoORMModule(db)
 		deps.VersionGraph = apigen.DeclaresVersionGraph(schema)
 		deps.Rules = apigen.DeclaresTableBehaviors(schema)
+		if deps.StateEnums, err = behaviortypes.FieldEnumNames(schema, r.Registry); err != nil {
+			return deps, nil, fmt.Errorf("generator: the state fields of %s: %w", db, err)
+		}
 		deps.Queues = len(schema.Queues()) > 0
 		deps.Signals = declaresBehaviorSignals(schema)
 		deps.Access, deps.AccessHeld, deps.AccessLog = apigen.DeclaresAccess(schema)

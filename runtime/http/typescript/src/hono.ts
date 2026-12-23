@@ -17,6 +17,9 @@ import {
 } from './conformance.js';
 import { OperationResult, envelopeResponse, requestIdOf } from './envelope.js';
 import type { OperationSpec, RequestContext, ResponseHeaders } from './operation.js';
+import { AnsweredFailure, type FailureAnswer } from './batch-routes.js';
+import { exportStream } from './export-routes.js';
+import type { Page, PageRequest, PageSpec } from './page.js';
 import { decodeJsonParam, decodeParams } from './params.js';
 import {
   HttpProblem,
@@ -413,7 +416,15 @@ export type ManualRouteCheck<E extends Env = Env> = (
   ctx: RequestContext
 ) => void | Response | HttpProblem | Promise<void | Response | HttpProblem>;
 
-export type OperationHandler = ((ctx: RequestContext, request: DecodedRequest) => Promise<unknown>) & {
+/**
+ * Establishes the caller of a request anew, as its route did, for an answer
+ * that goes on after the check that let it begin: the request's binding, the
+ * service step and the end-user step with its permission gate. It sets
+ * ctx.principal and ctx.serviceCaller, and throws the route's 401 or 403.
+ */
+export type RecheckCaller = () => Promise<void>;
+
+export type OperationHandler = ((ctx: RequestContext, request: DecodedRequest, recheck?: RecheckCaller) => Promise<unknown>) & {
   /** Optional dry-run pre-check invoked by checkRoute (D98, #675). */
   readonly check?: OperationPrecheck;
 };
@@ -854,6 +865,8 @@ function httpExceptionResponse(error: HTTPException, requestId: string): Respons
 }
 
 async function failureResponse(error: unknown, ctx: RequestContext, options: RouterRuntimeOptions): Promise<Response> {
+  // Answered already, by this function, for a row of a batch (#819).
+  if (error instanceof AnsweredFailure) return error.response;
   if (error instanceof HTTPException) {
     return httpExceptionResponse(error, ctx.requestId);
   }
@@ -1331,6 +1344,18 @@ export function mountOperation<E extends Env>(
   app.on(spec.method, path, c =>
     runRoute(c, spec, options, steps, async ctx => {
       const request = await decode(ctx, spec);
+      const recheckAuth: RecheckCaller = async () => {
+        // The binding anew (#1094, #1097), so the run that follows is
+        // the caller's as it is now, not as the stream opened.
+        await bindRequest(c, ctx, options);
+        let standsIn = false;
+        if (options.authenticateService || spec.service) {
+          standsIn = await establishServiceCaller(ctx, options);
+        }
+        if (!standsIn && !spec.auth.public && spec.auth.required) {
+          await establishCaller(ctx, options);
+        }
+      };
       if (spec.subscribable && options.subscriptionsSse !== false && acceptsEventStream(ctx.headers)) {
         const hub = subscriptionHubOf(options);
         const clientSignal = disconnectSignal(c);
@@ -1341,18 +1366,7 @@ export function mountOperation<E extends Env>(
           hub,
           signal: clientSignal,
           permissionMatcher: options.permissionMatcher ?? hasAnyPermission,
-          recheckAuth: async () => {
-            // The binding anew (#1094, #1097), so the run that follows is
-            // the caller's as it is now, not as the stream opened.
-            await bindRequest(c, ctx, options);
-            let standsIn = false;
-            if (options.authenticateService || spec.service) {
-              standsIn = await establishServiceCaller(ctx, options);
-            }
-            if (!standsIn && !spec.auth.public && spec.auth.required) {
-              await establishCaller(ctx, options);
-            }
-          },
+          recheckAuth,
           run: () => handler(ctx, request),
           onError: options.onError,
           logger: options.logger,
@@ -1360,7 +1374,7 @@ export function mountOperation<E extends Env>(
           ...(options.subscriptionsMaxQueueBytes !== undefined ? { maxQueueBytes: options.subscriptionsMaxQueueBytes } : {}),
         });
       }
-      return successResponse(await withCaller(ctx.principal, () => handler(ctx, request)), ctx.requestId, spec, ctx.raw, ctx.responseHeaders);
+      return successResponse(await withCaller(ctx.principal, () => handler(ctx, request, recheckAuth)), ctx.requestId, spec, ctx.raw, ctx.responseHeaders);
     })
   );
   const precheck = mount.check ?? options.operationChecks?.[spec.name] ?? handler.check;
@@ -1418,6 +1432,35 @@ export function mountManualOperation<E extends Env>(
     prepare(ctx);
     if (precheck) return withCaller(ctx.principal, () => precheck(c, ctx));
   });
+}
+
+/**
+ * The answer of a generated export (#820): every row read answers, a page
+ * at a time, as lines (exportStream), a failure told as the route tells it.
+ * recheck, which the route hands its handler, runs before each page after
+ * the first, which then is the caller's as it is now.
+ */
+export function exportOperation(
+  ctx: RequestContext,
+  options: RouterRuntimeOptions,
+  spec: PageSpec,
+  read: (page: PageRequest) => Promise<Page<unknown>>,
+  recheck?: RecheckCaller
+): Promise<Response> {
+  return exportStream(
+    ctx,
+    spec,
+    async page => {
+      if (page.cursor !== undefined) await recheck?.();
+      return withCaller(ctx.principal, () => read(page));
+    },
+    failureAnswer(ctx, options)
+  );
+}
+
+/** How the route of ctx answers a failure, for a batch (#819) and an export (#820), which read a failure of their own before the route does. */
+export function failureAnswer(ctx: RequestContext, options: RouterRuntimeOptions): FailureAnswer {
+  return error => failureResponse(error, ctx, options);
 }
 
 /** A notFound handler for the application root: the problem envelope with code not_found. */

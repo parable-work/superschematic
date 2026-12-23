@@ -14,6 +14,9 @@ use serde_json::Value;
 
 use crate::database_types;
 {{ .TablesInterfacesUse }}
+{{- if .TableBatches }}
+use crate::runtime::batch::{Batch, BatchResult};
+{{- end }}
 use crate::runtime::orm::routes::{ {{- if .TablesReadInput }}input_of, {{ end }}TableOperation, TableRequest};
 {{- if .TablesFilter }}
 use crate::runtime::orm::{{ if eq (len .TableFilterShapes) 1 }}{{ index .TableFilterShapes 0 }}{{ else }}{ {{- join .TableFilterShapes ", " -}} }{{ end }};
@@ -96,6 +99,17 @@ fn operation(
 }
 
 {{- range .TableEndpoints }}
+{{- if .Batched }}
+
+/// {{ .Namespace }}.{{ .Name }}, which its batch runs too (#819).
+fn {{ .SnakeName }}_operation() -> Result<&'static TableOperation, ApiError> {
+    static OPERATION: OnceLock<Result<TableOperation, String>> = OnceLock::new();
+    operation(
+        &OPERATION,
+        {{ .Table.Literal }},
+    )
+}
+{{- end }}
 
 /// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ rustDocLine .Path }}`): {{ .Table.Article }} of {{ .Table.Type }}.
 pub(crate) async fn {{ .SnakeName }}(
@@ -112,11 +126,15 @@ pub(crate) async fn {{ .SnakeName }}(
     raw: Option<Value>,
 {{- end }}
 ) -> Result<{{ if .Table.List }}Page<Value>{{ else }}Value{{ end }}, ApiError> {
+{{- if .Batched }}
+    let operation = {{ .SnakeName }}_operation()?;
+{{- else }}
     static OPERATION: OnceLock<Result<TableOperation, String>> = OnceLock::new();
     let operation = operation(
         &OPERATION,
         {{ .Table.Literal }},
     )?;
+{{- end }}
 {{- $mut := or .Table.Path .Table.Filter }}
     let {{ if $mut }}mut {{ end }}request = TableRequest {
 {{- if .Table.Input }}
@@ -157,5 +175,46 @@ pub(crate) async fn {{ .SnakeName }}(
 {{- end }}
     let outcome = tables.serve(operation, principal, request).await?;
     outcome.{{ if .Table.List }}page{{ else }}row{{ end }}()
+}
+{{- end }}
+{{- range .TableBatches }}
+{{- $of := .BatchOf }}
+{{- $parents := .BatchParents }}
+
+/// {{ .Namespace }}.{{ .Name }} (`{{ toUpper .Method }} {{ rustDocLine .Path }}`): {{ $of.Name }} once for each id of
+/// the request (#819).
+pub(crate) async fn {{ .SnakeName }}(
+    tables: &Tables,
+    principal: Option<Principal>,
+    service_caller: Option<ServiceCaller>,
+{{- if $.HasTenancy }}
+    tenant: Option<TenantContext>,
+{{- end }}
+    args: {{ .ArgsName }},
+{{- if .TakesRawInput }}
+    raw: Option<Value>,
+{{- end }}
+) -> Result<BatchResult, ApiError> {
+    let operation = {{ $of.SnakeName }}_operation()?;
+    let batch = Batch::new({{ rustString $of.Name }}, &args.input.ids, &args.input.on_error)?;
+    let {{ if $parents }}mut {{ end }}request = TableRequest {
+{{- if .TakesRawInput }}
+        input: Some(input_of(
+            &args.input.input,
+            raw.as_ref().and_then(|raw| raw.get("input")),
+        )?),
+{{- end }}
+        service_caller,
+{{- if $.HasTenancy }}
+        tenant,
+{{- end }}
+        ..TableRequest::default()
+    };
+{{- range $parents }}
+    request.path_arg("{{ .Name }}", &args.{{ .Field }})?;
+{{- end }}
+    tables
+        .serve_batch(operation, principal, request, {{ rustString .BatchKey }}, batch)
+        .await
 }
 {{- end }}

@@ -1,4 +1,5 @@
 import { currentTenant, withSystemBypass } from '../tenancy.js';
+import type { DirectorySettings } from './directory.js';
 import { identityForbidden, pendingApproval } from './errors.js';
 import { isStoreError, type ExternalSubject, type ExternalUserRecord, type IdentityStore, type LoginIdentityTrust, type StoredUser } from './store.js';
 import type { Transport } from './token.js';
@@ -8,7 +9,9 @@ Users an OIDC issuer signs in (#1323). The project's auth provider verifies
 the request's credential and says who the token is about (ExternalSignIn,
 ExternalCaller); ExternalUsers finds their row in the User table by the
 issuer and the subject, creates it at their first sign-in, and keeps its
-login and name as the token has them. The caller's permissions are the
+login and name as the token has them. When the issuer's directory keeps the
+users (ExternalSignIn.directory), it alone creates them and writes their
+login and name, and a caller with no row is refused. The caller's permissions are the
 token's. The row decides who they are, and whether they may call at all: it
 is read on every request, so a user an administrator disables is refused at
 the next one, whatever their token or cookie says.
@@ -49,6 +52,12 @@ export interface ExternalSignIn {
    * signs in as that user, when the issuer verified the address.
    */
   readonly linkByEmail: boolean;
+  /**
+   * The issuer's directory, when it creates the users: a sign-in then
+   * finds a row or is refused, and linkByEmail is the directory's to act
+   * on. Absent when a first sign-in creates its user.
+   */
+  readonly directory?: DirectorySettings;
   /** The caller the credential is about, null for a request with none; a credential that does not verify is a 401 problem. */
   authenticate(credentials: ExternalCredentials): Promise<ExternalCaller | null>;
 }
@@ -66,6 +75,8 @@ export interface ExternalUsersOptions {
   /** The trust a login's email identity is written with (#815); unverified when absent. */
   readonly identityTrust?: LoginIdentityTrust;
   readonly now?: () => Date;
+  /** Whether the issuer's directory creates the users and writes their login and name, and no sign-in does. */
+  readonly directory?: boolean;
 }
 
 /**
@@ -90,6 +101,7 @@ const FIRST_SIGN_IN_WITHOUT_EMAIL = 'A first sign-in needs an email address, and
 const FIRST_SIGN_IN_BAD_EMAIL = "A first sign-in needs an email address, and this project does not accept the token's email claim as a login";
 const EMAIL_TAKEN = "A user has the token's email address as their login already, and this sign-in is not linked to them";
 const CLIENT_TOKEN = "The token is a client's own, and only a person signs in as a user";
+const NOT_IN_DIRECTORY = "The issuer's directory has not added the user here";
 const DISABLED = 'The user is disabled';
 
 /** Finds, creates and updates the users an external issuer signs in. */
@@ -98,6 +110,7 @@ export class ExternalUsers {
   private readonly linkByEmail: boolean;
   private readonly identityTrust: LoginIdentityTrust;
   private readonly now: () => Date;
+  private readonly directory: boolean;
   private readonly seen = new Map<string, SeenClaims>();
 
   constructor(options: ExternalUsersOptions) {
@@ -108,6 +121,7 @@ export class ExternalUsers {
     this.linkByEmail = options.linkByEmail;
     this.identityTrust = options.identityTrust ?? 'unverified';
     this.now = options.now ?? (() => new Date());
+    this.directory = options.directory === true;
   }
 
   /**
@@ -116,7 +130,9 @@ export class ExternalUsers {
    * address or name, and keeps the old address when the new one is another
    * user's login. A first sign-in without an address, one whose address is
    * the login of a user it may not be linked to, a client's own token, and
-   * a user who is disabled or waits for approval are 403.
+   * a user who is disabled or waits for approval are 403. Under a
+   * directory, so is any caller with no row, and the row stays as the
+   * directory wrote it.
    */
   async resolve(caller: ExternalCaller): Promise<ExternalUser> {
     if (caller.client) throw identityForbidden(CLIENT_TOKEN);
@@ -129,6 +145,7 @@ export class ExternalUsers {
     if (lastSeenAt === null || now.getTime() - lastSeenAt.getTime() >= interval) {
       await this.store.touchExternalIdentity!(external, now, new Date(now.getTime() - interval));
     }
+    if (this.directory) return { id: user.id, login: user.login, name: user.name };
     const { login, name } = await this.update(user, caller, now);
     return { id: user.id, login, name };
   }
@@ -144,6 +161,7 @@ export class ExternalUsers {
 
   /** The user of a subject no user has yet: a new one, or the one whose verified address it is. */
   private async signUp(caller: ExternalCaller, external: ExternalSubject, now: Date): Promise<ExternalUserRecord> {
+    if (this.directory) throw identityForbidden(NOT_IN_DIRECTORY);
     if (caller.email === undefined) throw identityForbidden(FIRST_SIGN_IN_WITHOUT_EMAIL);
     let refusal: unknown;
     try {

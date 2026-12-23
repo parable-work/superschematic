@@ -302,6 +302,17 @@ CREATE POLICY {{ pgQuote $rls.PolicyName }} ON {{ $rls.QuotedTableName }}
 {{ $clear.Trigger.SQL }};
 {{- end }}
 {{- end }}
+{{- if .DirectoryGuards }}
+
+-- Create the functions and triggers that keep the teams of the issuer's
+-- directory, and their members, to the directory sync's writes (#1323)
+{{- range $guard := .DirectoryGuards }}
+
+{{ $guard.FunctionSQL }};
+
+{{ $guard.Trigger.SQL }};
+{{- end }}
+{{- end }}
 {{- if .AuditImmutabilities }}
 
 -- Create the functions and triggers that enforce append-only immutability on

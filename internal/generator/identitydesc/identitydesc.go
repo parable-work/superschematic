@@ -58,6 +58,64 @@ type Descriptor struct {
 	// unless the project's auth provider signs its users in, which is what
 	// adds the table.
 	ExternalIdentity *ExternalIdentity `json:"externalIdentity,omitempty"`
+	// Directory is the tables the directory sync keeps teams in (#1323).
+	// Nil unless the issuer's directory creates the project's users and the
+	// schema has a @team table.
+	Directory *Directory `json:"directory,omitempty"`
+}
+
+// Directory is the @team and @teamMembers tables of a schema whose teams an
+// issuer's directory keeps some of (#1323), and the DirectorySync table,
+// which holds a row while the sync writes them.
+type Directory struct {
+	Team       DirectoryTeam       `json:"team"`
+	TeamMember DirectoryTeamMember `json:"teamMember"`
+	Sync       DirectorySync       `json:"sync"`
+}
+
+// DirectoryTeam is the @team table: its key, the name a group's display
+// name is kept in and that field's scalar, and the two columns the sync
+// marks a team of the directory's with.
+type DirectoryTeam struct {
+	Table      string               `json:"table"`
+	NameScalar string               `json:"nameScalar"`
+	Columns    DirectoryTeamColumns `json:"columns"`
+}
+
+// DirectoryTeamColumns are the @team table's columns the sync reads and
+// writes.
+type DirectoryTeamColumns struct {
+	Key        string `json:"key"`
+	Name       string `json:"name"`
+	ExternalID string `json:"externalId"`
+	SyncedAt   string `json:"syncedAt"`
+}
+
+// DirectoryTeamMember is the @teamMembers table.
+type DirectoryTeamMember struct {
+	Table   string                     `json:"table"`
+	Columns DirectoryTeamMemberColumns `json:"columns"`
+}
+
+// DirectoryTeamMemberColumns are every column of the @teamMembers table.
+type DirectoryTeamMemberColumns struct {
+	ID        string `json:"id"`
+	Team      string `json:"team"`
+	Member    string `json:"member"`
+	CreatedAt string `json:"createdAt"`
+	SyncedAt  string `json:"syncedAt"`
+}
+
+// DirectorySync is the DirectorySync table.
+type DirectorySync struct {
+	Table   string               `json:"table"`
+	Columns DirectorySyncColumns `json:"columns"`
+}
+
+// DirectorySyncColumns are every column of the DirectorySync table.
+type DirectorySyncColumns struct {
+	ID        string `json:"id"`
+	StartedAt string `json:"startedAt"`
 }
 
 // ExternalIdentity is the UserExternalIdentity table the loader adds when
@@ -76,6 +134,10 @@ type ExternalIdentityColumns struct {
 	Subject    string `json:"subject"`
 	CreatedAt  string `json:"createdAt"`
 	LastSeenAt string `json:"lastSeenAt"`
+	// DeactivatedAt and RemovedAt are present when the issuer's directory
+	// creates the project's users, and only then.
+	DeactivatedAt string `json:"deactivatedAt,omitempty"`
+	RemovedAt     string `json:"removedAt,omitempty"`
 }
 
 // Tenancy describes a DB schema's @tenant table and optional @tenantMembers
@@ -400,9 +462,63 @@ func describeExternalIdentity(schema *ir.Schema, userTable *ir.TypeDef) (*Extern
 			LastSeenAt: external.column(external.field(ir.IdentityExternalIdentityLastSeenAtField)),
 		},
 	}
+	if external.optionalField(ir.IdentityExternalIdentityRemovedAtField) != nil {
+		out.Columns.DeactivatedAt = external.column(external.field(ir.IdentityExternalIdentityDeactivatedAtField))
+		out.Columns.RemovedAt = external.column(external.field(ir.IdentityExternalIdentityRemovedAtField))
+	}
 	if external.err != nil {
 		return nil, external.err
 	}
+	return out, nil
+}
+
+// describeDirectory describes the tables the directory sync keeps teams in,
+// or nothing when the loader added no DirectorySync (#1323).
+func describeDirectory(schema *ir.Schema) (*Directory, error) {
+	if td := schema.Types[ir.IdentityDirectorySyncTable]; td == nil || td.Origin != ir.OriginIdentity {
+		return nil, nil
+	}
+	syncTable, err := added(schema, ir.IdentityDirectorySyncTable)
+	if err != nil {
+		return nil, err
+	}
+	teamTable, memberTable := schema.TeamTable(), schema.TeamMembersTable()
+	team, member, sync := columnsOf(schema, teamTable), columnsOf(schema, memberTable), columnsOf(schema, syncTable)
+	name := team.field(ir.TeamNameField)
+	out := &Directory{
+		Team: DirectoryTeam{
+			Table: sqlutil.TableName(teamTable),
+			Columns: DirectoryTeamColumns{
+				Key:        team.column(team.key()),
+				Name:       team.column(name),
+				ExternalID: team.column(team.field(ir.TeamDirectoryExternalIDField)),
+				SyncedAt:   team.column(team.field(ir.TeamDirectorySyncedAtField)),
+			},
+		},
+		TeamMember: DirectoryTeamMember{
+			Table: sqlutil.TableName(memberTable),
+			Columns: DirectoryTeamMemberColumns{
+				ID:        member.column(member.key()),
+				Team:      member.relation(ir.TeamMemberTeamField, teamTable),
+				Member:    member.column(member.field(ir.TeamMemberMemberField)),
+				CreatedAt: member.column(member.field(ir.TeamMemberCreatedAtField)),
+				SyncedAt:  member.column(member.field(ir.TeamDirectorySyncedAtField)),
+			},
+		},
+		Sync: DirectorySync{
+			Table: sqlutil.TableName(syncTable),
+			Columns: DirectorySyncColumns{
+				ID:        sync.column(sync.key()),
+				StartedAt: sync.column(sync.field(ir.IdentityDirectorySyncStartedAtField)),
+			},
+		},
+	}
+	for _, c := range []*columns{team, member, sync} {
+		if c.err != nil {
+			return nil, c.err
+		}
+	}
+	out.Team.NameScalar = name.TypeRef.Name
 	return out, nil
 }
 
@@ -563,6 +679,9 @@ func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, 
 		return Descriptor{}, err
 	}
 	if d.ExternalIdentity, err = describeExternalIdentity(schema, userTable); err != nil {
+		return Descriptor{}, err
+	}
+	if d.Directory, err = describeDirectory(schema); err != nil {
 		return Descriptor{}, err
 	}
 

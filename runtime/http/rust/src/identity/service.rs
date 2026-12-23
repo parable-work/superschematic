@@ -23,6 +23,7 @@ use super::binding::{
 };
 use super::config::{Config, ConfigError};
 use super::cross_origin::{check_cross_origin, request_host};
+use super::directory::UserDirectory;
 use super::errors::{
     api_key_not_held, cross_origin, field_refusal, forbidden, internal, invalid_credentials,
     invalid_permissions, no_api_keys, no_role_proposals, not_covered, not_held, oauth_session_only,
@@ -111,6 +112,7 @@ pub struct Service {
     push_devices: Option<Arc<dyn PushDeviceRevoker>>,
     sign_in: Option<Arc<dyn ExternalSignIn>>,
     external_users: Option<Arc<ExternalUsers>>,
+    directory: Option<Arc<UserDirectory>>,
 }
 
 /// Reviewed role-edits policy (#625): when configured on a [`Service`],
@@ -995,6 +997,7 @@ impl Service {
             push_devices: None,
             sign_in: None,
             external_users: None,
+            directory: None,
         })
     }
 
@@ -1131,6 +1134,7 @@ impl Service {
     #[must_use]
     pub fn with_push_device_revoker(mut self, revoker: Arc<dyn PushDeviceRevoker>) -> Service {
         self.push_devices = Some(revoker);
+        self.bind_external_users();
         self
     }
 
@@ -1196,7 +1200,9 @@ impl Service {
     /// The service whose users `sign_in` signs in (#1323), which the
     /// project's auth provider makes. The service then authenticates with
     /// it alone: it refuses a session, an API key and an OAuth token of its
-    /// own. The store needs the `UserExternalIdentity` table.
+    /// own. The store needs the `UserExternalIdentity` table, and for a
+    /// sign-in with a [`ExternalSignIn::directory`] the columns the
+    /// directory sync writes.
     pub fn with_external_sign_in(
         mut self,
         sign_in: Arc<dyn ExternalSignIn>,
@@ -1206,6 +1212,9 @@ impl Service {
                 "signing users in with an external issuer needs the UserExternalIdentity table, which the store's identity descriptor does not name"
                     .to_owned(),
             ));
+        }
+        if sign_in.directory().is_some() {
+            UserDirectory::new(Arc::clone(&self.store), sign_in.as_ref())?;
         }
         self.sign_in = Some(sign_in);
         self.bind_external_users();
@@ -1217,11 +1226,32 @@ impl Service {
         self.external_users = self.sign_in.as_ref().map(|sign_in| {
             Arc::new(ExternalUsers::new(
                 Arc::clone(&self.store),
-                sign_in.link_by_email(),
+                sign_in.as_ref(),
                 self.identity_trust(),
                 Arc::clone(&self.clock),
             ))
         });
+        // with_external_sign_in refused a sign-in whose directory the store
+        // cannot keep, so a failure here is a sign-in without one.
+        self.directory = self
+            .sign_in
+            .as_ref()
+            .and_then(|sign_in| UserDirectory::new(Arc::clone(&self.store), sign_in.as_ref()).ok())
+            .map(|directory| {
+                let directory = directory
+                    .with_identity_trust(self.identity_trust())
+                    .with_clock(Arc::clone(&self.clock));
+                Arc::new(match &self.push_devices {
+                    Some(revoker) => directory.with_push_device_revoker(Arc::clone(revoker)),
+                    None => directory,
+                })
+            });
+    }
+
+    /// The users and teams the issuer's directory keeps, when it creates the
+    /// users (#1323).
+    pub fn directory(&self) -> Option<&Arc<UserDirectory>> {
+        self.directory.as_ref()
     }
 
     /// The users an external issuer signs in (#1323), `None` when the

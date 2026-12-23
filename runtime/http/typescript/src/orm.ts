@@ -2297,8 +2297,32 @@ export const ORM_MEMBERS: readonly string[] = ['actingUser', 'withUser', 'as', '
 /** The key an ORM and a transaction hold their dialect under, which no member name takes. */
 const ORM_DIALECT = Symbol.for('superschematic.orm.dialect');
 
+/** Why an ORM's database runs no transaction, on D1 (D182): what a batch is refused with (batch-routes.ts, #819). */
+const ORM_NO_TRANSACTIONS = Symbol.for('superschematic.orm.noTransactions');
+
 /** The key an ORM and a transaction hold their bound tenant and system-bypass flags under. */
 const ORM_TENANT = Symbol.for('superschematic.orm.tenant');
+
+/** The key an ORM in no transaction holds the query heldQuery runs under. */
+const ORM_HELD_QUERY = Symbol.for('superschematic.orm.heldQuery');
+
+/** The raw query of an ORM or a transaction, of a text and its values. */
+interface QueryShape {
+  query(text: string, values?: readonly unknown[]): Promise<OrmQueryResult<Record<string, unknown>>>;
+}
+
+/**
+ * Runs a statement the runtime writes itself over a database's tables, a
+ * read of references or of the search index, as a repository runs its own:
+ * on Postgres, outside a transaction, in one that sets the tenant, or the
+ * system's bypass, row-level security holds the rows to. A raw query sets
+ * neither. In a transaction it is the transaction's raw query, since the
+ * transaction set them when it began.
+ */
+export function heldQuery(orm: object, text: string, values: readonly unknown[]): Promise<OrmQueryResult<Record<string, unknown>>> {
+  const held = (orm as { [ORM_HELD_QUERY]?: QueryShape['query'] })[ORM_HELD_QUERY];
+  return held ? held(text, values) : (orm as QueryShape).query(text, values);
+}
 
 /** The key a transaction holds the behavior queues it has written messages to under (takeBehaviorWakes). */
 const ORM_WAKES = Symbol.for('superschematic.orm.behaviorWakes');
@@ -7766,6 +7790,7 @@ function txOf<R>(
   const query = queryOf(orm, runner, acting, keys);
   return withRowFeatures(orm, viewer, boundTenant, systemBypass, {
     [ORM_DIALECT]: orm.dialect ?? 'postgres',
+    [ORM_NO_TRANSACTIONS]: runner.sqlite?.noTransactions,
     [ORM_TENANT]: { tenant: boundTenant, bypass: systemBypass },
     [ORM_WAKES]: runner.wakes,
     ...repositories(orm, runner, acting, keys, rules, behaviorCaller, viewer, boundTenant, systemBypass),
@@ -7820,7 +7845,6 @@ function withRowFeatures<T extends object>(orm: OrmDefinition, viewer: Viewer, b
 
 function rowFeatureHost(orm: OrmDefinition, viewer: Viewer, boundTenant: TenantContext | undefined, systemBypass: boolean, target: object): RowFeatureHost {
   const self = target as unknown as Record<string, unknown> & {
-    query(text: string, values: readonly unknown[]): Promise<OrmQueryResult<Record<string, unknown>>>;
     transaction<T>(fn: (tx: object) => Promise<T>): Promise<T>;
     readonly actingUser: string | undefined;
   };
@@ -7830,7 +7854,7 @@ function rowFeatureHost(orm: OrmDefinition, viewer: Viewer, boundTenant: TenantC
     ...(orm.references ? { references: orm.references } : {}),
     ...(orm.attachments ? { attachments: orm.attachments } : {}),
     async query(text, values) {
-      const result = await self.query(text, values);
+      const result = await heldQuery(self, text, values);
       return { rows: result.rows, rowCount: result.rowCount ?? 0 };
     },
     repository: member => self[member] as ReturnType<RowFeatureHost['repository']>,
@@ -7940,7 +7964,13 @@ function ormWith<R>(
   const query = queryOf(orm, runner, acting, keys);
   return withRowFeatures(orm, viewer, boundTenant, systemBypass, {
     [ORM_DIALECT]: orm.dialect ?? 'postgres',
+    [ORM_NO_TRANSACTIONS]: pool.sqlite?.noTransactions,
     [ORM_TENANT]: { tenant: boundTenant, bypass: systemBypass },
+    [ORM_HELD_QUERY]: async (text: string, values: readonly unknown[]) => {
+      const local = tenantLocalConfig(orm, effectiveTenantOf(boundTenant, systemBypass));
+      if (!local) return query(text, values);
+      return inTransaction(pool, 'BEGIN', client => queryOf(orm, { ...runner, queryable: client, inTransaction: true }, acting, keys)<Record<string, unknown>>(text, values), local);
+    },
     ...repositories(orm, runner, acting, keys, rules, behaviorCaller, viewer, boundTenant, systemBypass),
     ...declaredQueries(orm, runner, viewer, boundTenant, systemBypass),
     get actingUser() {

@@ -1,0 +1,122 @@
+name: people-api
+kind: API
+imports:
+  - package: "@schemas/people-db"
+    types: [Team, TeamMember]
+scalars:
+  Identity.UUID:
+    name: Identity.UUID
+    languagePrimitive: string
+types:
+  TeamView:
+    name: TeamView
+    role: APIView
+    source: { target: people-db.Team }
+    fields:
+      - name: id
+        typeRef: { name: Identity.UUID }
+        required: true
+      - name: name
+        typeRef: { name: string }
+        required: true
+  TeamInput:
+    name: TeamInput
+    role: APIView
+    source: { target: people-db.Team }
+    fields:
+      - name: name
+        typeRef: { name: string }
+        required: true
+  TeamPatch:
+    name: TeamPatch
+    role: APIView
+    source: { target: people-db.Team }
+    fields:
+      - name: name
+        typeRef: { name: string }
+  MemberView:
+    name: MemberView
+    role: APIView
+    source: { target: people-db.TeamMember }
+    fields:
+      - name: id
+        typeRef: { name: Identity.UUID }
+        required: true
+      - name: member
+        typeRef: { name: Identity.UUID }
+        required: true
+  MemberInput:
+    name: MemberInput
+    role: APIView
+    source: { target: people-db.TeamMember }
+    fields:
+      - name: member
+        typeRef: { name: Identity.UUID }
+        required: true
+operationSets:
+  - name: Account
+    userSessions: { noLogin: true }
+    operations: []
+  - name: AccountAdmin
+    userAdministration: {}
+    operations: []
+  - name: Teams
+    operations:
+      - name: listTeams
+        typeRef: { name: TeamView, isArray: true }
+        required: true
+        httpMethod: GET
+        restPath: teams
+        permissions: [teams.write]
+        tableOperation: {}
+        page: { defaultLimit: 50, maxLimit: 50 }
+      - name: createTeam
+        typeRef: { name: TeamView }
+        required: true
+        httpMethod: POST
+        restPath: teams
+        permissions: [teams.write]
+        tableOperation: {}
+        arguments:
+          - name: input
+            typeRef: { name: TeamInput }
+            required: true
+      - name: updateTeam
+        typeRef: { name: TeamView }
+        required: true
+        httpMethod: PATCH
+        restPath: "teams/{id}"
+        permissions: [teams.write]
+        tableOperation: {}
+        arguments:
+          - name: id
+            typeRef: { name: Identity.UUID }
+            required: true
+          - name: input
+            typeRef: { name: TeamPatch }
+            required: true
+      - name: deleteTeam
+        typeRef: { name: TeamView }
+        required: true
+        httpMethod: DELETE
+        restPath: "teams/{id}"
+        permissions: [teams.write]
+        tableOperation: {}
+        arguments:
+          - name: id
+            typeRef: { name: Identity.UUID }
+            required: true
+      - name: addTeamMember
+        typeRef: { name: MemberView }
+        required: true
+        httpMethod: POST
+        restPath: "teams/{teamId}/members"
+        permissions: [teams.write]
+        tableOperation: {}
+        arguments:
+          - name: teamId
+            typeRef: { name: Identity.UUID }
+            required: true
+          - name: input
+            typeRef: { name: MemberInput }
+            required: true

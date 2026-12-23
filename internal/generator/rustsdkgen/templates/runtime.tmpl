@@ -1289,6 +1289,99 @@ fn parse_spki_public_key(public_key_pem: &str) -> Result<RsaPublicKey, SDKError>
     })
 }
 {{- end}}
+{{- if .HasExports}}
+
+/// The rows of an export (#820), as the server sends them:
+/// `while let Some(row) = rows.next().await`. An error is yielded once and
+/// ends it: the problem the server could not go on for (`SDKError::Api`),
+/// or a stream that was cut before its last line, so one that ends without
+/// an error had every row. Dropping it before the end ends the request.
+#[derive(Debug)]
+pub struct ExportRows<T> {
+    operation: &'static str,
+    /// The response, `None` once the export ended.
+    response: Option<reqwest::Response>,
+    /// What came and is not yet taken: `held[taken..]`, whose first
+    /// `searched` bytes hold no line end.
+    held: Vec<u8>,
+    taken: usize,
+    searched: usize,
+    rows: usize,
+    row: std::marker::PhantomData<fn() -> T>,
+}
+
+/// The last line of an export, which is no row.
+#[derive(serde::Deserialize)]
+struct ExportEnd {
+    #[serde(rename = "$end")]
+    end: Option<Value>,
+    #[serde(rename = "$error")]
+    error: Option<Value>,
+}
+
+impl<T: serde::de::DeserializeOwned> ExportRows<T> {
+    /// The rows `stream` holds, the body of `operation`.
+    pub fn new(operation: &'static str, stream: BinaryStream) -> Self {
+        Self {
+            operation,
+            response: Some(stream.response),
+            held: Vec::new(),
+            taken: 0,
+            searched: 0,
+            rows: 0,
+            row: std::marker::PhantomData,
+        }
+    }
+
+    /// The next row, or the error that ends the export; `None` after the
+    /// last row and after an error.
+    pub async fn next(&mut self) -> Option<Result<T, SDKError>> {
+        let next = self.read().await.transpose();
+        if !matches!(next, Some(Ok(_))) {
+            self.response = None;
+        }
+        next
+    }
+
+    async fn read(&mut self) -> Result<Option<T>, SDKError> {
+        let Some(response) = self.response.as_mut() else {
+            return Ok(None);
+        };
+        let line = loop {
+            let from = self.taken + self.searched;
+            if let Some(at) = self.held[from..].iter().position(|byte| *byte == b'\n') {
+                let line = self.taken..from + at;
+                self.taken = line.end + 1;
+                self.searched = 0;
+                break line;
+            }
+            self.held.drain(..self.taken);
+            self.taken = 0;
+            self.searched = self.held.len();
+            match response.chunk().await? {
+                Some(chunk) => self.held.extend_from_slice(&chunk),
+                None => {
+                    return Err(SDKError::contract(format!("{} was cut after {} rows", self.operation, self.rows)));
+                }
+            }
+        };
+        let line = &self.held[line];
+        // No row's field starts with a dollar sign.
+        if !line.starts_with(b"{\"$") {
+            self.rows += 1;
+            return Ok(Some(serde_json::from_slice(line)?));
+        }
+        match serde_json::from_slice(line)? {
+            ExportEnd { error: Some(problem), .. } => {
+                let status = problem.get("status").and_then(Value::as_u64).and_then(|status| status.try_into().ok());
+                Err(SDKError::api(status.unwrap_or(500), response.headers(), &problem.to_string()))
+            }
+            ExportEnd { end: Some(_), .. } => Ok(None),
+            _ => Err(SDKError::contract(format!("{} sent a line that is no row", self.operation))),
+        }
+    }
+}
+{{- end}}
 {{- if .HasPagedEndpoints}}
 
 /// A page of a paged list (D60): its items, and `next`, the cursor of the

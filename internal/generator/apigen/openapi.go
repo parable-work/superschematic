@@ -567,6 +567,9 @@ func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, sc
 		if endpoint.BinaryStream != nil {
 			success = binaryStreamResponse(endpoint.BinaryStream)
 		}
+		if endpoint.Exports() {
+			success = exportResponse(endpoint.BinaryStream.ContentType, typeToOpenAPISchema(endpoint.OutputType, scalarExamples, scalarDescriptions, scalarMap))
+		}
 		if endpoint.Subscribable != nil {
 			content := success["content"].(map[string]interface{})
 			content["text/event-stream"] = map[string]interface{}{

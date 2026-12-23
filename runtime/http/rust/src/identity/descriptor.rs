@@ -45,6 +45,11 @@ pub struct Descriptor {
     /// the project's auth provider signs its users in.
     #[serde(default, rename = "externalIdentity")]
     pub external_identity: Option<DescriptorExternalIdentity>,
+    /// The tables the directory sync keeps teams in (#1323). Absent unless
+    /// the issuer's directory creates the project's users and the schema has
+    /// a `@team` table.
+    #[serde(default)]
+    pub directory: Option<DescriptorDirectory>,
     /// The schema's `@tenant` table and optional `@tenantMembers` table.
     #[serde(default)]
     pub tenancy: Option<TenancyDescriptor>,
@@ -400,6 +405,72 @@ pub struct ExternalIdentityColumns {
     pub subject: String,
     pub created_at: String,
     pub last_seen_at: String,
+    /// Both present when the issuer's directory creates the project's
+    /// users, and both absent otherwise.
+    #[serde(default)]
+    pub deactivated_at: Option<String>,
+    #[serde(default)]
+    pub removed_at: Option<String>,
+}
+
+/// The tables the directory sync keeps teams in (#1323).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DescriptorDirectory {
+    pub team: DescriptorDirectoryTeam,
+    pub team_member: DescriptorDirectoryTeamMember,
+    pub sync: DescriptorDirectorySync,
+}
+
+/// The `@team` table, with the columns that mark a row the directory's.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DescriptorDirectoryTeam {
+    pub table: String,
+    pub name_scalar: String,
+    pub columns: DirectoryTeamColumns,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DirectoryTeamColumns {
+    pub key: String,
+    pub name: String,
+    pub external_id: String,
+    pub synced_at: String,
+}
+
+/// The `@teamMembers` table.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DescriptorDirectoryTeamMember {
+    pub table: String,
+    pub columns: DirectoryTeamMemberColumns,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DirectoryTeamMemberColumns {
+    pub id: String,
+    pub team: String,
+    pub member: String,
+    pub created_at: String,
+    pub synced_at: String,
+}
+
+/// The table that holds a row while the sync writes.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DescriptorDirectorySync {
+    pub table: String,
+    pub columns: DirectorySyncColumns,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DirectorySyncColumns {
+    pub id: String,
+    pub started_at: String,
 }
 
 impl Descriptor {
@@ -422,6 +493,16 @@ impl Descriptor {
         if descriptor.role.is_some() != descriptor.role_grant.is_some() {
             return Err(StoreError::Descriptor(
                 "role and roleGrant are present together or not at all".to_owned(),
+            ));
+        }
+        if descriptor
+            .external_identity
+            .as_ref()
+            .is_some_and(|x| x.columns.deactivated_at.is_some() != x.columns.removed_at.is_some())
+        {
+            return Err(StoreError::Descriptor(
+                "externalIdentity.columns names one of deactivatedAt and removedAt, which the directory sync writes together"
+                    .to_owned(),
             ));
         }
         if descriptor.role_proposal.is_some() && descriptor.role.is_none() {
@@ -625,6 +706,38 @@ impl Descriptor {
                     "externalIdentity.columns.lastSeenAt",
                     &x.columns.last_seen_at,
                 ),
+            ]);
+            if let Some(col) = &x.columns.deactivated_at {
+                names.push(("externalIdentity.columns.deactivatedAt", col));
+            }
+            if let Some(col) = &x.columns.removed_at {
+                names.push(("externalIdentity.columns.removedAt", col));
+            }
+        }
+        if let Some(d) = &self.directory {
+            let (t, m, s) = (&d.team, &d.team_member, &d.sync);
+            names.extend([
+                ("directory.team.table", t.table.as_str()),
+                ("directory.team.nameScalar", &t.name_scalar),
+                ("directory.team.columns.key", &t.columns.key),
+                ("directory.team.columns.name", &t.columns.name),
+                ("directory.team.columns.externalId", &t.columns.external_id),
+                ("directory.team.columns.syncedAt", &t.columns.synced_at),
+                ("directory.teamMember.table", &m.table),
+                ("directory.teamMember.columns.id", &m.columns.id),
+                ("directory.teamMember.columns.team", &m.columns.team),
+                ("directory.teamMember.columns.member", &m.columns.member),
+                (
+                    "directory.teamMember.columns.createdAt",
+                    &m.columns.created_at,
+                ),
+                (
+                    "directory.teamMember.columns.syncedAt",
+                    &m.columns.synced_at,
+                ),
+                ("directory.sync.table", &s.table),
+                ("directory.sync.columns.id", &s.columns.id),
+                ("directory.sync.columns.startedAt", &s.columns.started_at),
             ]);
         }
         if let Some(t) = &self.tenancy {

@@ -247,6 +247,15 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		}
 		m.Triggers = append(m.Triggers, trigger)
 	}
+	// The guards on the teams an issuer's directory keeps (#1323).
+	for _, g := range out.DirectoryGuards {
+		m.Functions = append(m.Functions, &Function{Name: g.FunctionName, Definition: g.FunctionSQL(), Origin: g.Origin})
+		trigger, err := modelTrigger(g.Trigger(), g.Origin)
+		if err != nil {
+			return nil, err
+		}
+		m.Triggers = append(m.Triggers, trigger)
+	}
 	for _, imm := range out.AuditImmutabilities {
 		m.Functions = append(m.Functions, &Function{Name: imm.FunctionName, Definition: imm.FunctionSQL(), Origin: imm.Origin})
 		trigger, err := modelTrigger(imm.Trigger(), imm.Origin)

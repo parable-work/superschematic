@@ -81,6 +81,11 @@ func (o *APIOutput) NeedsOptionalAuthHelper() bool {
 			return true
 		}
 	}
+	for _, ep := range o.RepeatedEndpoints {
+		if ep.ExportOf != nil && ep.RequiresAuth {
+			return true
+		}
+	}
 	for _, ep := range o.SubscribableEndpoints() {
 		if ep.RequiresAuth {
 			return true

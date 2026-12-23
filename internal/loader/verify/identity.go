@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/loader/identity"
 	ir "github.com/parable-work/superschematic/ir"
@@ -87,7 +88,8 @@ var identityNamedTables = map[string]identityNamedTable{
 		fields: []string{
 			"id", ir.IdentityExternalIdentityUserField, ir.IdentityExternalIdentityIssuerField,
 			ir.IdentityExternalIdentitySubjectField, ir.IdentityExternalIdentityCreatedAtField,
-			ir.IdentityExternalIdentityLastSeenAtField,
+			ir.IdentityExternalIdentityLastSeenAtField, ir.IdentityExternalIdentityDeactivatedAtField,
+			ir.IdentityExternalIdentityRemovedAtField,
 		},
 		relations: []string{ir.IdentityExternalIdentityUserField},
 	},
@@ -210,7 +212,7 @@ func checkIdentity(schema *ir.Schema, in Input, r *Result) {
 		checkUserRoleTable(schema, td, r)
 	}
 	if len(users) > 0 {
-		opts := identity.Options{ExternalUsers: in.Registry.ExternalUsers()}
+		opts := identity.Options{ExternalUsers: in.Registry.ExternalUsers(), DirectoryUsers: in.Registry.DirectoryUsers()}
 		checkIdentityNames(schema, users[0], opts, r)
 		checkExternalUsers(schema, users[0], in, opts, r)
 	}
@@ -233,10 +235,64 @@ func checkExternalUsers(schema *ir.Schema, user *ir.TypeDef, in Input, opts iden
 		return
 	}
 	names := in.Naming.OrDefault()
+	if naming := user.User.ExternalIdentity; naming != nil && !opts.DirectoryUsers {
+		for _, field := range []string{ir.IdentityExternalIdentityDeactivatedAtField, ir.IdentityExternalIdentityRemovedAtField} {
+			if _, named := naming.Columns[field]; named {
+				r.errorf(user.Owner, "%s: the User trait's externalIdentity.columns names %s, a column %s has only when the issuer's directory creates the users, such as oidc with users = \"directory\" in [extension.oidc]", user.Name, field, ir.IdentityExternalIdentityTable)
+			}
+		}
+	}
 	if login := fieldNamed(user, user.User.Login); login != nil && !ir.IsEmailScalar(login.TypeRef.Name) {
 		r.errorf(user.Owner, "%s.%s: the auth provider %s signs users in with their token's email claim as their login, so the User trait's login must be a %s, and it is %s", user.Name, login.Name, names.AuthProvider, ir.EmailScalar, login.TypeRef.Name)
 	}
 	checkUserCreatable(schema, user, "First sign-ins through the auth provider "+names.AuthProvider, schema.Name, sqlutil.DDLPolicyOf(names), r)
+	if opts.DirectoryUsers {
+		checkDirectoryUsers(schema, user, names, r)
+	}
+}
+
+// checkDirectoryUsers checks a schema whose users and teams the issuer's
+// directory keeps (#1323): the sync writes one directory's rows and no
+// tenant's, it names users by a UUID, as a SCIM resource's id and a
+// membership's member are, and it writes a team with its name alone.
+func checkDirectoryUsers(schema *ir.Schema, user *ir.TypeDef, names naming.Naming, r *Result) {
+	provider := names.AuthProvider
+	if schema.HasTenancy() {
+		r.errorf(user.Owner, "%s: the directory sync of the auth provider %s writes the users and teams of one directory, and names no tenant to write a tenant-scoped row in; it does not support a schema with tenancy (@tenant)", user.Name, provider)
+	}
+	if key := userKeyType(user); key != "Identity.UUID" && key != "Identity.UserID" {
+		r.errorf(user.Owner, "%s: the directory sync of the auth provider %s names a user by a UUID, so the table's key must be an Identity.UUID, and it is %s", user.Name, provider, key)
+	}
+	team, members := schema.TeamTable(), schema.TeamMembersTable()
+	if team == nil || members == nil {
+		return
+	}
+	for _, td := range []*ir.TypeDef{team, members} {
+		fields := []string{ir.TeamDirectorySyncedAtField}
+		if td == team {
+			fields = append(fields, ir.TeamDirectoryExternalIDField)
+		}
+		for _, name := range fields {
+			for _, fd := range td.Fields {
+				if fd != nil && (fd.Name == name || sqlutil.ColumnName(fd) == sqlutil.ColumnNameOf(name)) {
+					r.errorf(td.Owner, "%s.%s: the directory sync of the auth provider %s adds a field named %s to the table; rename this one", td.Name, fd.Name, provider, name)
+				}
+			}
+		}
+	}
+	switch name := fieldNamed(team, ir.TeamNameField); {
+	case name == nil:
+		r.errorf(team.Owner, "%s: the directory sync of the auth provider %s writes a group's display name to the @team table's %s field, and the table has none; add %s, a text field", team.Name, provider, ir.TeamNameField, ir.TeamNameField)
+	case !isTextField(schema, name):
+		r.errorf(team.Owner, "%s.%s: the directory sync of the auth provider %s writes a group's display name to the field, so it must be text (a string, or a scalar whose values are strings), and %s is not", team.Name, name.Name, provider, typeRefString(name.TypeRef))
+	}
+	policy, scalarTypes := sqlutil.DDLPolicyOf(names), sqlutil.ScalarSQLTypes(schema)
+	for _, fd := range team.Fields {
+		if fd.Key || fd.Name == ir.TeamNameField || !needsValueOnCreate(schema, team, fd, scalarTypes, policy) {
+			continue
+		}
+		r.errorf(team.Owner, "%s.%s: the directory sync of the auth provider %s creates a team with its %s alone, and the field is required and has no default its column carries; make it optional or give it a default", team.Name, fd.Name, provider, ir.TeamNameField)
+	}
 }
 
 // checkIdentityPlacement reports whether td, which carries trait, is a
