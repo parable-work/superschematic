@@ -94,6 +94,8 @@ type TenantUserRepositoryInterface interface {
 	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *TenantUserFilter) (int, error)
 	HardDeleteOne(ctx context.Context, id types.IdentityUUID) error
+	Restore(ctx context.Context, id types.IdentityUUID, patch *TenantUserUpdate) (*types.TenantUser, error)
+	RestoreIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, patch *TenantUserUpdate) (*types.TenantUser, error)
 }
 
 // ReadOnlyDatabaseInterface is the reads of a database (D150): each
@@ -481,6 +483,14 @@ func (r *NoOpTenantUserRepository) DeleteMany(_ context.Context, _ *TenantUserFi
 
 func (r *NoOpTenantUserRepository) HardDeleteOne(_ context.Context, _ types.IdentityUUID) error {
 	return nil
+}
+
+func (r *NoOpTenantUserRepository) Restore(_ context.Context, _ types.IdentityUUID, _ *TenantUserUpdate) (*types.TenantUser, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpTenantUserRepository) RestoreIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *TenantUserUpdate) (*types.TenantUser, error) {
+	return nil, ErrNotFound
 }
 
 var (

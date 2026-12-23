@@ -68,6 +68,7 @@ type PlaidItemRepositoryInterface interface {
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
 	DeleteMany(ctx context.Context, filter *PlaidItemFilter) (int, error)
 	HardDeleteOne(ctx context.Context, id types.IdentityUUID) error
+	Restore(ctx context.Context, id types.IdentityUUID, patch *PlaidItemUpdate) (*types.PlaidItem, error)
 	Reencrypt(ctx context.Context, batch int) (int, error)
 }
 
@@ -400,6 +401,10 @@ func (r *NoOpPlaidItemRepository) DeleteMany(_ context.Context, _ *PlaidItemFilt
 
 func (r *NoOpPlaidItemRepository) HardDeleteOne(_ context.Context, _ types.IdentityUUID) error {
 	return nil
+}
+
+func (r *NoOpPlaidItemRepository) Restore(_ context.Context, _ types.IdentityUUID, _ *PlaidItemUpdate) (*types.PlaidItem, error) {
+	return nil, ErrNotFound
 }
 
 func (r *NoOpPlaidItemRepository) Reencrypt(_ context.Context, _ int) (int, error) {

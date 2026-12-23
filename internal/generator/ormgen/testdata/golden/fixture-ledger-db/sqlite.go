@@ -385,6 +385,7 @@ type sqliteColumn struct {
 // is filled already: the database's clock, it takes no argument.
 type sqliteStatements struct {
 	columns, qualifiedColumns, getOne, getMany, liveWhere, live, liveCondition            string
+	deleted, deletedCondition                                                             string
 	findOne, findMany, count, page, pageAfterKey, pageAfter, pageAfterNulls               string
 	pageOrder, pageOrderNulls, pageTiebreak, pageKeyExists                                string
 	insert, insertMany, update, versionFence, returning, updateMany, updatedAt, updatedBy string
@@ -1077,6 +1078,38 @@ func (t *sqliteTable) where(conditions []string, includeDeleted bool) string {
 	return " WHERE " + strings.Join(conditions, " AND ")
 }
 
+// deletedWhere is where, a WHERE of any of the table's rows or "", kept to
+// its deleted ones (#1360).
+func (t *sqliteTable) deletedWhere(where string) string {
+	if where == "" {
+		return " WHERE " + t.st.deletedCondition
+	}
+	return where + " AND " + t.st.deletedCondition
+}
+
+// requireDeletedKey is ErrPageKey unless a deleted row holds the key that
+// binds as key.
+func (t *sqliteTable) requireDeletedKey(ctx context.Context, q sqliteQuerier, key any) error {
+	rows, err := q.QueryContext(ctx, strings.TrimSuffix(t.st.pageKeyExists, ")")+t.st.deleted+")", key)
+	if err != nil {
+		return sqliteFailure(err)
+	}
+	defer func() { _ = rows.Close() }()
+	deleted := false
+	if rows.Next() {
+		if err := rows.Scan(&deleted); err != nil {
+			return sqliteFailure(err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return sqliteFailure(err)
+	}
+	if !deleted {
+		return fmt.Errorf("%w: no deleted %s row has the key's id", ErrPageKey, t.typeName)
+	}
+	return nil
+}
+
 // orderBy is the ORDER BY of a find, each field the column it names in
 // quoted, qualified by the table.
 func (t *sqliteTable) orderBy(fields []string, desc []bool, quoted map[string]string) string {
@@ -1226,16 +1259,28 @@ func (t *sqliteTable) page(ctx context.Context, q sqliteQuerier, conditions []st
 // ErrNotFound when no row is set, or ErrVersionConflict when a live row at
 // another version holds the key.
 func (t *sqliteTable) update(ctx context.Context, q sqliteQuerier, key any, sets []string, args []any, version *int64, extraWhere string) (sqliteRecord, error) {
+	return t.updateAmong(ctx, q, key, sets, args, version, t.st.live, extraWhere)
+}
+
+// restore is update of the deleted row whose key binds as key, which sets,
+// clearing its delete, bring back (#1360).
+func (t *sqliteTable) restore(ctx context.Context, q sqliteQuerier, key any, sets []string, args []any, version *int64) (sqliteRecord, error) {
+	return t.updateAmong(ctx, q, key, sets, args, version, t.st.deleted, "")
+}
+
+// updateAmong is update of a row that meets among, the condition of the
+// live rows or of the deleted ones.
+func (t *sqliteTable) updateAmong(ctx context.Context, q sqliteQuerier, key any, sets []string, args []any, version *int64, among, extraWhere string) (sqliteRecord, error) {
 	args = append(args, key)
 	query := fmt.Sprintf(t.st.update, strings.Join(sets, ", "), len(args))
 	if version != nil {
 		args = append(args, *version)
 		query += fmt.Sprintf(t.st.versionFence, len(args))
 	}
-	query += t.st.live + extraWhere + t.st.returning
+	query += among + extraWhere + t.st.returning
 	record, err := t.one(ctx, q, query, args...)
 	if err == ErrNotFound && extraWhere == "" && version != nil {
-		return nil, t.versionMiss(ctx, q, key)
+		return nil, t.versionMiss(ctx, q, key, among)
 	}
 	if err != nil {
 		columns, values := sqliteAssigned(sets, args)
@@ -1247,8 +1292,11 @@ func (t *sqliteTable) update(ctx context.Context, q sqliteQuerier, key any, sets
 // versionMiss tells apart why a write fenced on _version matched no row:
 // ErrVersionConflict when a live row holds the key, ErrNotFound when none
 // does.
-func (t *sqliteTable) versionMiss(ctx context.Context, q sqliteQuerier, key any) error {
-	rows, err := q.QueryContext(ctx, t.st.version, key)
+// among is the condition the write asked of the row: that it is live, or
+// for a restore that it is deleted.
+func (t *sqliteTable) versionMiss(ctx context.Context, q sqliteQuerier, key any, among string) error {
+	query := strings.TrimSuffix(t.st.version, t.st.live) + among
+	rows, err := q.QueryContext(ctx, query, key)
 	if err != nil {
 		return sqliteFailure(err)
 	}
@@ -1309,7 +1357,7 @@ func (t *sqliteTable) deleteOne(ctx context.Context, q sqliteQuerier, key any, b
 	}
 	if n == 0 {
 		if version != nil {
-			return t.versionMiss(ctx, q, key)
+			return t.versionMiss(ctx, q, key, t.st.live)
 		}
 		return ErrNotFound
 	}

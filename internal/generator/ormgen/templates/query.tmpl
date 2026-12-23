@@ -811,6 +811,12 @@ type {{ $typeName }}FindOptions struct {
 	Offset int
 	// IncludeDeleted includes soft-deleted records in results (default false)
 	IncludeDeleted bool
+	{{- if .KeepsDeleted }}
+	// DeletedOnly reads the soft-deleted records alone, the last deleted
+	// first unless an order is named (#1360). It takes precedence over
+	// IncludeDeleted.
+	DeletedOnly bool
+	{{- end }}
 	// WithTotal makes FindMany send a SELECT COUNT(*) and return the number
 	// of all matching rows as its total. Without it, FindMany sends one
 	// statement and its total is the number of rows it returns. Set it only
@@ -826,6 +832,12 @@ type {{ $typeName }}FindOptions struct {
 	Offset int
 	// IncludeDeleted includes soft-deleted records in results (default false)
 	IncludeDeleted bool
+	{{- if .KeepsDeleted }}
+	// DeletedOnly reads the soft-deleted records alone, the last deleted
+	// first unless an order is named (#1360). It takes precedence over
+	// IncludeDeleted.
+	DeletedOnly bool
+	{{- end }}
 	// SkipCount reads the rows without counting them first: FindMany's
 	// total is then -1 (D89).
 	SkipCount bool
@@ -952,6 +964,12 @@ type {{ $typeName }}PageOptions struct {
 	Limit int
 	// IncludeDeleted includes soft-deleted records in results (default false)
 	IncludeDeleted bool
+	{{- if .KeepsDeleted }}
+	// DeletedOnly reads the soft-deleted records alone, the last deleted
+	// first unless an order is named (#1360). It takes precedence over
+	// IncludeDeleted.
+	DeletedOnly bool
+	{{- end }}
 }
 
 // {{ $typeName }}Page is a page of {{ $typeName }} rows in FindPage's order: at most

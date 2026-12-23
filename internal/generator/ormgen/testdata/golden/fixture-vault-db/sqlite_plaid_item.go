@@ -372,6 +372,8 @@ var plaidItemSQLite = &sqliteTable{
 		live:                ` AND deleted_at IS NULL`,
 		liveWhere:           ` WHERE deleted_at IS NULL`,
 		liveCondition:       `plaid_item.deleted_at IS NULL`,
+		deleted:             ` AND deleted_at IS NOT NULL`,
+		deletedCondition:    `plaid_item.deleted_at IS NOT NULL`,
 		findOne:             `SELECT %s FROM plaid_item%s%s LIMIT 1`,
 		findMany:            `SELECT %s FROM plaid_item%s%s%s`,
 		count:               `SELECT COUNT(*) FROM plaid_item%s`,
@@ -632,8 +634,16 @@ func (r *PlaidItemSQLiteRepository) FindOne(ctx context.Context, filter *PlaidIt
 		opts = &PlaidItemFindOptions{}
 	}
 	var args []any
-	where := r.where(filter, &args, opts.IncludeDeleted)
+	where := r.where(filter, &args, opts.IncludeDeleted || opts.DeletedOnly)
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	if opts.DeletedOnly {
+		// The deleted rows alone, the last deleted first unless the options
+		// name an order (#1360).
+		where = plaidItemSQLite.deletedWhere(where)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY plaid_item.deleted_at DESC, plaid_item.id DESC`
+		}
+	}
 	record, err := plaidItemSQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
@@ -652,8 +662,16 @@ func (r *PlaidItemSQLiteRepository) FindMany(ctx context.Context, filter *PlaidI
 		return nil, 0, fmt.Errorf("fields must be specified in FindOptions for performance")
 	}
 	var args []any
-	where := r.where(filter, &args, opts.IncludeDeleted)
+	where := r.where(filter, &args, opts.IncludeDeleted || opts.DeletedOnly)
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	if opts.DeletedOnly {
+		// The deleted rows alone, the last deleted first unless the options
+		// name an order (#1360).
+		where = plaidItemSQLite.deletedWhere(where)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY plaid_item.deleted_at DESC, plaid_item.id DESC`
+		}
+	}
 	records, total, err := plaidItemSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
@@ -700,6 +718,14 @@ func (r *PlaidItemSQLiteRepository) FindPage(ctx context.Context, filter *PlaidI
 	terms := make([]pageSortTerm, 0, len(rawSorts))
 	seen := make(map[PlaidItemSortField]bool, len(rawSorts))
 	keyIndex := -1
+	// A page of the deleted rows that names no sort reads the last deleted
+	// first (#1360).
+	byDeletedAt := opts.DeletedOnly && len(rawSorts) == 1 && rawSorts[0].Field == ""
+	if byDeletedAt {
+		terms = append(terms, pageSortTerm{sql: `plaid_item.deleted_at`, key: `page_key.deleted_at`, desc: true})
+		rawSorts = nil
+	}
+	includeDeleted := opts.IncludeDeleted || opts.DeletedOnly
 	for i, s := range rawSorts {
 		field := s.Field
 		if field == "" && len(rawSorts) == 1 {
@@ -743,12 +769,15 @@ func (r *PlaidItemSQLiteRepository) FindPage(ctx context.Context, filter *PlaidI
 	var args []any
 	conditions := filter.sqliteConditions(&args)
 	pageKeyTenant := ""
+	if opts.DeletedOnly {
+		conditions = append(conditions, plaidItemSQLite.st.deletedCondition)
+	}
 	var records []sqliteRecord
 	var err error
 	if len(terms) == 1 {
-		records, err = plaidItemSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
+		records, err = plaidItemSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, includeDeleted, pageKeyTenant)
 	} else {
-		if plaidItemSQLite.softDelete && !opts.IncludeDeleted {
+		if plaidItemSQLite.softDelete && !includeDeleted {
 			conditions = append(conditions, plaidItemSQLite.st.liveCondition)
 		}
 		if after != nil {
@@ -792,6 +821,13 @@ func (r *PlaidItemSQLiteRepository) FindPage(ctx context.Context, filter *PlaidI
 	}
 	if err != nil {
 		return nil, err
+	}
+	if byDeletedAt && after != nil && len(records) == 0 {
+		// In the order of the deletes, a key whose row was restored since
+		// places no row, as one that no longer exists.
+		if err := plaidItemSQLite.requireDeletedKey(ctx, r.q(), after); err != nil {
+			return nil, err
+		}
 	}
 	// Next is the key of the page's last row, so the page reads its
 	// primary key whatever Fields selects.
@@ -1057,6 +1093,54 @@ func (r *PlaidItemSQLiteRepository) DeleteMany(ctx context.Context, filter *Plai
 		return 0, err
 	}
 	return plaidItemSQLite.deleteMany(ctx, r.q(), filter.sqliteConditions, by)
+}
+
+// Restore brings back the deleted row whose key is id, with patch, own
+// fields to set in the same statement, or nil, as the Postgres repository's
+// does (#1360).
+func (r *PlaidItemSQLiteRepository) Restore(ctx context.Context, id types.IdentityUUID, patch *PlaidItemUpdate) (*types.PlaidItem, error) {
+	return r.restore(ctx, id, patch, nil)
+}
+
+func (r *PlaidItemSQLiteRepository) restore(ctx context.Context, id types.IdentityUUID, patch *PlaidItemUpdate, version *int64) (*types.PlaidItem, error) {
+	if patch == nil {
+		patch = &PlaidItemUpdate{}
+	}
+	key, err := plaidItemSQLite.keyArg(id)
+	if err != nil {
+		return nil, err
+	}
+	// A restore is a delete undone, so it asks for who does it as one does.
+	if !HasUserID(ctx) {
+		return nil, ErrNoUserInContext
+	}
+	if patch, err = r.sealUpdate(id, patch); err != nil {
+		return nil, fmt.Errorf("restore PlaidItem: %w", err)
+	}
+	var args []any
+	sets, _, _, err := r.sets(patch, &args)
+	if err != nil {
+		return nil, err
+	}
+	if len(sets) > 0 {
+		// A restore that sets nothing leaves the row as its delete found it,
+		// so only one with a patch stamps who updated it, and when.
+		by, err := r.updatedBy(ctx, patch)
+		if err != nil {
+			return nil, err
+		}
+		sets, args = plaidItemSQLite.stamp(sets, args, by)
+	}
+	sets = append(sets, `deleted_at = NULL`)
+	record, err := plaidItemSQLite.restore(ctx, r.q(), key, sets, args, version)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.decode(ctx, []sqliteRecord{record}, PlaidItemFields{}, false)
+	if err != nil {
+		return nil, err
+	}
+	return rows[0], nil
 }
 
 // HardDeleteOne removes the row whose key is id, deleted or not.

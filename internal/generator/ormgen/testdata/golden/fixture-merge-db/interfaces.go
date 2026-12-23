@@ -216,6 +216,7 @@ type LabelRepositoryInterface interface {
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
 	DeleteMany(ctx context.Context, filter *LabelFilter) (int, error)
 	HardDeleteOne(ctx context.Context, id types.IdentityUUID) error
+	Restore(ctx context.Context, id types.IdentityUUID, patch *LabelUpdate) (*types.Label, error)
 	MergeInto(ctx context.Context, from, into types.IdentityUUID) (*MergeResult, error)
 }
 
@@ -393,6 +394,7 @@ type SubscriptionRepositoryInterface interface {
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
 	DeleteMany(ctx context.Context, filter *SubscriptionFilter) (int, error)
 	HardDeleteOne(ctx context.Context, id types.IdentityUUID) error
+	Restore(ctx context.Context, id types.IdentityUUID, patch *SubscriptionUpdate) (*types.Subscription, error)
 }
 
 // ReadOnlyDatabaseInterface is the reads of a database (D150): each
@@ -1289,6 +1291,10 @@ func (r *NoOpLabelRepository) HardDeleteOne(_ context.Context, _ types.IdentityU
 	return nil
 }
 
+func (r *NoOpLabelRepository) Restore(_ context.Context, _ types.IdentityUUID, _ *LabelUpdate) (*types.Label, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpLabelRepository) MergeInto(_ context.Context, _, _ types.IdentityUUID) (*MergeResult, error) {
 	return &MergeResult{Repointed: map[string]int{}, Deleted: map[string]int{}}, nil
 }
@@ -1815,6 +1821,10 @@ func (r *NoOpSubscriptionRepository) DeleteMany(_ context.Context, _ *Subscripti
 
 func (r *NoOpSubscriptionRepository) HardDeleteOne(_ context.Context, _ types.IdentityUUID) error {
 	return nil
+}
+
+func (r *NoOpSubscriptionRepository) Restore(_ context.Context, _ types.IdentityUUID, _ *SubscriptionUpdate) (*types.Subscription, error) {
+	return nil, ErrNotFound
 }
 
 var (

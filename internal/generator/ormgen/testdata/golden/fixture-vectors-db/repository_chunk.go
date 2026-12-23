@@ -431,8 +431,16 @@ func (r *ChunkRepository) FindOne(ctx context.Context, filter *ChunkFilter, opts
 	if orderJoins != "" && !usePartialFields {
 		selectFields = `"NoteChunk"."id", "NoteChunk"."chunkText", "NoteChunk"."chunkVector", "NoteChunk"."note", "NoteChunk"."removedAt"`
 	}
+	// A read of the deleted rows alone, the last deleted first unless the
+	// options name an order (#1360).
+	if opts.DeletedOnly {
+		whereClause = appendLiveWhere(whereClause, "", "", `"NoteChunk"."removedAt" IS NOT NULL`, true)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY "NoteChunk"."removedAt" DESC, "NoteChunk".id DESC`
+		}
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
-	if !opts.IncludeDeleted {
+	if !opts.IncludeDeleted && !opts.DeletedOnly {
 		whereClause = appendLiveWhere(whereClause, " WHERE \"removedAt\" IS NULL", " AND \"removedAt\" IS NULL", `"NoteChunk"."removedAt" IS NULL`, orderJoins != "")
 	}
 
@@ -564,8 +572,16 @@ func (r *ChunkRepository) FindMany(ctx context.Context, filter *ChunkFilter, opt
 
 	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
 	orderJoins, orderByClause := buildChunkOrderByPlan(opts.OrderBy, `"NoteChunk"`)
+	// A read of the deleted rows alone, the last deleted first unless the
+	// options name an order (#1360).
+	if opts.DeletedOnly {
+		whereClause = appendLiveWhere(whereClause, "", "", `"NoteChunk"."removedAt" IS NOT NULL`, true)
+		if len(opts.OrderBy) == 0 {
+			orderByClause = ` ORDER BY "NoteChunk"."removedAt" DESC, "NoteChunk".id DESC`
+		}
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
-	if !opts.IncludeDeleted {
+	if !opts.IncludeDeleted && !opts.DeletedOnly {
 		whereClause = appendLiveWhere(whereClause, " WHERE \"removedAt\" IS NULL", " AND \"removedAt\" IS NULL", `"NoteChunk"."removedAt" IS NULL`, orderJoins != "")
 	}
 
@@ -820,6 +836,13 @@ func (r *ChunkRepository) FindPage(ctx context.Context, filter *ChunkFilter, opt
 	terms := make([]pageSortTerm, 0, len(rawSorts))
 	seen := make(map[ChunkSortField]bool, len(rawSorts))
 	keyIndex := -1
+	// A page of the deleted rows that names no sort reads the last deleted
+	// first (#1360).
+	byDeletedAt := opts.DeletedOnly && len(rawSorts) == 1 && rawSorts[0].Field == ""
+	if byDeletedAt {
+		terms = append(terms, pageSortTerm{sql: `"NoteChunk"."removedAt"`, key: `page_key."removedAt"`, desc: true})
+		rawSorts = nil
+	}
 	for i, s := range rawSorts {
 		field := s.Field
 		if field == "" && len(rawSorts) == 1 {
@@ -865,7 +888,9 @@ func (r *ChunkRepository) FindPage(ctx context.Context, filter *ChunkFilter, opt
 	var args []interface{}
 	conditions := filter.conditions(&args, 0)
 	pageKeyTenant := ""
-	if !opts.IncludeDeleted {
+	if opts.DeletedOnly {
+		conditions = append(conditions, `"NoteChunk"."removedAt" IS NOT NULL`)
+	} else if !opts.IncludeDeleted {
 		conditions = append(conditions, `"NoteChunk"."removedAt" IS NULL`)
 	}
 	comparison, direction := ">", "ASC"
@@ -941,7 +966,9 @@ func (r *ChunkRepository) FindPage(ctx context.Context, filter *ChunkFilter, opt
 		// A key whose row no longer exists places no row: its value is
 		// null, which no row comes after. Only then is the page empty
 		// without being the last.
-		if err := r.pageKeyExists(ctx, key); err != nil {
+		// In the order of the deletes, a key whose row was restored since
+		// places none either.
+		if err := r.pageKeyExists(ctx, key, byDeletedAt); err != nil {
 			return nil, err
 		}
 	}
@@ -954,9 +981,13 @@ func (r *ChunkRepository) FindPage(ctx context.Context, filter *ChunkFilter, opt
 }
 
 // pageKeyExists is nil when the table holds a row whose primary key is key,
-// soft-deleted or not, and ErrPageKey when it holds none.
-func (r *ChunkRepository) pageKeyExists(ctx context.Context, key any) error {
+// soft-deleted or not, and ErrPageKey when it holds none. With deleted it is
+// nil of a soft-deleted row alone (#1360).
+func (r *ChunkRepository) pageKeyExists(ctx context.Context, key any, deleted bool) error {
 	query := `SELECT EXISTS (SELECT 1 FROM "NoteChunk" WHERE "NoteChunk".id = $1)`
+	if deleted {
+		query = strings.TrimSuffix(query, ")") + ` AND "removedAt" IS NOT NULL` + ")"
+	}
 	var row pgx.Row
 	if r.tx != nil {
 		row = r.tx.QueryRow(ctx, query, key)
@@ -2040,8 +2071,26 @@ func (r *ChunkRepository) createBatch(ctx context.Context, batch [][]batchInsert
 
 // UpdateOne updates a single Chunk record by ID
 func (r *ChunkRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, update *ChunkUpdate) (*types.Chunk, error) {
+	return r.updateOne(ctx, id, update, false)
+}
+
+// Restore brings back the deleted Chunk whose key is id, with patch, own
+// fields to set in the same statement, or nil (#1360): it clears deletedAt, and the row reads as it did before its delete. It is held
+// to what a delete is, and patch to what an update of the row is. It
+// returns ErrNotFound when no deleted row holds id, a live one included.
+func (r *ChunkRepository) Restore(ctx context.Context, id types.IdentityUUID, patch *ChunkUpdate) (*types.Chunk, error) {
+	return r.updateOne(ctx, id, patch, true)
+}
+
+// updateOne sets update's members on the live row whose key is id, or with
+// restore on the deleted one, which it brings back.
+func (r *ChunkRepository) updateOne(ctx context.Context, id types.IdentityUUID, update *ChunkUpdate, restore bool) (*types.Chunk, error) {
 	if update == nil {
 		update = &ChunkUpdate{}
+	}
+	// A restore is a delete undone, so it asks for who does it as one does.
+	if restore && !HasUserID(ctx) {
+		return nil, ErrNoUserInContext
 	}
 	// Each encrypted field the update sets, sealed for the row (D85).
 	sealedUpdate, sealErr := r.sealUpdate(id, update)
@@ -2077,6 +2126,9 @@ func (r *ChunkRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, 
 	// Set updated_at
 
 	// Set updated_by
+	if restore {
+		setClauses = append(setClauses, `"removedAt" = NULL`)
+	}
 
 	if len(setClauses) == 0 {
 		return nil, fmt.Errorf("no fields to update")
@@ -2090,7 +2142,11 @@ func (r *ChunkRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, 
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
-	query += " AND \"removedAt\" IS NULL"
+	if restore {
+		query += " AND \"removedAt\" IS NOT NULL"
+	} else {
+		query += " AND \"removedAt\" IS NULL"
+	}
 
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "chunkText", "chunkVector", "note", "removedAt"`

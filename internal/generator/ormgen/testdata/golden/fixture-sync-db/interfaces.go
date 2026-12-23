@@ -67,6 +67,7 @@ type LineItemRepositoryInterface interface {
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
 	DeleteMany(ctx context.Context, filter *LineItemFilter) (int, error)
 	HardDeleteOne(ctx context.Context, id types.IdentityUUID) error
+	Restore(ctx context.Context, id types.IdentityUUID, patch *LineItemUpdate) (*types.LineItem, error)
 }
 
 // ReadOnlyDatabaseInterface is the reads of a database (D150): each
@@ -394,6 +395,10 @@ func (r *NoOpLineItemRepository) DeleteMany(_ context.Context, _ *LineItemFilter
 
 func (r *NoOpLineItemRepository) HardDeleteOne(_ context.Context, _ types.IdentityUUID) error {
 	return nil
+}
+
+func (r *NoOpLineItemRepository) Restore(_ context.Context, _ types.IdentityUUID, _ *LineItemUpdate) (*types.LineItem, error) {
+	return nil, ErrNotFound
 }
 
 var (
