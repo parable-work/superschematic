@@ -582,6 +582,10 @@ type Repository struct {
 	// D104): each command its repository runs through the core presents
 	// the preconditions WithPreconditions names. False for any other table.
 	Preconditions bool
+	// CreatesRows is a table one of whose uses' operations makes rows of it
+	// (registry.BehaviorOperation.Creates, Tree's copy, #1360): what an
+	// operation stamps then names the created rows' audit columns too.
+	CreatesRows bool
 
 	// CreateBehaviors are the uses of a table that composes behaviors whose
 	// behavior takes create parameters (#729), in the uses' order: its

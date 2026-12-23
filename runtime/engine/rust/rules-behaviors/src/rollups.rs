@@ -1295,6 +1295,7 @@ mod tests {
                 }),
                 schema: None,
                 uncopied: false,
+                owner: false,
             }],
             validated_by: Vec::new(),
         };

@@ -156,6 +156,17 @@ func TestRegisterBehaviorBesideOperations(t *testing.T) {
 	})}); err != nil {
 		t.Fatal(err)
 	}
+	// One that creates rows (#1360) moves no field of the row, so its
+	// behavior may keep fields a column holds.
+	if err := reg.RegisterBehavior(BehaviorSpec{Extension: "acme", Declaration: declaration("acme.Press", map[string]any{
+		"fields":     []any{map[string]any{"name": "last"}},
+		"operations": []any{operation("print", map[string]any{"writes": true, "beside": true, "creates": true, "log": false, "asks": "read"})},
+	})}); err != nil {
+		t.Fatal(err)
+	}
+	if press, _ := reg.Behavior("acme.Press"); !press.Operations[0].Creates || press.Operations[0].AudienceLevel() != "read" {
+		t.Errorf("acme.Press print = %+v, want one that creates rows and needs the level read", press.Operations[0])
+	}
 	chat, _ := reg.Behavior("acme.Chat")
 	got := make([][2]bool, len(chat.Operations))
 	for i, op := range chat.Operations {
@@ -338,6 +349,7 @@ func TestRegisterBehaviorRejects(t *testing.T) {
 		{"unlogged not beside", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("mark", map[string]any{"writes": true, "log": false})}}), `behavior acme.Chat operation mark sets "log": false and is not beside the instance: only a beside operation appends no event`},
 		{"beside not a boolean", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("post", map[string]any{"beside": "yes"})}}), "behavior declaration of extension acme: "},
 		{"log not a boolean", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("post", map[string]any{"beside": true, "writes": true, "log": "no"})}}), "behavior declaration of extension acme: "},
+		{"creates not beside", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("post", map[string]any{"writes": true, "creates": true})}}), `behavior acme.Chat operation post sets "creates" and is not beside the instance`},
 		{"namespace beside", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("inbox", map[string]any{"scope": "namespace", "beside": true, "writes": true})}}), `behavior acme.Chat operation inbox has scope "namespace" and is beside the instance: a namespace operation runs on no instance`},
 		{"namespace log", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("inbox", map[string]any{"scope": "namespace", "log": true})}}), `behavior acme.Chat operation inbox has scope "namespace" and sets "log": a namespace operation appends no event`},
 		{"asks not read", "acme", declaration("acme.Chat", map[string]any{"operations": []any{operation("mark", map[string]any{"beside": true, "writes": true, "log": false, "asks": "write"})}}), `behavior acme.Chat operation mark asks "write": the only value is "read"`},

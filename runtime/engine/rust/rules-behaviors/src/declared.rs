@@ -168,10 +168,14 @@ fn add_operations(mut declaration: Declaration, file: &Value) -> Declaration {
             // A writing operation of a row that says beside writes only its
             // use's own tables (D77's primitive 1, Comments').
             let beside = operation.get("beside") == Some(&Value::Bool(true));
+            // One that also says creates makes new rows (#1360, Tree's copy).
+            let creates = operation.get("creates") == Some(&Value::Bool(true));
             declaration = if scope == Some("namespace") {
                 declaration.namespace_operation(name, writes)
             } else if scope == Some("schema") {
                 declaration.table_operation(name, writes)
+            } else if writes && beside && creates {
+                declaration.creating_operation(name)
             } else if writes && beside {
                 declaration.beside_operation(name)
             } else {

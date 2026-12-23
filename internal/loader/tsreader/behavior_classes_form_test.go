@@ -103,6 +103,7 @@ export abstract class Rating<T, C extends RatingConfig> implements /** Room for 
    * Marks a rating read.
    * @writes
    * @beside
+   * @creates
    * @log false
    * @asks read
    */
@@ -226,6 +227,7 @@ export abstract class Rating<T, C extends RatingConfig> implements /** Room for 
       "resultSchema": {"oneOf":[{"additionalProperties":false,"properties":{"ok":{"const":true}},"required":["ok"],"type":"object"},{"type":"null"}]},
       "writes": true,
       "beside": true,
+      "creates": true,
       "log": false,
       "asks": "read"
     }

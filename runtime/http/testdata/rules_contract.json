@@ -33,7 +33,8 @@
         "schema": {
           "type": "string"
         },
-        "uncopied": true
+        "uncopied": true,
+        "owner": true
       }
     ],
     "CoreRelationSpec": [
@@ -71,7 +72,8 @@
             "schema": {
               "type": "string"
             },
-            "uncopied": true
+            "uncopied": true,
+            "owner": true
           }
         ],
         "validatedBy": [
@@ -135,7 +137,8 @@
               "schema": {
                 "type": "string"
               },
-              "uncopied": true
+              "uncopied": true,
+              "owner": true
             }
           ],
           "validatedBy": [
@@ -624,7 +627,8 @@
               "schema": {
                 "type": "string"
               },
-              "uncopied": true
+              "uncopied": true,
+              "owner": true
             }
           ],
           "validatedBy": [
@@ -718,7 +722,8 @@
                 "schema": {
                   "type": "string"
                 },
-                "uncopied": true
+                "uncopied": true,
+                "owner": true
               }
             ],
             "validatedBy": [

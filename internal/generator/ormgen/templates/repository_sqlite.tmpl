@@ -3884,6 +3884,11 @@ func (r *{{ $repo }}) operationOptions(ctx context.Context) (*rules.ExecuteOptio
 		return nil, err
 	}
 	converted.OwnColumns = columns
+	{{- if and .CreatesRows (or (.HasField "createdBy") (.HasField "updatedBy")) }}
+	if converted.CreatedColumns, err = {{ $v }}.coreColumns(opts.CreatedColumns); err != nil {
+		return nil, err
+	}
+	{{- end }}
 	return &converted, nil
 }
 
@@ -4585,7 +4590,7 @@ func (o {{ $ops }}) {{ .GoName }}(ctx context.Context, id {{ $r.PrimaryKeyType }
 	{{- if .Level }}
 	} else if err := o.r.requireLevel(ctx, key, {{ printf "%q" .Level }}, false); err != nil {
 	{{- else }}
-	} else if err := o.r.requireReach(ctx, key, {{ .Writes }}); err != nil {
+	} else if err := o.r.requireReach(ctx, key, {{ .NeedsWrite }}); err != nil {
 	{{- end }}
 		var none {{ .ResultReturn }}
 		return none, behaviorOutOfReach(err, {{ printf "%q" $r.TypeName }}, {{ $r.WireKey "id" }}, id)
@@ -4621,6 +4626,19 @@ func (o {{ $ops }}) {{ .GoName }}(ctx context.Context, id {{ $r.PrimaryKeyType }
 		if err != nil {
 			return err
 		}
+		{{- if and .Creates $.HeldByAccess }}
+		if opts == nil {
+			opts = &rules.ExecuteOptions{}
+		}
+		// A row the caller's grants do not reach rolls the operation back, as
+		// it does a create (D156, #1360).
+		opts.Created = func(ctx context.Context, keys []any) error {
+			if !accessGranted(ctx) {
+				return nil
+			}
+			return sqliteRequireCreated(ctx, tx, {{ printf "%q" $r.TypeName }}, {{ $v }}.quoted, keys)
+		}
+		{{- end }}
 		raw, err := rules.RunOperation(ctx, sqliteRulesHost(tx), {{ printf "%q" $r.TypeName }}, {{ $r.WireKey "id" }}, {{ printf "%q" $use.ID }}, {{ printf "%q" .Name }}, {{ if eq .Params "json.RawMessage" }}given{{ else }}params{{ end }}, behaviorCaller(ctx), opts)
 		if err != nil {
 			return sqliteBehaviorError(err, {{ printf "%q" $r.TypeName }}, id)

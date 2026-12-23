@@ -55,7 +55,8 @@
             },
             {
               "name": "copy",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             }
           ]
         }
@@ -201,7 +202,8 @@
             },
             {
               "name": "copy",
-              "writes": true
+              "writes": true,
+              "asks": "read"
             }
           ]
         },
@@ -378,7 +380,8 @@
           },
           {
             "name": "owner",
-            "type": "Identity.UUID"
+            "type": "Identity.UUID",
+            "owner": true
           },
           {
             "name": "slug",

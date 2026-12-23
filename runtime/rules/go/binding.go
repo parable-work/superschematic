@@ -465,7 +465,9 @@ type DeclaredField struct {
 // one the core runs no command for. Beside is true for a writing operation
 // of a row that writes beside it (D77's primitive 1, Comments'): its use's
 // sub-tables and shared tables alone, so the row's version stays and no
-// other use's guard is asked.
+// other use's guard is asked. Creates is true for one beside its row that
+// makes new rows (#1360, Tree's copy) and writes nothing of a row that was
+// there.
 type DeclaredOperation struct {
 	Name         string          `json:"name"`
 	Description  string          `json:"description,omitempty"`
@@ -474,4 +476,5 @@ type DeclaredOperation struct {
 	Writes       bool            `json:"writes,omitempty"`
 	Scope        string          `json:"scope,omitempty"`
 	Beside       bool            `json:"beside,omitempty"`
+	Creates      bool            `json:"creates,omitempty"`
 }

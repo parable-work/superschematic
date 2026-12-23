@@ -140,6 +140,9 @@ func renderBehaviors(exports []export, reg *registry.Registry) ([]byte, error) {
 				}
 				if op.Beside {
 					traits = append(traits, "beside the instance")
+					if op.Creates {
+						traits = append(traits, "creates rows")
+					}
 					if !op.Logged() {
 						traits = append(traits, "no event")
 					}

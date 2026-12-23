@@ -62,6 +62,7 @@ fn field_spec() -> FieldSpec {
         relation: Some(relation_spec()),
         schema: Some(json!({"type": "string"})),
         uncopied: true,
+        owner: true,
     }
 }
 

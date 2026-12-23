@@ -7,8 +7,8 @@
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
-    Action, Answers, Caller, Code, Command, FieldSpec, LockKey, Outcome, Refusal, Step, TypeSpec,
-    UseSpec,
+    Action, Answers, Caller, Code, Command, FieldSpec, LockKey, Outcome, Refusal, RowWrite, Step,
+    TypeSpec, UseSpec,
 };
 use superschematic_rules_behaviors::{core, tree};
 use superschematic_rules_testkit::{DeadlineKey, MemoryHost};
@@ -29,6 +29,7 @@ fn page(config: Value, ordered: bool) -> TypeSpec {
         .with_field(FieldSpec::new("id", "Identity.UUID").uncopied())
         .with_field(FieldSpec::new("title", "string"))
         .with_field(FieldSpec::new("slug", "string").uncopied())
+        .with_field(FieldSpec::new("owner", "Identity.UserID").owner())
         .with_field(FieldSpec::relation(
             "parentId",
             "Identity.UUID",
@@ -538,10 +539,11 @@ fn ancestors_and_subtree_answer_what_the_caller_may_read() {
 
     let subtree =
         |pages: &mut Pages, params| pages.call_as(bob(), "top", "subtree", params).unwrap();
-    let other = json!({"id": "other", "parent": "top", "depth": 1, "label": "other"});
+    let other =
+        json!({"id": "other", "parent": "top", "depth": 1, "label": "other", "position": "V0001"});
     // mid's parent is there and is not said.
-    let mid = json!({"id": "mid", "depth": 2, "label": "mid"});
-    let leaf = json!({"id": "leaf", "parent": "mid", "depth": 3, "label": "leaf"});
+    let mid = json!({"id": "mid", "depth": 2, "label": "mid", "position": "V"});
+    let leaf = json!({"id": "leaf", "parent": "mid", "depth": 3, "label": "leaf", "position": "V"});
     assert_eq!(
         subtree(&mut pages, json!({})),
         json!({"rows": [other, mid, leaf]})
@@ -921,6 +923,55 @@ fn a_copy_makes_new_rows_in_their_order_with_what_a_copy_keeps() {
         json!({"parent": "d", "deep": true}),
     );
     assert_eq!((pages.under(Some("d")), count), (vec![inside.as_str()], 3));
+}
+
+#[test]
+fn a_copy_leaves_the_rows_it_copies_as_they_are() {
+    let mut pages = small();
+    let before: Vec<(String, String)> = pages
+        .0
+        .store()
+        .rows("Page")
+        .into_iter()
+        .map(|(key, row)| (key.to_owned(), format!("{row:?}")))
+        .collect();
+    let deep = operation("a", "copy", json!({"deep": true, "after": "a"}));
+    let applied = pages
+        .0
+        .execute("Page", Command::new(alice(), NOW, deep))
+        .unwrap();
+    let made = applied.changes.rows.len();
+    assert!(applied
+        .changes
+        .rows
+        .iter()
+        .all(|row| matches!(row, RowWrite::Create { .. })));
+    assert_eq!(
+        made as u64,
+        applied.changes.result["copied"].as_u64().unwrap()
+    );
+    for (key, row) in &before {
+        let now = pages.0.store().row("Page", key).unwrap();
+        assert_eq!(&format!("{now:?}"), row, "{key}");
+    }
+}
+
+#[test]
+fn a_copy_belongs_to_who_makes_it() {
+    let mut pages = small();
+    for key in ["a", "b"] {
+        pages.update(key, json!({"owner": "alice"})).unwrap();
+    }
+    let (copy, _) = copied(&mut pages, bob(), "a", json!({"deep": true}));
+    assert_eq!(pages.own(&copy, "owner"), json!("bob"));
+    for below in pages.under(Some(&copy)) {
+        assert_eq!(pages.own(below, "owner"), json!("bob"), "{below}");
+    }
+    assert_eq!(pages.own("a", "owner"), json!("alice"));
+    // No subject: what a create without one leaves, not the first owner.
+    let nobody = Caller::new("", Vec::<String>::new());
+    let (copy, _) = copied(&mut pages, nobody, "a", json!({}));
+    assert_eq!(pages.own(&copy, "owner"), Value::Null);
 }
 
 #[test]

@@ -145,13 +145,17 @@ type RepositoryOperation struct {
 	// scope schema: its method takes no key, and runs as a command without
 	// a row (rules.RunTableOperation).
 	Table bool
-	// Writes is an operation that writes, as the core's declaration has
-	// it: on a row of a held table (D156, D180) its caller must reach the
-	// row to write it, and to read it for one that writes nothing.
-	Writes bool
+	// NeedsWrite is an operation whose caller must be able to write its row
+	// (D156, D180), on a held table: one that writes, but for one that asks
+	// only to read it (#1360). A caller of any other reaches the row to read.
+	NeedsWrite bool
+	// Creates is an operation that makes rows of the table (#1360, Tree's
+	// copy): on a held table its caller's grants must reach each, as they
+	// must a row CreateOne makes.
+	Creates bool
 	// Level is, on a table whose @audience lists levels (#1324), the level
 	// the operation's caller needs on the row; "" on any other table, where
-	// Writes says it.
+	// NeedsWrite says it.
 	Level string
 	// AnswersRow is, of an operation of the table as a whole, the member of
 	// its answer that names one of the table's rows (Aliased's resolve's
@@ -1026,11 +1030,14 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 		}
 		for _, op := range use.Operations {
 			var doc string
+			creates := false
 			for _, declared := range declaration.Operations {
 				if declared.Name == op.Name {
 					doc = declared.Description
+					creates = declared.Creates
 				}
 			}
+			repo.CreatesRows = repo.CreatesRows || creates
 			opGo := codegen.ToPascalCase(op.Name)
 			params, _, err := b.typeOf(narrowed.Params[op.Name], base+opGo+"Params",
 				fmt.Sprintf("%s are the parameters of %s's %s.", base+opGo+"Params", member, op.Name))
@@ -1054,7 +1061,8 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 				Result:         result,
 				ResultIsStruct: isStruct,
 				Table:          op.Table,
-				Writes:         op.Writes,
+				Creates:        creates,
+				NeedsWrite:     op.Writes && op.Asks != registry.OperationAsksRead,
 				Level:          op.Level,
 				AnswersRow:     answersRow,
 			})

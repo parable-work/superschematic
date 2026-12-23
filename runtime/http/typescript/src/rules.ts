@@ -185,6 +185,8 @@ export interface CoreFieldSpec {
   readonly schema?: unknown;
   /** Whether a copy of a row leaves the field out (Tree's copy, #1360). */
   readonly uncopied?: boolean;
+  /** Whether the field names the row's owner, of its own and not a stamp (@audience's owner): in a copy of a row it holds the command's caller (#1360). */
+  readonly owner?: boolean;
 }
 
 /** A to-one relation an own field holds the key of: superschematic_rules::RelationSpec. */
@@ -698,6 +700,12 @@ export interface RulesOperation {
    * operation that writes needs a row its caller may write.
    */
   readonly level?: 'read' | 'comment' | 'edit';
+  /**
+   * On a table whose @audience lists no levels, 'read' for an operation that
+   * writes and asks its caller only to read the row, since it writes nothing
+   * of it: Comments' markRead, Tree's copy (#1360). Absent for any other.
+   */
+  readonly asks?: 'read';
 }
 
 /**
@@ -1308,6 +1316,14 @@ export interface ExecuteOptions {
    * Absent, the change set's own values bind as they are.
    */
   readonly ownColumns?: Readonly<Record<string, unknown>>;
+  /**
+   * The columns a create's insert binds in a row of the command's type other
+   * than the command's own, by column, as the store binds them: the
+   * createdBy and updatedBy a repository stamps, on the rows an operation
+   * makes (Tree's copy, #1360), beside the change set's own fields. Absent
+   * for none.
+   */
+  readonly createdColumns?: Readonly<Record<string, unknown>>;
   /**
    * The columns an update of the command's own row sets to the database's
    * clock (stampNow), beside its own columns: the updatedAt a repository
@@ -3535,7 +3551,9 @@ function deletesAmong(dialect: RulesDialect, table: string, column: string, keys
  *     own row binds its own columns from options.ownColumns when the caller
  *     encoded them, and an update of it sets options.nowColumns to the
  *     database's clock; an update of another row's columns sets its
- *     table's updatedAt to that clock (#818);
+ *     table's updatedAt to that clock (#818), and a create of another row
+ *     of the command's type binds options.createdColumns, the stamps of its
+ *     creator (#1360);
  *  2. a deadline command's spend of its arming, or a claimed change's of
  *     its message (spend), which must delete one message;
  *  3. each sub-table row write, an insert that must add one row, an update
@@ -3602,7 +3620,7 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
         if (write.key === null || write.key === undefined) throw internal(`a create of ${write.type} reached the adapter without a key`);
         const found = await host.store.query(`SELECT 1 AS one FROM ${quote(table.table)} WHERE ${quote(table.key.column)} = ${placeholder(dialect, 1)}`, [keyValue(table, write.key)]);
         if (found.length > 0) throw new RulesRefusal({ code: 'conflict', status: 409, class: 'EngineError', message: `${write.type} ${write.key} already exists` });
-        const assigned = [[table.key.column, keyValue(table, write.key)] as const, ...ownColumns(table, dialect, write.own, mine ? options.ownColumns : undefined), ...ownedColumns(table, dialect, write.owned)];
+        const assigned = [[table.key.column, keyValue(table, write.key)] as const, ...ownColumns(table, dialect, write.own, mine ? options.ownColumns : write.type === type ? options.createdColumns : undefined), ...ownedColumns(table, dialect, write.owned)];
         const columns = assigned.map(([column]) => quote(column)).join(', ');
         const placeholders = assigned.map(([, value]) => bind(value)).join(', ');
         statements.push({ text: `INSERT INTO ${quote(table.table)} (${columns}) VALUES (${placeholders})`, values, expect: 1 });

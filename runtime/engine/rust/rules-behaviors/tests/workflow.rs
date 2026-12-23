@@ -2152,6 +2152,7 @@ fn by_accepts_to_one_relation_names_updated_by_and_deleted_by() {
             date_time: false,
             schema: None,
             uncopied: false,
+            owner: false,
             relation: Some(RelationSpec {
                 name: "reviewer".into(),
                 type_name: "User".into(),

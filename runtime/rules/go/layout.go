@@ -308,6 +308,11 @@ type Operation struct {
 	// on any other table, where Writes says whether the caller must be able
 	// to write the row.
 	Level string `json:"level,omitempty"`
+	// Asks is, on a table whose @audience lists no levels, read for an
+	// operation that writes and asks its caller only to read the row, since
+	// it writes nothing of it (Comments' markRead, Tree's copy, #1360).
+	// Empty for any other.
+	Asks string `json:"asks,omitempty"`
 }
 
 // ParseLayout reads a layout document, refusing one whose table names no

@@ -95,6 +95,10 @@ type FieldSpec struct {
 	Schema json.RawMessage `json:"schema,omitempty"`
 	// Uncopied is true for a field a copy of a row leaves out (#1360).
 	Uncopied bool `json:"uncopied,omitempty"`
+	// Owner is true for a field that names the row's owner, of its own and
+	// not a stamp (@audience's owner): in a copy of a row it holds the
+	// command's caller (#1360).
+	Owner bool `json:"owner,omitempty"`
 }
 
 // RelationSpec is a to-one relation an own field holds the key of, as the

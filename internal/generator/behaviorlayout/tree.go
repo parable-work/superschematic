@@ -30,9 +30,11 @@ func treeSpec(schema *ir.Schema, td *ir.TypeDef, model *sqlutil.TableModel, t *T
 		return
 	}
 	uncopied := uncopiedFields(td, model)
+	owner := ownerField(td)
 	for i := range t.Spec.Fields {
 		spec := &t.Spec.Fields[i]
 		spec.Uncopied = uncopied[spec.Name]
+		spec.Owner = spec.Name == owner && !spec.Uncopied
 		if spec.Schema != nil {
 			continue
 		}
@@ -45,6 +47,22 @@ func treeSpec(schema *ir.Schema, td *ir.TypeDef, model *sqlutil.TableModel, t *T
 			}
 		}
 	}
+}
+
+// ownerField is the own field td's @audience names as the row's owner, by the
+// core's name of it, or "" for a table with none or whose owner a write
+// stamps.
+func ownerField(td *ir.TypeDef) string {
+	if td.Audience == nil || td.Audience.Owner == "" {
+		return ""
+	}
+	owner := td.Audience.Owner
+	for _, fd := range td.Fields {
+		if fd != nil && fd.Relation != nil && fd.Name == owner {
+			return owner + "Id"
+		}
+	}
+	return owner
 }
 
 // uncopiedFields are the fields of td, whose model is given, that a copy of

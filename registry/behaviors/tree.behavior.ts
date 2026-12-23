@@ -110,6 +110,12 @@ interface Subtree {
     depth: Integer;
     /** What the config's label holds, when it holds something. */
     label?: string;
+    /**
+     * The row's position under its parent, with the config's order; absent
+     * for a row that has none. Positions sort as text, by code unit, and a
+     * row with none comes after those that have one.
+     */
+    position?: string;
   }[];
   /** What to give as after for the next page; absent on the last one. */
   next?: string;
@@ -174,11 +180,17 @@ export abstract class Tree<C extends TreeConfig> {
 
   /**
    * Makes a new row of the row, and with deep of every row below it the
-   * caller may read, through the table's own create. The key, the audit and
-   * audience fields, unique fields and what the behaviors keep are not
-   * copied. In a RichText value a link, a mention or a card that named a row
-   * of the copied part names its copy, and comment marks are left out.
+   * caller may read, through the table's own create. The caller need only
+   * read the row, which stays as it is, and write the parent the copy goes
+   * under. The key, the audit and audience fields, unique fields and what
+   * the behaviors keep are not copied, and the copy's owner is the caller.
+   * In a RichText value a link, a mention or a card that named a row of the
+   * copied part names its copy, and comment marks are left out.
    * @writes
+   * @beside
+   * @creates
+   * @log false
+   * @asks read
    * @returns The copy's id and how many rows were made.
    */
   abstract copy(params: CopyParams): Copied;
