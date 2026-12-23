@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/envgen"
 	"github.com/parable-work/superschematic/internal/generator/gosdkgen"
@@ -1501,6 +1502,9 @@ func (r run) goDeps(output *apigen.APIOutput) (apigen.DepsInfo, []*ir.Schema, er
 		deps.ORMModule = r.Options.Naming.GoORMModule(db)
 		deps.VersionGraph = apigen.DeclaresVersionGraph(schema)
 		deps.Rules = apigen.DeclaresTableBehaviors(schema)
+		if deps.StateEnums, err = behaviortypes.FieldEnumNames(schema, r.Registry); err != nil {
+			return deps, nil, fmt.Errorf("generator: the state fields of %s: %w", db, err)
+		}
 		deps.Queues = len(schema.Queues()) > 0
 		deps.Signals = declaresBehaviorSignals(schema)
 		deps.Access, deps.AccessHeld, deps.AccessLog = apigen.DeclaresAccess(schema)

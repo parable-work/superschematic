@@ -86,8 +86,12 @@ func TestTableOperationsGoStartStateForbiddenPermission(t *testing.T) {
 	runStartStateGoServer(t, paths, "sqlite", mutateDB, goStartStateForbiddenTest, cases)
 }
 
-func runStartStateGoServer(t *testing.T, paths naming.LocalPaths, dialect string, mutateDB func(*testing.T, *ir.Schema), testSource string, expectedCases []string) {
+func runStartStateGoServer(t *testing.T, paths naming.LocalPaths, dialect string, mutateDB func(*testing.T, *ir.Schema), testSource string, expectedCases []string, goNaming ...naming.GoConfig) {
 	t.Helper()
+	names := naming.Default()
+	for _, config := range goNaming {
+		names.Go = config
+	}
 	const dbName, apiName = "fixture-workflow-db", "fixture-workflow-view-api"
 	outputRoot := t.TempDir()
 	configure := func(service string, cfg *schemaconfig.SchemaConfig) {
@@ -140,7 +144,7 @@ func runStartStateGoServer(t *testing.T, paths naming.LocalPaths, dialect string
 		result, err := Run(schema, cfg, Options{
 			OutputRoot: outputRoot,
 			Paths:      paths,
-			Naming:     naming.Default(),
+			Naming:     names,
 			Clock:      codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
 			LoadDependency: func(name string) (*ir.Schema, error) {
 				if name == dbName {

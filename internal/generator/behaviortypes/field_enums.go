@@ -90,6 +90,23 @@ func FieldEnums(schema *ir.Schema, reg *registry.Registry) (map[string]map[strin
 	return out, nil
 }
 
+// FieldEnumNames are the names of FieldEnums' enums, by type and then
+// field.
+func FieldEnumNames(schema *ir.Schema, reg *registry.Registry) (map[string]map[string]string, error) {
+	enums, err := FieldEnums(schema, reg)
+	if err != nil || len(enums) == 0 {
+		return nil, err
+	}
+	names := make(map[string]map[string]string, len(enums))
+	for typeName, fields := range enums {
+		names[typeName] = make(map[string]string, len(fields))
+		for field, enum := range fields {
+			names[typeName][field] = enum.Name
+		}
+	}
+	return names, nil
+}
+
 // aliasEnum is the enum of strings the alias name of a use's narrowing is,
 // its doc naming the field (Order's status) or the table (Account's) as
 // the use's operations' types do; false for an alias that is no such enum.

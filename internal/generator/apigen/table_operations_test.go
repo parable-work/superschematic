@@ -798,8 +798,8 @@ func TestTableOperationsStartState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(view.TableEndpoints) != 1 || view.TableEndpoints[0].Name != "placeOrder" {
-		t.Fatalf("TableEndpoints = %+v, want placeOrder alone", view.TableEndpoints)
+	if len(view.TableEndpoints) != 2 || view.TableEndpoints[0].Name != "listOrders" || view.TableEndpoints[1].Name != "placeOrder" {
+		t.Fatalf("TableEndpoints = %+v, want listOrders and placeOrder", view.TableEndpoints)
 	}
 	if len(view.Endpoints) != 1 || view.Endpoints[0].Name != "getOrderView" {
 		t.Fatalf("Endpoints = %+v, want getOrderView alone", view.Endpoints)
