@@ -2429,7 +2429,7 @@ pub struct CoreOperation<'a> {
     pub created_columns: CoreColumns,
     /// Takes the keys, in their wire form, of the rows of the table the
     /// operation made.
-    pub created: Arc<Mutex<Vec<String>>>,
+    pub created: CreatedKeys,
     /// The unquoted columns the operation's write of the row sets to the
     /// database's clock: `updated_at`.
     pub now: Vec<String>,
@@ -2440,6 +2440,10 @@ pub struct CoreOperation<'a> {
     /// The repository session (active tenant, system bypass, access caller).
     pub session: &'a Session<'a>,
 }
+
+/// Takes the keys, in their wire form, of the rows an operation made beside
+/// its own (Tree's copy, #1360), once they are applied.
+pub type CreatedKeys = Arc<Mutex<Vec<String>>>;
 
 impl CoreOperation<'_> {
     /// Of `created`, [`Self::created_columns`] as a dialect's `core_columns`

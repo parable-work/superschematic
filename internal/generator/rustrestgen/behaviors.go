@@ -470,7 +470,7 @@ func (o *APIOutput) BehaviorUses() []string {
 		// The caller holds what the authenticator's own rule grants (D103).
 		runtime = append(runtime, "matched_permissions", "Authenticator")
 	}
-	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() || o.HasBehaviorBatches() || len(o.BehaviorStamps()) > 0 || o.HasWorkerStamps() {
+	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() || o.HasBehaviorBatches() || len(o.BehaviorStamps()) > 0 || o.BehaviorsHeld() && o.BehaviorCreates() || o.HasWorkerStamps() {
 		adapter = append(adapter, "ExecuteOptions")
 	}
 	if len(o.BehaviorWorkers) > 0 {
@@ -914,7 +914,7 @@ func (o *APIOutput) SQLiteBehaviorUses() []string {
 		// The caller holds what the authenticator's own rule grants (D103).
 		root = append(root, "matched_permissions", "Authenticator")
 	}
-	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() || o.HasBehaviorBatches() || len(o.BehaviorStamps()) > 0 || o.HasWorkerStamps() {
+	if o.HasBehaviorPreconditions() || o.HasTableBehaviorOperations() || o.HasBehaviorBatches() || len(o.BehaviorStamps()) > 0 || o.BehaviorsHeld() && o.BehaviorCreates() || o.HasWorkerStamps() {
 		adapter = append(adapter, "ExecuteOptions")
 	}
 	if len(o.BehaviorWorkers) > 0 {

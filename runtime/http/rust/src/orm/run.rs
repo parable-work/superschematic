@@ -17,9 +17,9 @@ use super::plan::{key_text, row_key_text, DeletePlan, Plan, PlannedListOp, State
 use super::{
     AudienceLevel, AudienceNeed, AudienceParent, AudienceSharing, Column, CoreCreate, CoreDeadline,
     CoreDelete, CoreOperation, CoreRead, CoreRestore, CoreTableOperation, CoreUpdate,
-    CreateOptions, DeadlineClaim, DeadlineRun, Dialect, Error, Fence, FindOptions, Found,
-    MergeResult, PageOptions, RowPage, Table, UpsertManyOptions, UpsertOptions, UpsertStatus,
-    Upserted, Values, WriteOptions, VERSION,
+    CreateOptions, CreatedKeys, DeadlineClaim, DeadlineRun, Dialect, Error, Fence, FindOptions,
+    Found, MergeResult, PageOptions, RowPage, Table, UpsertManyOptions, UpsertOptions,
+    UpsertStatus, Upserted, Values, WriteOptions, VERSION,
 };
 use crate::uuid62::{parse_uuid, uuid_to_base62};
 
@@ -1908,14 +1908,20 @@ impl<C: Client> Runner<'_, C> {
             .core_operation(command)
             .await
             .map_err(|err| self.core_miss(err, key))?;
-        // A row the operation made (Tree's copy, #1360) is one the caller's
-        // grants reach, as a row create_one makes is.
+        self.reach_created(&created).await?;
+        Ok(result)
+    }
+
+    /// Refuses the rows an operation made (Tree's copy, #1360), whose keys
+    /// `created` takes in their wire form, unless the caller's grants reach
+    /// each, as [`Self::require_created_reach`] holds a row a create makes.
+    pub(crate) async fn reach_created(&self, created: &CreatedKeys) -> Result<(), Error> {
         let created = std::mem::take(&mut *created.lock().unwrap_or_else(|held| held.into_inner()));
         for key in created {
             let row = Values::from_iter([(self.table.key.clone(), Value::String(key))]);
             self.require_created_reach(&row).await?;
         }
-        Ok(result)
+        Ok(())
     }
 
     /// Reseals under the current field key every envelope another key

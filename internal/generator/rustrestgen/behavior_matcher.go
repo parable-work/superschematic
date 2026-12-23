@@ -1,9 +1,11 @@
 package rustrestgen
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/permcatalog"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -78,9 +80,11 @@ func (o *APIOutput) BehaviorPermissionsConst() string {
 // BehaviorStamp is what a behavior operation's write of a row of Type
 // stamps (D103): UpdatedAt, the column the database's clock sets, and
 // UpdatedBy, the column that holds the request's user, each unquoted and
-// empty for a table that keeps no such field.
+// empty for a table that keeps no such field. CreatedBy is the column of
+// the rows an operation makes (Tree's copy, #1360) that holds that user,
+// empty for a table no mounted operation makes a row of.
 type BehaviorStamp struct {
-	Type, UpdatedAt, UpdatedBy string
+	Type, UpdatedAt, UpdatedBy, CreatedBy string
 }
 
 // BehaviorStamps are the stamps of each table whose behavior operations
@@ -96,11 +100,44 @@ func (o *APIOutput) BehaviorStamps() []BehaviorStamp {
 	tables, _ := sqlutil.TablesModelled(db, o.databases)
 	var out []BehaviorStamp
 	for _, name := range o.BehaviorTypes() {
-		if stamp := stampOf(tables, name); stamp.UpdatedAt != "" || stamp.UpdatedBy != "" {
+		stamp := stampOf(tables, name)
+		if !o.behaviorCreates(name) {
+			stamp.CreatedBy = ""
+		}
+		if stamp.UpdatedAt != "" || stamp.UpdatedBy != "" || stamp.CreatedBy != "" {
 			out = append(out, stamp)
 		}
 	}
 	return out
+}
+
+// BehaviorCreates reports whether the router mounts an operation that makes
+// rows of its table (Tree's copy, #1360): src/behaviors.rs then stamps them
+// as its caller's and, on a database whose rows are held to their caller,
+// refuses one the caller's grants do not reach (D156).
+func (o *APIOutput) BehaviorCreates() bool {
+	return slices.ContainsFunc(o.BehaviorTypes(), o.behaviorCreates)
+}
+
+// behaviorCreates is BehaviorCreates of the operations on the table of type
+// name, as the layout declares them.
+func (o *APIOutput) behaviorCreates(name string) bool {
+	if o.Deps == nil || o.Deps.Behaviors == nil {
+		return false
+	}
+	var layout behaviorlayout.Layout
+	if err := json.Unmarshal([]byte(o.Deps.Behaviors.Layout), &layout); err != nil {
+		return false
+	}
+	return slices.ContainsFunc(o.Endpoints, func(endpoint EndpointInfo) bool {
+		b := endpoint.Behavior
+		if b == nil || b.Type != name || layout.Types[name] == nil {
+			return false
+		}
+		return slices.ContainsFunc(layout.Types[name].Uses, func(use behaviorlayout.Use) bool {
+			return use.ID == b.Use && slices.ContainsFunc(use.Operations, func(op behaviorlayout.Operation) bool { return op.Name == b.Operation && op.Creates })
+		})
+	})
 }
 
 // stampOf is the stamp of the table of type name among tables, empty for
@@ -116,6 +153,9 @@ func stampOf(tables []sqlutil.TableModel, name string) BehaviorStamp {
 		}
 		if c := tables[i].AuditColumn(sqlutil.AuditUpdatedBy); c != nil {
 			stamp.UpdatedBy = c.Name
+		}
+		if c := tables[i].AuditColumn(sqlutil.AuditCreatedBy); c != nil {
+			stamp.CreatedBy = c.Name
 		}
 	}
 	return stamp

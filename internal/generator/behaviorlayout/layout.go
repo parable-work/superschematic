@@ -542,6 +542,10 @@ type Operation struct {
 	// (registry.BehaviorOperation.Asks): the adapters then ask no more, as a
 	// table with levels asks its level read (#1360). Empty for any other.
 	Asks string `json:"asks,omitempty"`
+	// Creates is true for an operation beside its row that makes rows of the
+	// table (registry.BehaviorOperation.Creates, Tree's copy, #1360): a
+	// server stamps them as rows its caller made.
+	Creates bool `json:"creates,omitempty"`
 }
 
 // OperationLevel is the level of td's @audience the operation op of its use
@@ -1241,7 +1245,7 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel, reg
 			}
 			switch op.Scope {
 			case "", registry.OperationScopeInstance:
-				operation := Operation{Name: op.Name, Writes: op.Writes, Level: OperationLevel(td, ref, op)}
+				operation := Operation{Name: op.Name, Writes: op.Writes, Level: OperationLevel(td, ref, op), Creates: op.Creates}
 				if operation.Level == "" {
 					operation.Asks = op.Asks
 				}

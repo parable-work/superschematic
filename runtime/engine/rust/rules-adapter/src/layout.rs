@@ -597,9 +597,19 @@ pub struct Operation {
     /// where `writes` would say that it asks to write it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks: Option<String>,
+    /// True for an operation that makes rows of the table (Tree's copy,
+    /// #1360).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub creates: bool,
 }
 
 impl Operation {
+    /// Whether the operation's caller must be able to write its row, on a
+    /// table with no levels: it writes, and not beside the row alone.
+    pub fn asks_write(&self) -> bool {
+        self.writes && self.asks.as_deref() != Some("read")
+    }
+
     /// An operation of a row.
     pub fn new(name: impl Into<String>, writes: bool) -> Self {
         Operation {
@@ -609,6 +619,7 @@ impl Operation {
             answers_row: None,
             level: None,
             asks: None,
+            creates: false,
         }
     }
 
@@ -621,6 +632,7 @@ impl Operation {
             answers_row: None,
             level: None,
             asks: None,
+            creates: false,
         }
     }
 

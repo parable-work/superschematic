@@ -33,9 +33,9 @@ use super::run::{Client, Runner};
 use super::{
     row, values, wire, AccessCaller, AudienceNeed, Bound, Caller, Column, Constraint,
     ConstraintKind, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore,
-    CoreTableOperation, CoreUpdate, CreateOptions, DeadlineClaim, DeadlineRun, Definition, Dialect,
-    Error, FieldKeys, FindOptions, Found, PageOptions, RowPage, Session, Table, UpsertManyOptions,
-    UpsertOptions, Upserted, Values, WriteOptions,
+    CoreTableOperation, CoreUpdate, CreateOptions, CreatedKeys, DeadlineClaim, DeadlineRun,
+    Definition, Dialect, Error, FieldKeys, FindOptions, Found, PageOptions, RowPage, Session,
+    Table, UpsertManyOptions, UpsertOptions, Upserted, Values, WriteOptions,
 };
 use crate::auth::Principal;
 use crate::batch::{ended, run_on_pool, Batch, BatchResult, BatchRows};
@@ -917,6 +917,16 @@ impl<C: GenericClient + Sync> Repository<'_, C> {
     /// write so is [`Error::AccessRefused`] with what it needs. Opened for no caller, and as the system, every row passes.
     pub async fn reach(&self, key: &Value, write: impl Into<AudienceNeed>) -> Result<(), Error> {
         self.runner().require_reach(key, write).await
+    }
+
+    /// Refuses the rows an operation made beside its own (Tree's copy,
+    /// #1360), whose keys `created` takes, unless the grants the caller calls
+    /// through reach each (D156), as a create of one is refused:
+    /// [`Self::operation`] asks it itself, and a caller that runs the
+    /// behaviors' core, a Rust server's behavior route, asks it here before
+    /// it commits.
+    pub async fn reach_created(&self, created: &CreatedKeys) -> Result<(), Error> {
+        self.runner().reach_created(created).await
     }
 
     /// Refuses `change`, members of the row whose key is `key` by name, when

@@ -3488,7 +3488,7 @@ async fn statements_of<S: Store>(
                 let encoded = if mine {
                     options.own_columns.as_ref()
                 } else {
-                    Some(&options.created_columns).filter(|_| write.type_name() == type_name)
+                    (write.type_name() == type_name).then_some(&options.created_columns)
                 };
                 create_of(store, table, key.as_deref(), own, owned, encoded).await?
             }
