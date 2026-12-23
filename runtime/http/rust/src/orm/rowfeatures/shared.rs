@@ -43,23 +43,23 @@ const RELEASE_GRACE_SECONDS: u64 = 60 * 60;
 /// Default maximum byte size eligible for synchronous inline sanitization (#933): 10 MiB.
 const DEFAULT_INLINE_SANITIZE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
-/// The words of a statement that differ between Postgres and SQLite.
+/// The words of a statement that differ between Postgres and SQLite: a
+/// feature's statements are written once in Postgres's words and
+/// parameters, and run in the database's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Sql {
+pub struct Sql {
     sqlite: bool,
 }
 
 impl Sql {
     /// Postgres's words.
-    #[cfg(feature = "postgres")]
-    pub(crate) const POSTGRES: Sql = Sql { sqlite: false };
+    pub const POSTGRES: Sql = Sql { sqlite: false };
     /// SQLite's words.
-    #[cfg(feature = "sqlite")]
-    pub(crate) const SQLITE: Sql = Sql { sqlite: true };
+    pub const SQLITE: Sql = Sql { sqlite: true };
 
     /// `text` with each `$n` a parameter of the dialect: `?n` on SQLite.
     /// A `$` that no digit follows, a JSON path's, is left as it is.
-    pub(crate) fn statement(self, text: &str) -> String {
+    pub fn statement(self, text: &str) -> String {
         if !self.sqlite {
             return text.to_owned();
         }
@@ -76,7 +76,7 @@ impl Sql {
     }
 
     /// `expr` as text, as a key or an id compares.
-    pub(crate) fn text(self, expr: &str) -> String {
+    pub fn text(self, expr: &str) -> String {
         if self.sqlite {
             format!("CAST({expr} AS TEXT)")
         } else {
@@ -85,7 +85,7 @@ impl Sql {
     }
 
     /// `expr` as an integer, as a count reads.
-    pub(crate) fn int(self, expr: &str) -> String {
+    pub fn int(self, expr: &str) -> String {
         if self.sqlite {
             format!("CAST({expr} AS INTEGER)")
         } else {
@@ -95,7 +95,7 @@ impl Sql {
 
     /// The database's clock: on SQLite the RFC 3339 text to the
     /// millisecond its schema's defaults write, which orders as text.
-    pub(crate) fn now(self) -> &'static str {
+    pub fn now(self) -> &'static str {
         if self.sqlite {
             "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
         } else {
@@ -104,7 +104,7 @@ impl Sql {
     }
 
     /// A share lock of the rows a read reads, none on SQLite.
-    pub(crate) fn for_share(self) -> &'static str {
+    pub fn for_share(self) -> &'static str {
         if self.sqlite {
             ""
         } else {
@@ -114,7 +114,7 @@ impl Sql {
 
     /// Whether a statement may take an advisory lock: on SQLite the
     /// transaction holds the database's write lock already.
-    pub(crate) fn locks(self) -> bool {
+    pub fn locks(self) -> bool {
         !self.sqlite
     }
 }

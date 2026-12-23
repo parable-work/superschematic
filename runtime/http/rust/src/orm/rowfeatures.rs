@@ -596,7 +596,7 @@ pub mod routes;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod shared;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub use shared::{BeginFile, FileOnto};
+pub use shared::{BeginFile, FileOnto, Sql};
 
 #[cfg(feature = "postgres")]
 mod pg;

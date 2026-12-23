@@ -168,7 +168,7 @@ impl RowHost for SqliteHost<'_, '_> {
 
 /// Runs work whose statements run on a SQLite connection, which never
 /// waits.
-fn now<T>(work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+pub(in crate::orm) fn now<T>(work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
     let mut work = pin!(work);
     match work.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(out) => out,

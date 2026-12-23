@@ -280,10 +280,6 @@ const MAX_OFFSET: i64 = 10_000;
 /// holds.
 const OPEN: char = '\u{2}';
 const CLOSE: char = '\u{3}';
-/// `ts_rank_cd`'s weights of the classes D, C, B and A.
-#[cfg(feature = "postgres")]
-const WEIGHTS: &str = "'{0.1, 0.2, 0.4, 1}'::real[]";
-
 fn is_mark(c: char) -> bool {
     matches!(c, '\u{0}' | OPEN | CLOSE)
 }
@@ -321,27 +317,6 @@ fn whole_for(
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 fn whole(value: Option<i64>, fallback: i64, min: i64, max: i64, what: &str) -> Result<i64, Error> {
     whole_for("search_tables", value, fallback, min, max, what)
-}
-
-/// A vector of unit length, the zero vector as itself; a vector that
-/// holds a number that is not finite is refused.
-#[cfg(feature = "postgres")]
-fn unit(vector: &[f64]) -> Result<Vec<f64>, Error> {
-    let mut sum = 0.0;
-    for x in vector {
-        if !x.is_finite() {
-            return Err(Error::Invalid(
-                "an embedding holds finite numbers".to_owned(),
-            ));
-        }
-        sum += x * x;
-    }
-    let norm = sum.sqrt();
-    Ok(if norm == 0.0 {
-        vec![0.0; vector.len()]
-    } else {
-        vector.iter().map(|x| x / norm).collect()
-    })
 }
 
 /// A snippet's parts, from `ts_headline`'s or FTS5's `snippet` text with
@@ -476,6 +451,11 @@ pub mod sqlite;
 /// copy helpers on Postgres, plus the definition and MCP tool types.
 pub mod environment;
 pub use environment::*;
+
+/// The statements of a search and of an index row's write, over whatever
+/// runs them.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub mod ranking;
 
 pub mod query;
 pub use query::{fts_query, postgres_query, search_plan, SearchPlan, SearchTerm, MAX_QUERY_TERMS};
@@ -632,11 +612,16 @@ mod pg {
         Tables,
     };
     use super::super::{
-        audience_conditions, AccessCaller, Audience, Bound, Definition, Error, Marks, Session,
+        audience_conditions, rowfeatures::Sql, AccessCaller, Audience, Bound, Definition, Error,
+        Session,
+    };
+    use super::ranking::{
+        bound, param, rank_index, scope_forms, unit, write_index_row, IndexRow, RankInput,
+        RankedIndex, SearchRows,
     };
     #[cfg(feature = "server")]
     use super::shared::request_of;
-    use super::shared::{quoted_of, source_is_tenant_scoped, text_of};
+    use super::shared::{source_is_tenant_scoped, text_of};
     use super::*;
     #[cfg(feature = "server")]
     use crate::auth::Authenticator;
@@ -645,316 +630,15 @@ mod pg {
     #[cfg(feature = "server")]
     use crate::response::error_response;
     use crate::tenancy::TenantContext;
-    use crate::uuid62::{parse_uuid, uuid_to_base62};
     use crate::ApiError;
 
-    pub(super) fn bound(value: Value) -> Bound {
-        Bound {
-            value,
-            marks: Marks::TEXT,
+    /// A Postgres client as a search's statements run on it.
+    pub(super) struct PgRows<'a, C>(pub &'a C);
+
+    impl<C: GenericClient + Sync> SearchRows for PgRows<'_, C> {
+        async fn rows(&self, sql: &str, args: &[Bound]) -> Result<Vec<Vec<Value>>, Error> {
+            query_rows(self.0, sql, args).await
         }
-    }
-
-    /// Appends `value` to `args` and answers its placeholder.
-    pub(super) fn param(args: &mut Vec<Bound>, value: Value) -> String {
-        args.push(bound(value));
-        format!("${}", args.len())
-    }
-
-    /// The scope values a search keeps to, each as text and, for a UUID, in its
-    /// hyphenated database form too.
-    pub(super) fn scope_forms(scope: &[String]) -> Vec<Value> {
-        let mut forms: Vec<Value> = Vec::new();
-        for value in scope {
-            let mut add = |form: String| {
-                let form = Value::String(form);
-                if !forms.contains(&form) {
-                    forms.push(form);
-                }
-            };
-            add(value.clone());
-            if let Some(uuid) = parse_uuid(value) {
-                add(uuid.hyphenated().to_string());
-            }
-        }
-        forms
-    }
-
-    pub(super) struct RankedIndex<'a> {
-        pub index: &'a str,
-        pub document: &'a str,
-        pub regconfig: &'a str,
-        pub databases: bool,
-    }
-
-    pub(super) struct RankInput<'a> {
-        pub conditions: Vec<String>,
-        pub args: Vec<Bound>,
-        pub query: &'a str,
-        pub by_vector: bool,
-        pub q: &'a str,
-        pub vector: Option<&'a [f64]>,
-        pub embeddings: Option<&'a SearchEmbeddings>,
-        pub limit: i64,
-        pub offset: i64,
-    }
-
-    pub(super) struct RankedRow {
-        pub database: Option<String>,
-        pub table: String,
-        pub key: String,
-        pub title: String,
-        pub matched: String,
-        pub snippet: Vec<SnippetPart>,
-        pub place: u64,
-    }
-
-    pub(super) struct RankOutput {
-        pub rows: Vec<RankedRow>,
-        pub total: u64,
-        pub reranked: bool,
-    }
-
-    /// Ranks an index's rows on Postgres (D155, #740): the shared query
-    /// [`search_tables`] and [`super::search_environment`] run, so both give
-    /// the same answers.
-    pub(super) async fn rank_index<C: GenericClient + Sync>(
-        client: &C,
-        at: &RankedIndex<'_>,
-        mut input: RankInput<'_>,
-        what: &str,
-    ) -> Result<RankOutput, Error> {
-        let (names, ties, picked, lateral_prefix) = if at.databases {
-            (
-                "si.database, si.source_table, si.source_key",
-                "h.database, h.source_table, h.source_key",
-                "p.database, p.source_table, p.source_key",
-                "r.database, ",
-            )
-        } else {
-            (
-                "si.source_table, si.source_key",
-                "h.source_table, h.source_key",
-                "p.source_table, p.source_key",
-                "",
-            )
-        };
-        let col_offset = usize::from(at.databases);
-        let parse_total = |rows: &[Vec<Value>]| -> u64 {
-            rows.first()
-                .and_then(|row| row.first())
-                .map_or(0, |value| match value {
-                    Value::Number(n) => n.as_u64().unwrap_or(0),
-                    Value::String(s) => s.parse().unwrap_or(0),
-                    _ => 0,
-                })
-        };
-        let offset_u64 = u64::try_from(input.offset).unwrap_or(0);
-
-        if input.by_vector {
-            let Some(embeddings) = input.embeddings else {
-                return Err(Error::Invalid(format!(
-                    "{what}: a vector needs embeddings, which say its model"
-                )));
-            };
-            let vector = unit(input.vector.unwrap_or_default())?;
-            let v = param(
-                &mut input.args,
-                Value::Array(vector.into_iter().map(Value::from).collect()),
-            );
-            let m = param(&mut input.args, Value::String(embeddings.model.clone()));
-            input.conditions.push("si.embedding IS NOT NULL".to_owned());
-            input.conditions.push(format!("si.embedding_model = {m}"));
-            input.conditions.push(format!(
-                "cardinality(si.embedding) = cardinality({v}::float8[])"
-            ));
-            let sql = format!(
-                "WITH hits AS (
-      SELECT {names}, si.title,
-        (SELECT sum(a * b) FROM unnest(si.embedding, {v}::float8[]) AS t(a, b)) AS similarity
-      FROM {index} AS si
-      WHERE {where_}
-    ),
-    ranked AS (
-      SELECT h.*, row_number() OVER (ORDER BY h.similarity DESC, {ties}) AS place FROM hits AS h
-    )
-    SELECT c.total, {picked}, p.title, p.place
-    FROM (SELECT count(*) AS total FROM hits) AS c
-    LEFT JOIN (SELECT * FROM ranked ORDER BY place LIMIT {limit} OFFSET {offset}) AS p ON TRUE
-    ORDER BY p.place",
-                index = at.index,
-                where_ = input.conditions.join(" AND "),
-                limit = input.limit,
-                offset = input.offset,
-            );
-            let rows = query_rows(client, &sql, &input.args).await?;
-            let total = parse_total(&rows);
-            let mut out = Vec::new();
-            for row in &rows {
-                let Some(Value::String(table)) = row.get(1 + col_offset) else {
-                    continue;
-                };
-                let database = at
-                    .databases
-                    .then(|| text_of(row.get(1).unwrap_or(&Value::Null)));
-                let title = text_of(row.get(3 + col_offset).unwrap_or(&Value::Null));
-                let snippet = if title.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![SnippetPart {
-                        text: title.clone(),
-                        matched: false,
-                    }]
-                };
-                out.push(RankedRow {
-                    database,
-                    table: table.clone(),
-                    key: text_of(row.get(2 + col_offset).unwrap_or(&Value::Null)),
-                    title,
-                    matched: "title".to_owned(),
-                    snippet,
-                    place: offset_u64 + out.len() as u64 + 1,
-                });
-            }
-            return Ok(RankOutput {
-                rows: out,
-                total,
-                reranked: true,
-            });
-        }
-
-        // The query's embedding, when embeddings are on or the request
-        // brings one.
-        let mut vector: Option<Vec<f64>> = None;
-        let mut model: Option<String> = None;
-        if let Some(given) = input.vector {
-            let Some(embeddings) = input.embeddings else {
-                return Err(Error::Invalid(format!(
-                    "{what}: a vector needs embeddings, which say its model"
-                )));
-            };
-            vector = Some(unit(given)?);
-            model = Some(embeddings.model.clone());
-        } else if let Some(embeddings) = input.embeddings {
-            // A model that fails leaves the text ranking as it is.
-            if let Ok(embedded) = embeddings.embedder.embed(&[input.q.to_owned()]).await {
-                if let Some(first) = embedded.into_iter().next().filter(|v| !v.is_empty()) {
-                    if let Ok(first) = unit(&first) {
-                        vector = Some(first);
-                        model = Some(embeddings.model.clone());
-                    }
-                }
-            }
-        }
-
-        let ranked = format!(
-            "ranked AS (
-      SELECT h.*, row_number() OVER (ORDER BY h.rank DESC, {ties}) AS text_place
-      FROM hits AS h
-    )"
-        );
-        let mut order = "r.text_place".to_owned();
-        let mut fused = String::new();
-        let reranked = vector.is_some();
-        if let (Some(vector), Some(model)) = (vector, model) {
-            let v = param(
-                &mut input.args,
-                Value::Array(vector.into_iter().map(Value::from).collect()),
-            );
-            let m = param(&mut input.args, Value::String(model));
-            fused = format!(
-                ",
-    scored AS (
-      SELECT r.*, CASE WHEN r.text_place <= {RRF_WINDOW} AND r.embedding IS NOT NULL AND r.embedding_model = {m}
-        AND cardinality(r.embedding) = cardinality({v}::float8[])
-        THEN (SELECT sum(a * b) FROM unnest(r.embedding, {v}::float8[]) AS t(a, b)) END AS similarity
-      FROM ranked AS r
-    ),
-    placed AS (
-      SELECT s.*, CASE WHEN s.similarity IS NOT NULL
-        THEN row_number() OVER (PARTITION BY s.similarity IS NOT NULL ORDER BY s.similarity DESC, s.text_place) END AS vector_place
-      FROM scored AS s
-    )"
-            );
-            order = format!(
-                "(r.text_place > {RRF_WINDOW}), CASE WHEN r.text_place <= {RRF_WINDOW} THEN 1.0 / ({RRF_K} + r.text_place) + COALESCE(1.0 / ({RRF_K} + r.vector_place), 0) END DESC, r.text_place"
-            );
-        }
-        let headline = format!(
-            "'StartSel={OPEN}, StopSel={CLOSE}, MaxWords=24, MinWords=12, ShortWord=0, HighlightAll=false, MaxFragments=0'"
-        );
-        let matches = |column: &str| {
-            format!(
-                "to_tsvector({}, COALESCE(p.{column}, '')) @@ q.q",
-                at.regconfig
-            )
-        };
-        let (mt, mb, mc, mf) = (
-            matches("title"),
-            matches("body"),
-            matches("comments"),
-            matches("files"),
-        );
-        let from = if fused.is_empty() { "ranked" } else { "placed" };
-        let sql = format!(
-            "WITH q AS (SELECT {query} AS q),
-    hits AS (
-      SELECT {names}, si.title, si.body, si.comments, si.files, si.embedding, si.embedding_model,
-        ts_rank_cd({WEIGHTS}, {document}, q.q) AS rank
-      FROM {index} AS si CROSS JOIN q
-      WHERE {where_}
-    ),
-    {ranked}{fused}
-    SELECT c.total, {picked}, p.title, p.matched,
-      ts_headline({regconfig}, p.shown, q.q, {headline}) AS snippet
-    FROM (SELECT count(*) AS total FROM hits) AS c
-    CROSS JOIN q
-    LEFT JOIN LATERAL (
-      SELECT {lateral_prefix}r.source_table, r.source_key, r.title, r.ord,
-        CASE WHEN {mt} THEN 'title' WHEN {mb} THEN 'body' WHEN {mc} THEN 'comments' WHEN {mf} THEN 'files' ELSE 'title' END AS matched,
-        CASE WHEN {mt} THEN p.title WHEN {mb} THEN p.body WHEN {mc} THEN p.comments WHEN {mf} THEN p.files ELSE p.title END AS shown
-      FROM (
-        SELECT r.*, row_number() OVER (ORDER BY {order}) AS ord
-        FROM {from} AS r
-        ORDER BY {order}
-        LIMIT {limit} OFFSET {offset}
-      ) AS r
-      CROSS JOIN LATERAL (SELECT r.title, r.body, r.comments, r.files) AS p
-    ) AS p ON TRUE
-    ORDER BY p.ord",
-            query = input.query,
-            document = at.document,
-            index = at.index,
-            regconfig = at.regconfig,
-            where_ = input.conditions.join(" AND "),
-            limit = input.limit,
-            offset = input.offset,
-        );
-        let rows = query_rows(client, &sql, &input.args).await?;
-        let total = parse_total(&rows);
-        let mut out = Vec::new();
-        for row in &rows {
-            let Some(Value::String(table)) = row.get(1 + col_offset) else {
-                continue;
-            };
-            let database = at
-                .databases
-                .then(|| text_of(row.get(1).unwrap_or(&Value::Null)));
-            out.push(RankedRow {
-                database,
-                table: table.clone(),
-                key: text_of(row.get(2 + col_offset).unwrap_or(&Value::Null)),
-                title: text_of(row.get(3 + col_offset).unwrap_or(&Value::Null)),
-                matched: text_of(row.get(4 + col_offset).unwrap_or(&Value::Null)),
-                snippet: snippet_parts(&text_of(row.get(5 + col_offset).unwrap_or(&Value::Null))),
-                place: offset_u64 + out.len() as u64 + 1,
-            });
-        }
-        Ok(RankOutput {
-            rows: out,
-            total,
-            reranked,
-        })
     }
 
     /// Searches every `@searchable` table as `principal` (D155): the rows
@@ -1092,7 +776,7 @@ mod pg {
             apply_tenant_local(repositories.client(), repositories.session()).await?;
         }
         let ranked = rank_index(
-            repositories.client(),
+            &PgRows(repositories.client()),
             &RankedIndex {
                 index: &index,
                 document: &document,
@@ -1113,34 +797,9 @@ mod pg {
             "search_tables",
         )
         .await?;
-        let offset = u64::try_from(offset).unwrap_or(0);
-        let items: Vec<SearchHit> = ranked
-            .rows
-            .into_iter()
-            .map(|row| {
-                let uuid = all.iter().any(|(name, d)| *name == row.table && d.uuid);
-                let key = if uuid {
-                    parse_uuid(&row.key).map_or(row.key, uuid_to_base62)
-                } else {
-                    row.key
-                };
-                SearchHit {
-                    table: row.table,
-                    key,
-                    title: row.title,
-                    matched: row.matched,
-                    snippet: row.snippet,
-                    place: row.place,
-                }
-            })
-            .collect();
-        let more = offset + (items.len() as u64) < ranked.total;
-        Ok(SearchResult {
-            items,
-            total: ranked.total,
-            more,
-            reranked: ranked.reranked,
-        })
+        Ok(ranked.into_result(offset, |table| {
+            all.iter().any(|(name, d)| *name == table && d.uuid)
+        }))
     }
 
     /// Has `tx`'s statements read and write every tenant's rows, as the
@@ -1185,162 +844,19 @@ mod pg {
         };
         let failed =
             |err: &tokio_postgres::Error| super::super::postgres::failure("index_search", err);
-        let source = [
-            bound(Value::String(message.source_table.clone())),
-            bound(Value::String(message.source_key.clone())),
-        ];
-        let delete = format!(
-            "DELETE FROM {} WHERE source_table = $1 AND source_key = $2",
-            d.index
-        );
         let tenant_scoped = source_is_tenant_scoped(definition, &message.source_table, d);
         let tx = client.transaction().await.map_err(|err| failed(&err))?;
         index_as_system(&tx, tenant_scoped).await?;
-        let written = {
-            let mut columns = vec![d.title.clone()];
-            columns.extend(d.body.iter().cloned());
-            columns.push(format!("{}::text", d.key));
-            columns.push(match &d.scope {
-                Some(scope) => format!("{scope}::text"),
-                None => "NULL::text".to_owned(),
-            });
-            columns.push(match &d.deleted_at {
-                Some(at) => format!("{at} IS NOT NULL"),
-                None => "FALSE".to_owned(),
-            });
-            let sql = format!(
-                "SELECT {} FROM {} WHERE {} = $1::{} FOR SHARE",
-                columns.join(", "),
-                d.table,
-                d.key,
-                d.key_type
-            );
-            let key_arg = [bound(Value::String(message.source_key.clone()))];
-            let row = query_rows(&tx, &sql, &key_arg).await?.into_iter().next();
-            let body_count = d.body.len();
-            match row {
-                Some(row) if row.get(body_count + 3) != Some(&Value::Bool(true)) => {
-                    let title = clean(row.first().and_then(Value::as_str)).unwrap_or_default();
-                    let parts: Vec<String> = row[1..=body_count]
-                        .iter()
-                        .filter(|v| !v.is_null())
-                        .map(text_of)
-                        .collect();
-                    let body = clean(Some(&parts.join("\n")));
-                    let key = text_of(&row[body_count + 1]);
-                    let scope = row[body_count + 2].clone();
-                    let mut comments = None;
-                    if let Some(c) = &d.comments {
-                        let sql = format!(
-                            "SELECT string_agg({body}, E'\\n' ORDER BY {order}) AS text FROM {table} WHERE {row} = $1::{key_type} AND {state} IN ('posted', 'interrupted') AND {body} <> ''",
-                            body = c.body,
-                            order = c.order,
-                            table = c.table,
-                            row = c.row,
-                            key_type = d.key_type,
-                            state = c.state,
-                        );
-                        let read = query_rows(&tx, &sql, &key_arg).await?;
-                        comments = clean(read.first().and_then(|r| r[0].as_str()));
-                    }
-                    let mut files = None;
-                    if let Some(f) = &d.files {
-                        let sql = format!(
-                            "SELECT string_agg({text}, E'\\n' ORDER BY {text}) AS text FROM {table} WHERE {row} = $1::{key_type} AND {state} = 'ready' AND {text} IS NOT NULL",
-                            text = f.text,
-                            table = f.table,
-                            row = f.row,
-                            key_type = d.key_type,
-                            state = f.state,
-                        );
-                        let read = query_rows(&tx, &sql, &key_arg).await?;
-                        files = clean(read.first().and_then(|r| r[0].as_str()));
-                    }
-                    let text = [
-                        Some(title.clone()),
-                        body.clone(),
-                        comments.clone(),
-                        files.clone(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                    let hash = hex_sha256(&text);
-                    // The access columns come from the row itself, which the
-                    // share lock holds as it is until the index row is
-                    // written.
-                    let (audience, agents) = match &d.audience {
-                        Some(a) => (
-                            format!("s.{}", quoted_of(&a.effective)),
-                            format!("s.{}", quoted_of(&a.agents)),
-                        ),
-                        None => ("NULL::uuid[]".to_owned(), "'followRole'".to_owned()),
-                    };
-                    let sql = if tenant_scoped {
-                        format!(
-                            "INSERT INTO {index} AS i (\"tenant_id\", source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
-       SELECT s.\"tenant_id\", $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, {audience}, {agents}, $8::text, now() FROM {table} AS s WHERE s.{key} = $9::{key_type}
-       ON CONFLICT (\"tenant_id\", source_table, source_key) DO UPDATE SET
-         title = EXCLUDED.title, body = EXCLUDED.body, comments = EXCLUDED.comments, files = EXCLUDED.files, scope = EXCLUDED.scope,
-         audience = EXCLUDED.audience, agents = EXCLUDED.agents, indexed_at = EXCLUDED.indexed_at,
-         embedding = CASE WHEN i.text_hash = EXCLUDED.text_hash THEN i.embedding END,
-         embedding_model = CASE WHEN i.text_hash = EXCLUDED.text_hash THEN i.embedding_model END,
-         text_hash = EXCLUDED.text_hash
-       RETURNING embedding_model",
-                            index = d.index,
-                            table = d.table,
-                            key = d.key,
-                            key_type = d.key_type,
-                        )
-                    } else {
-                        format!(
-                            "INSERT INTO {index} AS i (source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
-       SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, {audience}, {agents}, $8::text, now() FROM {table} AS s WHERE s.{key} = $9::{key_type}
-       ON CONFLICT (source_table, source_key) DO UPDATE SET
-         title = EXCLUDED.title, body = EXCLUDED.body, comments = EXCLUDED.comments, files = EXCLUDED.files, scope = EXCLUDED.scope,
-         audience = EXCLUDED.audience, agents = EXCLUDED.agents, indexed_at = EXCLUDED.indexed_at,
-         embedding = CASE WHEN i.text_hash = EXCLUDED.text_hash THEN i.embedding END,
-         embedding_model = CASE WHEN i.text_hash = EXCLUDED.text_hash THEN i.embedding_model END,
-         text_hash = EXCLUDED.text_hash
-       RETURNING embedding_model",
-                            index = d.index,
-                            table = d.table,
-                            key = d.key,
-                            key_type = d.key_type,
-                        )
-                    };
-                    let optional = |text: Option<String>| text.map_or(Value::Null, Value::String);
-                    let args = [
-                        bound(Value::String(message.source_table.clone())),
-                        bound(Value::String(key.clone())),
-                        bound(Value::String(title)),
-                        bound(optional(body)),
-                        bound(optional(comments)),
-                        bound(optional(files)),
-                        bound(if scope.is_null() {
-                            Value::Null
-                        } else {
-                            Value::String(text_of(&scope))
-                        }),
-                        bound(Value::String(hash.clone())),
-                        bound(Value::String(key.clone())),
-                    ];
-                    let stored = query_rows(&tx, &sql, &args).await?;
-                    let model = stored
-                        .first()
-                        .and_then(|r| r[0].as_str())
-                        .map(str::to_owned);
-                    Some((key, text, hash, model))
-                }
-                _ => {
-                    query_rows(&tx, &delete, &source).await?;
-                    None
-                }
-            }
-        };
+        let written =
+            write_index_row(&PgRows(&tx), Sql::POSTGRES, d, message, tenant_scoped).await?;
         tx.commit().await.map_err(|err| failed(&err))?;
-        let Some((key, text, hash, model)) = written else {
+        let Some(IndexRow {
+            key,
+            text,
+            hash,
+            model,
+        }) = written
+        else {
             return Ok(Indexed::Removed);
         };
         if let Some(embeddings) = &options.embeddings {
@@ -1663,6 +1179,8 @@ mod pg {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "postgres")]
+    use super::ranking::unit;
     use super::*;
 
     #[test]
