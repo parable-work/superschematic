@@ -30,7 +30,7 @@ export abstract class Page
   @key id: AutoGenerate<Identity.UUID>;
   title: Validate<string, { minLength: 1; maxLength: 200 }>;
   body?: RichText<{ blocks: [PageCard] }>;
-  parent: Nullable<Relation<Page>>;
+  parent: Nullable<Relation<Page, { onDelete: "SET NULL" }>>;
   rank: Ordered<{ within: "parent" }>;
   updatedAt: Temporal.DateTime;
   deletedAt: Nullable<Temporal.DateTime>;

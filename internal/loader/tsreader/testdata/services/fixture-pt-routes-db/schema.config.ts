@@ -2,7 +2,7 @@ import { defineConfig, SchemaKind, TargetLanguage } from "@superschematic/schema
 
 // Tables whose rows a delete keeps, and a restore brings back (#1360): one
 // with levels and a parent to inherit them from, one of a person's own rows,
-// and one that composes a behavior, whose core has no restore yet.
+// and one that composes a behavior, which restores through the core.
 export default defineConfig({
   name: "fixture-pt-routes-db",
   kind: SchemaKind.DB,

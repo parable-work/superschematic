@@ -2350,7 +2350,11 @@ func restoredSets(table *Table, dialect Dialect, command Command, write RowWrite
 		var columns []string
 		switch {
 		case mine:
-			columns = opts.NowColumns
+			// A use may set a field of its own, as Tree does for a row
+			// whose parent is gone: that is no update of the caller's.
+			if len(command.Action.Patch) > 0 {
+				columns = opts.NowColumns
+			}
 		case table.UpdatedAt != "":
 			columns = []string{table.UpdatedAt}
 		}

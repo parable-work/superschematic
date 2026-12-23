@@ -272,6 +272,35 @@ pub enum Request {
     },
 }
 
+impl Request {
+    // The row a request that writes names: its type and its id.
+    fn row(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Update { type_name, id, .. }
+            | Self::Delete { type_name, id, .. }
+            | Self::Restore { type_name, id, .. }
+            | Self::Operation { type_name, id, .. }
+            | Self::Deadline { type_name, id, .. }
+            | Self::Change { type_name, id, .. }
+            | Self::Signal { type_name, id, .. } => Some((type_name, id)),
+            _ => None,
+        }
+    }
+
+    fn row_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::Update { id, .. }
+            | Self::Delete { id, .. }
+            | Self::Restore { id, .. }
+            | Self::Operation { id, .. }
+            | Self::Deadline { id, .. }
+            | Self::Change { id, .. }
+            | Self::Signal { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+}
+
 #[allow(clippy::trivially_copy_pass_by_ref)]
 fn is_zero(n: &usize) -> bool {
     *n == 0
@@ -868,7 +897,8 @@ impl<'a> Handler<'a> {
         if let Err(refusal) = self.admit(request, context) {
             return refused(refusal);
         }
-        let outcome = match request {
+        let named = self.named_as_stored(request, answers);
+        let outcome = match named.as_ref().unwrap_or(request) {
             Request::Define { document } => self.define(document, context),
             Request::Publish {
                 type_name,
@@ -1030,6 +1060,27 @@ impl<'a> Handler<'a> {
             )),
         };
         outcome.unwrap_or_else(refused)
+    }
+
+    /// The request with its row's id as the store has it, when the caller
+    /// wrote a UUID key hyphenated (#1360): the core compares keys, locks
+    /// them and has a row name another by its text. None for any other, a
+    /// text key that looks like a UUID among them, and while the store has
+    /// not answered what the key is, for which the request waits itself.
+    fn named_as_stored(&self, request: &Request, answers: &StoreAnswers) -> Option<Request> {
+        let (type_name, id) = request.row()?;
+        let id = uuid_of(id).filter(|_| id.len() == 36).map(base62)?;
+        let mut reads = Reads {
+            answers,
+            need: Vec::new(),
+        };
+        let live = self.live(&mut reads).ok()??;
+        if live.models.get(type_name)?.key.kind != Kind::Uuid {
+            return None;
+        }
+        let mut named = request.clone();
+        *named.row_mut()? = id;
+        Some(named)
     }
 
     /// Every type's live version, read; `Ok(None)` while the store has not

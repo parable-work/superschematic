@@ -7,7 +7,7 @@ import { AutoGenerate, Ordered, Relation, Tree, audience, key } from "@supersche
 export abstract class Sheet implements Tree<Sheet, { parent: "parent"; order: "rank"; label: "title" }> {
   @key
   id: AutoGenerate<Identity.UUID>;
-  parent: Nullable<Relation<Sheet>>;
+  parent: Nullable<Relation<Sheet, { onDelete: "SET NULL" }>>;
   rank: Ordered<{ within: "parent" }>;
   title: string;
   owner: Identity.UUID;
@@ -25,7 +25,7 @@ export abstract class Sheet implements Tree<Sheet, { parent: "parent"; order: "r
 export abstract class Binder implements Tree<Binder, { parent: "parent"; label: "title" }> {
   @key
   id: AutoGenerate<Identity.UUID>;
-  parent: Nullable<Relation<Binder>>;
+  parent: Nullable<Relation<Binder, { onDelete: "SET NULL" }>>;
   title: string;
 
   createdAt: Temporal.DateTime;

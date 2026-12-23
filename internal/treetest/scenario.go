@@ -70,6 +70,8 @@ var cases = []struct {
 	{"a copy reads its rows and belongs to who makes it", func(t Table) bool { return t.Levels }, copyOfRead},
 	{"a purge deletes at its time the row and all deleted below it", nil, purge},
 	{"a purge of a row restored meanwhile deletes nothing", nil, purgeOfRestored},
+	{"a purge leaves a live row under a deleted one, at the top", nil, purgeOverLive},
+	{"a row's id names it in either of its forms", nil, bothForms},
 	{"a restore and a purge at once leave the whole tree or none of it", nil, restoreAgainstPurge},
 	{"two moves at once never close a cycle", nil, cycles},
 	{"a create under a row that is being deleted is never left live", nil, createAgainstDelete},
@@ -620,6 +622,43 @@ func purge(t *testing.T, w *tree) {
 	}
 }
 
+// purgeOverLive: a row deleted around the core, or before the table was a
+// tree, may have a live one below, which no purge deletes.
+func purgeOverLive(t *testing.T, w *tree) {
+	root := w.create(t, "over", "")
+	around := w.create(t, "over around", root)
+	live := w.create(t, "over live", around)
+	w.create(t, "over live child", live)
+	w.exec(t, fmt.Sprintf("UPDATE %s SET deleted_at = %s WHERE CAST(id AS TEXT) = '%s'", w.Name, w.ago(), uuid(around)))
+	w.delete(t, root)
+	w.fallDue(t, root)
+	until(t, "the purge", func() bool { return w.rows(t, "over") == "over live child live; over live live" })
+	if parent := w.get(t, live).parent(); parent != "" {
+		t.Errorf("the live row is under %q, want the top", parent)
+	}
+	w.children(t, live, "over live child")
+}
+
+// bothForms sends an id as a hyphenated UUID, which names the row its base62
+// does: no row goes under itself, and a delete and a restore meet.
+func bothForms(t *testing.T, w *tree) {
+	a := w.create(t, "forms a", "")
+	b := w.create(t, "forms b", uuid(a))
+	c := w.create(t, "forms c", b)
+	for _, at := range []string{a, uuid(a)} {
+		for _, parent := range []string{a, uuid(a), uuid(b), uuid(c)} {
+			want(t, w.ask(t, "POST", w.op(at, "tree/move-to"), body{"parent": parent}), "409 cycle")
+			want(t, w.ask(t, "PATCH", w.Plural+"/"+at, body{"parentId": parent}), "409 cycle")
+		}
+	}
+	w.delete(t, uuid(a))
+	w.trash(t, "forms", "forms a")
+	w.restore(t, a, nil)
+	w.delete(t, a)
+	w.restore(t, uuid(a), nil)
+	w.hold(t, "forms", "forms a live; forms b live; forms c live")
+}
+
 func purgeOfRestored(t *testing.T, w *tree) {
 	root := w.create(t, "meanwhile", "")
 	w.create(t, "meanwhile a", root)
@@ -833,6 +872,7 @@ func history(t *testing.T, w *tree) {
 	if !slices.Equal(got, want) {
 		t.Errorf("the history holds %q, want %q", got, want)
 	}
+	t.Logf("actors of the tombstones: %q; ann is %s", w.read(t, "SELECT DISTINCT COALESCE(data->>'deleted_by', '') FROM "+w.Name+"_history WHERE operation = 'DELETE' AND data->>'title' LIKE 'history%'"), w.ann.id)
 }
 
 func thousand(t *testing.T, w *tree) {

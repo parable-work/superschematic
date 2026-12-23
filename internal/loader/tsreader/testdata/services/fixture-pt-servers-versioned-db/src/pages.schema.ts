@@ -12,7 +12,7 @@ export abstract class Chapter implements Tree<Chapter, {
 }> {
   @key
   id: AutoGenerate<Identity.UUID>;
-  parent: Nullable<Relation<Chapter>>;
+  parent: Nullable<Relation<Chapter, { onDelete: "SET NULL" }>>;
   rank: Ordered<{ within: "parent" }>;
   title: Validate<string, { minLength: 1; maxLength: 80 }>;
   createdAt: Temporal.DateTime;

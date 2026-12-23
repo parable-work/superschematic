@@ -84,6 +84,9 @@ func TestPtTreeConfigRefusals(t *testing.T) {
 		{"another table's relation", map[string]any{"parent": "space"}, nil, "parent space is no to-one relation of Page to itself"},
 		{"a required parent", map[string]any{"parent": "parent"}, func(page map[string]any) { field(page, "parent")["required"] = true },
 			"parent parent is required, and a row at the top of the tree has none: write parent: Nullable<Relation<Page>>"},
+		{"a purge that would take live rows", map[string]any{"parent": "parent"}, func(page map[string]any) {
+			page["fields"] = append(page["fields"].([]any), map[string]any{"name": "deletedAt", "typeRef": map[string]any{"name": "string"}})
+		}, "deleting a row of Page for good would delete the live rows still under it: write parent: Nullable<Relation<Page, { onDelete: \"SET NULL\" }>>, which leaves them at the top"},
 		{"no Ordered field", map[string]any{"parent": "parent", "order": "title"}, nil, "order title is no Ordered field of Page"},
 		{"an order across the table", map[string]any{"parent": "parent", "order": "pinned"}, nil,
 			"order pinned is ordered within the whole table, not within parent: the rows under one parent have no order of their own"},

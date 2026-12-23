@@ -357,6 +357,48 @@ fn no_move_closes_a_cycle() {
 }
 
 #[test]
+fn a_parent_is_the_same_row_whichever_way_its_uuid_is_written() {
+    // 62 and 63 as UUIDs, and the keys a host gives the core for them.
+    let (a, b) = ("10", "11");
+    let written = |last: &str| format!("00000000-0000-0000-0000-0000000000{last}");
+    let mut pages = Pages::new(full(), true).holding(&[(a, None), (b, Some(a)), ("12", Some(a))]);
+    vetoed(
+        pages.update(a, json!({"parentId": written("3e")})),
+        tree::CYCLE,
+    );
+    vetoed(
+        pages.call(a, "moveTo", json!({"parent": written("3E")})),
+        tree::CYCLE,
+    );
+    vetoed(
+        pages.update(a, json!({"parentId": written("3f")})),
+        tree::CYCLE,
+    );
+
+    // The parent a row has is no move, and its place stays.
+    let place = pages.position(b);
+    pages
+        .call(b, "moveTo", json!({"parent": written("3e")}))
+        .unwrap();
+    pages.update(b, json!({"parentId": written("3e")})).unwrap();
+    assert_eq!(pages.position(b), place);
+
+    // A create locks the row its parent names, as a delete of it does.
+    let mut driven = Driven::new(Action::Create {
+        id: Some("13".into()),
+        own: object(json!({"title": "c", "parentId": written("3e")})),
+        params: Map::new(),
+    });
+    let locks = driven.reach_locks(&pages).unwrap();
+    assert!(
+        locks
+            .iter()
+            .any(|lock| format!("{lock:?}").contains("Tree/Page/10")),
+        "{locks:?}"
+    );
+}
+
+#[test]
 fn a_move_counts_the_rows_below_it_where_it_goes_further_down() {
     let mut pages = Pages::new(json!({"parent": "parent", "maxDepth": 4}), false).holding(&SMALL);
     // b holds c and d: three levels, which fit under a root and no lower.

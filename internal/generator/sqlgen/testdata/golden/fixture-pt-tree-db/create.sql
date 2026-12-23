@@ -272,7 +272,7 @@ ALTER TABLE page
   ADD CONSTRAINT fk_page_parent_id
   FOREIGN KEY (parent_id)
   REFERENCES page(id)
-  ON DELETE CASCADE;
+  ON DELETE SET NULL;
 
 ALTER TABLE "session"
   ADD CONSTRAINT fk_session_user_id

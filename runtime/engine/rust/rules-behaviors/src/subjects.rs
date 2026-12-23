@@ -96,6 +96,24 @@ pub fn canonical_subject(subject: &str) -> String {
     }
 }
 
+/// Whether a field of the IR type holds a UUID, which its two texts name
+/// alike.
+pub(crate) fn holds_uuid(type_name: &str) -> bool {
+    UUID_TYPES.contains(&type_name)
+}
+
+/// The key a field names a row by, as a host names its rows (#1360): a UUID
+/// in base62 whichever way its caller wrote it, so a comparison and a lock
+/// of it are of the row and not of the text. A key of any other type is its
+/// text: one that looks like a UUID is another row's than its base62.
+pub(crate) fn row_key(uuid: bool, key: String) -> String {
+    if uuid {
+        canonical_subject(&key)
+    } else {
+        key
+    }
+}
+
 /// A UUID's value in its wire form, base62: what a behavior that makes the
 /// key of a row of a table keyed by a UUID writes it in (Blueprint's
 /// children, D149).

@@ -18,8 +18,8 @@ const treeBehavior = "Tree"
 // Ordered field of td within that relation and label an own field, in the
 // core's words (superschematic_rules_behaviors::tree). What only the IR
 // shows is the build's: a parent every row must have, which leaves no row to
-// be the first; a label that is no readable text; a trash on a table that
-// keeps no deleted row; and a key tree.copy can draw none of. The problem is
+// be the first; a parent whose delete for good takes live rows; a label
+// that is no readable text; a trash on a table that keeps no deleted row; and a key tree.copy can draw none of. The problem is
 // `type <T>: behavior Tree config: <reason>`. A config the configSchema
 // refuses is reported by checkTypeBehaviors and left alone here.
 func checkTreeConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
@@ -36,11 +36,20 @@ func checkTreeConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *R
 		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
 	parent := treeParent(schema, td, config.Parent)
+	kept := ownFieldNamed(td, sqlutil.AuditDeletedAt) != nil
+	declare := fmt.Sprintf("%s: Nullable<Relation<%s>>", config.Parent, td.Name)
+	if kept {
+		declare = fmt.Sprintf("%s: Nullable<Relation<%s, { onDelete: \"SET NULL\" }>>", config.Parent, td.Name)
+	}
 	switch {
 	case parent == nil:
 		fail("parent %s is no to-one relation of %s to itself, so its rows have no tree", config.Parent, td.Name)
 	case parent.Required:
-		fail("parent %s is required, and a row at the top of the tree has none: write %s: Nullable<Relation<%s>>", config.Parent, config.Parent, td.Name)
+		fail("parent %s is required, and a row at the top of the tree has none: write %s", config.Parent, declare)
+	// Deleting a row for good must not take a live one: rows deleted before
+	// the table was a tree, or around the core, may have live rows below.
+	case kept && (parent.Relation == nil || parent.Relation.OnDelete != "SET NULL"):
+		fail("deleting a row of %s for good would delete the live rows still under it: write %s, which leaves them at the top", td.Name, declare)
 	}
 	if why := blueprintKey(td); why != "" {
 		fail("%s %s, and tree.copy draws each new row's key, a UUID: key the table by an Identity.UUID or a string", td.Name, why)
@@ -55,7 +64,7 @@ func checkTreeConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *R
 			fail("%s", why)
 		}
 	}
-	if config.Trash != nil && ownFieldNamed(td, sqlutil.AuditDeletedAt) == nil {
+	if config.Trash != nil && !kept {
 		fail("trash purges the deleted rows a table keeps, and %s has no deletedAt, so its deletes keep none", td.Name)
 	}
 }

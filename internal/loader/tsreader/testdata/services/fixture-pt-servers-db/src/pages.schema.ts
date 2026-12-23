@@ -28,7 +28,7 @@ export abstract class Page implements Tree<Page, {
 }> {
   @key
   id: AutoGenerate<Identity.UUID>;
-  parent: Nullable<Relation<Page>>;
+  parent: Nullable<Relation<Page, { onDelete: "SET NULL" }>>;
   rank: Ordered<{ within: "parent" }>;
   title: Validate<string, { minLength: 1; maxLength: 80 }>;
   createdAt: Temporal.DateTime;
@@ -49,7 +49,7 @@ export abstract class Section implements Tree<Section, {
 }> {
   @key
   id: AutoGenerate<Identity.UUID>;
-  parent: Nullable<Relation<Section>>;
+  parent: Nullable<Relation<Section, { onDelete: "SET NULL" }>>;
   rank: Ordered<{ within: "parent" }>;
   title: Validate<string, { minLength: 1; maxLength: 80 }>;
   createdAt: Temporal.DateTime;

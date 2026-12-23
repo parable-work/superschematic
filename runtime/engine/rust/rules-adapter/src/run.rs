@@ -3599,7 +3599,10 @@ async fn statements_of<S: Store>(
                 let encoded = options.own_columns.as_ref().filter(|_| mine);
                 let encoded = encoded.map(|given| restored_columns(table, command, own, given));
                 let mut sets = own_columns(table, own, encoded.as_ref())?;
-                let patched = !sets.is_empty();
+                // A field a use sets by itself, as Tree does for a row whose
+                // parent is gone, is no update of the caller's to stamp.
+                let patched =
+                    matches!(&command.action, Action::Restore { patch, .. } if !patch.is_empty());
                 sets.extend(owned_columns(table, owned)?);
                 let stamps = (mine && patched).then_some(options);
                 let clears = &options.restore.clear;

@@ -5423,6 +5423,18 @@ impl<'a> Plan<'a> {
         }
     }
 
+    /// Whether the message of a not_found of the core's is of the row a
+    /// command names, `{type} {key} ...`, or of no row by its key.
+    pub(crate) fn names(&self, message: &str, key: &Value) -> bool {
+        let table = format!("{} ", self.table.name);
+        message.strip_prefix(&table).is_none_or(|rest| {
+            self.wire_key(key).is_ok_and(|key| {
+                rest.strip_prefix(&key)
+                    .is_some_and(|rest| rest.starts_with(' '))
+            })
+        })
+    }
+
     /// The statements a delete through the core of a versioned table's row
     /// runs around it, when it removes the row (`hard`, or a table that
     /// keeps no deleted rows): the one that sets the transaction's history

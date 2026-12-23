@@ -55,7 +55,7 @@ export abstract class Page implements Tree<Page, {
   @key
   id: AutoGenerate<Identity.UUID>;
   workspace: Relation<Workspace>;
-  parent: Nullable<Relation<Page>>;
+  parent: Nullable<Relation<Page, { onDelete: "SET NULL" }>>;
   rank: Ordered<{ within: "parent" }>;
   title: Validate<string, { maxLength: 200 }>;
   body?: RichText<{ blocks: [PageCard] }>;

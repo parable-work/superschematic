@@ -25,7 +25,7 @@ export abstract class Page implements Tree<Page, {
 }> {
   @key id: AutoGenerate<Identity.UUID>;
   title: string;
-  parent: Nullable<Relation<Page>>;
+  parent: Nullable<Relation<Page, { onDelete: "SET NULL" }>>;
   rank: Ordered<{ within: "parent" }>;
   deletedAt: Nullable<Temporal.DateTime>;
 }
@@ -33,7 +33,7 @@ export abstract class Page implements Tree<Page, {
 
 | Member | What it says |
 | --- | --- |
-| `parent` | The relation of the table to itself that holds a row's parent. It is `Nullable`: a row at the top has none. |
+| `parent` | The relation of the table to itself that holds a row's parent. It is `Nullable`: a row at the top has none. On a table with `deletedAt` its `onDelete` is `SET NULL`, which the build asks for: deleting a row for good then never deletes a live one. |
 | `order` | The table's [Ordered](/superschematic/guides/ordered/) field, whose `within` is the parent. With it, `moveTo` and `copy` take a place among the rows of the new parent. |
 | `label` | An own text field that `ancestors` and `subtree` answer beside each id. |
 | `maxDepth` | How many levels the tree may have, the top one counted. 64 when absent, 256 at most. |
@@ -163,6 +163,10 @@ the deepest first, one run after another. A restore disarms the purge.
 
 A row deleted before the table had `trash` has no deadline. It stays
 until someone restores it or deletes it for good.
+
+A write around the core, or a row deleted before the table was a tree,
+can leave a live row under a deleted one. A purge does not delete that
+row: `onDelete: "SET NULL"` leaves it at the top.
 
 ## Copy a row
 

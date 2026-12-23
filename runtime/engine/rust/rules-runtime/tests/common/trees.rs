@@ -195,6 +195,27 @@ pub fn trash(open: Open<'_>, binaries: &Binaries) {
     assert_eq!(wiki.titles(&owner, false), ["p2", "p3", "p4", "p9"]);
     wiki.page(&owner, 1, None, json!({}));
 
+    // An id in its other form names the same row, whichever request has it.
+    let two = "00000000-0000-4000-8000-000000000002";
+    let written = |mut request: Value| {
+        request["id"] = json!(two);
+        request
+    };
+    wiki.ok(&owner, written(delete("Page", 2)));
+    assert_eq!(wiki.titles(&owner, true), ["p2"]);
+    wiki.ok(&owner, restore(2, json!({})));
+    assert_eq!(wiki.below(&owner, 2), ["p4@1"]);
+    wiki.ok(&owner, delete("Page", 2));
+    wiki.ok(&owner, written(restore(2, json!({}))));
+    assert_eq!(wiki.below(&owner, 2), ["p4@1"]);
+    for request in [
+        move_to("Page", 2, json!({"parent": two})),
+        written(move_to("Page", 2, json!({"parent": id(2)}))),
+        written(move_to("Page", 2, json!({"parent": id(4)}))),
+    ] {
+        assert_eq!(wiki.refused(&owner, request), "cycle");
+    }
+
     // A whole tree goes with its root.
     wiki.ok(&owner, delete("Page", 2));
     clock.advance(31 * DAY);

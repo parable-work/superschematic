@@ -1852,9 +1852,13 @@ impl<C: Client> Runner<'_, C> {
         self.client
             .core_restore(restore)
             .await
-            .map_err(|err| match self.core_miss(err, key) {
-                Error::NotFound(_) => self.not_deleted(key),
-                other => other,
+            .map_err(|err| match err {
+                Error::Refused(refusal)
+                    if refusal.code == "not_found" && self.plan.names(&refusal.message, key) =>
+                {
+                    self.not_deleted(key)
+                }
+                other => self.core_miss(other, key),
             })?;
         self.read_back(key).await
     }
@@ -2022,7 +2026,17 @@ impl<C: Client> Runner<'_, C> {
         claim: Option<DeadlineClaim>,
     ) -> Result<DeadlineRun, Error> {
         let due = self.plan.core_deadline(deadline, claim)?;
-        self.client.core_deadline(due).await
+        // The deadline that purges a deleted row deletes it for good, whose
+        // tombstone records who ran it (#1360).
+        let actor = self.plan.core_delete_actor(true);
+        if let Some((set, _)) = &actor {
+            self.execute(set).await?;
+        }
+        let run = self.client.core_deadline(due).await?;
+        if let Some((_, clear)) = &actor {
+            self.execute(clear).await?;
+        }
+        Ok(run)
     }
 
     /// Folds the row `from` into the row `into` (D147), as the Go ORM's and
@@ -2374,10 +2388,17 @@ impl<C: Client> Runner<'_, C> {
         ))
     }
 
-    /// The core's not_found of the row as the repository's own.
+    /// The core's not_found as the repository's own: of the row, or, where
+    /// the core names another, a new parent among them, of that one.
     fn core_miss(&self, err: Error, key: &Value) -> Error {
         match err {
-            Error::Refused(refusal) if refusal.code == "not_found" => self.not_found(key),
+            Error::Refused(refusal) if refusal.code == "not_found" => {
+                if self.plan.names(&refusal.message, key) {
+                    self.not_found(key)
+                } else {
+                    Error::NotFound(refusal.message)
+                }
+            }
             other => other,
         }
     }

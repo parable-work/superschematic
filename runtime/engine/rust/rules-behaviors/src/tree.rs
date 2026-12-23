@@ -88,6 +88,7 @@ use superschematic_rules::{
 use superschematic_rules_document::{Block, Body, Doc, Inline, MarkKey, Piece, Spec};
 
 use crate::blueprint::child_key;
+use crate::subjects::{holds_uuid, row_key};
 use crate::{ajv, declared, ordered, richtext};
 
 /// The behavior's name, as its declaration has it.
@@ -147,6 +148,8 @@ pub struct TreeConfig {
     pub parent: String,
     /// The own field that holds the parent's key.
     pub parent_field: String,
+    /// Whether its keys are UUIDs, which a caller may write in either form.
+    pub parent_uuid: bool,
     /// The id of the table's Ordered use, whose `within` is the parent.
     pub order: Option<String>,
     /// The own field `ancestors` and `subtree` answer beside an id.
@@ -175,7 +178,7 @@ impl TreeConfig {
         };
         let type_name = target.type_name();
         let parent = text("parent").unwrap_or_default();
-        let parent_field = target
+        let (parent_field, parent_uuid) = target
             .fields()
             .iter()
             .find(|field| {
@@ -183,7 +186,7 @@ impl TreeConfig {
                     relation.name == parent && relation.type_name == type_name
                 })
             })
-            .map(|field| field.name.clone())
+            .map(|field| (field.name.clone(), holds_uuid(&field.type_name)))
             .ok_or_else(|| {
                 format!(
                     "parent {parent} is no to-one relation of {type_name} to itself, so its rows have no tree"
@@ -217,6 +220,7 @@ impl TreeConfig {
         Ok(TreeConfig {
             parent,
             parent_field,
+            parent_uuid,
             order,
             label,
             max_depth: count("maxDepth", MAX_DEPTH),
@@ -227,7 +231,12 @@ impl TreeConfig {
 
     // parent_of is the key of the parent a row's own fields hold.
     fn parent_of(&self, own: &Map<String, Value>) -> Option<String> {
-        own.get(&self.parent_field).and_then(key_of)
+        self.key_named(own.get(&self.parent_field)?)
+    }
+
+    // key_named is the key of the row a value names, as the host has it.
+    fn key_named(&self, value: &Value) -> Option<String> {
+        key_of(value).map(|key| row_key(self.parent_uuid, key))
     }
 
     fn label_of(&self, own: &Map<String, Value>) -> Option<Value> {
@@ -617,7 +626,10 @@ fn reach(cx: &Cx<'_, TreeConfig>, parent: &str) -> Hook<()> {
 fn move_to(cx: &Cx<'_, TreeConfig>, params: &Value) -> Hook<Value> {
     let config = cx.config();
     let beside = beside(cx, MOVE_TO, params)?;
-    let parent = params.get("parent").and_then(Value::as_str);
+    let parent = params
+        .get("parent")
+        .and_then(|parent| config.key_named(parent));
+    let parent = parent.as_deref();
     let moves = config.parent_of(&cx.own()).as_deref() != parent;
     let order = config.order.as_deref();
     let position = || order.and_then(|order| cx.get_of(order, ordered::POSITION));
@@ -943,7 +955,7 @@ fn copy(cx: &Cx<'_, TreeConfig>, params: &Value) -> Hook<Value> {
     let own = cx.own();
     let parent = match params.get("parent") {
         None => config.parent_of(&own),
-        Some(parent) => parent.as_str().map(str::to_owned),
+        Some(parent) => config.key_named(parent),
     };
     let deep = params.get("deep") == Some(&Value::Bool(true));
     let mut asked = Asked::default();

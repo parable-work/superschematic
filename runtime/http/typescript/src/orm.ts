@@ -7259,6 +7259,7 @@ class TableRepository implements PlainRepository<Values> {
         throw Object.assign(new VersionConflictError(error.message), { cause: error });
       }
       if (error instanceof RulesRefusal && error.refusal.code === 'not_found') {
+        if (this.namesAnother(error.refusal.message, id)) throw Object.assign(new NotFoundError(error.refusal.message), { cause: error });
         throw Object.assign(new NotFoundError(`${this.def.name} ${String(id)} not found among its deleted rows`), { cause: error });
       }
       throw error;
@@ -7269,9 +7270,16 @@ class TableRepository implements PlainRepository<Values> {
   /** error as the repository throws it: the core's not_found of the row as NotFoundError, as the repository's own statements throw it. */
   private notFound(error: unknown, id: unknown): unknown {
     if (error instanceof RulesRefusal && error.refusal.code === 'not_found') {
-      return Object.assign(new NotFoundError(`${this.def.name} ${String(id)} not found`), { cause: error });
+      const message = this.namesAnother(error.refusal.message, id) ? error.refusal.message : `${this.def.name} ${String(id)} not found`;
+      return Object.assign(new NotFoundError(message), { cause: error });
     }
     return error;
+  }
+
+  /** Whether the message of a not_found of the core's (`{type} {key} ...`) is of another row of the type than id's: a new parent a write names (#1360). */
+  private namesAnother(message: string, id: unknown): boolean {
+    const type = `${this.def.name} `;
+    return message.startsWith(type) && !message.startsWith(`${type}${this.wireKey(id)} `);
   }
 
   /**

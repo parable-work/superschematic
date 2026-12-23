@@ -3717,8 +3717,11 @@ async function statementsOf(host: RulesHost, type: string, command: CoreCommand,
         for (const column of [table.live?.column, ...(write.type === type ? (options.restoreClears ?? []) : [])]) if (column !== undefined) sets.push({ column, sql: 'NULL' });
         // Only a restore that writes an own field moves updatedAt: any other
         // leaves the row as its delete found it, as a repository's does.
+        // Neither is a field a use sets by itself, as Tree does for a row
+        // whose parent is gone, an update of the caller's.
         if (own.length > 0) {
-          const stamps = mine ? (options.nowColumns ?? []) : table.updatedAt !== undefined ? [table.updatedAt] : [];
+          const patched = command.action.kind === 'restore' && Object.keys(command.action.patch ?? {}).length > 0;
+          const stamps = mine ? (patched ? (options.nowColumns ?? []) : []) : table.updatedAt !== undefined ? [table.updatedAt] : [];
           for (const column of stamps) if (!sets.some(set => set.column === column)) sets.push({ column, sql: stampNow(dialect) });
         }
         hold({ table, sets: heldSets(table, sets), deleted: true, rows: [{ key: keyValue(table, write.key), version: write.expectedVersion }] });
