@@ -158,6 +158,18 @@ impl<'a> Repositories<'a> {
         self
     }
 
+    /// The repositories acting as the system actor in `tenant`'s rows alone
+    /// (#923), as what runs for a request reads. With no tenant they refuse
+    /// a tenant's table ([`Error::NoTenant`]), where
+    /// [`Repositories::as_system`] reads every tenant's rows.
+    #[must_use]
+    pub(crate) fn system_in(self, tenant: Option<&TenantContext>) -> Self {
+        let mut system = self.as_system();
+        system.session.system_bypass = false;
+        system.session.tenant = tenant.cloned();
+        system
+    }
+
     /// Scopes the repositories to `tenant` for `@tenantScoped` tables (#923).
     #[must_use]
     pub fn with_tenant(mut self, tenant: TenantContext) -> Self {

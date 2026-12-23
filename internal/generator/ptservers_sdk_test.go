@@ -36,7 +36,7 @@ func TestPtServersSDKsSendNullApartFromAbsent(t *testing.T) {
 		every[language] = map[string]any{"enabled": true}
 	}
 	root := testpaths.TempDir(t)
-	batchOpRun(t, db, api, root, func(db, api *schemaconfig.SchemaConfig) {
+	runServed(t, root, db, api, func(db, api *schemaconfig.SchemaConfig) {
 		db.Outputs["types"], api.Outputs["types"], api.Outputs["sdk"] = every, every, every
 	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

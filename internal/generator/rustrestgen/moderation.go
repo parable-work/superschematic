@@ -18,6 +18,8 @@ type ModerationInfo struct {
 	Operation string
 	// TargetIDField is the Rust field name of the path parameter on report routes.
 	TargetIDField string
+	// TargetTypeField is the Rust field name of the queue's targetType.
+	TargetTypeField string
 }
 
 func moderationInfo(endpoint apigen.EndpointInfo, info EndpointInfo) (*ModerationInfo, error) {
@@ -36,6 +38,13 @@ func moderationInfo(endpoint apigen.EndpointInfo, info EndpointInfo) (*Moderatio
 	}
 	if op.Operation == ir.ModerationOpReport && len(info.PathArgs) > 0 {
 		out.TargetIDField = info.PathArgs[0].Field
+	}
+	if op.Operation == ir.ModerationOpQueue {
+		i := slices.IndexFunc(info.QueryArgs, func(arg ParamInfo) bool { return arg.Name == "targetType" })
+		if i < 0 || info.Page == nil {
+			return nil, fmt.Errorf("rustrestgen: %s lists the moderation queue (#931) and is not a page by targetType; load the schema before generating", owner)
+		}
+		out.TargetTypeField = info.QueryArgs[i].Field
 	}
 	return out, nil
 }

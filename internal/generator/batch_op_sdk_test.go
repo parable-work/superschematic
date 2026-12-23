@@ -58,7 +58,7 @@ func TestBatchOpThroughTheSDKs(t *testing.T) {
 		every[language] = map[string]any{"enabled": true}
 	}
 	root := testpaths.TempDir(t)
-	batchOpRun(t, batchOpDB, batchOpAPI, root, func(db, api *schemaconfig.SchemaConfig) {
+	batchOpRun(t, root, func(db, api *schemaconfig.SchemaConfig) {
 		db.Outputs["types"], api.Outputs["types"], api.Outputs["sdk"] = every, every, every
 	})
 	for _, language := range []struct {

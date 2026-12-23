@@ -79,7 +79,7 @@ func ptRoutesRunGo(t *testing.T, dialect string) {
 	if testing.Short() {
 		t.Skip("skipping the generated Go server's restores in -short mode")
 	}
-	apiDir := APIDir(batchOpBuild(t, ptRoutesDB, ptRoutesAPI, dialect, "GO", ""), ptRoutesAPI)
+	apiDir := APIDir(buildServed(t, ptRoutesDB, ptRoutesAPI, dialect, "GO", ""), ptRoutesAPI)
 	ptRoutesWrite(t, apiDir, map[string]string{
 		"pt_routes_test.go":      ptRoutesGoTest,
 		"testdata/scenario.json": ptRoutesScenario,
@@ -124,7 +124,7 @@ func ptRoutesRunRust(t *testing.T, dialect, store string, env ...string) {
 		t.Skip("cargo not found, skipping the generated Rust server's restores")
 	}
 	const crate = "server/restores"
-	outputRoot := batchOpBuild(t, ptRoutesDB, ptRoutesAPI, dialect, APILanguageRust, crate+"/create.sql")
+	outputRoot := buildServed(t, ptRoutesDB, ptRoutesAPI, dialect, APILanguageRust, crate+"/create.sql")
 	apiDir, crateDir := APIDir(outputRoot, ptRoutesAPI), filepath.Join(outputRoot, filepath.FromSlash(crate))
 	lock, err := os.ReadFile(filepath.Join(testpaths.Local(t).HTTPRuntimeRust, "Cargo.lock"))
 	if err != nil {
@@ -176,7 +176,7 @@ func ptRoutesWrite(t *testing.T, dir string, files map[string]string) {
 // answers a restore of a row whose level the caller lacks with 403, as it
 // does the other writes (#1360).
 func TestPtRoutesToolsAndSpec(t *testing.T) {
-	outputRoot := batchOpBuild(t, ptRoutesDB, ptRoutesAPI, "postgres", "GO", "")
+	outputRoot := buildServed(t, ptRoutesDB, ptRoutesAPI, "postgres", "GO", "")
 	read := func(path string) string {
 		t.Helper()
 		content, err := os.ReadFile(filepath.Join(APIDir(outputRoot, ptRoutesAPI), path))

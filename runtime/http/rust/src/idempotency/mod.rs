@@ -566,9 +566,7 @@ fn in_flight(started_at: i64, in_flight_ms: i64, now: i64) -> Response {
     feature = "otel"
 ))]
 fn tenant_of(extensions: &http::Extensions) -> Option<crate::tenancy::TenantContext> {
-    crate::tenancy::tenant_from_extensions(extensions)
-        .cloned()
-        .or_else(crate::tenancy::current_tenant)
+    crate::tenancy::tenant_of(extensions)
 }
 
 /// Runs `work` with `tenant` as the task's, which a store over a tenant's

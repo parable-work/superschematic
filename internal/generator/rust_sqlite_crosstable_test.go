@@ -15,6 +15,7 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/pgtest"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	"github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
 
@@ -126,6 +127,18 @@ func TestRustSearchOnSQLite(t *testing.T) {
 // postgres feature too, the Postgres DDL is create.pg.sql, and the test
 // is given RECURRENCE_TEST_DATABASE_URL when the database is set.
 func runRustCrossTablesOnSQLite(t *testing.T, db, name, source string, cases []string, configure func(*schemaconfig.SchemaConfig), postgres bool) {
+	t.Helper()
+	schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, db))
+	if err != nil {
+		t.Fatalf("load %s: %v", db, err)
+	}
+	runRustCrossTablesOnSQLiteOf(t, schema, cfg, name, source, cases, configure, postgres)
+}
+
+// runRustCrossTablesOnSQLiteOf is runRustCrossTablesOnSQLite of a loaded DB
+// service.
+func runRustCrossTablesOnSQLiteOf(t *testing.T, schema *ir.Schema, cfg *schemaconfig.SchemaConfig, name, source string, cases []string, configure func(*schemaconfig.SchemaConfig), postgres bool) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping the Rust reads across tables on SQLite in -short mode")
 	}
@@ -135,10 +148,7 @@ func runRustCrossTablesOnSQLite(t *testing.T, db, name, source string, cases []s
 	}
 	paths := testpaths.Local(t)
 	outputRoot := testpaths.TempDir(t)
-	schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, db))
-	if err != nil {
-		t.Fatalf("load %s: %v", db, err)
-	}
+	db := cfg.Name
 	types, _ := cfg.Outputs["types"].(map[string]any)
 	if types == nil {
 		types = map[string]any{}

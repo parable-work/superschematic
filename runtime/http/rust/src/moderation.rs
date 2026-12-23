@@ -23,12 +23,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use http::request::Parts;
 use http::{Method, StatusCode};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::auth::{covers, Authenticator, Principal};
 use crate::civil;
 use crate::memorystore::{self, MemoryStore, Ref, Subscription};
+use crate::page::{Cursor, Page};
+use crate::tenancy::{tenant_of, TenantContext};
+use crate::uuid62::{parse_uuid, uuid_to_base62};
 use crate::ApiError;
 
 /// Canonical error codes raised by moderation enforcement and actions.
@@ -150,6 +154,31 @@ pub fn restriction_subjects(principal: &Principal) -> Vec<String> {
     out
 }
 
+/// The texts a restriction may name `subjects` by. A row holds a UUID author
+/// hyphenated, which `act` writes as it reads it, and a subject holds the
+/// same UUID in base62. So a subject is looked for as it is, and a UUID in
+/// its other form too. A text that is only shaped as base62 keeps its
+/// spelling: `007` and `7` are two subjects.
+fn stored_forms<S: AsRef<str>>(subjects: &[S]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |form: String| {
+        if !out.contains(&form) {
+            out.push(form);
+        }
+    };
+    for subject in subjects {
+        let subject = subject.as_ref();
+        add(subject.to_owned());
+        if let Some(id) = parse_uuid(subject) {
+            add(id.hyphenated().to_string());
+            if subject.len() == 36 {
+                add(uuid_to_base62(id));
+            }
+        }
+    }
+    out
+}
+
 /// Reads active, unexpired, unrevoked restrictions for `subjects` within `scope_id`.
 #[async_trait]
 pub trait RestrictionReader: Send + Sync + 'static {
@@ -159,6 +188,22 @@ pub trait RestrictionReader: Send + Sync + 'static {
         scope_id: &str,
         now: SystemTime,
     ) -> Result<Option<ActiveRestriction>, ApiError>;
+
+    /// Reads as [`RestrictionReader::active_restriction`] does, in `tenant`,
+    /// the one the request resolved, which [`ModerationAuthenticator`] reads
+    /// (#923). A reader of a tenant's restrictions implements it, and finds
+    /// none with no tenant; one that does not, whose restrictions are no
+    /// tenant's, answers its `active_restriction`.
+    async fn active_restriction_in(
+        &self,
+        tenant: Option<&TenantContext>,
+        subjects: &[String],
+        scope_id: &str,
+        now: SystemTime,
+    ) -> Result<Option<ActiveRestriction>, ApiError> {
+        let _ = tenant;
+        self.active_restriction(subjects, scope_id, now).await
+    }
 }
 
 /// Clock callback used for restriction expiry and audit timestamps.
@@ -254,9 +299,10 @@ impl Authenticator for ModerationAuthenticator {
         }
         let scope_id = self.scope_id(request);
         let now = (self.clock)();
+        let tenant = tenant_of(&request.extensions);
         let Some(active) = self
             .reader
-            .active_restriction(&subjects, &scope_id, now)
+            .active_restriction_in(tenant.as_ref(), &subjects, &scope_id, now)
             .await?
         else {
             return Ok(Some(principal));
@@ -321,7 +367,10 @@ pub fn check_restriction_hierarchy(
     moderator_permission: &str,
     owner_permission: Option<&str>,
 ) -> Result<(), ApiError> {
-    if actor_id == target_principal_id {
+    if stored_forms(&[actor_id])
+        .iter()
+        .any(|form| form == target_principal_id)
+    {
         return Err(cannot_restrict_peer_or_owner(
             "Cannot restrict your own account",
         ));
@@ -460,6 +509,18 @@ pub struct TargetConfig {
     pub author_column: String,
 }
 
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
+impl TargetConfig {
+    /// The column of the table's key, `id` by default.
+    fn key(&self) -> &str {
+        if self.key_column.is_empty() {
+            "id"
+        } else {
+            &self.key_column
+        }
+    }
+}
+
 /// Input to `POST /api/<table>/{id}/report`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -470,7 +531,7 @@ pub struct ReportInput {
     pub target_id: String,
     pub reason: String,
     #[serde(default)]
-    pub details: Option<String>,
+    pub note: Option<String>,
 }
 
 /// Output of `POST /api/<table>/{id}/report`.
@@ -478,48 +539,62 @@ pub struct ReportInput {
 #[serde(rename_all = "camelCase")]
 pub struct ReportReceipt {
     pub report_id: String,
-    pub target_type: String,
-    pub target_id: String,
     pub status: String,
-    pub created_at: String,
 }
 
-/// Query parameters for `GET /api/moderation/queue`.
+/// What `GET /api/moderation/queue` asks for: a page of the open reports.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueQuery {
     #[serde(default)]
     pub scope_id: String,
     #[serde(default)]
-    pub status: Option<String>,
-    #[serde(default)]
     pub target_type: Option<String>,
+    /// The `next` of the page before; the first page for none.
     #[serde(default)]
-    pub limit: Option<usize>,
+    pub cursor: Option<Cursor>,
+    /// The most items the page holds, 20 for none.
     #[serde(default)]
-    pub offset: Option<usize>,
+    pub limit: Option<i64>,
 }
 
-/// Aggregated queue item for `GET /api/moderation/queue`.
+/// One reported target of `GET /api/moderation/queue`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueItem {
     pub target_type: String,
     pub target_id: String,
-    pub status: String,
-    pub open_count: i64,
-    pub reasons: Vec<String>,
-    pub report_ids: Vec<String>,
-    pub first_reported_at: String,
+    /// The author as the target's row holds it: a UUID hyphenated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_author_id: Option<String>,
+    pub report_count: i64,
     pub latest_reported_at: String,
+    pub reasons: Vec<String>,
+    pub reports: Vec<QueueReport>,
+    pub author_history: AuthorHistory,
 }
 
-/// Paginated queue response.
+/// One open report of a [`QueueItem`].
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct QueuePage {
-    pub items: Vec<QueueItem>,
-    pub has_more: bool,
+pub struct QueueReport {
+    pub id: String,
+    pub reporter_id: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub created_at: String,
+}
+
+/// The restrictions on a target's author.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthorHistory {
+    pub prior_restrictions_count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_restriction_kind: Option<RestrictionKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_restriction_expires_at: Option<String>,
 }
 
 /// Input to `POST /api/moderation/act`.
@@ -721,70 +796,87 @@ async fn emit_post_commit_effects(fx: PostCommitEffects<'_>) {
     }
 }
 
+/// One open report, as the queue reads it.
 #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
-fn aggregate_queue_rows(
-    rows: Vec<(String, String, String, String, String, String)>,
+struct OpenReport {
+    target_type: String,
+    target_id: String,
+    target_author_id: Option<String>,
+    report: QueueReport,
+}
+
+/// The position of a page of the queue: how many items come before it.
+#[derive(Deserialize, Serialize)]
+struct QueueOffset {
     offset: usize,
-    limit: usize,
-) -> QueuePage {
-    struct Bucket {
-        target_type: String,
-        target_id: String,
-        status: String,
-        open_count: i64,
-        reasons: BTreeSet<String>,
-        report_ids: Vec<String>,
-        first_reported_at: String,
-        latest_reported_at: String,
-    }
-    let mut order: Vec<(String, String)> = Vec::new();
-    let mut buckets: BTreeMap<(String, String), Bucket> = BTreeMap::new();
-    for (id, ttype, tid, reason, status, created_at) in rows {
-        let key = (ttype.clone(), tid.clone());
-        let entry = buckets.entry(key.clone()).or_insert_with(|| {
-            order.push(key);
-            Bucket {
-                target_type: ttype,
-                target_id: tid,
-                status: status.clone(),
-                open_count: 0,
-                reasons: BTreeSet::new(),
-                report_ids: Vec::new(),
-                first_reported_at: created_at.clone(),
-                latest_reported_at: created_at.clone(),
-            }
-        });
-        entry.open_count += 1;
-        entry.reasons.insert(reason);
-        entry.report_ids.push(id);
-        if created_at < entry.first_reported_at {
-            entry.first_reported_at = created_at.clone();
+}
+
+/// The page of the queue `query` asks for, of the open reports `rows` holds
+/// newest first. An item's `author_history` is the caller's to fill.
+#[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
+fn queue_page(rows: Vec<OpenReport>, query: &QueueQuery) -> Result<Page<QueueItem>, ApiError> {
+    let offset = match &query.cursor {
+        Some(cursor) => cursor.decode::<QueueOffset>()?.offset,
+        None => 0,
+    };
+    let limit = query
+        .limit
+        .and_then(|limit| usize::try_from(limit).ok())
+        .filter(|limit| *limit > 0)
+        .unwrap_or(20);
+    let mut items: Vec<QueueItem> = Vec::new();
+    let mut places: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for row in rows {
+        let place = *places
+            .entry((row.target_type.clone(), row.target_id.clone()))
+            .or_insert_with(|| {
+                items.push(QueueItem {
+                    target_type: row.target_type,
+                    target_id: row.target_id,
+                    target_author_id: None,
+                    report_count: 0,
+                    latest_reported_at: row.report.created_at.clone(),
+                    reasons: Vec::new(),
+                    reports: Vec::new(),
+                    author_history: AuthorHistory::default(),
+                });
+                items.len() - 1
+            });
+        let item = &mut items[place];
+        if item.target_author_id.is_none() {
+            item.target_author_id = row.target_author_id;
         }
-        if created_at > entry.latest_reported_at {
-            entry.latest_reported_at = created_at;
+        if let Err(at) = item.reasons.binary_search(&row.report.reason) {
+            item.reasons.insert(at, row.report.reason.clone());
         }
+        item.report_count += 1;
+        item.reports.push(row.report);
     }
-    let all: Vec<QueueItem> = order
-        .into_iter()
-        .filter_map(|k| buckets.remove(&k))
-        .map(|b| QueueItem {
-            target_type: b.target_type,
-            target_id: b.target_id,
-            status: b.status,
-            open_count: b.open_count,
-            reasons: b.reasons.into_iter().collect(),
-            report_ids: b.report_ids,
-            first_reported_at: b.first_reported_at,
-            latest_reported_at: b.latest_reported_at,
-        })
-        .collect();
-    let total = all.len();
-    let start = offset.min(total);
-    let end = (start + limit).min(total);
-    QueuePage {
-        items: all[start..end].to_vec(),
-        has_more: end < total,
+    let mut items: Vec<QueueItem> = items.into_iter().skip(offset).collect();
+    if items.len() <= limit {
+        return Ok(Page::last(items));
     }
+    items.truncate(limit);
+    let next = Cursor::encode(&QueueOffset {
+        offset: offset + limit,
+    })?;
+    Ok(Page::more(items, next))
+}
+
+/// An argument of a moderation route as text: a UUID in base62.
+pub fn wire_text<T: Serialize>(value: &T) -> Result<String, ApiError> {
+    match serde_json::to_value(value) {
+        Ok(Value::String(text)) => Ok(text),
+        Ok(other) => Ok(other.to_string()),
+        Err(err) => Err(ApiError::internal(format!("moderation argument: {err}"))),
+    }
+}
+
+/// What the handler answers in the generated API's types.
+pub fn recode<S: Serialize, T: DeserializeOwned>(value: &S) -> Result<T, ApiError> {
+    serde_json::to_value(value)
+        .and_then(serde_json::from_value)
+        .map_err(|err| ApiError::internal(format!("moderation answer: {err}")))
 }
 
 /// Transport- and database-agnostic moderation operations handler (#931),
@@ -796,7 +888,11 @@ pub trait ModerationHandler: Send + Sync + 'static {
         actor: &Principal,
         input: ReportInput,
     ) -> Result<ReportReceipt, ApiError>;
-    async fn queue(&self, actor: &Principal, query: QueueQuery) -> Result<QueuePage, ApiError>;
+    async fn queue(
+        &self,
+        actor: &Principal,
+        query: QueueQuery,
+    ) -> Result<Page<QueueItem>, ApiError>;
     async fn act(&self, actor: &Principal, input: ActInput) -> Result<ActResult, ApiError>;
 }
 
@@ -805,23 +901,91 @@ pub mod sqlite {
     //! SQLite moderation service and restriction reader (#931).
 
     use std::collections::{BTreeMap, BTreeSet};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, MutexGuard};
     use std::time::{Duration, SystemTime};
 
     use async_trait::async_trait;
-    use rusqlite::{params_from_iter, types::Value as SqlValue, Connection};
-    use serde_json::{json, Value};
+    use rusqlite::{
+        params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, ToSql,
+    };
+    use serde_json::{Map, Value};
 
     use super::{
-        aggregate_queue_rows, check_restriction_hierarchy, duplicate_report,
-        emit_post_commit_effects, extract_author_id, format_rfc3339, has_permission, quote_ident,
+        check_restriction_hierarchy, duplicate_report, emit_post_commit_effects, extract_author_id,
+        format_rfc3339, has_permission, queue_page, quote_ident, stored_forms,
         validate_action_input, ActInput, ActResult, ActiveRestriction, BestEffortErrorFn, ClockFn,
-        ModerationNotifier, PermissionsOfFn, QueuePage, QueueQuery, ReadTargetFn, ReportInput,
-        ReportReceipt, RestrictionKind, RestrictionReader, TargetConfig,
+        ModerationNotifier, OpenReport, PermissionsOfFn, QueueItem, QueueQuery, QueueReport,
+        ReadTargetFn, ReportInput, ReportReceipt, RestrictionKind, RestrictionReader, TargetConfig,
     };
     use crate::auth::Principal;
     use crate::memorystore::MemoryStore;
+    use crate::orm::Error;
+    use crate::page::Page;
+    use crate::tenancy::{current_tenant, TenantContext};
     use crate::ApiError;
+
+    /// The column that holds a row's tenant in a `@tenantScoped` table.
+    const TENANT_COLUMN: &str = "tenant_id";
+
+    /// Whether `table` is a tenant's (#923), as the file defines it.
+    fn tenant_scoped(connection: &Connection, table: &str) -> rusqlite::Result<bool> {
+        connection
+            .prepare_cached("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
+            .exists([table, TENANT_COLUMN])
+    }
+
+    /// The tenant the service's statements over one table name (#923):
+    /// SQLite has no row-level security, so each names it itself. None for a
+    /// table that is no tenant's.
+    struct InTenant(Option<String>);
+
+    impl InTenant {
+        /// The tenant the statements over `table` name; refuses a tenant's
+        /// table with no tenant.
+        fn of(
+            connection: &Connection,
+            table: &str,
+            tenant: Option<&TenantContext>,
+        ) -> Result<Self, ApiError> {
+            let scoped = tenant_scoped(connection, table)
+                .map_err(|e| ApiError::internal(format!("read the columns of {table}: {e}")))?;
+            if !scoped {
+                return Ok(Self(None));
+            }
+            let tenant = tenant.ok_or_else(|| {
+                Error::NoTenant(format!("tenant context is required for {table}"))
+            })?;
+            Ok(Self(Some(tenant.tenant_id().to_owned())))
+        }
+
+        /// The condition that keeps a statement to the tenant, its
+        /// parameter the one after the statement's own `params`.
+        fn condition(&self, params: usize) -> String {
+            self.0.as_ref().map_or_else(String::new, |_| {
+                format!(" AND {TENANT_COLUMN} = ?{}", params + 1)
+            })
+        }
+
+        /// An insert into `table` of `columns`, each a parameter in order,
+        /// and of the tenant.
+        fn insert(&self, table: &str, columns: &[&str]) -> String {
+            let tenant = self.0.as_ref().map(|_| TENANT_COLUMN);
+            let columns: Vec<&str> = columns.iter().copied().chain(tenant).collect();
+            let values: Vec<String> = (1..=columns.len()).map(|n| format!("?{n}")).collect();
+            format!(
+                "INSERT INTO {} ({}) VALUES ({})",
+                quote_ident(table),
+                columns.join(", "),
+                values.join(", ")
+            )
+        }
+
+        /// A statement's `params`, and the tenant after them.
+        fn params<'a>(&'a self, params: &[&'a dyn ToSql]) -> Vec<&'a dyn ToSql> {
+            let tenant = self.0.as_ref().map(|id| id as &dyn ToSql);
+            params.iter().copied().chain(tenant).collect()
+        }
+    }
 
     /// Configuration for [`SqliteModerationService`].
     pub struct SqliteServiceOptions {
@@ -831,6 +995,8 @@ pub mod sqlite {
         pub audit_table: String,
         pub escalations_table: Option<String>,
         pub targets: BTreeMap<String, TargetConfig>,
+        /// Reads a target as the caller sees it. For none a target is read
+        /// from its table, whoever sees the row.
         pub read_target: Option<ReadTargetFn>,
         pub permissions_of: Option<PermissionsOfFn>,
         pub memory_store: Option<Arc<dyn MemoryStore>>,
@@ -839,7 +1005,9 @@ pub mod sqlite {
         pub on_best_effort_err: Option<BestEffortErrorFn>,
     }
 
-    /// Reads active moderation restrictions from SQLite on every call.
+    /// Reads active moderation restrictions from SQLite on every call. Where
+    /// they are a tenant's, a call reads the request's tenant's, and finds
+    /// none with no tenant.
     pub struct SqliteRestrictions {
         connection: Arc<Mutex<Connection>>,
         restrictions_table: String,
@@ -863,11 +1031,34 @@ pub mod sqlite {
             scope_id: &str,
             now: SystemTime,
         ) -> Result<Option<ActiveRestriction>, ApiError> {
+            self.active_restriction_in(current_tenant().as_ref(), subjects, scope_id, now)
+                .await
+        }
+
+        async fn active_restriction_in(
+            &self,
+            tenant: Option<&TenantContext>,
+            subjects: &[String],
+            scope_id: &str,
+            now: SystemTime,
+        ) -> Result<Option<ActiveRestriction>, ApiError> {
             if subjects.is_empty() {
                 return Ok(None);
             }
+            let conn = self
+                .connection
+                .lock()
+                .map_err(|_| ApiError::internal("moderation sqlite lock poisoned"))?;
+            let scoped = tenant_scoped(&conn, &self.restrictions_table)
+                .map_err(|e| ApiError::internal(format!("read active restriction: {e}")))?;
+            let tenant = tenant.filter(|_| scoped);
+            if scoped && tenant.is_none() {
+                return Ok(None);
+            }
+            let in_tenant = tenant.map_or("", |_| "AND tenant_id = ? ");
             let now_iso = format_rfc3339(now);
-            let placeholders = vec!["?"; subjects.len()].join(", ");
+            let principals = stored_forms(subjects);
+            let placeholders = vec!["?"; principals.len()].join(", ");
             let sql = format!(
                 "SELECT id, principal_id, kind, sanitized_reason, starts_at, expires_at \
                  FROM {} \
@@ -876,20 +1067,16 @@ pub mod sqlite {
                    AND revoked_at IS NULL \
                    AND starts_at <= ? \
                    AND (expires_at IS NULL OR expires_at > ?) \
+                   {in_tenant}\
                  ORDER BY CASE WHEN kind = 'ban' THEN 0 ELSE 1 END, starts_at DESC \
                  LIMIT 1",
                 quote_ident(&self.restrictions_table),
             );
-            let mut bind: Vec<SqlValue> =
-                subjects.iter().map(|s| SqlValue::Text(s.clone())).collect();
+            let mut bind: Vec<SqlValue> = principals.into_iter().map(SqlValue::Text).collect();
             bind.push(SqlValue::Text(scope_id.to_owned()));
             bind.push(SqlValue::Text(now_iso.clone()));
             bind.push(SqlValue::Text(now_iso));
-
-            let conn = self
-                .connection
-                .lock()
-                .map_err(|_| ApiError::internal("moderation sqlite lock poisoned"))?;
+            bind.extend(tenant.map(|t| SqlValue::Text(t.tenant_id().to_owned())));
             let mut stmt = conn
                 .prepare(&sql)
                 .map_err(|e| ApiError::internal(format!("read active restriction: {e}")))?;
@@ -918,6 +1105,8 @@ pub mod sqlite {
     }
 
     /// Reads active moderation restrictions from a SQLite ORM [`crate::orm::sqlite::Tables`] handle.
+    /// Where they are a tenant's, a call reads the request's tenant's, and
+    /// finds none with no tenant.
     pub struct SqliteTableRestrictions {
         tables: crate::orm::sqlite::Tables,
         restrictions_table: String,
@@ -944,10 +1133,22 @@ pub mod sqlite {
             scope_id: &str,
             now: SystemTime,
         ) -> Result<Option<ActiveRestriction>, ApiError> {
+            self.active_restriction_in(current_tenant().as_ref(), subjects, scope_id, now)
+                .await
+        }
+
+        async fn active_restriction_in(
+            &self,
+            tenant: Option<&TenantContext>,
+            subjects: &[String],
+            scope_id: &str,
+            now: SystemTime,
+        ) -> Result<Option<ActiveRestriction>, ApiError> {
             if subjects.is_empty() {
                 return Ok(None);
             }
-            let subjects = subjects.to_vec();
+            let tenant = tenant.cloned();
+            let principals = stored_forms(subjects);
             let scope_id = scope_id.to_owned();
             let table = self.restrictions_table.clone();
             let now_iso = format_rfc3339(now);
@@ -956,7 +1157,14 @@ pub mod sqlite {
                 .database()
                 .read_async(
                     move |conn| -> Result<Option<ActiveRestriction>, crate::orm::Error> {
-                        let placeholders = vec!["?"; subjects.len()].join(", ");
+                        let scoped = tenant_scoped(conn, &table)
+                            .map_err(|e| crate::orm::Error::Database(e.to_string()))?;
+                        let tenant = tenant.filter(|_| scoped);
+                        if scoped && tenant.is_none() {
+                            return Ok(None);
+                        }
+                        let in_tenant = tenant.as_ref().map_or("", |_| "AND tenant_id = ? ");
+                        let placeholders = vec!["?"; principals.len()].join(", ");
                         let sql = format!(
                         "SELECT id, principal_id, kind, sanitized_reason, starts_at, expires_at \
                          FROM {} \
@@ -965,15 +1173,17 @@ pub mod sqlite {
                            AND revoked_at IS NULL \
                            AND starts_at <= ? \
                            AND (expires_at IS NULL OR expires_at > ?) \
+                           {in_tenant}\
                          ORDER BY CASE WHEN kind = 'ban' THEN 0 ELSE 1 END, starts_at DESC \
                          LIMIT 1",
                         quote_ident(&table),
                     );
                         let mut bind: Vec<SqlValue> =
-                            subjects.into_iter().map(SqlValue::Text).collect();
+                            principals.into_iter().map(SqlValue::Text).collect();
                         bind.push(SqlValue::Text(scope_id));
                         bind.push(SqlValue::Text(now_iso.clone()));
                         bind.push(SqlValue::Text(now_iso));
+                        bind.extend(tenant.map(|t| SqlValue::Text(t.tenant_id().to_owned())));
                         let mut stmt = conn
                             .prepare(&sql)
                             .map_err(|e| crate::orm::Error::Database(e.to_string()))?;
@@ -1015,6 +1225,9 @@ pub mod sqlite {
     }
 
     /// SQLite-backed moderation operations service (`report`, `queue`, `act`).
+    /// Over a tenant's tables (#923) each operation reads and writes the rows
+    /// of the task's tenant, which the tenant layer sets for a request, and
+    /// is refused, 403, with none.
     pub struct SqliteModerationService {
         connection: Arc<Mutex<Connection>>,
         reports_table: String,
@@ -1030,7 +1243,94 @@ pub mod sqlite {
         on_best_effort_err: Option<BestEffortErrorFn>,
     }
 
+    fn failed(doing: &str) -> impl Fn(rusqlite::Error) -> ApiError + '_ {
+        move |err| ApiError::internal(format!("{doing}: {err}"))
+    }
+
+    /// The key of the row of `target` that `id` names, as its column holds
+    /// it: a UUID hyphenated. The column does not say what it holds, so a
+    /// text key is matched as it is before a UUID it is only shaped as.
+    fn target_key(
+        conn: &Connection,
+        target: &TargetConfig,
+        id: &str,
+        tenant: &InTenant,
+    ) -> Result<Option<String>, rusqlite::Error> {
+        let mut bind = stored_forms(&[id]);
+        let marks = vec!["?"; bind.len()].join(", ");
+        let in_tenant = tenant.condition(bind.len());
+        bind.extend(tenant.0.clone());
+        bind.push(id.to_owned());
+        let key = quote_ident(target.key());
+        let sql = format!(
+            "SELECT CAST({key} AS TEXT) FROM {} WHERE {key} IN ({marks}){in_tenant} ORDER BY {key} = ? DESC LIMIT 1",
+            quote_ident(&target.sql_table)
+        );
+        conn.query_row(&sql, params_from_iter(bind), |row| row.get(0))
+            .optional()
+    }
+
+    /// The row of `target` that `id` names, by column.
+    fn target_row(
+        conn: &Connection,
+        target: &TargetConfig,
+        id: &str,
+        tenant: &InTenant,
+    ) -> Result<Option<Map<String, Value>>, rusqlite::Error> {
+        let Some(key) = target_key(conn, target, id, tenant)? else {
+            return Ok(None);
+        };
+        let mut statement = conn.prepare(&format!(
+            "SELECT * FROM {} WHERE {} = ?1{}",
+            quote_ident(&target.sql_table),
+            quote_ident(target.key()),
+            tenant.condition(1)
+        ))?;
+        let columns: Vec<String> = statement
+            .column_names()
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect();
+        statement
+            .query_row(&*tenant.params(&[&key]), |row| {
+                let mut out = Map::new();
+                for (i, column) in columns.into_iter().enumerate() {
+                    let value = match row.get::<_, SqlValue>(i)? {
+                        SqlValue::Integer(number) => Value::from(number),
+                        SqlValue::Real(number) => Value::from(number),
+                        SqlValue::Text(text) => Value::from(text),
+                        SqlValue::Null | SqlValue::Blob(_) => Value::Null,
+                    };
+                    out.insert(column, value);
+                }
+                Ok(out)
+            })
+            .optional()
+    }
+
     impl SqliteModerationService {
+        fn locked(&self) -> Result<MutexGuard<'_, Connection>, ApiError> {
+            self.connection
+                .lock()
+                .map_err(|_| ApiError::internal("moderation sqlite lock poisoned"))
+        }
+
+        /// The row of a target, as `actor` sees it when a host reads it.
+        async fn read_row(
+            &self,
+            actor: &Principal,
+            target: &TargetConfig,
+            target_type: &str,
+            id: &str,
+        ) -> Result<Option<Map<String, Value>>, ApiError> {
+            if let Some(read_target) = &self.read_target {
+                return read_target(actor, target_type, id).await;
+            }
+            let conn = self.locked()?;
+            let tenant = InTenant::of(&conn, &target.sql_table, current_tenant().as_ref())?;
+            target_row(&conn, target, id, &tenant).map_err(failed("read moderation target"))
+        }
+
         #[must_use]
         pub fn new(opts: SqliteServiceOptions) -> Self {
             Self {
@@ -1058,6 +1358,25 @@ pub mod sqlite {
             ))
         }
 
+        /// How many restrictions `author` has ever had, in either form of a
+        /// UUID, in `scope_id` or in all.
+        fn count_restrictions(&self, author: &str, scope_id: &str) -> Result<i64, ApiError> {
+            let conn = self.locked()?;
+            let table = &self.restrictions_table;
+            let tenant = InTenant::of(&conn, table, current_tenant().as_ref())?;
+            let mut bind = stored_forms(&[author]);
+            let sql = format!(
+                "SELECT COUNT(*) FROM {} WHERE principal_id IN ({}) AND (scope_id = '' OR scope_id = ?){}",
+                quote_ident(table),
+                vec!["?"; bind.len()].join(", "),
+                tenant.condition(bind.len() + 1)
+            );
+            bind.push(scope_id.to_owned());
+            bind.extend(tenant.0);
+            conn.query_row(&sql, params_from_iter(bind), |row| row.get(0))
+                .map_err(failed("count moderation restrictions"))
+        }
+
         /// Submits a private moderation report (`POST /api/<table>/{id}/report`).
         pub async fn report(
             &self,
@@ -1073,38 +1392,48 @@ pub mod sqlite {
                     input.reason
                 )));
             }
-            if let Some(read_target) = &self.read_target {
-                let visible = read_target(actor, &input.target_type, &input.target_id).await?;
-                if visible.is_none() {
-                    return Err(ApiError::not_found("Target not found"));
-                }
-            }
+            let row = self
+                .read_row(actor, target, &input.target_type, &input.target_id)
+                .await?
+                .ok_or_else(|| ApiError::not_found("Target not found"))?;
             let report_id = uuid::Uuid::new_v4().to_string();
             let now_iso = format_rfc3339((self.clock)());
-            let sql = format!(
-                "INSERT INTO {} (id, scope_id, target_type, target_id, reporter_id, reason, details, status, created_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', ?8)",
-                quote_ident(&self.reports_table)
-            );
             let conn = self
                 .connection
                 .lock()
                 .map_err(|_| ApiError::internal("moderation sqlite lock poisoned"))?;
+            let tenant = InTenant::of(&conn, &self.reports_table, current_tenant().as_ref())?;
+            let sql = tenant.insert(
+                &self.reports_table,
+                &[
+                    "id",
+                    "scope_id",
+                    "target_type",
+                    "target_id",
+                    "target_author_id",
+                    "reporter_id",
+                    "reason",
+                    "note",
+                    "created_at",
+                    "status",
+                ],
+            );
             if let Err(err) = conn.execute(
                 &sql,
-                rusqlite::params![
+                &*tenant.params(rusqlite::params![
                     report_id,
                     input.scope_id,
                     input.target_type,
                     input.target_id,
+                    extract_author_id(&row, target),
                     actor.subject,
                     input.reason,
-                    input.details,
-                    now_iso
-                ],
+                    input.note,
+                    now_iso,
+                    "open"
+                ]),
             ) {
-                let msg = err.to_string().to_lowercase();
-                if msg.contains("unique") || msg.contains("constraint") {
+                if err.to_string().to_lowercase().contains("unique") {
                     return Err(duplicate_report(
                         "You already have an open report on this item",
                     ));
@@ -1115,70 +1444,82 @@ pub mod sqlite {
             }
             Ok(ReportReceipt {
                 report_id,
-                target_type: input.target_type,
-                target_id: input.target_id,
                 status: "open".to_owned(),
-                created_at: now_iso,
             })
         }
 
-        /// Lists aggregated moderation reports (`GET /api/moderation/queue`).
+        /// Lists the open reports by target, newest first
+        /// (`GET /api/moderation/queue`).
         pub async fn queue(
             &self,
             actor: &Principal,
             query: QueueQuery,
-        ) -> Result<QueuePage, ApiError> {
-            let allowed = self
-                .targets
-                .values()
-                .any(|t| has_permission(&actor.permissions, &t.moderator_permission));
+        ) -> Result<Page<QueueItem>, ApiError> {
+            let target_type = query.target_type.as_deref().filter(|name| !name.is_empty());
+            let asked = target_type.and_then(|name| self.targets.get(name));
+            let holds =
+                |t: &TargetConfig| has_permission(&actor.permissions, &t.moderator_permission);
+            let allowed = match asked {
+                Some(target) => holds(target),
+                None => self.targets.values().all(holds),
+            };
             if !allowed {
                 return Err(ApiError::forbidden("Insufficient moderation permission"));
             }
-            let status = query.status.unwrap_or_else(|| "open".to_owned());
-            let limit = query.limit.unwrap_or(50).clamp(1, 200);
-            let offset = query.offset.unwrap_or(0);
-
-            let mut where_parts = vec!["status = ?".to_owned()];
-            let mut bind = vec![SqlValue::Text(status)];
-            if !query.scope_id.is_empty() {
-                where_parts.push("scope_id = ?".to_owned());
-                bind.push(SqlValue::Text(query.scope_id));
+            let rows = {
+                let conn = self.locked()?;
+                let tenant = InTenant::of(&conn, &self.reports_table, current_tenant().as_ref())?;
+                let mut bind = vec![query.scope_id.clone()];
+                let mut of_type = "";
+                if let Some(name) = target_type {
+                    of_type = " AND target_type = ?2";
+                    bind.push(name.to_owned());
+                }
+                let in_tenant = tenant.condition(bind.len());
+                bind.extend(tenant.0);
+                let sql = format!(
+                    "SELECT target_type, target_id, target_author_id, id, reporter_id, reason, note, created_at \
+                     FROM {} WHERE status = 'open' AND scope_id = ?1{of_type}{in_tenant} \
+                     ORDER BY created_at DESC, id DESC",
+                    quote_ident(&self.reports_table)
+                );
+                let read = |conn: &Connection| {
+                    conn.prepare(&sql)?
+                        .query_map(params_from_iter(bind), |row| {
+                            Ok(OpenReport {
+                                target_type: row.get(0)?,
+                                target_id: row.get(1)?,
+                                target_author_id: row.get(2)?,
+                                report: QueueReport {
+                                    id: row.get(3)?,
+                                    reporter_id: row.get(4)?,
+                                    reason: row.get(5)?,
+                                    note: row.get(6)?,
+                                    created_at: row.get(7)?,
+                                },
+                            })
+                        })?
+                        .collect::<Result<Vec<_>, _>>()
+                };
+                read(&conn).map_err(failed("read moderation queue"))?
+            };
+            let mut page = queue_page(rows, &query)?;
+            let (reader, now) = (self.reader(), (self.clock)());
+            for item in &mut page.items {
+                let Some(author) = item.target_author_id.clone() else {
+                    continue;
+                };
+                item.author_history.prior_restrictions_count =
+                    self.count_restrictions(&author, &query.scope_id)?;
+                if let Some(active) = reader
+                    .active_restriction(&[author], &query.scope_id, now)
+                    .await?
+                {
+                    item.author_history.active_restriction_kind = Some(active.kind);
+                    item.author_history.active_restriction_expires_at = active.expires_at;
+                }
             }
-            if let Some(tt) = query.target_type.filter(|s| !s.is_empty()) {
-                where_parts.push("target_type = ?".to_owned());
-                bind.push(SqlValue::Text(tt));
-            }
-            let sql = format!(
-                "SELECT id, target_type, target_id, reason, status, created_at \
-                 FROM {} WHERE {} ORDER BY created_at DESC",
-                quote_ident(&self.reports_table),
-                where_parts.join(" AND ")
-            );
-            let conn = self
-                .connection
-                .lock()
-                .map_err(|_| ApiError::internal("moderation sqlite lock poisoned"))?;
-            let mut stmt = conn
-                .prepare(&sql)
-                .map_err(|e| ApiError::internal(format!("prepare moderation queue: {e}")))?;
-            let mapped = stmt
-                .query_map(params_from_iter(bind), |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, String>(5)?,
-                    ))
-                })
-                .map_err(|e| ApiError::internal(format!("query moderation queue: {e}")))?;
-            let mut rows = Vec::new();
-            for item in mapped {
-                rows.push(item.map_err(|e| ApiError::internal(e.to_string()))?);
-            }
-            Ok(aggregate_queue_rows(rows, offset, limit))
+            Ok(page)
         }
 
         /// Executes an atomic moderation action (`POST /api/moderation/act`).
@@ -1188,11 +1529,9 @@ pub mod sqlite {
             })?;
             validate_action_input(actor, target, &input)?;
 
-            let target_row = if let Some(read_target) = &self.read_target {
-                read_target(actor, &input.target_type, &input.target_id).await?
-            } else {
-                None
-            };
+            let target_row = self
+                .read_row(actor, target, &input.target_type, &input.target_id)
+                .await?;
             let target_author_id = target_row
                 .as_ref()
                 .and_then(|row| extract_author_id(row, target));
@@ -1225,7 +1564,7 @@ pub mod sqlite {
             let next_status = match input.action.as_str() {
                 "dismiss" => "dismissed",
                 "escalate" => "escalated",
-                _ => "actioned",
+                _ => "resolved",
             };
 
             let (resolved_ids, reporters) = {
@@ -1236,30 +1575,39 @@ pub mod sqlite {
                 let tx = conn
                     .transaction()
                     .map_err(|e| ApiError::internal(format!("begin moderation tx: {e}")))?;
+                let current = current_tenant();
+                let in_tenant = |table: &str| InTenant::of(&tx, table, current.as_ref());
+                let reports_tenant = in_tenant(&self.reports_table)?;
 
                 // Collect open reports on this target.
                 let mut resolved_ids = Vec::new();
                 let mut reporters = BTreeSet::new();
-                let filter_set: BTreeSet<&str> =
-                    input.report_ids.iter().map(String::as_str).collect();
+                // A report holds the target's id as its reporter gave it, and
+                // a decision names a report in either form of its id.
+                let named = stored_forms(&input.report_ids);
                 {
+                    let mut bind = vec![input.scope_id.clone(), input.target_type.clone()];
+                    let targets = stored_forms(&[&input.target_id]);
                     let rep_sql = format!(
-                        "SELECT id, reporter_id FROM {} WHERE target_type = ?1 AND target_id = ?2 AND status = 'open'",
-                        quote_ident(&self.reports_table)
+                        "SELECT id, reporter_id FROM {} WHERE scope_id = ? AND target_type = ? AND target_id IN ({}) AND status = 'open'{}",
+                        quote_ident(&self.reports_table),
+                        vec!["?"; targets.len()].join(", "),
+                        reports_tenant.condition(2 + targets.len())
                     );
+                    bind.extend(targets);
+                    bind.extend(reports_tenant.0.clone());
                     let mut stmt = tx
                         .prepare(&rep_sql)
                         .map_err(|e| ApiError::internal(e.to_string()))?;
                     let mapped = stmt
-                        .query_map(
-                            rusqlite::params![input.target_type, input.target_id],
-                            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-                        )
+                        .query_map(params_from_iter(bind), |row| {
+                            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                        })
                         .map_err(|e| ApiError::internal(e.to_string()))?;
                     for row in mapped {
                         let (id, reporter_id) =
                             row.map_err(|e| ApiError::internal(e.to_string()))?;
-                        if filter_set.is_empty() || filter_set.contains(id.as_str()) {
+                        if named.is_empty() || named.contains(&id) {
                             resolved_ids.push(id);
                             reporters.insert(reporter_id);
                         }
@@ -1268,24 +1616,24 @@ pub mod sqlite {
 
                 match input.action.as_str() {
                     "remove" => {
-                        let key_col = if target.key_column.is_empty() {
-                            "id"
-                        } else {
-                            &target.key_column
-                        };
+                        let tenant = in_tenant(&target.sql_table)?;
+                        // None is a row that is gone, whose reports resolve.
+                        let key = target_key(&tx, target, &input.target_id, &tenant)
+                            .map_err(failed("read moderation target"))?;
                         let q = format!(
-                            "UPDATE {} SET moderation_removed_at = ?1, moderation_tombstone_reason = ?2, moderation_removed_by = ?3 WHERE {} = ?4",
+                            "UPDATE {} SET moderation_removed_at = ?1, moderation_tombstone_reason = ?2, moderation_removed_by = ?3 WHERE {} = ?4{}",
                             quote_ident(&target.sql_table),
-                            quote_ident(key_col)
+                            quote_ident(target.key()),
+                            tenant.condition(4)
                         );
                         tx.execute(
                             &q,
-                            rusqlite::params![
+                            &*tenant.params(rusqlite::params![
                                 now_iso,
                                 input.sanitized_reason,
                                 actor.subject,
-                                input.target_id
-                            ],
+                                key
+                            ]),
                         )
                         .map_err(|e| ApiError::internal(format!("tombstone target: {e}")))?;
                     }
@@ -1296,14 +1644,24 @@ pub mod sqlite {
                                 u64::try_from(input.duration_seconds.unwrap_or(0)).unwrap_or(0);
                             expires_at = Some(format_rfc3339(now + Duration::from_secs(secs)));
                         }
-                        let q = format!(
-                            "INSERT INTO {} (id, scope_id, principal_id, kind, sanitized_reason, internal_note, issued_by, starts_at, expires_at) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                            quote_ident(&self.restrictions_table)
+                        let tenant = in_tenant(&self.restrictions_table)?;
+                        let q = tenant.insert(
+                            &self.restrictions_table,
+                            &[
+                                "id",
+                                "scope_id",
+                                "principal_id",
+                                "kind",
+                                "sanitized_reason",
+                                "internal_note",
+                                "issued_by",
+                                "starts_at",
+                                "expires_at",
+                            ],
                         );
                         tx.execute(
                             &q,
-                            rusqlite::params![
+                            &*tenant.params(rusqlite::params![
                                 rid,
                                 input.scope_id,
                                 target_author_id,
@@ -1313,7 +1671,7 @@ pub mod sqlite {
                                 actor.subject,
                                 now_iso,
                                 expires_at
-                            ],
+                            ]),
                         )
                         .map_err(|e| ApiError::internal(format!("insert restriction: {e}")))?;
                         restriction_id = Some(rid);
@@ -1325,29 +1683,40 @@ pub mod sqlite {
                             )
                         })?;
                         let eid = uuid::Uuid::new_v4().to_string();
-                        let snapshot = target_row
-                            .as_ref()
-                            .map(|m| Value::Object(m.clone()))
-                            .unwrap_or(Value::Null);
-                        let payload = json!({
-                            "id": eid,
-                            "scopeId": input.scope_id,
-                            "targetType": input.target_type,
-                            "targetId": input.target_id,
-                            "reportIds": resolved_ids,
-                            "targetSnapshot": snapshot,
-                            "escalatedBy": actor.subject,
-                            "reason": input.sanitized_reason,
-                            "internalNote": input.internal_note,
-                            "escalatedAt": now_iso,
-                        })
-                        .to_string();
-                        let q = format!(
-                            "INSERT INTO {} (id, payload, status, created_at) VALUES (?1, ?2, 'pending', ?3)",
-                            quote_ident(esc_table)
+                        let json = |value: Value| value.to_string();
+                        // A message of the queue, a column per field: the
+                        // queue's own columns take their defaults, so it is
+                        // due at once.
+                        let tenant = in_tenant(esc_table)?;
+                        let q = tenant.insert(
+                            esc_table,
+                            &[
+                                "id",
+                                "report_ids",
+                                "scope_id",
+                                "target_type",
+                                "target_id",
+                                "target_snapshot",
+                                "escalated_by",
+                                "reason",
+                                "internal_note",
+                            ],
                         );
-                        tx.execute(&q, rusqlite::params![eid, payload, now_iso])
-                            .map_err(|e| ApiError::internal(format!("insert escalation: {e}")))?;
+                        tx.execute(
+                            &q,
+                            &*tenant.params(rusqlite::params![
+                                eid,
+                                json(Value::from(resolved_ids.clone())),
+                                input.scope_id,
+                                input.target_type,
+                                input.target_id,
+                                json(Value::Object(target_row.clone().unwrap_or_default())),
+                                actor.subject,
+                                input.sanitized_reason,
+                                input.internal_note
+                            ]),
+                        )
+                        .map_err(failed("insert escalation"))?;
                         escalation_id = Some(eid);
                     }
                     _ => {}
@@ -1355,12 +1724,18 @@ pub mod sqlite {
 
                 for id in &resolved_ids {
                     let q = format!(
-                        "UPDATE {} SET status = ?1, resolved_at = ?2, resolved_by = ?3 WHERE id = ?4 AND status = 'open'",
-                        quote_ident(&self.reports_table)
+                        "UPDATE {} SET status = ?1, resolved_at = ?2, resolved_by = ?3 WHERE id = ?4 AND status = 'open'{}",
+                        quote_ident(&self.reports_table),
+                        reports_tenant.condition(4)
                     );
                     tx.execute(
                         &q,
-                        rusqlite::params![next_status, now_iso, actor.subject, id],
+                        &*reports_tenant.params(rusqlite::params![
+                            next_status,
+                            now_iso,
+                            actor.subject,
+                            id
+                        ]),
                     )
                     .map_err(|e| ApiError::internal(format!("resolve report: {e}")))?;
                 }
@@ -1372,14 +1747,26 @@ pub mod sqlite {
                 } else {
                     None
                 };
-                let audit_q = format!(
-                    "INSERT INTO {} (id, scope_id, decision_kind, actor_id, target_type, target_id, restricted_principal_id, sanitized_reason, internal_reason, report_ids, enforced_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                    quote_ident(&self.audit_table)
+                let tenant = in_tenant(&self.audit_table)?;
+                let audit_q = tenant.insert(
+                    &self.audit_table,
+                    &[
+                        "id",
+                        "scope_id",
+                        "decision_kind",
+                        "actor_id",
+                        "target_type",
+                        "target_id",
+                        "restricted_principal_id",
+                        "sanitized_reason",
+                        "internal_reason",
+                        "report_ids",
+                        "enforced_at",
+                    ],
                 );
                 tx.execute(
                     &audit_q,
-                    rusqlite::params![
+                    &*tenant.params(rusqlite::params![
                         decision_id,
                         input.scope_id,
                         input.action,
@@ -1391,7 +1778,7 @@ pub mod sqlite {
                         input.internal_note,
                         report_ids_json,
                         now_iso
-                    ],
+                    ]),
                 )
                 .map_err(|e| ApiError::internal(format!("insert moderation audit: {e}")))?;
 
@@ -1441,7 +1828,11 @@ pub mod sqlite {
             self.report(actor, input).await
         }
 
-        async fn queue(&self, actor: &Principal, query: QueueQuery) -> Result<QueuePage, ApiError> {
+        async fn queue(
+            &self,
+            actor: &Principal,
+            query: QueueQuery,
+        ) -> Result<Page<QueueItem>, ApiError> {
             self.queue(actor, query).await
         }
 
@@ -1458,70 +1849,94 @@ pub mod postgres {
     use std::time::SystemTime;
 
     use async_trait::async_trait;
-    use deadpool_postgres::Pool;
+    use deadpool_postgres::{GenericClient, Pool};
 
     use super::{
-        format_rfc3339, quote_ident, ActiveRestriction, RestrictionKind, RestrictionReader,
+        format_rfc3339, quote_ident, stored_forms, ActiveRestriction, RestrictionKind,
+        RestrictionReader,
     };
+    use crate::orm::postgres::{begin_in_tenant, commit, Tables};
+    use crate::orm::Table;
+    use crate::tenancy::{current_tenant, TenantContext};
     use crate::ApiError;
 
     /// Reads active moderation restrictions from Postgres on every call.
+    /// Where they are a tenant's, a call reads the request's tenant's, and
+    /// finds none with no tenant.
     pub struct PostgresRestrictions {
         pool: Pool,
         restrictions_table: String,
+        /// The database's tables, which say whether the restrictions are a
+        /// tenant's; none for a reader of a pool alone.
+        tables: Option<Tables>,
     }
 
     impl PostgresRestrictions {
+        /// The reader of a table by its SQL name. It names a request's
+        /// tenant to row-level security, and holds a read to it by that
+        /// alone; [`PostgresRestrictions::from_tables`] also does under a
+        /// role that bypasses the policies.
         #[must_use]
         pub fn new(pool: Pool, restrictions_table: String) -> Self {
             Self {
                 pool,
                 restrictions_table,
+                tables: None,
             }
         }
 
         #[must_use]
-        pub fn from_tables(
-            tables: &crate::orm::postgres::Tables,
-            restrictions_table: impl Into<String>,
-        ) -> Self {
+        pub fn from_tables(tables: &Tables, restrictions_table: impl Into<String>) -> Self {
             Self {
                 pool: tables.pool().clone(),
                 restrictions_table: restrictions_table.into(),
+                tables: Some(tables.clone()),
             }
         }
-    }
 
-    #[async_trait]
-    impl RestrictionReader for PostgresRestrictions {
-        async fn active_restriction(
+        /// The restrictions' table as the database defines it, if known.
+        fn table(&self) -> Result<Option<&'static Table>, ApiError> {
+            let Some(tables) = &self.tables else {
+                return Ok(None);
+            };
+            let mut defined = tables.definition()?.tables.iter();
+            Ok(defined.find(|t| t.table.trim_matches('"') == self.restrictions_table))
+        }
+
+        /// Reads the restriction on `client`, in the tenant's column's
+        /// tenant, by its id, where `tenant` names one.
+        async fn read<C: GenericClient + Sync>(
             &self,
+            client: &C,
+            tenant: Option<(&str, &str)>,
             subjects: &[String],
             scope_id: &str,
             now: SystemTime,
         ) -> Result<Option<ActiveRestriction>, ApiError> {
-            if subjects.is_empty() {
-                return Ok(None);
-            }
-            let client = self.pool.get().await.map_err(|err| {
-                ApiError::service_unavailable(format!("the database is unreachable: {err}"))
-            })?;
+            let principals = stored_forms(subjects);
             let now_iso = format_rfc3339(now);
+            let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+                vec![&principals, &scope_id, &now_iso];
+            let mut in_tenant = String::new();
+            if let Some((column, id)) = &tenant {
+                params.push(id);
+                in_tenant = format!("AND {} = $4::text::uuid ", quote_ident(column));
+            }
             let sql = format!(
                 "SELECT id::text, principal_id::text, kind::text, sanitized_reason, starts_at::text, expires_at::text \
                  FROM {} \
                  WHERE principal_id::text = ANY($1) \
                    AND (scope_id = $2 OR scope_id = '') \
                    AND revoked_at IS NULL \
-                   AND starts_at <= $3::timestamptz \
-                   AND (expires_at IS NULL OR expires_at > $3::timestamptz) \
+                   AND starts_at <= $3::text::timestamptz \
+                   AND (expires_at IS NULL OR expires_at > $3::text::timestamptz) \
+                   {in_tenant}\
                  ORDER BY CASE WHEN kind::text = 'ban' THEN 0 ELSE 1 END, starts_at DESC \
                  LIMIT 1",
                 quote_ident(&self.restrictions_table)
             );
-            let subject_vec: Vec<String> = subjects.to_vec();
             let row = client
-                .query_opt(&sql, &[&subject_vec, &scope_id, &now_iso])
+                .query_opt(&sql, &params)
                 .await
                 .map_err(|err| ApiError::internal(format!("read active restriction: {err}")))?;
             let Some(row) = row else {
@@ -1536,6 +1951,50 @@ pub mod postgres {
                 starts_at: row.get(4),
                 expires_at: row.get(5),
             }))
+        }
+    }
+
+    #[async_trait]
+    impl RestrictionReader for PostgresRestrictions {
+        async fn active_restriction(
+            &self,
+            subjects: &[String],
+            scope_id: &str,
+            now: SystemTime,
+        ) -> Result<Option<ActiveRestriction>, ApiError> {
+            self.active_restriction_in(current_tenant().as_ref(), subjects, scope_id, now)
+                .await
+        }
+
+        async fn active_restriction_in(
+            &self,
+            tenant: Option<&TenantContext>,
+            subjects: &[String],
+            scope_id: &str,
+            now: SystemTime,
+        ) -> Result<Option<ActiveRestriction>, ApiError> {
+            if subjects.is_empty() {
+                return Ok(None);
+            }
+            let table = self.table()?;
+            let tenant = tenant.filter(|_| table.is_none_or(|t| t.tenant_scoped));
+            let column = table
+                .filter(|t| t.tenant_scoped)
+                .map(Table::tenant_column_name);
+            if column.is_some() && tenant.is_none() {
+                return Ok(None);
+            }
+            let mut client = self.pool.get().await.map_err(|err| {
+                ApiError::service_unavailable(format!("the database is unreachable: {err}"))
+            })?;
+            let Some(tenant) = tenant else {
+                return self.read(&client, None, subjects, scope_id, now).await;
+            };
+            let tx = begin_in_tenant(&mut client, tenant).await?;
+            let column = column.map(|column| (column, tenant.tenant_id()));
+            let active = self.read(&tx, column, subjects, scope_id, now).await?;
+            commit(tx).await?;
+            Ok(active)
         }
     }
 }

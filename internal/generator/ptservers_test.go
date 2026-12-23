@@ -66,12 +66,12 @@ func TestPtServersRust(t *testing.T) {
 	})
 }
 
-// ptServersBuildPostgres is batchOpBuild for a database that lists postgres
+// ptServersBuildPostgres is buildServed for a database that lists postgres
 // alone, as one with a @versioned table does.
 func ptServersBuildPostgres(t *testing.T, api treetest.API, language, createSQL string) string {
 	t.Helper()
 	outputRoot := testpaths.TempDir(t)
-	batchOpRun(t, api.DB, api.API, outputRoot, func(_, config *schemaconfig.SchemaConfig) {
+	runServed(t, outputRoot, api.DB, api.API, func(_, config *schemaconfig.SchemaConfig) {
 		config.Outputs["api"] = map[string]any{"enabled": true, "language": language, "mcp": true}
 		config.Outputs["types"] = map[string]any{strings.ToLower(language): map[string]any{"enabled": true}}
 		delete(config.Outputs, "sdk")
@@ -109,7 +109,7 @@ func ptServersBuild(t *testing.T, api treetest.API, language string) (outputRoot
 	if api.API == treetest.Versioned().API {
 		outputRoot = ptServersBuildPostgres(t, api, language, created)
 	} else {
-		outputRoot = batchOpBuild(t, api.DB, api.API, dialect, language, created)
+		outputRoot = buildServed(t, api.DB, api.API, dialect, language, created)
 	}
 	text, err := os.ReadFile(filepath.Join(outputRoot, created))
 	if err != nil {

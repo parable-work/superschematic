@@ -390,6 +390,11 @@ required-features = ["postgres", "logging"]
 name = "file_processing_parity"
 required-features = ["sqlite", "logging"]
 
+# The SQLite moderation service over two tenants' rows (#923, #931).
+[[test]]
+name = "moderation_tenancy"
+required-features = ["sqlite"]
+
 # Trace export against an OTLP receiver in the test's process (D67).
 [[test]]
 name = "telemetry"

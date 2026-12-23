@@ -59,14 +59,19 @@ var (
 	}
 )
 
-// batchOpBuild builds a fixture database and the fixture API over it,
-// batchOpDB and batchOpAPI among them, as build-all does, the database
-// listing dialect first and the API a server in language, into a
+// batchOpBuild builds batchOpDB and batchOpAPI as build-all does, the
+// database listing dialect first and the API a server in language, into a
 // directory it returns, with the database's create.sql in createSQL.
-func batchOpBuild(t *testing.T, dbService, apiService, dialect, language, createSQL string) string {
+func batchOpBuild(t *testing.T, dialect, language, createSQL string) string {
+	t.Helper()
+	return buildServed(t, batchOpDB, batchOpAPI, dialect, language, createSQL)
+}
+
+// buildServed is batchOpBuild of the fixtures database and api.
+func buildServed(t *testing.T, database, api, dialect, language, createSQL string) string {
 	t.Helper()
 	outputRoot := testpaths.TempDir(t)
-	batchOpRun(t, dbService, apiService, outputRoot, func(db, api *schemaconfig.SchemaConfig) {
+	runServed(t, outputRoot, database, api, func(db, api *schemaconfig.SchemaConfig) {
 		db.Outputs["sql"] = map[string]any{"dialects": []any{dialect, map[string]string{"postgres": "sqlite", "sqlite": "postgres"}[dialect]}}
 		api.Outputs["api"] = map[string]any{"enabled": true, "language": language, "mcp": true}
 		api.Outputs["types"] = map[string]any{strings.ToLower(language): map[string]any{"enabled": true}}
@@ -74,16 +79,16 @@ func batchOpBuild(t *testing.T, dbService, apiService, dialect, language, create
 	})
 	ddl := filepath.Join(outputRoot, createSQL)
 	if createSQL == "" {
-		ddl = filepath.Join(APIDir(outputRoot, apiService), "testdata", "create.sql")
+		ddl = filepath.Join(APIDir(outputRoot, api), "testdata", "create.sql")
 	}
 	if err := os.MkdirAll(filepath.Dir(ddl), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if dialect != "sqlite" {
-		pgtest.WriteCreateSQL(t, filepath.Join(SQLDir(outputRoot, dbService), "create.sql"), ddl)
+		pgtest.WriteCreateSQL(t, filepath.Join(SQLDir(outputRoot, database), "create.sql"), ddl)
 		return outputRoot
 	}
-	create, err := os.ReadFile(filepath.Join(SQLDir(outputRoot, dbService), SQLiteSubdir, "create.sql"))
+	create, err := os.ReadFile(filepath.Join(SQLDir(outputRoot, database), SQLiteSubdir, "create.sql"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,13 +98,19 @@ func batchOpBuild(t *testing.T, dbService, apiService, dialect, language, create
 	return outputRoot
 }
 
-// batchOpRun builds dbService and apiService into outputRoot as build-all
+// batchOpRun builds batchOpDB and batchOpAPI into outputRoot as build-all
 // does, with the outputs configure leaves in their configs.
-func batchOpRun(t *testing.T, dbService, apiService, outputRoot string, configure func(db, api *schemaconfig.SchemaConfig), change ...func(api *ir.Schema)) {
+func batchOpRun(t *testing.T, outputRoot string, configure func(db, api *schemaconfig.SchemaConfig), change ...func(api *ir.Schema)) {
+	t.Helper()
+	runServed(t, outputRoot, batchOpDB, batchOpAPI, configure, change...)
+}
+
+// runServed is batchOpRun of the fixtures database and api.
+func runServed(t *testing.T, outputRoot, database, api string, configure func(db, api *schemaconfig.SchemaConfig), change ...func(api *ir.Schema)) {
 	t.Helper()
 	schemas := map[string]*ir.Schema{}
 	configs := map[string]*schemaconfig.SchemaConfig{}
-	for _, service := range []string{dbService, apiService} {
+	for _, service := range []string{database, api} {
 		schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, service))
 		if err != nil {
 			t.Fatalf("load %s: %v", service, err)
@@ -108,11 +119,11 @@ func batchOpRun(t *testing.T, dbService, apiService, outputRoot string, configur
 		held.Outputs = maps.Clone(cfg.Outputs)
 		schemas[service], configs[service] = schema, &held
 	}
-	configure(configs[dbService], configs[apiService])
+	configure(configs[database], configs[api])
 	for _, change := range change {
-		change(schemas[apiService])
+		change(schemas[api])
 	}
-	for _, service := range []string{dbService, apiService} {
+	for _, service := range []string{database, api} {
 		result, err := Run(schemas[service], configs[service], Options{
 			OutputRoot: outputRoot,
 			Paths:      testpaths.Local(t),
@@ -165,7 +176,7 @@ func TestGoBatchOpExportBehindAServiceClause(t *testing.T) {
 	}
 	for mode, want := range map[ir.ServiceCallersMode]string{ir.ServiceCallersRequire: "serviceauth.Require(", ir.ServiceCallersAllow: "serviceauth.AllowOr("} {
 		outputRoot := testpaths.TempDir(t)
-		batchOpRun(t, batchOpDB, batchOpAPI, outputRoot, func(_, api *schemaconfig.SchemaConfig) {
+		batchOpRun(t, outputRoot, func(_, api *schemaconfig.SchemaConfig) {
 			api.Outputs["api"] = map[string]any{"enabled": true, "language": "GO"}
 			api.Outputs["types"] = map[string]any{"go": map[string]any{"enabled": true}}
 			delete(api.Outputs, "sdk")
@@ -202,7 +213,7 @@ func runGoBatchOp(t *testing.T, dialect string) {
 	if testing.Short() {
 		t.Skip("skipping the generated Go server's batches in -short mode")
 	}
-	apiDir := APIDir(batchOpBuild(t, batchOpDB, batchOpAPI, dialect, "GO", ""), batchOpAPI)
+	apiDir := APIDir(batchOpBuild(t, dialect, "GO", ""), batchOpAPI)
 	if err := os.WriteFile(filepath.Join(apiDir, "batch_op_test.go"), []byte(batchOpGoTest), 0o644); err != nil {
 		t.Fatal(err)
 	}

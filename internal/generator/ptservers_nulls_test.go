@@ -37,7 +37,7 @@ func TestPtServersRustNullsStayApart(t *testing.T) {
 	} {
 		t.Run(api, func(t *testing.T) {
 			outputRoot := testpaths.TempDir(t)
-			batchOpRun(t, test.db, api, outputRoot, func(_, config *schemaconfig.SchemaConfig) {
+			runServed(t, outputRoot, test.db, api, func(_, config *schemaconfig.SchemaConfig) {
 				config.Outputs["api"] = map[string]any{"enabled": true, "language": APILanguageRust}
 				config.Outputs["types"] = map[string]any{"rust": map[string]any{"enabled": true}}
 				delete(config.Outputs, "sdk")
@@ -68,7 +68,7 @@ func TestPtServersRustNullsStayApart(t *testing.T) {
 // filter alone, a Tree's move and copy were refused as internal (#1360).
 func TestPtServersRustHostsFilterWrites(t *testing.T) {
 	for _, dialect := range []string{"postgres", "sqlite"} {
-		api := APIDir(batchOpBuild(t, "fixture-pt-servers-db", "fixture-pt-servers-api", dialect, APILanguageRust, ""), "fixture-pt-servers-api")
+		api := APIDir(buildServed(t, "fixture-pt-servers-db", "fixture-pt-servers-api", dialect, APILanguageRust, ""), "fixture-pt-servers-api")
 		source, err := os.ReadFile(filepath.Join(api, "src", "behaviors.rs"))
 		if err != nil {
 			t.Fatal(err)
