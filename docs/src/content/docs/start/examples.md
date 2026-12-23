@@ -8,7 +8,7 @@ sidebar:
 Each example is a project in the repository. CI's full tier, which runs
 before every release and twice a day on `main`, runs the scripts of
 acme-shop, acme-schematic, engine-notes, engine-jobs, linked-pages,
-support-desk and migrations, deploy-smoke's on its `Dev` environment, and
+support-desk, workspace-sign-in and migrations, deploy-smoke's on its `Dev` environment, and
 Go tests that build or load every other one, as each row says. Run an
 example's script, or the Go test that runs it, from a checkout that
 `make setup` has prepared
@@ -17,6 +17,7 @@ example's script, or the Go test that runs it, from a checkout that
 | Example | What it shows | Run it |
 | --- | --- | --- |
 | [`examples/support-desk`](https://github.com/parable-work/superschematic/tree/main/examples/support-desk) | The project to copy from: a React site on Vite and Tailwind that calls its API through the generated SDK alone, with a live list, an edit that recovers from someone else's, and the generated Users, Roles and Account pages; a TypeScript API of table operations, a declared report, one hand-written transition and an import job, with no SQL in a handler; and an MCP server of fourteen tools, where every write but adding a comment asks first | `examples/support-desk/scripts/check.sh` |
+| [`examples/workspace-sign-in`](https://github.com/parable-work/superschematic/tree/main/examples/workspace-sign-in) | An API whose people sign in with a Google Workspace account over the built-in sessions, with no route that takes a password: the two routes of the sign-in, the setting, and a handler that makes each person at their first sign-in. The tests play Google | `examples/workspace-sign-in/scripts/check.sh` |
 | [`examples/acme-shop`](https://github.com/parable-work/superschematic/tree/main/examples/acme-shop) | The tutorial's shop on the installed binary: Go, Rust and TypeScript servers, clients in all four languages, jobs, queues and their workers, a bucket, a memory store, a static site whose lists of products and stock are live, commerce on its tables' behaviors, two Topcoat apps, one of them the stack's Backoffice, and stacks that `stack dev` runs locally | `examples/acme-shop/scripts/check.sh` |
 | [`examples/acme-schematic`](https://github.com/parable-work/superschematic/tree/main/examples/acme-schematic) | The same shop with an extension that adds a kind, decorators, a generator, an auth provider, a behavior and commands, without editing the core | `examples/acme-schematic/scripts/smoke.sh` |
 | [`examples/engine-notes`](https://github.com/parable-work/superschematic/tree/main/examples/engine-notes) | A notes server on development mode, with no build: workflow, comments and revisions over HTTP, an event stream and MCP | `examples/engine-notes/scripts/check.sh` |

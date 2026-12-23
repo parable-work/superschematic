@@ -553,6 +553,29 @@ public URL and no route of the API has it.
 
 Point your sign-in button at `/auth/google/login?return_to=/reports`.
 
+The server a stack generates mounts the API's own routes alone, so declare
+the two there and hand each to these:
+
+```ts
+@rest(HttpMethod.GET, "auth/google/login")
+@publicRoute
+@rateLimit({ requestsPerMinute: 30 })
+@manualRouteRegistration
+startSignIn(): string {
+  throw new Error("schema declaration only");
+}
+```
+
+```ts
+export const createManualRoutes: ManualRoutesConstructor = deps => {
+  const routes = new Hono().route('/api/auth/google', createOidcSignInRoutes({ /* as above */ }));
+  return { startSignIn: c => routes.fetch(c.req.raw), finishSignIn: c => routes.fetch(c.req.raw) };
+};
+```
+
+[`examples/workspace-sign-in`](https://github.com/parable-work/superschematic/tree/main/examples/workspace-sign-in)
+is a whole project that does so, with its tests.
+
 | Route | What it does |
 | --- | --- |
 | `GET /login` | makes a state, a nonce and a PKCE verifier, seals them in the `oidc_session_tx` cookie for ten minutes, and redirects 302 to the issuer. A `return_to` that is a path on this origin is where `/callback` sends the browser; any other is replaced by `/` |
@@ -590,14 +613,9 @@ with neither.
 person of the domain at their first sign-in, say so in `resolveUser`:
 
 ```ts
-import { isStoreError } from '@superschematic/http-runtime/identity';
-
 resolveUser: async ({ email, name }) => {
-  try {
-    return (await identity.store.findLogin(email)).user.id;
-  } catch (error) {
-    if (!isStoreError(error, 'not_found')) throw error;
-  }
+  const known = await identity.userOfLogin(email);
+  if (known) return known;
   // An empty hash is a user no password signs in.
   const user = await identity.store.createUser({ login: email, name: name ?? email, passwordHash: '', at: new Date() });
   return user.id;
@@ -638,11 +656,8 @@ let mut google = google_oidc(GoogleOidc {
 google.oidc.session_secret = Some(sign_in_secret);
 
 // service is the Arc<identity::Service> your IdentityAuthenticator has.
-let sessions = IdentitySessions::new(service, |service, user| async move {
-    service.issue_session(&user, Transport::Cookie).await
-});
 let client = Arc::new(ReqwestOidcTokenClient::new(None)?);
-let flow = OidcSignInFlow::new(google, Arc::new(sessions), None, client)?;
+let flow = OidcSignInFlow::new(google, Arc::new(IdentitySessions(service)), None, client)?;
 let app = app.nest("/auth/google", oidc_sign_in_router(Arc::new(flow)));
 ```
 

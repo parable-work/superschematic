@@ -34,7 +34,8 @@ name: ci
 # docs build. The full tier adds the Go tests without -short, the CLI smoke,
 # examples/migrations, the acme job (which also runs examples/deploy-smoke
 # on Dev), examples/linked-pages, examples/support-desk,
-# examples/engine-notes, examples/engine-jobs and every version-graph scenario through the Go,
+# examples/workspace-sign-in, examples/engine-notes, examples/engine-jobs
+# and every version-graph scenario through the Go,
 # Rust, TypeScript and Python engines. It runs when release.yml calls this
 # workflow: before every release, on a dry run, and twice a day as the
 # release candidate on main (release-candidate.yml).
@@ -598,6 +599,15 @@ jobs:
           GOTOOLCHAIN: go${{ env.GO_VERSION }}
           SUPPORT_DESK_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
         run: examples/support-desk/scripts/check.sh
+
+      # Google sign-in over the built-in sessions, with no password route.
+      # The tests play Google.
+      - name: examples/workspace-sign-in (generate the server and sign in)
+        if: inputs.tier == 'full' && matrix.shard == 'rest'
+        env:
+          GOTOOLCHAIN: go${{ env.GO_VERSION }}
+          WORKSPACE_SIGN_IN_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
+        run: examples/workspace-sign-in/scripts/check.sh
 
   go-lint:
     # The lints and the drift checks, apart from the go job: they need no

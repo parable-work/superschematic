@@ -108,6 +108,8 @@ The desk uses the built-in accounts: a password, held by the generated user
 model. Two files know it, `schemas/services/desk-api/src/account.schema.ts`
 and `web/desk-web/src/screens/sign-in.tsx`. The rest of the site only asks
 `GET auth/me` who the caller is, so another way to sign in changes those two.
+[`examples/workspace-sign-in`](../workspace-sign-in) signs people in with
+Google in their place.
 
 ## Add a component or a package to the site
 

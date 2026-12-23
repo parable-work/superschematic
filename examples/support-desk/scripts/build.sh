@@ -32,16 +32,9 @@ if [[ -z "${SUPERSCHEMATIC:-}" ]]; then
 fi
 
 cd "$EXAMPLE_DIR"
-echo "==> check the schemas, which gives no warning"
-found="$("$SUPERSCHEMATIC" check 2>&1)" || {
-  echo "$found" >&2
-  exit 1
-}
-echo "$found"
-if grep -q "warning" <<<"$found"; then
-  echo "check gave a warning" >&2
-  exit 1
-fi
+echo "==> check the schemas and the hand-written code, with no warning"
+"$SUPERSCHEMATIC" check --strict
+"$SUPERSCHEMATIC" audit code --strict
 
 echo "==> generate the server, the SDK and the site's config"
 "$SUPERSCHEMATIC" build-all schemas/services
