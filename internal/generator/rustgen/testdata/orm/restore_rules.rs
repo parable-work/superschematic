@@ -169,15 +169,38 @@ macro_rules! cases {
         let lost = $run!($open!(alice).folder().unwrap().untyped().find_page(None, &page(first.next)));
         assert!(matches!(lost, Err(Error::PageKey(_))), "{setup}: {lost:?}");
 
-        // A table that keeps no deleted rows lists and restores none, and
-        // one whose core guards its delete is refused a restore past it.
+        // A table that keeps no deleted rows lists and restores none.
         assert!(matches!($run!($open!(alice).label().unwrap().untyped().find_many(None, &bin)), Err(Error::Invalid(_))));
         assert_eq!(said(&$run!($open!(alice).label().unwrap().untyped().restore(&plans, &nothing, &none))), "invalid", "{setup}");
-        let slip = $run!($open!(alice).slip().unwrap().untyped().create_one(&values(json!({"title": "One"})))).expect("a slip")["id"].clone();
-        $run!($open!(alice).slip().unwrap().untyped().delete_one(&slip, &none)).expect("delete the slip");
-        assert_eq!(said(&$run!($open!(beta).slip().unwrap().untyped().restore(&slip, &nothing, &none))), "not found", "{setup}");
-        let refused = $run!($open!(alice).slip().unwrap().untyped().restore(&slip, &nothing, &none));
-        assert!(matches!(&refused, Err(Error::Invalid(message)) if message.contains("composes behaviors")), "{setup}: {refused:?}");
+
+        // One that composes a behavior restores through its core, held to
+        // the same: its tenant, a user, its version, a deleted row and the
+        // members an update takes.
+        macro_rules! restore_slip {
+            ($who:ident, $key:expr, $patch:tt, $options:expr) => {
+                $run!($open!($who).slip().unwrap().untyped().restore($key, &values(json!($patch)), $options))
+            };
+        }
+        let slip = $run!($open!(alice).slip().unwrap().untyped().create_one(&values(json!({"title": "One"})))).expect("a slip");
+        let key = slip["id"].clone();
+        assert_eq!(said(&restore_slip!(alice, &key, {}, &none)), "not found", "{setup}: a live slip");
+        $run!($open!(alice).slip().unwrap().untyped().delete_one(&key, &none)).expect("delete the slip");
+        assert_eq!(said(&restore_slip!(beta, &key, {}, &none)), "not found", "{setup}: another tenant's slip");
+        assert_eq!(said(&restore_slip!(nobody, &key, {}, &none)), "no user", "{setup}");
+        let filter = values(json!({"id": {"eq": key}}));
+        let deleted = $run!($open!(alice).slip().unwrap().untyped().find_one(Some(&filter), &bin)).unwrap().expect("the deleted slip");
+        let version = deleted["_version"].as_i64().expect("its version");
+        assert_eq!(said(&restore_slip!(alice, &key, {}, &at(version - 1))), "conflict", "{setup}");
+        for patch in [json!({"title": null}), json!({"deletedAt": null}), json!({"nothing": 1})] {
+            let refused = $run!($open!(alice).slip().unwrap().untyped().restore(&key, &values(patch.clone()), &none));
+            assert_eq!(said(&refused), "invalid", "{setup}: {patch}");
+        }
+        let back = restore_slip!(alice, &key, {"title": "Two"}, &at(version)).expect("restore the slip");
+        assert_eq!((&back["title"], &back["number"]), (&json!("Two"), &slip["number"]), "{setup}");
+        assert!(back["deletedAt"].is_null() && back["deletedBy"].is_null(), "{setup}: {back:?}");
+        assert_eq!(back["_version"], json!(version + 1), "{setup}");
+        assert_eq!(said(&restore_slip!(alice, &key, {}, &none)), "not found", "{setup}: restored already");
+        assert_eq!($run!($open!(alice).slip().unwrap().untyped().get_one(&key)).expect("the slip is live"), back, "{setup}");
 
         // Who reads a deleted row and may not write it is refused the
         // level, and who does not see it finds none.

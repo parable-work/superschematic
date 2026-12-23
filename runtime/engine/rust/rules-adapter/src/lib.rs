@@ -121,6 +121,10 @@ pub const MAX_ATTEMPTS: usize = 8;
 /// still asking as internal: the core's own bound.
 pub const MAX_ROUNDS: usize = superschematic_rules::MAX_ROUNDS;
 
+/// The class of the refusal of a command whose own row is not at
+/// [`ExecuteOptions::expected_version`].
+pub const VERSION_CONFLICT: &str = "VersionConflict";
+
 /// What a command takes beside itself.
 #[derive(Clone, Debug, Default)]
 pub struct ExecuteOptions {
@@ -145,6 +149,12 @@ pub struct ExecuteOptions {
     pub soft_delete: Option<Map<String, Value>>,
     /// What a restore of a soft-deleted row writes beside its fields.
     pub restore: RestoreColumns,
+    /// The version the command's own row must be at when the command reads
+    /// it; a row at another refuses the command (`conflict`, of the class
+    /// [`VERSION_CONFLICT`]), nothing written. The write is held to the
+    /// version read, so a row that moves after is read again. `None` for no
+    /// such check.
+    pub expected_version: Option<i64>,
     /// The caller's preconditions (D16, D104): each use's entry by its use
     /// id, as the core's command carries them (`{"Lease": {"token": 3}}`),
     /// set on the command over any entry of the same use it carries. The

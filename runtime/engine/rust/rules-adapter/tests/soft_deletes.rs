@@ -22,7 +22,7 @@ use superschematic_rules::{
 use superschematic_rules_adapter::{
     postgres, sqlite, Action, Caller, ChangeRun, Changes, Code, Column, Command, Core, Deadline,
     DeadlineRun, Error, ExecuteOptions, Executed, Host, Layout, Live, Operation, OwnedField,
-    RestoreColumns, SubTable, Table, TableChange, TypeSpec, Use,
+    RestoreColumns, SubTable, Table, TableChange, TypeSpec, Use, VERSION_CONFLICT,
 };
 
 use common::{p, Param};
@@ -369,26 +369,26 @@ impl Db {
     /// Runs a command in a transaction of its own, committed when it
     /// applies.
     async fn run(&mut self, host: &Host<'_>, action: Action) -> Result<Executed, Error> {
-        self.run_at(host, 1_000_000, action).await
+        self.run_with(host, action, &soft()).await
     }
 
-    async fn run_at(
+    async fn run_with(
         &mut self,
         host: &Host<'_>,
-        now: i64,
         action: Action,
+        options: &ExecuteOptions,
     ) -> Result<Executed, Error> {
-        let command = Command::new(alice(), now, action);
+        let command = Command::new(alice(), 1_000_000, action);
         match self {
             Db::Sqlite(conn) => {
                 let tx = conn.transaction().expect("a transaction");
-                let ran = sqlite::execute(host, &tx, "Page", command, &soft())?;
+                let ran = sqlite::execute(host, &tx, "Page", command, options)?;
                 tx.commit().expect("the transaction commits");
                 Ok(ran)
             }
             Db::Postgres(client) => {
                 let tx = client.transaction().await.expect("a transaction");
-                let ran = postgres::execute(host, &tx, "Page", command, &soft()).await?;
+                let ran = postgres::execute(host, &tx, "Page", command, options).await?;
                 tx.commit().await.expect("the transaction commits");
                 Ok(ran)
             }
@@ -771,6 +771,35 @@ async fn a_soft_delete_stamps_every_row_and_keeps_what_a_restore_needs() {
             ["p1", "p2"]
         );
         assert_eq!(db.notes().await, ["p2.n1"]);
+    }
+    on_both!(false, case);
+}
+
+#[tokio::test]
+async fn a_write_that_expects_another_version_is_refused() {
+    async fn case(mut db: Db) {
+        let (core, layout) = (core(), layout(json!({}), false));
+        let host = Host::new(&core, &layout);
+        db.seed(&host).await;
+        let at = |version| ExecuteOptions {
+            expected_version: Some(version),
+            ..soft()
+        };
+        // p2 is at version 2: its note moved it. The delete reads p4 too,
+        // at another version, which the caller said nothing of.
+        for (action, stale) in [(delete("p2"), 1), (restore("p2", json!({})), 2)] {
+            match db.run_with(&host, action.clone(), &at(stale)).await {
+                Err(Error::Refused(refusal)) => {
+                    assert_eq!(refusal.code, Code::Conflict);
+                    assert_eq!(refusal.class, VERSION_CONFLICT);
+                }
+                other => panic!("not refused: {other:?}"),
+            }
+            db.run_with(&host, action, &at(stale + 1))
+                .await
+                .expect("at the version expected");
+        }
+        assert_eq!(db.trash().await, Vec::<String>::new());
     }
     on_both!(false, case);
 }

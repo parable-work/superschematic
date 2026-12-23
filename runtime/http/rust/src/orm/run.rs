@@ -15,10 +15,10 @@ use serde_json::Value;
 use super::plan::{key_text, row_key_text, DeletePlan, Plan, PlannedListOp, Statement, UpdatePlan};
 use super::{
     AudienceLevel, AudienceNeed, AudienceParent, AudienceSharing, Column, CoreCreate, CoreDeadline,
-    CoreDelete, CoreOperation, CoreRead, CoreTableOperation, CoreUpdate, CreateOptions,
-    DeadlineClaim, DeadlineRun, Dialect, Error, Fence, FindOptions, Found, MergeResult,
-    PageOptions, RowPage, Table, UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values,
-    WriteOptions, VERSION,
+    CoreDelete, CoreOperation, CoreRead, CoreRestore, CoreTableOperation, CoreUpdate,
+    CreateOptions, DeadlineClaim, DeadlineRun, Dialect, Error, Fence, FindOptions, Found,
+    MergeResult, PageOptions, RowPage, Table, UpsertManyOptions, UpsertOptions, UpsertStatus,
+    Upserted, Values, WriteOptions, VERSION,
 };
 use crate::uuid62::{parse_uuid, uuid_to_base62};
 
@@ -72,6 +72,9 @@ pub(crate) trait Client {
 
     /// Deletes a row through the core, or stamps it deleted.
     fn core_delete(&self, delete: CoreDelete<'_>) -> impl Future<Output = Result<(), Error>>;
+
+    /// Restores a soft-deleted row through the core (#1360).
+    fn core_restore(&self, restore: CoreRestore<'_>) -> impl Future<Output = Result<(), Error>>;
 
     /// Runs an operation of one of the table's behaviors on a row through
     /// the core, and answers its result.
@@ -1830,27 +1833,38 @@ impl<C: Client> Runner<'_, C> {
                 )));
             }
         }
-        Err(Error::NotFound(format!(
-            "{} {} not found among its deleted rows",
-            self.table.name,
-            text_of(key)
-        )))
+        Err(self.not_deleted(key))
     }
 
     /// [`Self::restore`] through the core, its caller held to the row, to
-    /// an acting user and to `patch`'s audience already (#1360). The core
-    /// has no restore to run yet, whose guards one past it would not ask
-    /// (D103), so it is refused.
+    /// an acting user and to `patch`'s audience already (#1360): its uses'
+    /// guards run, and the rows its delete took come back as they say. The
+    /// core's host wakes the queues of every row that came back, as it does
+    /// of every row a delete took.
     async fn restore_through_core(
         &self,
-        _key: &Value,
-        _patch: &Values,
-        _options: &WriteOptions,
+        key: &Value,
+        patch: &Values,
+        options: &WriteOptions,
     ) -> Result<Values, Error> {
-        Err(super::invalid(format!(
-            "{} composes behaviors, whose core guards its delete and has no restore to guard (D103): its repository restores no row",
-            self.table.name
-        )))
+        let restore = self.plan.core_restore(key, patch, options)?;
+        self.client
+            .core_restore(restore)
+            .await
+            .map_err(|err| match self.core_miss(err, key) {
+                Error::NotFound(_) => self.not_deleted(key),
+                other => other,
+            })?;
+        self.read_back(key).await
+    }
+
+    /// The error of a restore of a key that holds no deleted row.
+    fn not_deleted(&self, key: &Value) -> Error {
+        Error::NotFound(format!(
+            "{} {} not found among its deleted rows",
+            self.table.name,
+            text_of(key)
+        ))
     }
 
     /// Runs `operation` of the behavior under `member` on the row whose
@@ -2690,6 +2704,9 @@ mod tests {
             unreachable!()
         }
         async fn core_delete(&self, _delete: CoreDelete<'_>) -> Result<(), Error> {
+            unreachable!()
+        }
+        async fn core_restore(&self, _restore: CoreRestore<'_>) -> Result<(), Error> {
             unreachable!()
         }
         async fn core_operation(&self, _operation: CoreOperation<'_>) -> Result<Value, Error> {

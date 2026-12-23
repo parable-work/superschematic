@@ -10,10 +10,11 @@ use std::fmt::Display;
 use serde_json::Value;
 
 use super::{
-    audience_conditions, invalid, AudienceNeed, Bound, Column, CoreCreate, CoreDeadline,
-    CoreDelete, CoreOperation, CoreRead, CoreTableOperation, CoreUpdate, DeadlineClaim, Definition,
-    Dialect, Error, Fence, FieldCell, FieldKeys, FindOptions, ListOp, Marks, OrderBy, PageOptions,
-    Session, Table, UniqueKey, UpsertStatus, Upserted, Values, WriteOptions,
+    audience_conditions, invalid, AudienceNeed, Bound, Column, CoreColumns, CoreCreate,
+    CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore, CoreTableOperation, CoreUpdate,
+    DeadlineClaim, Definition, Dialect, Error, Fence, FieldCell, FieldKeys, FindOptions, ListOp,
+    Marks, OrderBy, PageOptions, Session, Table, UniqueKey, UpsertStatus, Upserted, Values,
+    WriteOptions,
 };
 use crate::search::{like_pattern, terms};
 use crate::uuid62::{parse_uuid, uuid_to_base62};
@@ -312,6 +313,16 @@ pub(crate) fn row_key_text(columns: &[&Column], row: &Values) -> Option<String> 
 /// The most parameters an upsert's update stamps beside its rows:
 /// updatedAt and updatedBy (`sqlutil.UpsertStamps`).
 const UPSERT_STAMPS: usize = 2;
+
+/// What a write of a row through the core sets of its own.
+struct CoreSets {
+    /// The fields as the core reads them, by unquoted column.
+    fields: Values,
+    /// The own columns as the write binds them.
+    columns: CoreColumns,
+    /// The changes of lists, by schema field name (#814).
+    list_ops: BTreeMap<String, ListOp>,
+}
 
 /// An upsert of a table that composes behaviors (D103, D116): the read of
 /// whether a row holds the key, before the core's create or update.
@@ -800,6 +811,27 @@ pub fn access_read_filter(
     type_name: &str,
     offset: usize,
 ) -> Result<(Vec<String>, Vec<Value>), Error> {
+    access_filter(definition, session, type_name, offset, false)
+}
+
+/// [`access_read_filter`] of the rows the session's caller may write (#1360):
+/// at the edit level of a table with levels, as an update of a row is held.
+pub fn access_write_filter(
+    definition: &Definition,
+    session: &Session<'_>,
+    type_name: &str,
+    offset: usize,
+) -> Result<(Vec<String>, Vec<Value>), Error> {
+    access_filter(definition, session, type_name, offset, true)
+}
+
+fn access_filter(
+    definition: &Definition,
+    session: &Session<'_>,
+    type_name: &str,
+    offset: usize,
+    write: bool,
+) -> Result<(Vec<String>, Vec<Value>), Error> {
     if session.access.is_none() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -818,7 +850,7 @@ pub fn access_read_filter(
         };
         offset
     ];
-    let conditions = plan.access_conditions(table, &mut args, false)?;
+    let conditions = plan.access_conditions(table, &mut args, write)?;
     let mut values = Vec::with_capacity(args.len().saturating_sub(offset));
     for bound in args.into_iter().skip(offset) {
         let value = match bound.value {
@@ -4677,19 +4709,7 @@ impl<'a> Plan<'a> {
         self.require_user()?;
         let key_bound = self.key(key)?;
         let version = self.version(options)?;
-        self.check_update_members(patch)?;
-        for (member, value) in patch {
-            let delta = value.is_object()
-                && table
-                    .column(member)
-                    .is_some_and(|column| !column.json && !column.point);
-            if delta {
-                return Err(invalid(format!(
-                    "restore {}: {member} takes a list, not a change of one, which update_one takes",
-                    table.name
-                )));
-            }
-        }
+        self.check_restore_members(patch)?;
         let patch = self.sealed_update(patch.clone(), key, "restore")?;
         let mut args = Vec::new();
         let mut sets = self.set_clauses(&patch, &mut args, None)?;
@@ -4714,6 +4734,26 @@ impl<'a> Plan<'a> {
         self.append_tenant_and(table, &mut sql, &mut args)?;
         sql.push_str(&s.returning);
         Ok(Statement { sql, args })
+    }
+
+    /// Refuses a restore's patch a member an update takes none of, and a
+    /// change of a list, which an update alone takes.
+    fn check_restore_members(&self, patch: &Values) -> Result<(), Error> {
+        self.check_update_members(patch)?;
+        let table = self.table;
+        for (member, value) in patch {
+            let delta = value.is_object()
+                && table
+                    .column(member)
+                    .is_some_and(|column| !column.json && !column.point);
+            if delta {
+                return Err(invalid(format!(
+                    "restore {}: {member} takes a list, not a change of one, which update_one takes",
+                    table.name
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The read of the `_version` of the row whose key is `key`, deleted,
@@ -4937,28 +4977,17 @@ impl<'a> Plan<'a> {
         })
     }
 
-    /// An update of a row through the core: the fields it sets, its own
-    /// columns as the update binds them, with updatedBy, and updatedAt,
-    /// which takes the database's clock; an owned column is left to the
-    /// core, which refuses it.
-    pub(crate) fn core_update<'p>(
-        &self,
-        key: &Value,
-        update: &Values,
-        options: &'p WriteOptions,
-    ) -> Result<CoreUpdate<'p>, Error>
-    where
-        'a: 'p,
-    {
-        let table = self.table;
-        let _ = self.require_tenant_id(table, false)?;
-        let expected_fences = self.resolve_expected_fences(options, update)?;
-        let sealed = self.sealed_update(update.clone(), key, "update")?;
+    /// What a write of a row through the core sets of its own: `sealed`'s
+    /// fields as the core reads them, its columns as the write binds them, an
+    /// owned column left to the core, which refuses it, and its changes of
+    /// lists. `what` names the write in a refusal.
+    fn core_sets(&self, sealed: &Values, what: &str) -> Result<CoreSets, Error> {
         let owned = self.owned();
+        let table = self.table;
         let mut columns = Vec::new();
         let mut list_ops = BTreeMap::new();
         let mut list_op_unquoted: Vec<&str> = Vec::new();
-        for column in &table.columns {
+        for column in &self.table.columns {
             if column.key
                 || column.audit.is_some()
                 || column.internal
@@ -4987,7 +5016,7 @@ impl<'a> Plan<'a> {
             if value.is_null() && !column.json_null() {
                 if column.required {
                     return Err(invalid(format!(
-                        "update {}: {} cannot be null",
+                        "{what} {}: {} cannot be null",
                         table.name, column.name
                     )));
                 }
@@ -4996,13 +5025,42 @@ impl<'a> Plan<'a> {
             }
             columns.push((
                 column.unquoted().to_owned(),
-                Some(self.bind(value, column, "update")?),
+                Some(self.bind(value, column, what)?),
             ));
         }
-        let mut fields = self.core_fields(&sealed);
+        let mut fields = self.core_fields(sealed);
         for unquoted in list_op_unquoted {
             fields.remove(unquoted);
         }
+        Ok(CoreSets {
+            fields,
+            columns,
+            list_ops,
+        })
+    }
+
+    /// An update of a row through the core: the fields it sets, its own
+    /// columns as the update binds them, with updatedBy, and updatedAt,
+    /// which takes the database's clock; an owned column is left to the
+    /// core, which refuses it.
+    pub(crate) fn core_update<'p>(
+        &self,
+        key: &Value,
+        update: &Values,
+        options: &'p WriteOptions,
+    ) -> Result<CoreUpdate<'p>, Error>
+    where
+        'a: 'p,
+    {
+        let table = self.table;
+        let _ = self.require_tenant_id(table, false)?;
+        let expected_fences = self.resolve_expected_fences(options, update)?;
+        let sealed = self.sealed_update(update.clone(), key, "update")?;
+        let CoreSets {
+            fields,
+            mut columns,
+            list_ops,
+        } = self.core_sets(&sealed, "update")?;
         if fields.is_empty() && columns.is_empty() && list_ops.is_empty() {
             return Err(invalid(format!(
                 "update {}: no fields to update",
@@ -5039,6 +5097,60 @@ impl<'a> Plan<'a> {
             columns,
             list_ops,
             now: self.now_columns(),
+            preconditions: options.preconditions.as_ref(),
+            caller: self.session.caller(),
+            session: self.session,
+        })
+    }
+
+    /// A restore of the deleted row whose key is `key` through the core
+    /// (#1360), `patch` checked and bound as [`Self::restore_one`] checks and
+    /// binds it: the row's stamp of an update is apart, since a behavior's
+    /// own patch may change a field where the caller's changes none.
+    pub(crate) fn core_restore<'p>(
+        &self,
+        key: &Value,
+        patch: &Values,
+        options: &'p WriteOptions,
+    ) -> Result<CoreRestore<'p>, Error>
+    where
+        'a: 'p,
+    {
+        self.refuse_expected_fences(options, "restore")?;
+        self.deleted_condition("restore")?;
+        let user = self.require_user()?;
+        let table = self.table;
+        let _ = self.require_tenant_id(table, false)?;
+        self.check_restore_members(patch)?;
+        // The version is checked here as any fenced write's is, and the core
+        // compares it with the row it reads.
+        let _ = self.version(options)?;
+        let sealed = self.sealed_update(patch.clone(), key, "restore")?;
+        let CoreSets {
+            fields, columns, ..
+        } = self.core_sets(&sealed, "restore")?;
+        let mut stamps = Vec::new();
+        if let Some(updated_by) = table.audit("updatedBy") {
+            let by = sealed
+                .get(&updated_by.name)
+                .filter(|value| !value.is_null())
+                .cloned()
+                .unwrap_or(Value::String(user));
+            stamps.push((
+                updated_by.unquoted().to_owned(),
+                Some(self.bind(&by, updated_by, "updatedBy")?),
+            ));
+        }
+        let clear = table.audit("deletedBy").map(|by| by.unquoted().to_owned());
+        Ok(CoreRestore {
+            table,
+            key: self.wire_key(key)?,
+            fields,
+            columns,
+            clear: clear.into_iter().collect(),
+            stamps,
+            now: self.now_columns(),
+            expected_version: options.expected_version,
             preconditions: options.preconditions.as_ref(),
             caller: self.session.caller(),
             session: self.session,

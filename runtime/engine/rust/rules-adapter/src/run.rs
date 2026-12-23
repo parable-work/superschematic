@@ -588,43 +588,44 @@ async fn attempts_of<S: Store>(
             (Some(due), _) => Some(due.spend(store, run.now, claim).await.map_err(busy)?),
             (None, _) => None,
         };
-        let (changes, answers, captures) = match settle(host, store, &table.spec, run).await {
-            Ok(settled) => settled,
-            Err(Error::Refused(refusal)) if deadline && refusal.code == Code::NotFound => {
-                let (Some(due), Some(spend)) = (&due, spend) else {
-                    return Err(Error::Refused(refusal));
-                };
-                if !due.gone(store).await.map_err(busy)? {
-                    return Err(Error::Refused(refusal));
+        let (changes, answers, captures) =
+            match settle(host, store, &table.spec, run, options.expected_version).await {
+                Ok(settled) => settled,
+                Err(Error::Refused(refusal)) if deadline && refusal.code == Code::NotFound => {
+                    let (Some(due), Some(spend)) = (&due, spend) else {
+                        return Err(Error::Refused(refusal));
+                    };
+                    if !due.gone(host, store).await.map_err(busy)? {
+                        return Err(Error::Refused(refusal));
+                    }
+                    // The row or the use is gone, and so is the arming once
+                    // this unit spends it.
+                    if store.apply(&[spend]).await.map_err(busy)? {
+                        return Ok(DeadlineRun::Gone(refusal));
+                    }
+                    if claim.is_some() {
+                        return Ok(DeadlineRun::ClaimLost);
+                    }
+                    continue;
                 }
-                // The row or the use is gone, and so is the arming once
-                // this unit spends it.
-                if store.apply(&[spend]).await.map_err(busy)? {
-                    return Ok(DeadlineRun::Gone(refusal));
-                }
-                if claim.is_some() {
+                Err(Error::Refused(refusal)) if deadline && refusal.code == Code::Vetoed => {
+                    let (Some(due), Some(claim)) = (&due, claim) else {
+                        return Err(Error::Refused(refusal));
+                    };
+                    // A guard holds the fire: the message falls due again in a
+                    // minute, as the engine's sweep tried it at every run, and
+                    // its sub-table row stays pending (D103).
+                    if store
+                        .apply(&[due.release(store.dialect(), claim)])
+                        .await
+                        .map_err(busy)?
+                    {
+                        return Ok(DeadlineRun::Vetoed(refusal));
+                    }
                     return Ok(DeadlineRun::ClaimLost);
                 }
-                continue;
-            }
-            Err(Error::Refused(refusal)) if deadline && refusal.code == Code::Vetoed => {
-                let (Some(due), Some(claim)) = (&due, claim) else {
-                    return Err(Error::Refused(refusal));
-                };
-                // A guard holds the fire: the message falls due again in a
-                // minute, as the engine's sweep tried it at every run, and
-                // its sub-table row stays pending (D103).
-                if store
-                    .apply(&[due.release(store.dialect(), claim)])
-                    .await
-                    .map_err(busy)?
-                {
-                    return Ok(DeadlineRun::Vetoed(refusal));
-                }
-                return Ok(DeadlineRun::ClaimLost);
-            }
-            Err(error) => return Err(busy(error)),
-        };
+                Err(error) => return Err(busy(error)),
+            };
         let mut statements = fences_of(host, store, &answers, &captures)?;
         statements.extend(
             statements_of(host.layout, store, type_name, run, &changes, options, spend)
@@ -765,9 +766,17 @@ impl Due<'_> {
     /// use of the table, or the table holds no live row of the key. A
     /// `not_found` the core gave while both are there is of something a
     /// rule reached, which the run refuses rather than spends.
-    async fn gone<S: Store>(&self, store: &S) -> Result<bool, Error> {
-        if self.table.uses.iter().all(|used| used.id != self.use_id) {
+    ///
+    /// A deadline that purges ([`superschematic_rules::Declaration::purges`],
+    /// #1360) runs on a row that is not live, and the core never says such a
+    /// row is not found: what it found missing is something a rule reached.
+    async fn gone<S: Store>(&self, host: &Host<'_>, store: &S) -> Result<bool, Error> {
+        let Some(used) = self.table.uses.iter().find(|used| used.id == self.use_id) else {
             return Ok(true);
+        };
+        let declaration = host.core.declaration(&used.behavior);
+        if declaration.is_some_and(|known| known.purges.iter().any(|name| name == self.name)) {
+            return Ok(false);
         }
         Ok(read_row_of(store, self.table, self.key).await?.is_none())
     }
@@ -1143,7 +1152,7 @@ pub(crate) async fn prepare_create<S: Store>(
     present(&mut command, &options.execute);
     refuse_owned_writes(table, &command.action)?;
     let store = TenantStore::new(store, host);
-    let (changes, answers, captures) = settle(host, &store, &table.spec, &command)
+    let (changes, answers, captures) = settle(host, &store, &table.spec, &command, None)
         .await
         .map_err(|error| busy_or(&store, error, type_name, &command, 1))?;
     let alone = changes.sub_rows.is_empty()
@@ -1376,6 +1385,7 @@ async fn settle<S: Store>(
     store: &S,
     spec: &TypeSpec,
     command: &Command,
+    expected: Option<i64>,
 ) -> Result<(ChangeSet, Answers, Vec<(ReadRequest, RawSubRowsCapture)>), Error> {
     let mut answers = Answers::new();
     let mut captures: Vec<(ReadRequest, RawSubRowsCapture)> = Vec::new();
@@ -1386,6 +1396,7 @@ async fn settle<S: Store>(
             Step::Read(requests) => {
                 for request in requests {
                     let (answer, capture) = answer_of(host, store, &request).await?;
+                    refuse_unexpected(spec, command, expected, &request, &answer)?;
                     if let Some(capture) = capture {
                         if let Some((_, existing)) =
                             captures.iter_mut().find(|(known, _)| *known == request)
@@ -1414,6 +1425,34 @@ async fn settle<S: Store>(
         spec.name
     ))
     .into())
+}
+
+/// Refuses a command whose own row, as it reads it, is at another version
+/// than the one its caller expects ([`ExecuteOptions::expected_version`]).
+fn refuse_unexpected(
+    spec: &TypeSpec,
+    command: &Command,
+    expected: Option<i64>,
+    request: &ReadRequest,
+    answer: &Answer,
+) -> Result<(), Error> {
+    let (Some(expected), ReadRequest::Row { type_name, key, .. }, Answer::Row(Some(row))) =
+        (expected, request, answer)
+    else {
+        return Ok(());
+    };
+    if *type_name != spec.name || command.action.key() != Some(key) || row.version == expected {
+        return Ok(());
+    }
+    let mut refusal = Refusal::new(
+        Code::Conflict,
+        format!(
+            "{type_name} {key} is at version {}, not {expected}",
+            row.version
+        ),
+    );
+    refusal.class = crate::VERSION_CONFLICT.to_owned();
+    Err(refusal.into())
 }
 
 /// The answer to one of the core's reads, through the store; a kind of
