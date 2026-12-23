@@ -45,6 +45,7 @@
 package behaviorfields
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -286,13 +287,17 @@ func expandType(td *ir.TypeDef, reg *registry.Registry) ([]string, error) {
 
 // expandOwnedIndexes adds the indexes a table's uses keep on their owned
 // columns (registry.OwnedFieldIndexes: Derived's hasStale and hasFailed,
-// #597). An index already present on the same column is kept, so Expand may
+// #597), and the one Tree's walks read a row's children by
+// (indexTreeParent). An index already present on the same column is kept, so Expand may
 // run again on its own output.
 func expandOwnedIndexes(td *ir.TypeDef, reg *registry.Registry) {
 	for _, use := range td.TableBehaviors() {
 		behavior, ok := reg.Behavior(use.Name)
 		if !ok {
 			continue
+		}
+		if use.Name == "Tree" {
+			indexTreeParent(td, use)
 		}
 		for _, declared := range registry.OwnedFieldIndexes(use.Name) {
 			value := use.FieldAnchored() && declared == behavior.Value
@@ -308,6 +313,28 @@ func expandOwnedIndexes(td *ir.TypeDef, reg *registry.Registry) {
 			td.Indexes = append(td.Indexes, ir.IndexDef{Keys: []string{name}, Origin: ir.OriginBehavior})
 		}
 	}
+}
+
+// indexTreeParent adds the index the walks of a Tree use read a row's
+// children by (#1360), on the relation its config names: a foreign key has
+// none of its own, so each level of a walk would read the whole table. An
+// index of td's that starts with the relation serves as well and is kept,
+// unless it is partial: a restore and a purge walk the deleted rows, which
+// one over the live rows leaves out.
+func indexTreeParent(td *ir.TypeDef, use ir.BehaviorRef) {
+	var config struct {
+		Parent string `json:"parent"`
+	}
+	if len(use.Config) == 0 || json.Unmarshal(use.Config, &config) != nil || fieldNamed(td, config.Parent) == nil {
+		return
+	}
+	for _, index := range td.Indexes {
+		if len(index.Keys) > 0 && (index.Keys[0] == config.Parent || index.Keys[0] == config.Parent+"Id") &&
+			index.Where == "" && index.Expression == "" && (index.Method == "" || index.Method == "btree") {
+			return
+		}
+	}
+	td.Indexes = append(td.Indexes, ir.IndexDef{Keys: []string{config.Parent}, Origin: ir.OriginBehavior})
 }
 
 // expandStorage adds the sub-tables td's uses keep and, when its
