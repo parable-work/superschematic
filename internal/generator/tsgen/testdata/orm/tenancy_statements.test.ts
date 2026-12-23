@@ -11,7 +11,7 @@
 // row: it never bypasses the policies, which would answer one tenant's
 // restrictions and teams to another.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { createModeration, createTestTenantContext, ormRestrictionReader, withTenant, type Principal } from '@superschematic/http-runtime';
+import { createModeration, createTestTenantContext, moderationAuthenticator, ormRestrictionReader, withTenant, type Principal } from '@superschematic/http-runtime';
 import { teamAuthenticator, teamsOf, uuidToDb } from '@superschematic/http-runtime/postgres';
 import { createOrm, type TenantStatementsDbOrm } from './orm';
 import { alice, bob, database, dsn, heldBy, type HeldDatabase, type TestDatabase } from './harness';
@@ -126,5 +126,25 @@ describe.skipIf(dsn === '')('Postgres', () => {
     expect(await rows('SELECT tenant_id::text AS tenant, decision_kind AS kind FROM moderation_decision')).toEqual([{ tenant: alpha.tenantId, kind: 'ban' }]);
     // Another tenant's moderator finds neither the post nor its author.
     await expect(withTenant(beta, () => moderation.act(moderator, { targetType: 'Post', targetId: ours, action: 'ban', sanitizedReason: 'Spam' }))).rejects.toThrow('no resolvable author');
+  });
+
+  test("a ban and a timeout hold the author of a post, whose field is a UUID, on Postgres", async () => {
+    const moderation = createModeration({ orm, targets, now: () => now });
+    const call = (subject: string, method: string) =>
+      withTenant(alpha, () =>
+        moderationAuthenticator({ orm, inner: async () => ({ subject, permissions: [] }), now: () => now })({ method, path: '/api/post' } as never)
+      );
+    for (const [action, code] of [['ban', 'account_banned'], ['timeout', 'account_timed_out']] as const) {
+      await db.pool.query('DELETE FROM moderation_restriction');
+      const ours = await postOf(alpha, 'Ours');
+      await withTenant(alpha, () => moderation.act(moderator, { targetType: 'Post', targetId: ours, action, durationSeconds: 60, sanitizedReason: 'Spam' }));
+      // A caller's subject is base62, as Identity.UUID is on the wire; one an app hands hyphenated is the same user.
+      for (const subject of [bob, uuidToDb(bob)]) await expect(call(subject, 'POST')).rejects.toMatchObject({ code });
+      expect((await call(alice, 'POST'))?.subject).toBe(alice);
+    }
+    // A restriction written by the subject's own form holds too.
+    await db.pool.query('DELETE FROM moderation_restriction');
+    await restrict(alpha, bob, 'Before');
+    for (const subject of [bob, uuidToDb(bob)]) await expect(call(subject, 'POST')).rejects.toMatchObject({ code: 'account_banned' });
   });
 });

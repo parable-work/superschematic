@@ -114,10 +114,34 @@ Go, Python, Rust), and the TypeScript, Go, and Rust servers:
   reports return `409 duplicate_report`.
 - `GET /api/moderation/queue` -- callers holding `moderatorPermission`
   read open reports grouped by `(targetType, targetId)` with counts and
-  reasons.
+  reasons, newest first, a page at a time: `limit` and `cursor`, and `next`
+  in the answer. An item's `targetAuthorId` is the author as the row holds
+  it, a UUID hyphenated.
 - `POST /api/moderation/act` -- atomic transaction supporting `dismiss`,
   `remove`, `timeout`, `ban`, and `escalate` (the last requiring
   `escalatePermission`).
+
+A target's id is its key as its own routes carry it: base62 for a UUID.
+Both forms of a UUID name the row, and its open reports.
+
+### Give the server its moderation service
+
+The routes run on a service the server's host builds. It names the
+structural tables, and each reportable table with the settings of its
+`Moderation` behavior:
+
+- TypeScript: `createModeration({ orm, targets, tables })` of
+  `@superschematic/http-runtime`, as the router's `moderation`. It finds
+  the reports, restrictions and audit tables in the ORM; name the
+  escalations queue, `tables: { escalations: 'platform_escalation_queue' }`,
+  since a queue has no repository.
+- Go: `moderation.NewService(moderation.ServiceOptions{...})`, as
+  `Config.Moderation`. A caller sees every row unless `ReadTarget` reads the
+  target as the caller.
+- Rust: `SqliteModerationService::new(SqliteServiceOptions { ... })`, as the
+  last argument of `Implementations::new`. A caller sees every row unless
+  `read_target` reads the target as the caller. The runtime has no service
+  for Postgres: implement `ModerationHandler` there.
 
 Hierarchy guardrails refuse restricting yourself, a peer moderator, or an
 owner unless the actor holds explicit `ownerPermission`
@@ -131,6 +155,10 @@ side effects that never roll back or block enforcement on failure:
   sanitized reason only, never `internalNote`; and
   `moderation.reportResolved` with outcome only).
 
+The author's id reaches `permissionsOf`, the notifier and the revocation
+signal as the row holds it. An `Identity.UUID` author's is hyphenated:
+convert it to base62 before you compare it with a subject.
+
 ## Identity-seam enforcement
 
 When a database declares `@moderation('restrictions')`, generated
@@ -141,6 +169,9 @@ authenticator at the identity seam:
 - Checks active, unrevoked, unexpired restrictions for both
   `principal.subject` and `principal.actingFor` (so an agent run acting
   for a restricted user inherits the restriction).
+- A row holds an `Identity.UUID` author hyphenated, and a caller's subject
+  is the same UUID in base62. A restriction stored in either form holds
+  the caller.
 - **`ban`**: rejects REST, behavior operations, and `/api/mcp` with
   `403 account_banned` (`{ reason, expiresAt: null }`), keeping logout and
   status paths accessible.

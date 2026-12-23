@@ -15,16 +15,17 @@ import (
 type ModerationRoute struct {
 	// Set is the @moderationOperations set that serves the operation.
 	Set string
-	// Database, Target, and Operation are the loader's marker.
+	// Database, Target, KeyField and Operation are the loader's marker.
 	Database  string
 	Target    string
+	KeyField  string
 	Operation string
 }
 
 // Literal is the operation as router.ts's table of them holds it, a
-// ModerationOperation: { target: 'Post', operation: 'report' }.
+// ModerationRouteOp: { table: 'Post', keyField: 'id', operation: 'report' }.
 func (r *ModerationRoute) Literal() string {
-	return "{ target: " + tsString(r.Target) + ", operation: " + tsString(r.Operation) + " }"
+	return "{ table: " + tsString(r.Target) + ", keyField: " + tsString(r.KeyField) + ", operation: " + tsString(r.Operation) + " }"
 }
 
 // ModerationRoutes are the moderation operations the router mounts, in the
@@ -54,21 +55,15 @@ func (b *builder) moderationEndpoint(ep apigen.EndpointInfo, op *ir.ModerationOp
 		return endpoint, err
 	}
 	owner := behaviorSet(b.schema, ep.Operation)
-	if !slices.Contains(ir.ModerationOperationKinds, op.Operation) || op.Table == "" || op.Database == "" {
-		return endpoint, fmt.Errorf("tsrestgen: %s.%s is a moderation operation (#931) whose marker is not whole (operation %q, table %q, database %q); load the schema before generating", owner, ep.Operation.Name, op.Operation, op.Table, op.Database)
-	}
-	wireOp := op.Operation
-	switch op.Operation {
-	case ir.ModerationOpQueue:
-		wireOp = "queue"
-	case ir.ModerationOpAct:
-		wireOp = "act"
+	if !slices.Contains(ir.ModerationOperationKinds, op.Operation) || op.Table == "" || op.KeyField == "" || op.Database == "" {
+		return endpoint, fmt.Errorf("tsrestgen: %s.%s is a moderation operation (#931) whose marker is not whole (operation %q, table %q, key field %q, database %q); load the schema before generating", owner, ep.Operation.Name, op.Operation, op.Table, op.KeyField, op.Database)
 	}
 	endpoint.Moderation = &ModerationRoute{
 		Set:       owner,
 		Database:  op.Database,
 		Target:    op.Table,
-		Operation: wireOp,
+		KeyField:  op.KeyField,
+		Operation: op.Operation,
 	}
 	for pkg, symbols := range own.validatorImports {
 		for symbol := range symbols {

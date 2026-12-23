@@ -339,3 +339,54 @@ async fn a_batch_runs_again_for_the_database_alone() {
         );
     }
 }
+
+/// A restriction holds the caller it names whichever form of a UUID it was
+/// stored in: moderation takes a UUID author from its row, which holds it
+/// hyphenated, and a principal's subject is base62.
+#[tokio::test]
+async fn a_restriction_holds_a_subject_in_either_form_of_a_uuid() {
+    use std::time::SystemTime;
+    use superschematic_http_runtime::moderation::postgres::PostgresRestrictions;
+    use superschematic_http_runtime::moderation::RestrictionReader;
+
+    const HYPHENATED: &str = "0f8b6c4e-1b2a-4c3d-9e8f-123456789abc";
+    const BASE62: &str = "TKbHsHDO6x9RCjbs5c2u4";
+
+    let Some(url) = database_url() else { return };
+    let pool = connect(&Database::Url(url)).unwrap();
+    // A table of the test's own: each connection of the pool reads it.
+    let table = format!("moderation_restriction_{}", uuid::Uuid::new_v4().simple());
+    let client = pool.get().await.unwrap();
+    client
+        .batch_execute(&format!(
+            "CREATE TABLE {table} (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), scope_id TEXT NOT NULL DEFAULT '', \
+             principal_id TEXT NOT NULL, kind TEXT NOT NULL, sanitized_reason TEXT NOT NULL, \
+             starts_at TIMESTAMPTZ NOT NULL DEFAULT now() - interval '1 day', expires_at TIMESTAMPTZ, revoked_at TIMESTAMPTZ)"
+        ))
+        .await
+        .unwrap();
+    let reader = PostgresRestrictions::new(pool.clone(), table.clone());
+    let mut read = Vec::new();
+    for stored in [HYPHENATED, BASE62] {
+        client
+            .batch_execute(&format!(
+                "DELETE FROM {table}; INSERT INTO {table} (principal_id, kind, sanitized_reason) VALUES ('{stored}', 'ban', 'Spam')"
+            ))
+            .await
+            .unwrap();
+        for subject in [HYPHENATED, BASE62, "1JwchoUsfFfo9IGmolouwH"] {
+            let active = reader
+                .active_restriction(&[subject.to_owned()], "", SystemTime::now())
+                .await;
+            read.push((stored, subject, active.map(|active| active.is_some())));
+        }
+    }
+    client
+        .batch_execute(&format!("DROP TABLE {table}"))
+        .await
+        .unwrap();
+    for (stored, subject, active) in read {
+        let held = subject == HYPHENATED || subject == BASE62;
+        assert_eq!(active.unwrap(), held, "stored {stored}, read {subject}");
+    }
+}

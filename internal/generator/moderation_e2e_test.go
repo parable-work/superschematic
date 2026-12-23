@@ -380,7 +380,7 @@ func TestModerationEndToEndCompilerSQLSDKsAndServers(t *testing.T) {
 		want []string
 	}{
 		{"openapi.json", []string{"/api/post/{id}/report", "/api/moderation/queue", "/api/moderation/act"}},
-		{"moderation.go", []string{"r.service.Report(", "r.service.Queue(", "r.service.Act(", "moderationErr("}},
+		{"moderation.go", []string{"r.service.Report(", "r.service.QueuePage(", "r.service.Act(", "moderationErr("}},
 		{"wiring.go", []string{"moderation.Authenticator(moderation.NewORMRestrictions(db, \"moderation_restriction\")"}},
 		{"tables.go", []string{"tombstonePostView("}},
 	} {
@@ -553,7 +553,7 @@ func TestModerationEndToEndCompilerSQLSDKsAndServers(t *testing.T) {
 		file string
 		want []string
 	}{
-		{"src/moderation.rs", []string{"ModerationHandler", ".report(", "service.queue(", ".act("}},
+		{"src/moderation.rs", []string{"ModerationHandler", ".report(", ".queue(", ".act("}},
 		{"src/wiring.rs", []string{"ModerationAuthenticator::new(", "PostgresRestrictions::from_tables(&self.tables, \"moderation_restriction\")"}},
 		{"src/tables.rs", []string{`"tombstone":{"field":"body","moderatorPermission":"moderation.act"}`}},
 	} {

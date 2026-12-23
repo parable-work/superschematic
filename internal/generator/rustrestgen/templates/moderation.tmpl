@@ -4,25 +4,12 @@
 //! `@moderationOperations` and dispatched through `Implementations.moderation`.
 
 {{ .ModerationInterfacesUse }}
-use crate::runtime::moderation::{ActInput, ModerationHandler, QueueQuery, ReportInput};
+use crate::runtime;
+use crate::runtime::moderation::{
+    recode, wire_text, ActInput, ModerationHandler, QueueQuery, ReportInput,
+};
 use crate::runtime::{ApiError, Principal};
 use crate::types;
-
-fn wire_text<T: serde::Serialize>(value: &T) -> Result<String, ApiError> {
-    match serde_json::to_value(value) {
-        Ok(serde_json::Value::String(text)) => Ok(text),
-        Ok(serde_json::Value::Null) => Ok(String::new()),
-        Ok(other) => Ok(other.to_string()),
-        Err(err) => Err(ApiError::internal(format!("moderation arg: {err}"))),
-    }
-}
-
-fn recode<S: serde::Serialize, T: serde::de::DeserializeOwned>(value: &S) -> Result<T, ApiError> {
-    let raw = serde_json::to_value(value)
-        .map_err(|err| ApiError::internal(format!("moderation encode: {err}")))?;
-    serde_json::from_value(raw)
-        .map_err(|err| ApiError::internal(format!("moderation decode: {err}")))
-}
 {{- range .ModerationEndpoints }}
 {{- $m := .Moderation }}
 {{- if eq $m.Operation "report" }}
@@ -44,7 +31,7 @@ pub async fn {{ .SnakeName }}(
                 target_type: {{ rustString $m.Target }}.to_owned(),
                 target_id,
                 reason,
-                details: args.input.details,
+                note: args.input.note,
             },
         )
         .await?;
@@ -59,20 +46,27 @@ pub async fn {{ .SnakeName }}(
     args: {{ .ArgsName }},
 ) -> Result<{{ .OutputRustType }}, ApiError> {
     let actor = principal.ok_or_else(|| ApiError::unauthorized("Authentication required"))?;
-    let mut query = QueueQuery::default();
-{{- range .QueryArgs }}
-{{- if eq .Name "status" }}
-    query.status = args.{{ .Field }}.as_ref().map(wire_text).transpose()?;
-{{- else if eq .Name "targetType" }}
-    query.target_type = args.{{ .Field }}.as_ref().map(wire_text).transpose()?;
-{{- else if eq .Name "limit" }}
-    query.limit = args.{{ .Field }}.and_then(|v| usize::try_from(v).ok());
-{{- else if eq .Name "offset" }}
-    query.offset = args.{{ .Field }}.and_then(|v| usize::try_from(v).ok());
-{{- end }}
-{{- end }}
-    let page = service.queue(&actor, query).await?;
-    recode(&page)
+    let target_type = args
+        .{{ $m.TargetTypeField }}
+        .as_ref()
+        .map(wire_text)
+        .transpose()?;
+    let page = service
+        .queue(
+            &actor,
+            QueueQuery {
+                scope_id: String::new(),
+                target_type,
+                cursor: args.page.cursor,
+                limit: Some(args.page.limit),
+            },
+        )
+        .await?;
+    let items = page.items.iter().map(recode).collect::<Result<_, _>>()?;
+    Ok(runtime::page::Page {
+        items,
+        next: page.next,
+    })
 }
 {{- else if eq $m.Operation "moderationAct" }}
 
@@ -84,6 +78,7 @@ pub async fn {{ .SnakeName }}(
 ) -> Result<{{ .OutputRustType }}, ApiError> {
     let actor = principal.ok_or_else(|| ApiError::unauthorized("Authentication required"))?;
     let action = wire_text(&args.input.action)?;
+    let report_ids = args.input.report_ids.unwrap_or_default();
     let res = service
         .act(
             &actor,
@@ -94,8 +89,8 @@ pub async fn {{ .SnakeName }}(
                 action,
                 sanitized_reason: args.input.sanitized_reason,
                 internal_note: args.input.internal_note,
-                duration_seconds: args.input.duration_seconds.map(i64::from),
-                report_ids: args.input.report_ids.unwrap_or_default(),
+                duration_seconds: args.input.duration_seconds,
+                report_ids: report_ids.iter().map(wire_text).collect::<Result<_, _>>()?,
             },
         )
         .await?;
