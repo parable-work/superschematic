@@ -191,6 +191,7 @@ type TablesInfo struct {
 	UsesPaging          bool
 	UsesContains        bool
 	UsesTexts           bool
+	UsesStates          bool
 	UsesMembers         bool
 	UsesStateTransition bool
 	// UsesLiveParents: an operation sits under a parent whose table keeps
@@ -330,13 +331,13 @@ type tableBuilder struct {
 	operation string
 
 	// helperPrefix overrides the "table" prefix on generated filter helper
-	// functions (Text, Texts, Time, Times, Contains) when emitting
-	// filters.go beside tables.go (D112).
+	// functions (Text, Texts, State, States, Time, Times, Contains) when
+	// emitting filters.go beside tables.go (D112).
 	helperPrefix string
 }
 
 // helperName returns the generated filter helper name for suffix ("Text",
-// "Texts", "Time", "Times", "Contains"), defaulting to the "table" prefix.
+// "Texts", "State", "States", "Time", "Times", "Contains"), defaulting to the "table" prefix.
 func (b *tableBuilder) helperName(suffix string) string {
 	if b.helperPrefix != "" {
 		return b.helperPrefix + suffix
@@ -2439,6 +2440,16 @@ func (b *tableBuilder) filterOf(owner string, view *tableView, field FilterField
 		filterType, convert = "StringFilter", text
 		if field.Value.IsInt || field.Value.IsFloat || field.Value.IsBool || field.Value.IsUUID || field.Value.IsDateTime {
 			return "", nil, b.unfiltered(owner, view, field, column)
+		}
+		if enum := b.output.Deps.StateEnums[view.model.Type][column.Field]; enum != "" {
+			filterType = "StateFilter[orm." + enum + "]"
+			convert = func(expr string, list bool) string {
+				b.info.UsesStates = true
+				if list {
+					return b.helperName("States") + "[orm." + enum + "](" + expr + ")"
+				}
+				return b.helperName("State") + "[orm." + enum + "](" + expr + ")"
+			}
 		}
 	case sqlutil.FilterDate:
 		filterType, convert = "DateFilter", text

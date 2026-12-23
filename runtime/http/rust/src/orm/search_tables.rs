@@ -626,9 +626,9 @@ mod pg {
     use http::{Method, StatusCode};
     use serde_json::{json, Map, Value};
 
-    use super::super::postgres::{query_rows, Repositories, Tables};
+    use super::super::postgres::{apply_tenant_local, query_rows, Repositories, Tables};
     use super::super::{
-        audience_conditions, AccessCaller, Audience, Bound, Definition, Error, Marks,
+        audience_conditions, AccessCaller, Audience, Bound, Definition, Error, Marks, Session,
     };
     #[cfg(feature = "server")]
     use super::shared::request_of;
@@ -1082,6 +1082,9 @@ mod pg {
                     "tenant context is required for search_tables".to_owned(),
                 ));
             }
+            // Row-level security holds the index rows to the tenant the
+            // transaction names, and this read may be its first statement.
+            apply_tenant_local(repositories.client(), repositories.session()).await?;
         }
         let ranked = rank_index(
             repositories.client(),
@@ -1135,6 +1138,24 @@ mod pg {
         })
     }
 
+    /// Has `tx`'s statements read and write every tenant's rows, as the
+    /// system does, where row-level security holds the source's. When `tx`
+    /// is a savepoint, that lasts until the caller's transaction ends, as
+    /// `Repositories::as_system`'s does.
+    async fn index_as_system<C: GenericClient + Sync>(
+        tx: &C,
+        tenant_scoped: bool,
+    ) -> Result<(), Error> {
+        if !tenant_scoped {
+            return Ok(());
+        }
+        let system = Session {
+            system_bypass: true,
+            ..Session::default()
+        };
+        apply_tenant_local(tx, &system).await
+    }
+
     /// Builds the index row of the row a `@searchable` declaration's queue
     /// names (D155), as the system, which its worker calls for each
     /// message: the row's title, body, scope, conversation and files'
@@ -1167,7 +1188,9 @@ mod pg {
             "DELETE FROM {} WHERE source_table = $1 AND source_key = $2",
             d.index
         );
+        let tenant_scoped = source_is_tenant_scoped(definition, &message.source_table, d);
         let tx = client.transaction().await.map_err(|err| failed(&err))?;
+        index_as_system(&tx, tenant_scoped).await?;
         let written = {
             let mut columns = vec![d.title.clone()];
             columns.extend(d.body.iter().cloned());
@@ -1249,8 +1272,6 @@ mod pg {
                         ),
                         None => ("NULL::uuid[]".to_owned(), "'followRole'".to_owned()),
                     };
-                    let tenant_scoped =
-                        source_is_tenant_scoped(definition, &message.source_table, d);
                     let sql = if tenant_scoped {
                         format!(
                             "INSERT INTO {index} AS i (\"tenant_id\", source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
@@ -1339,7 +1360,10 @@ mod pg {
                         bound(Value::String(embeddings.model.clone())),
                         bound(Value::String(hash)),
                     ];
-                    query_rows(&*client, &sql, &args).await?;
+                    let tx = client.transaction().await.map_err(|err| failed(&err))?;
+                    index_as_system(&tx, tenant_scoped).await?;
+                    query_rows(&tx, &sql, &args).await?;
+                    tx.commit().await.map_err(|err| failed(&err))?;
                 }
             }
         }
@@ -1381,7 +1405,13 @@ mod pg {
                         vec![bound(Value::String(after.clone()))],
                     ),
                 };
-                let rows = query_rows(&*client, &sql, &args).await?;
+                let failed = |err: &tokio_postgres::Error| {
+                    super::super::postgres::failure("reindex_search", err)
+                };
+                let tx = client.transaction().await.map_err(|err| failed(&err))?;
+                index_as_system(&tx, source_is_tenant_scoped(definition, table, d)).await?;
+                let rows = query_rows(&tx, &sql, &args).await?;
+                tx.commit().await.map_err(|err| failed(&err))?;
                 for row in &rows {
                     let message = SearchIndexing {
                         source_table: table.to_owned(),

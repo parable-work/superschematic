@@ -69,6 +69,26 @@ func TestTenantScopedMergeEndToEnd(t *testing.T) {
 	}, "tenancy_merge", tenancyMergeCases)
 }
 
+var tenancyRowFeaturesCases = []string{
+	"references and search answer the rows of the tenant alone, on bun:sqlite",
+	"references and search outside a transaction answer the rows of the tenant alone, on Postgres",
+	"references and search outside a transaction answer the rows of the tenant alone, on Postgres as a role no policy holds",
+	"a reindex reads the rows row-level security holds, and an embedding is written, on Postgres",
+}
+
+// TestTenantScopedRowFeaturesEndToEnd holds what the runtime reads across
+// tables by statements of its own, orm.references and searchTables, to the
+// tenant under row-level security: outside a transaction each reads the
+// tenant's rows, as a repository's read does, and none of another's. It
+// generates app-db, whose Project is searched and references Task, and runs
+// testdata/orm/tenancy_rowfeatures.test.ts as runTenantScoped runs a test.
+func TestTenantScopedRowFeaturesEndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the generated repositories' end-to-end check in -short mode")
+	}
+	runTenantSchema(t, "app-db", loadTenancyDBFixture(t), registry.New(naming.Default()), "tenancy_rowfeatures", tenancyRowFeaturesCases)
+}
+
 // runTenantScoped loads fixture, adds it a Workspace, the @tenant table,
 // has scope say which of its tables are a tenant's, expands the tenancy as
 // the loader does, generates the TypeScript package for both dialects,
@@ -96,6 +116,13 @@ func runTenantScoped(t *testing.T, fixture string, scope func(*ir.Schema), test 
 	}
 	scope(schema)
 	tenancy.Expand(schema)
+	runTenantSchema(t, fixture, schema, reg, test, cases)
+}
+
+// runTenantSchema is runTenantScoped over a schema whose tenancy is
+// already expanded, named fixture.
+func runTenantSchema(t *testing.T, fixture string, schema *ir.Schema, reg *registry.Registry, test string, cases []string) {
+	t.Helper()
 	model, err := sqlmigrate.BuildModel(schema, sqlgen.Options{SchemaName: fixture}, sqlmigrate.SQLite)
 	if err != nil {
 		t.Fatalf("plan %s on SQLite: %v", fixture, err)

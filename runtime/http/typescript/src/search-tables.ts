@@ -1,7 +1,7 @@
 import type { Principal } from './auth.js';
 import { accessCallerOf } from './caller.js';
 import { requestIdOf } from './envelope.js';
-import { audienceConditions, ormDialect, ormTenantScope, type PlainRepository } from './orm.js';
+import { audienceConditions, heldQuery, ormDialect, ormTenantScope, type PlainRepository } from './orm.js';
 import { badRequest, methodNotAllowed, problemResponse, unauthorized, type HttpProblem } from './problem.js';
 import { ftsQuery, postgresQuery, searchPlan, type SearchPlan } from './search-query.js';
 import { sha256Hex } from './sha256.js';
@@ -475,7 +475,7 @@ export async function rankIndex(
     FROM (SELECT count(*) AS total FROM hits) AS c
     LEFT JOIN (SELECT * FROM ranked ORDER BY place LIMIT ${limit} OFFSET ${offset}) AS p ON TRUE
     ORDER BY p.place`;
-    const { rows } = await db.asSystem().query(sql, args);
+    const { rows } = await heldQuery(db.asSystem(), sql, args);
     const total = Number(rows[0]?.total ?? 0);
     const out: RankedRow[] = [];
     for (const row of rows) {
@@ -555,7 +555,7 @@ export async function rankIndex(
       CROSS JOIN LATERAL (SELECT r.title, r.body, r.comments, r.files) AS p
     ) AS p ON TRUE
     ORDER BY p.ord`;
-  const { rows } = await db.asSystem().query(sql, args);
+  const { rows } = await heldQuery(db.asSystem(), sql, args);
   const total = Number(rows[0]?.total ?? 0);
   const out: RankedRow[] = [];
   for (const row of rows) {
@@ -885,7 +885,8 @@ async function indexRows(system: OrmShape, table: string, d: SearchableDefinitio
       embArgs.push(activeTenantId);
       embTenant = ` AND i.${tCol} = $${embArgs.length}`;
     }
-    await system.query(
+    await heldQuery(
+      system,
       `UPDATE ${d.index} AS i SET embedding = v.embedding::float8[], embedding_model = $2
        FROM unnest($3::text[], $4::text[], $5::text[]) AS v(key, hash, embedding)
        WHERE i.source_table = $1 AND i.source_key = v.key AND i.text_hash = v.hash${embTenant}`,
@@ -1003,7 +1004,8 @@ export async function reindexSearch(orm: object, options: SearchOptions & { read
         pageConds.push(sqlite ? `${tCol} = ?${pageArgs.length}` : `${tCol} = $${pageArgs.length}`);
       }
       const whereClause = pageConds.length > 0 ? ` WHERE ${pageConds.join(' AND ')}` : '';
-      const { rows } = await system.query(
+      const { rows } = await heldQuery(
+        system,
         sqlite
           ? `SELECT CAST(${definition.key} AS TEXT) AS key, ${definition.key} AS k FROM ${definition.table}${whereClause} ORDER BY ${definition.key} LIMIT ${batch}`
           : `SELECT ${definition.key}::text AS key, ${definition.key} AS k FROM ${definition.table}${whereClause} ORDER BY ${definition.key} LIMIT ${batch}`,
