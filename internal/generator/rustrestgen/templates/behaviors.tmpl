@@ -239,7 +239,7 @@ impl Sent {
 
 /// The host a request's behavior command runs with: scoped to the active
 /// tenant (#923) and, when the database holds rows by access, to the caller's
-/// `@audience` and grant read filter.
+/// `@audience` and grant filters.
 fn host_for(ctx: &RequestContext) -> Result<Host<'static>, ApiError> {
     let mut host = host();
     {{- if .HasTenancy }}
@@ -248,18 +248,34 @@ fn host_for(ctx: &RequestContext) -> Result<Host<'static>, ApiError> {
     }
     {{- end }}
     {{- if .BehaviorsHeld }}
-    let definition = crate::database_types::orm::postgres_definition().map_err(internal)?;
-    let session = orm::Session {
-        access: Some(orm::AccessCaller::of(ctx.principal.as_ref())),
-        ..orm::Session::default()
-    };
-    host = host.with_read_filter(move |type_name, offset| {
-        orm::access_read_filter(definition, &session, type_name, offset)
-            .map_err(|err| err.to_string())
-    });
+    host = reaching(host, orm::AccessCaller::of(ctx.principal.as_ref()))?;
     {{- end }}
     Ok(host)
 }
+{{- if .BehaviorsHeld }}
+
+/// `host` for a caller: a behavior's read of rows keeps to those `access`
+/// reaches by `@audience` and its grants, and a read of the rows it may write
+/// (a Tree's move, delete and restore) to those it may write, as the
+/// repositories' own hosts do (#1360).
+fn reaching(host: Host<'static>, access: orm::AccessCaller) -> Result<Host<'static>, ApiError> {
+    let definition = crate::database_types::orm::postgres_definition().map_err(internal)?;
+    let reads = std::sync::Arc::new(orm::Session {
+        access: Some(access),
+        ..orm::Session::default()
+    });
+    let writes = std::sync::Arc::clone(&reads);
+    Ok(host
+        .with_read_filter(move |type_name, offset| {
+            orm::access_read_filter(definition, &reads, type_name, offset)
+                .map_err(|err| err.to_string())
+        })
+        .with_write_filter(move |type_name, offset| {
+            orm::access_write_filter(definition, &writes, type_name, offset)
+                .map_err(|err| err.to_string())
+        }))
+}
+{{- end }}
 {{- end }}
 
 /// The caller the core runs an operation as (D103): the route's principal

@@ -62,3 +62,20 @@ func TestPtServersRustNullsStayApart(t *testing.T) {
 		})
 	}
 }
+
+// TestPtServersRustHostsFilterWrites: a Rust server's behavior routes give
+// the core both of a caller's filters, on either database. With the read
+// filter alone, a Tree's move and copy were refused as internal (#1360).
+func TestPtServersRustHostsFilterWrites(t *testing.T) {
+	for _, dialect := range []string{"postgres", "sqlite"} {
+		api := APIDir(batchOpBuild(t, "fixture-pt-servers-db", "fixture-pt-servers-api", dialect, APILanguageRust, ""), "fixture-pt-servers-api")
+		source, err := os.ReadFile(filepath.Join(api, "src", "behaviors.rs"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reads, writes := strings.Count(string(source), ".with_read_filter("), strings.Count(string(source), ".with_write_filter(")
+		if reads != 1 || writes != reads {
+			t.Errorf("%s: behaviors.rs sets %d read filters and %d write filters, want one of each", dialect, reads, writes)
+		}
+	}
+}
