@@ -185,7 +185,7 @@ func TestBehaviorsCommand_Extension(t *testing.T) {
 	core := filepath.Join(t.TempDir(), "core")
 	log, err := runCommandWith(t, nil, "behaviors", "--out", core)
 	require.NoError(t, err)
-	assert.Equal(t, "behaviors: 39 declaration(s) in "+core+"\n", log)
+	assert.Equal(t, "behaviors: 40 declaration(s) in "+core+"\n", log)
 	written, err := behaviorFiles(core)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"Aliased.behavior.json", "Approvals.behavior.json", "Assignment.behavior.json", "Blueprint.behavior.json", "Budget.behavior.json", "Calendar.behavior.json", "Checklist.behavior.json", "Collaborative.behavior.json", "Comments.behavior.json", "Constants.behavior.json", "Dependencies.behavior.json", "Derived.behavior.json", "EffectiveDates.behavior.json", "Evidence.behavior.json", "ExternalAction.behavior.json", "Formulas.behavior.json", "Holds.behavior.json", "Lease.behavior.json", "Moderation.behavior.json",
