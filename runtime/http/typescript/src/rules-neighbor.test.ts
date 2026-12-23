@@ -140,10 +140,46 @@ for (const dialect of dialects) {
       await expect(ask([{ value: 'a', side: 'beside' as 'after' }])).rejects.toMatchObject({ code: 'internal', message: 'rules: a neighbor read of Card names the side "beside", which is neither before nor after' });
     });
 
-    test('under a lock, a store that holds its locks answers it, and one that fences its reads has no check for it and refuses', async () => {
-      const asked = ask([{ value: 'abe', side: 'after' }], true);
-      if (db.dialect === 'postgres') expect(await asked).toEqual([['c4']]);
-      else await expect(asked).rejects.toMatchObject({ code: 'internal', message: 'rules: a neighbor read under a lock of rows of Card cannot be checked when the command writes on a store that holds no lock (D103)' });
+    test('under a lock, a store that fences its reads checks that the same row is still next, and runs the command again when it is not (#1360)', async () => {
+      // moves runs once the neighbor is read, as another command's commit.
+      const run = async (asked: Asked, moves: readonly string[] = []) => {
+        const waiting = [...moves];
+        const { result, attempts } = await db.transaction(async held => {
+          const store: RulesHost['store'] = {
+            dialect: held.dialect,
+            ...(held.locks === undefined ? {} : { locks: held.locks }),
+            async query(text, values) {
+              const rows = await held.query(text, values);
+              if (text.includes('LIMIT 1')) for (const move of waiting.splice(0)) await db.concurrently(move);
+              return rows;
+            },
+            apply: statements => held.apply(statements),
+            lock: key => held.lock(key),
+          };
+          return execute({ core: asking, layout, store, now: () => 1_000_000 }, 'Card', {
+            caller: wren,
+            now: 1_000_000,
+            action: { kind: 'operation', key: 'c1', useId: 'rank', operation: 'ask', params: { asked: [asked], lock: true } },
+          });
+        });
+        return { found: (result as (string[] | null)[])[0], attempts };
+      };
+      const after: Asked = { equal: { listId: 'l1' }, value: 'abe', side: 'after' };
+      const last: Asked = { equal: { listId: 'l1' }, value: 'bob', side: 'after' };
+      expect(await run(after)).toEqual({ found: ['c4'], attempts: 1 });
+      expect(await run(last)).toEqual({ found: [], attempts: 1 });
+      expect(await run({ ...after, value: 7 })).toEqual({ found: [], attempts: 1 });
+      // On Postgres the lock itself keeps such a write out, so nothing is checked.
+      if (db.dialect === 'postgres') return;
+
+      const insert = (id: string, rank: string) => `INSERT INTO card (id, list_id, title, rank) VALUES ('${id}', 'l1', '${id}', '${rank}')`;
+      expect(await run(after, [insert('c8', 'azz')])).toEqual({ found: ['c8'], attempts: 2 });
+      expect(await run(last, [insert('c9', 'cat')])).toEqual({ found: ['c9'], attempts: 2 });
+      // The same row at another version is read again too.
+      expect(await run(last, ["UPDATE card SET title = 'moved', _version = _version + 1 WHERE id = 'c9'"])).toEqual({ found: ['c9'], attempts: 2 });
+      expect(await run(last, ["DELETE FROM card WHERE id IN ('c8', 'c9')"])).toEqual({ found: [], attempts: 2 });
+      // A row beside another value moves nothing.
+      expect(await run(after, [insert('c8', 'zoo'), "DELETE FROM card WHERE id = 'c8'"])).toEqual({ found: ['c4'], attempts: 1 });
     });
   });
 }

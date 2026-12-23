@@ -1908,6 +1908,41 @@ async fn read_neighbor<S: Store>(
     side: Side,
     except: &[String],
 ) -> Result<LinkedRows, Error> {
+    let dialect = store.dialect();
+    let list = row_list(dialect, table).join(", ");
+    let Some((text, binder)) =
+        neighbor_statement(dialect, table, column, equal, value, side, except, &list)?
+    else {
+        return Ok(LinkedRows::default());
+    };
+    let mut found = LinkedRows::default();
+    for cells in store.query(&text, &binder.values).await? {
+        let mut cells = cells.into_iter();
+        let at = match from_cell(cells.next().unwrap_or(Cell::Null), &table.key, table)? {
+            Some(Value::String(at)) => at,
+            Some(other) => other.to_string(),
+            None => continue,
+        };
+        let row = row_of(cells, table, &at)?;
+        found.rows.push(KeyedRow::new(at, row));
+        break;
+    }
+    Ok(found)
+}
+
+/// The statement of a neighbor read, its row's key as `k` and `list` after
+/// it; none for a value that is beside no row.
+#[allow(clippy::too_many_arguments)]
+fn neighbor_statement(
+    dialect: Dialect,
+    table: &Table,
+    column: &Column,
+    equal: &Map<String, Value>,
+    value: &Value,
+    side: Side,
+    except: &[String],
+    list: &str,
+) -> Result<Option<(String, Binder)>, Error> {
     if column.type_name != "string" || column.convert.is_some() || column.list {
         return Err(internal(format!(
             "the adapter reads a neighbor in the order of a string field alone, and {}.{} is {}",
@@ -1916,12 +1951,11 @@ async fn read_neighbor<S: Store>(
         .into());
     }
     let Some(at) = value.as_str() else {
-        return Ok(LinkedRows::default());
+        return Ok(None);
     };
-    let dialect = store.dialect();
     let mut binder = Binder::new(dialect);
     let Some(mut conditions) = equal_conditions(table, equal, &mut binder)? else {
-        return Ok(LinkedRows::default());
+        return Ok(None);
     };
     if let Some(live) = &table.live {
         conditions.push(format!("{} IS NULL", quote(&live.column)));
@@ -1941,26 +1975,13 @@ async fn read_neighbor<S: Store>(
         conditions.push(format!("{} <> {bound}", quote(&table.key.column)));
     }
     let text = format!(
-        "SELECT {} AS k, {} FROM {} WHERE {} ORDER BY {held} {direction}, {} LIMIT 1",
+        "SELECT {} AS k, {list} FROM {} WHERE {} ORDER BY {held} {direction}, {} LIMIT 1",
         selected(dialect, &table.key.column),
-        row_list(dialect, table).join(", "),
         quote(&table.table),
         conditions.join(" AND "),
         quote(&table.key.column),
     );
-    let mut found = LinkedRows::default();
-    for cells in store.query(&text, &binder.values).await? {
-        let mut cells = cells.into_iter();
-        let at = match from_cell(cells.next().unwrap_or(Cell::Null), &table.key, table)? {
-            Some(Value::String(at)) => at,
-            Some(other) => other.to_string(),
-            None => continue,
-        };
-        let row = row_of(cells, table, &at)?;
-        found.rows.push(KeyedRow::new(at, row));
-        break;
-    }
-    Ok(found)
+    Ok(Some((text, binder)))
 }
 
 async fn read_rows<S: Store>(
@@ -2306,7 +2327,8 @@ fn version_of(cell: Option<Cell>, table: &Table, key: &str) -> Result<i64, Error
 /// still absent, a table read to have rows still has them or still none,
 /// each multi-row page read (`linked`, `holding`, `rows`) still holds the
 /// exact page read with each returned row at its version and no phantom
-/// inserts before its end, and each sub-table read of a behavior that
+/// inserts before its end, a neighbor read still finds the same row at its
+/// version, or none (#1360), and each sub-table read of a behavior that
 /// writes beside its rows still holds the exact sub-rows and values read.
 /// A read of a type the layout lacks, or of a spec, answers from the
 /// layout and needs none.
@@ -2614,16 +2636,41 @@ fn fences_of<S: Store>(
                     }
                 }
             }
-            // A neighbor read under a lock would need a check that no row
-            // came between the value and the row read. Nothing asks for
-            // one under a lock (Ordered holds its placements to the
-            // version of its group's ends row), so it is refused rather
-            // than left unchecked (#1316).
-            (ReadRequest::Neighbor { type_name, .. }, _) if layout.table(type_name).is_some() => {
-                return Err(internal(format!(
-                    "a neighbor read under a lock of rows of {type_name} cannot be checked when the command writes on a store that holds no lock (D103)"
-                ))
-                .into());
+            // The neighbor read made again finds the same row at the
+            // version it was read at, or none again (#1360). Ordered asks
+            // one under Tree's locks, for a move beside a row of another
+            // parent and for a restore.
+            (
+                ReadRequest::Neighbor {
+                    type_name,
+                    use_id,
+                    field,
+                    equal,
+                    value,
+                    side,
+                    except,
+                },
+                Answer::Linked(page),
+            ) => {
+                let Some(table) = layout.table(type_name) else {
+                    continue;
+                };
+                let column = owned_column_of(table, use_id, field)?;
+                let list = format!("{} AS v", quote(&table.version));
+                let Some((text, mut binder)) =
+                    neighbor_statement(dialect, table, column, equal, value, *side, except, &list)?
+                else {
+                    continue;
+                };
+                let check = match page.rows.first() {
+                    None => format!("NOT EXISTS ({text})"),
+                    Some(found) => {
+                        let key = binder.bind(key_value(table, &found.key)?);
+                        let version = binder.bind(Bind::Int(found.row.version));
+                        format!("EXISTS (SELECT 1 FROM ({text}) AS n WHERE n.k = {key} AND n.v = {version})")
+                    }
+                };
+                fences.push(Statement::check(check, binder.values));
             }
             _ => {}
         }

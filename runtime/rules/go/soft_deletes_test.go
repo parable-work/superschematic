@@ -743,6 +743,31 @@ func TestPtHostsAWalkUnderALockIsHeldToTheRowsItRead(t *testing.T) {
 	if attempts := ask([]rules.ReadRequest{two, after, empty, deleted, above, gone}, ""); attempts != 1 {
 		t.Errorf("reads nothing moved ran %d times", attempts)
 	}
+
+	// A neighbor read is held the same way: to the row it found at its
+	// version, or to there being none.
+	next := rules.ReadRequest{Kind: rules.ReadKindNeighbor, Type: "Page", UseID: "Nest", Field: "deletedWith", Value: `"c"`, Side: rules.SideAfter}
+	last := next
+	last.Value = `"x"`
+	for _, c := range []struct {
+		read  rules.ReadRequest
+		write string
+		want  int
+	}{
+		{next, "", 1},
+		{last, "", 1},
+		{next, `UPDATE page SET nest_deleted_with = 'd' WHERE id = 'e'`, 2},
+		{next, `UPDATE page SET title = 'New', _version = _version + 1 WHERE id = 'f'`, 2},
+		{next, `UPDATE page SET nest_deleted_with = NULL WHERE id = 'f'`, 2},
+		{next, `UPDATE page SET nest_deleted_with = 'z' WHERE id = 'e'`, 1},
+		{last, `UPDATE page SET nest_deleted_with = 'z' WHERE id = 'e'`, 2},
+	} {
+		ptHostsTree(t, db, nil)
+		db.Exec(t, `UPDATE page SET nest_deleted_with = 'm' WHERE id = 'f'`)
+		if attempts := ask([]rules.ReadRequest{c.read}, c.write); attempts != c.want {
+			t.Errorf("a neighbor of %s after %q ran %d times, want %d", c.read.Value, c.write, attempts, c.want)
+		}
+	}
 }
 
 func TestPtHostsTheQueuesOfEveryRowWrittenAreWokenAndAPurgeWakesSearchAlone(t *testing.T) {

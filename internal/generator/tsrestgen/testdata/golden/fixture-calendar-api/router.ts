@@ -558,9 +558,8 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       behaviorOperation(() =>
         requestOrm(ctx, options).desk.calendar.setOpeningHours(
           request.path['id'] as IdentityUUID,
-          // The repository's parameters: the wire values of DeskCalendarSetOpeningHoursInput,
-          // each optional member that is null left out (D104).
-          behaviorParams(request.input, ['hours', 'timeZone']) as never,
+          // The repository's parameters: the wire values of DeskCalendarSetOpeningHoursInput.
+          request.input as never,
           { caller: behaviorCaller(ctx) }
         )
       ) as Promise<DeskCalendarSetOpeningHoursResult>,

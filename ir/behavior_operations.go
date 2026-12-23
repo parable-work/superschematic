@@ -150,6 +150,12 @@ type BehaviorOperation struct {
 	// 5), or every permission the config names when the declaration says
 	// none. The permission catalog lists each under the operation.
 	Permissions []string `json:"permissions,omitempty" yaml:"permissions,omitempty"`
+
+	// Nulls are the parameters whose null is a value of its own, sorted
+	// (#1360): Tree's parent, whose null is the top. The input's type makes
+	// each optional, as it does a parameter that takes no null, and a server
+	// drops a null one of those: these it hands on.
+	Nulls []string `json:"nulls,omitempty" yaml:"nulls,omitempty"`
 }
 
 // IsBehaviorOperations reports whether the set is @behaviorOperations,
