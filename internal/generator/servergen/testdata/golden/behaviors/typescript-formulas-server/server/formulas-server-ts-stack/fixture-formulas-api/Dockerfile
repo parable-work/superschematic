@@ -80,6 +80,7 @@ COPY runtime/engine/rust runtime/engine/rust
 COPY runtime/schema/rust runtime/schema/rust
 COPY runtime/http/rust runtime/http/rust
 COPY runtime/migrate/rust runtime/migrate/rust
+COPY runtime/dataplane/rust runtime/dataplane/rust
 COPY third_party/superscalar/Cargo.toml third_party/superscalar/Cargo.toml
 COPY third_party/superscalar/crates third_party/superscalar/crates
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
