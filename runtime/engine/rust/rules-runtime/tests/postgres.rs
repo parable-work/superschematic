@@ -196,6 +196,96 @@ scenario!(
     common::audience::a_queue_passes_an_audience_down
 );
 scenario!(
+    a_search_answers_as_a_compiled_server_does,
+    "search_parity",
+    common::search::answers_as_a_compiled_server
+);
+scenario!(
+    a_search_holds_every_row,
+    "search_access",
+    common::search::a_search_holds_every_row
+);
+scenario!(
+    a_search_follows_the_row_and_not_the_index,
+    "search_follows",
+    common::search::a_search_follows_the_row_and_not_the_index
+);
+scenario!(
+    a_publish_indexes_the_rows_there_are,
+    "search_publish",
+    common::search::a_publish_indexes_the_rows_there_are
+);
+scenario!(
+    references_and_files_answer_as_a_compiled_server_does,
+    "rowfeatures_parity",
+    common::rowfeatures::answers_as_a_compiled_server
+);
+scenario!(
+    references_hold_both_rows,
+    "references_rows",
+    common::rowfeatures::references_hold_both_rows
+);
+scenario!(
+    references_over_http_and_tools,
+    "references_paths",
+    common::rowfeatures::references_over_http_and_tools
+);
+scenario!(
+    a_policy_answers_for_both_rows_types,
+    "references_policy",
+    common::rowfeatures::a_policy_answers_for_both_rows_types
+);
+scenario!(
+    a_marked_row_is_not_there,
+    "rowfeatures_marked",
+    common::rowfeatures::a_marked_row_is_not_there
+);
+scenario!(
+    a_conversations_ref_blocks_are_backlinks,
+    "references_blocks",
+    common::rowfeatures::a_conversations_ref_blocks_are_backlinks
+);
+scenario!(
+    a_delete_clears_references,
+    "references_cleared",
+    common::rowfeatures::a_delete_clears_references
+);
+scenario!(
+    a_publish_adds_and_drops_references,
+    "references_publish",
+    common::rowfeatures::a_publish_adds_and_drops_references
+);
+scenario!(
+    files_hold_their_row,
+    "files_rows",
+    common::attachments::files_hold_their_row
+);
+scenario!(
+    files_over_http_and_tools,
+    "files_paths",
+    common::attachments::files_over_http_and_tools
+);
+scenario!(
+    a_policy_answers_for_a_files_types,
+    "files_policy",
+    common::attachments::a_policy_answers_for_a_files_types
+);
+scenario!(
+    an_upload_is_held_to_what_the_bucket_holds,
+    "files_uploads",
+    common::attachments::an_upload_is_held_to_what_the_bucket_holds
+);
+scenario!(
+    an_object_goes_with_its_last_file,
+    "files_released",
+    common::attachments::an_object_goes_with_its_last_file
+);
+scenario!(
+    a_publish_adds_and_drops_files,
+    "files_publish",
+    common::attachments::a_publish_adds_and_drops_files
+);
+scenario!(
     a_list_answers_in_sql_as_development_mode_does_from_every_row,
     "parity",
     common::parity::lists_answer_as_development_mode

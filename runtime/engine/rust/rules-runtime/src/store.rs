@@ -18,15 +18,15 @@
 //! and moves its version, keeping its sub-table rows, and reaches no row
 //! through a foreign key, which an update does not fire.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
+use superschematic_http_runtime::bucket::Bucket;
 use superschematic_rules::{
     Code, Refusal, RowChange, RowImage, SharedRow, SharedRowChange, SubRow, SubRowChange, WriteKind,
 };
 use superschematic_rules_adapter::{SharedTable, SubTable};
-use superschematic_rules_handler::audience::Reader;
 use superschematic_rules_handler::document::{Field, Kind};
 use superschematic_rules_handler::values::uuid_of;
 use superschematic_rules_handler::{
@@ -39,6 +39,7 @@ use crate::db::{
     delete_rows, insert_row, json_param, placeholder, quote, select_live, select_rows, timestamp,
     update_live, update_rows, Db,
 };
+use crate::orm::Asking;
 use crate::query;
 use crate::record::{self, Record, Served, Types, RECORD_TABLE};
 use crate::values::{
@@ -71,6 +72,11 @@ pub struct RuntimeStore {
     queued: BTreeMap<i64, (String, Value)>,
     next_seq: i64,
     rests: Rests,
+    /// The record whose searchable tables were read for rows with no index
+    /// row, by when it was written, and those of them that hold none left.
+    pub(crate) indexed: (String, BTreeSet<String>),
+    /// The bucket the host keeps its rows' files in, if it passed one.
+    pub(crate) bucket: Option<Arc<dyn Bucket>>,
     /// Whether the record's table is known to exist: a server role that
     /// may not create it reads no record until the runner writes one.
     recorded: bool,
@@ -167,6 +173,8 @@ impl RuntimeStore {
             queued: BTreeMap::new(),
             next_seq: 0,
             rests: Rests::default(),
+            indexed: (String::new(), BTreeSet::new()),
+            bucket: None,
             recorded,
             evaluates: false,
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
@@ -389,12 +397,7 @@ impl RuntimeStore {
         let record = self
             .read_record()?
             .ok_or_else(|| internal("the runtime record went while it was read"))?;
-        let mut types = record::serve(
-            &record,
-            &self.core,
-            &self.declarations,
-            self.sources(),
-        )?;
+        let mut types = record::serve(&record, &self.core, &self.declarations, self.sources())?;
         types.published = state.published;
         self.types = Arc::new(types);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
@@ -553,7 +556,11 @@ impl RuntimeStore {
     }
 
     /// A live row of a type by its id.
-    fn row(&mut self, served: &Served, id: &str) -> Result<Option<StoredRow>, Refusal> {
+    pub(crate) fn row_of(
+        &mut self,
+        served: &Served,
+        id: &str,
+    ) -> Result<Option<StoredRow>, Refusal> {
         let key = Self::key(served, id)?;
         let rows = select_live(
             &mut self.db,
@@ -938,7 +945,7 @@ impl RuntimeStore {
                     &[(&served.table.key.column, Self::key(served, id)?)],
                     Self::live_column(served),
                 )?;
-                if changed != 1 && self.row(served, id)?.is_none() {
+                if changed != 1 && self.row_of(served, id)?.is_none() {
                     return Err(Stop::Moved);
                 }
             }
@@ -1011,7 +1018,7 @@ impl RuntimeStore {
                 if let Ok(served) = types.get(type_name) {
                     if !self.holds(served, id)? {
                         self.drop_row(served, id)?;
-                    } else if self.row(served, id)?.is_none() {
+                    } else if self.row_of(served, id)?.is_none() {
                         if let Some(queue) = &served.table.deadlines {
                             let key = Self::key(served, id)?;
                             delete_rows(&mut self.db, &queue.table, &[(&queue.row_key, key)])?;
@@ -1459,7 +1466,7 @@ fn image_of(
 }
 
 /// A queue's time column, epoch milliseconds.
-fn millis(value: Option<&Value>) -> i64 {
+pub(crate) fn millis(value: Option<&Value>) -> i64 {
     value
         .and_then(superschematic_rules_handler::values::instant_of)
         .unwrap_or_default()
@@ -1478,12 +1485,14 @@ impl RuntimeStore {
     /// it to: every one for `None`. Each event's cursor is its place among
     /// all of them, so a reader's cursor stays its own as audiences change.
     /// An event of a row that is gone is no reader's, for no audience is
-    /// left to say whose it was.
+    /// left to say whose it was. The references a target's delete cleared
+    /// are events of the rows that held them ([`RuntimeStore::cleared`]).
     pub(crate) fn events_for(
         &mut self,
         after: i64,
-        reader: Option<&Reader>,
+        asking: Option<&Asking<'_>>,
     ) -> Result<Vec<QueuedEvent>, Refusal> {
+        let reader = asking.and_then(|asking| asking.reader.as_ref());
         let types = self.types.clone();
         let dialect = self.dialect();
         let mut found: Vec<(i64, i64, bool, QueuedEvent)> = Vec::new();
@@ -1537,10 +1546,23 @@ impl RuntimeStore {
         // The queues hold no number of their own across tables: each
         // event's is its place in the order written.
         found.sort_by_key(|a| (a.0, a.1));
-        Ok(found
+        let mut events: Vec<(i64, bool, QueuedEvent)> = found
+            .into_iter()
+            .map(|(_, written, readable, event)| (written, readable, event))
+            .collect();
+        // A cleared reference's message holds the database's time alone, so
+        // it comes after the events the database had taken by then.
+        for cleared in self.cleared(asking)? {
+            let place = events
+                .iter()
+                .rposition(|(written, _, _)| *written <= cleared.written)
+                .map_or(0, |last| last + 1);
+            events.insert(place, (cleared.written, cleared.readable, cleared.event));
+        }
+        Ok(events
             .into_iter()
             .enumerate()
-            .map(|(i, (_, _, readable, mut event))| {
+            .map(|(i, (_, readable, mut event))| {
                 event.seq = i as i64 + 1;
                 (readable, event)
             })
@@ -1733,7 +1755,7 @@ impl Store for RuntimeStore {
             StoreRead::Live => StoreAnswer::Live(self.live(&types)),
             StoreRead::Draft { .. } => StoreAnswer::Draft(None),
             StoreRead::Row { type_name, id } => match types.types.get(type_name) {
-                Some(served) => StoreAnswer::Row(self.row(served, id)?),
+                Some(served) => StoreAnswer::Row(self.row_of(served, id)?),
                 None => StoreAnswer::Row(None),
             },
             StoreRead::Rows { type_name } => match types.types.get(type_name) {

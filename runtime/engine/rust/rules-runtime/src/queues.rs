@@ -10,7 +10,7 @@
 use serde_json::{Map, Value};
 use superschematic_rules::Refusal;
 
-use crate::db::Db;
+use crate::db::{placeholder, Db};
 use crate::features::Queue;
 use crate::values::{internal, Dialect};
 
@@ -86,6 +86,39 @@ impl Queue {
                 Ok(Message { id, token, fields })
             })
             .collect()
+    }
+
+    /// A field's column, quoted.
+    pub fn column(&self, field: &str) -> Result<&str, Refusal> {
+        self.fields
+            .iter()
+            .find(|given| given.name == field)
+            .map(|given| given.column.as_str())
+            .ok_or_else(|| internal(format!("the queue {} holds no {field}", self.name)))
+    }
+
+    /// Enqueues a message of text fields, in the caller's transaction, as
+    /// the queue's key keeps it.
+    pub fn enqueue(&self, db: &mut dyn Db, message: &[(&str, &str)]) -> Result<(), Refusal> {
+        let mut columns = Vec::new();
+        let mut places = Vec::new();
+        let mut params = Vec::new();
+        for (field, value) in message {
+            columns.push(self.column(field)?);
+            params.push(Value::from(*value));
+            places.push(placeholder(db.dialect(), params.len()));
+        }
+        db.execute(
+            &format!(
+                "{} ({}) VALUES ({}){}",
+                self.statements.insert,
+                columns.join(", "),
+                places.join(", "),
+                self.statements.conflict
+            ),
+            &params,
+        )
+        .map(|_| ())
     }
 
     /// Marks a message done, in the transaction of its work. `false` when

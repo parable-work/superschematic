@@ -149,6 +149,201 @@ fn an_audience_a_queue_passes_down_is_resolved_in_the_background() {
     common::audience::a_queue_passes_an_audience_down(&opener(file("audience-queue")), &binaries);
 }
 
+#[test]
+fn a_search_answers_as_a_compiled_server_does() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::search::answers_as_a_compiled_server(&opener(file("search-parity")), &binaries);
+}
+
+#[test]
+fn a_search_holds_every_row() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::search::a_search_holds_every_row(&opener(file("search-access")), &binaries);
+}
+
+#[test]
+fn a_search_follows_the_row_and_not_the_index() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::search::a_search_follows_the_row_and_not_the_index(
+        &opener(file("search-follows")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_publish_indexes_the_rows_there_are() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::search::a_publish_indexes_the_rows_there_are(
+        &opener(file("search-publish")),
+        &binaries,
+    );
+}
+
+#[test]
+fn references_and_files_answer_as_a_compiled_server_does() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::rowfeatures::answers_as_a_compiled_server(
+        &opener(file("rowfeatures-parity")),
+        &binaries,
+    );
+}
+
+#[test]
+fn references_hold_both_rows() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::rowfeatures::references_hold_both_rows(&opener(file("references-rows")), &binaries);
+}
+
+#[test]
+fn references_over_http_and_tools() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::rowfeatures::references_over_http_and_tools(
+        &opener(file("references-paths")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_policy_answers_for_both_rows_types() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::rowfeatures::a_policy_answers_for_both_rows_types(
+        &opener(file("references-policy")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_marked_row_is_not_there() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::rowfeatures::a_marked_row_is_not_there(&opener(file("rowfeatures-marked")), &binaries);
+}
+
+#[test]
+fn a_conversations_ref_blocks_are_backlinks() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::rowfeatures::a_conversations_ref_blocks_are_backlinks(
+        &opener(file("references-blocks")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_delete_clears_references() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::rowfeatures::a_delete_clears_references(&opener(file("references-cleared")), &binaries);
+}
+
+#[test]
+fn a_publish_adds_and_drops_references() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::rowfeatures::a_publish_adds_and_drops_references(
+        &opener(file("references-publish")),
+        &binaries,
+    );
+}
+
+#[test]
+fn files_hold_their_row() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::attachments::files_hold_their_row(&opener(file("files-rows")), &binaries);
+}
+
+#[test]
+fn files_over_http_and_tools() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::attachments::files_over_http_and_tools(&opener(file("files-paths")), &binaries);
+}
+
+#[test]
+fn a_policy_answers_for_a_files_types() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::attachments::a_policy_answers_for_a_files_types(
+        &opener(file("files-policy")),
+        &binaries,
+    );
+}
+
+#[test]
+fn an_upload_is_held_to_what_the_bucket_holds() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::attachments::an_upload_is_held_to_what_the_bucket_holds(
+        &opener(file("files-uploads")),
+        &binaries,
+    );
+}
+
+#[test]
+fn an_object_goes_with_its_last_file() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::attachments::an_object_goes_with_its_last_file(
+        &opener(file("files-released")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_publish_adds_and_drops_files() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::attachments::a_publish_adds_and_drops_files(&opener(file("files-publish")), &binaries);
+}
+
+/// An upload never completed goes once its URL has expired, its row's file
+/// and the bytes the bucket was given, and an object whose delete failed is
+/// deleted once its message is due again.
+#[test]
+fn an_upload_never_completed_is_released() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    let path = file("files-expired");
+    common::attachments::an_upload_never_completed_is_released(
+        &opener(path.clone()),
+        &binaries,
+        &mut |statements| {
+            Connection::open(&path)
+                .expect("the file")
+                .execute_batch(statements)
+                .expect("the statements");
+        },
+    );
+}
+
 /// A message whose work fails is tried again as a build's worker tries it:
 /// it waits the queue's backoff with its cause recorded, the request that
 /// ran it is answered, and it runs once it is due.

@@ -207,6 +207,9 @@ pub struct Model {
     /// The type's `@audience` (D156): who reads, comments on and changes a
     /// row. Its columns are among `fields`.
     pub audience: Option<Audience>,
+    /// The members of the document that ask for tables beside the type's
+    /// own ([`TABLE_FEATURES`]), which only a store of tables keeps.
+    pub table_features: Vec<&'static str>,
 }
 
 impl Model {
@@ -653,6 +656,15 @@ fn read_field(
     })))
 }
 
+/// The members of a document that ask for tables beside the type's own,
+/// each with its decorator: the search index, the references and the files
+/// of a row.
+pub(crate) const TABLE_FEATURES: [(&str, &str); 3] = [
+    ("searchable", "@searchable"),
+    ("rowReferences", "@references"),
+    ("attachments", "@attachments"),
+];
+
 /// A document whose types declare no audience, for a store that holds no
 /// row to one ([`crate::Reading::Rows`]); `None` for one that declares none.
 pub(crate) fn without_audience(document: &Value) -> Option<Value> {
@@ -941,6 +953,11 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
         owned,
         uniques,
         audience,
+        table_features: TABLE_FEATURES
+            .iter()
+            .map(|(member, _)| *member)
+            .filter(|member| type_def.get(*member).is_some_and(|value| !value.is_null()))
+            .collect(),
     })
 }
 

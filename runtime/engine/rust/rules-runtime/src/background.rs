@@ -34,10 +34,15 @@ pub(crate) struct Pass<'a> {
 type Step = fn(&mut RuntimeStore, &mut Pass<'_>) -> Result<bool, Refusal>;
 
 /// The background's steps, in the order a round runs them.
-const STEPS: [Step; 1] = [RuntimeStore::audiences_step];
+const STEPS: [Step; 4] = [
+    RuntimeStore::audiences_step,
+    RuntimeStore::searches_step,
+    RuntimeStore::unindexed_step,
+    RuntimeStore::released_step,
+];
 
 /// Why a message's work stopped.
-enum Stop {
+pub(crate) enum Stop {
     /// Another worker holds the message now, and does its work.
     Taken,
     Failed(Refusal),
@@ -107,7 +112,7 @@ impl RuntimeStore {
     /// Takes the messages one claim of a queue holds, each worked by
     /// `work`, which completes it in the transaction that ends its work.
     /// `false` when none was due.
-    fn take(
+    pub(crate) fn take(
         &mut self,
         queue: &Queue,
         mut work: impl FnMut(&mut Self, &Message) -> Result<(), Stop>,
@@ -130,7 +135,7 @@ impl RuntimeStore {
 
     /// Runs one step of the pass in a transaction of its own, rolled back
     /// when it refuses.
-    fn unit<T, E: From<Refusal>>(
+    pub(crate) fn unit<T, E: From<Refusal>>(
         &mut self,
         step: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {

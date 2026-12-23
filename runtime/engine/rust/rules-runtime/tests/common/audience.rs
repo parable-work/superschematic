@@ -27,7 +27,7 @@ const PARITY: &str =
 
 /// The host of a scenario, with the compiled filters and validators where
 /// the build has them: both hold a row alike.
-fn host(open: Open<'_>, binaries: &Binaries, clock: &Clock) -> Runtime {
+pub(super) fn host(open: Open<'_>, binaries: &Binaries, clock: &Clock) -> Runtime {
     let runtime = super::host(open, binaries, clock);
     #[cfg(feature = "jit")]
     let runtime = runtime.with_jit();
@@ -35,12 +35,12 @@ fn host(open: Open<'_>, binaries: &Binaries, clock: &Clock) -> Runtime {
 }
 
 /// The UUID the compiled server's test gives a number, in its wire form.
-fn uuid(n: u128) -> String {
+pub(super) fn uuid(n: u128) -> String {
     base62((0x4000_u128 << 64) | (0x8000_u128 << 48) | n)
 }
 
 /// A compiled fixture's schema document, as `format --to=json` writes it.
-fn fixture(binaries: &Binaries, file: &str) -> Value {
+pub(super) fn fixture(binaries: &Binaries, file: &str) -> Value {
     let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../../internal/loader/tsreader/testdata/services")
         .join(file);
@@ -58,7 +58,7 @@ fn fixture(binaries: &Binaries, file: &str) -> Value {
 }
 
 /// Text with each `$name` read as its value, the longest name first.
-fn named(value: &Value, names: &BTreeMap<String, String>) -> Value {
+pub(super) fn named(value: &Value, names: &BTreeMap<String, String>) -> Value {
     let mut names: Vec<(&String, &String)> = names.iter().collect();
     names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
     let text = names.iter().fold(value.to_string(), |text, (name, value)| {
@@ -113,7 +113,7 @@ fn said(refusal: &Refusal, key: &str, other: &str) -> String {
         .replace(key, other)
 }
 
-fn needs(refusal: &Refusal) -> Option<&str> {
+pub(super) fn needs(refusal: &Refusal) -> Option<&str> {
     refusal
         .details
         .as_deref()
@@ -315,7 +315,7 @@ struct Studio {
     own: String,
 }
 
-fn text(value: &Value) -> String {
+pub(super) fn text(value: &Value) -> String {
     value
         .as_str()
         .unwrap_or_else(|| panic!("{value} is no text"))
@@ -323,13 +323,13 @@ fn text(value: &Value) -> String {
 }
 
 /// What a caller is answered, which must be no refusal.
-fn does(runtime: &mut Runtime, caller: &Caller, request: Value) -> Value {
+pub(super) fn does(runtime: &mut Runtime, caller: &Caller, request: Value) -> Value {
     runtime
         .answer(caller, &request)
         .unwrap_or_else(|refusal| panic!("{request} was refused: {refusal:?}"))
 }
 
-fn refused(runtime: &mut Runtime, caller: &Caller, request: Value) -> Refusal {
+pub(super) fn refused(runtime: &mut Runtime, caller: &Caller, request: Value) -> Refusal {
     match runtime.answer(caller, &request) {
         Err(refusal) => refusal,
         Ok(answer) => panic!("{request} answered {answer}"),
@@ -338,7 +338,7 @@ fn refused(runtime: &mut Runtime, caller: &Caller, request: Value) -> Refusal {
 
 /// Holds a request about a row its caller may not read to the answer of
 /// the same request of a key no row has, word for word.
-fn unseen(runtime: &mut Runtime, caller: &Caller, id: &str, request: &Value) {
+pub(super) fn unseen(runtime: &mut Runtime, caller: &Caller, id: &str, request: &Value) {
     let nowhere = uuid(0xfff);
     let hidden = refused(runtime, caller, request.clone());
     let elsewhere =
@@ -351,7 +351,7 @@ fn unseen(runtime: &mut Runtime, caller: &Caller, id: &str, request: &Value) {
     );
 }
 
-fn lacks(runtime: &mut Runtime, caller: &Caller, level: &str, request: Value) {
+pub(super) fn lacks(runtime: &mut Runtime, caller: &Caller, level: &str, request: Value) {
     let refusal = refused(runtime, caller, request.clone());
     assert_eq!(
         (refusal.code, refusal.status, needs(&refusal)),
@@ -360,23 +360,23 @@ fn lacks(runtime: &mut Runtime, caller: &Caller, level: &str, request: Value) {
     );
 }
 
-fn of(caller: &Caller) -> &str {
+pub(super) fn of(caller: &Caller) -> &str {
     &caller.subject
 }
 
-fn create(type_name: &str, data: Value) -> Value {
+pub(super) fn create(type_name: &str, data: Value) -> Value {
     json!({"kind": "create", "type": type_name, "data": data})
 }
 
-fn get(type_name: &str, id: &str) -> Value {
+pub(super) fn get(type_name: &str, id: &str) -> Value {
     json!({"kind": "get", "type": type_name, "id": id})
 }
 
-fn update(type_name: &str, id: &str, patch: Value) -> Value {
+pub(super) fn update(type_name: &str, id: &str, patch: Value) -> Value {
     json!({"kind": "update", "type": type_name, "id": id, "patch": patch})
 }
 
-fn operation(type_name: &str, id: &str, used: &str, name: &str, params: Value) -> Value {
+pub(super) fn operation(type_name: &str, id: &str, used: &str, name: &str, params: Value) -> Value {
     json!({"kind": "operation", "type": type_name, "id": id, "use": used, "operation": name, "params": params})
 }
 
@@ -977,7 +977,7 @@ pub fn table_operations_and_the_background(open: Open<'_>, binaries: &Binaries) 
     unseen(&mut at.runtime, &stranger, &ticket, &get("Ticket", &ticket));
 }
 
-fn http(
+pub(super) fn http(
     runtime: &mut Runtime,
     caller: &Caller,
     (method, path): (&str, &str),

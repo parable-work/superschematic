@@ -35,7 +35,10 @@
 //! and each step's hazards, without applying it: the plan as a route and a
 //! tool ([`Runtime::answer`], [`tools`]). A list's page, a unique key's
 //! holders and the rows a delete reaches are queries of the type's table,
-//! and a soft-deletable table serves its live rows alone.
+//! and a soft-deletable table serves its live rows alone. The index of a
+//! `@searchable` table, the references of a row and its files are served by
+//! the generated ORM's own statements (#1325), the files in the bucket the
+//! host passes in ([`Runtime::with_bucket`]).
 //!
 //! Development mode's General documents publish as the tables `format
 //! --to=ts` writes them as, of the DB service a publish names
@@ -59,18 +62,23 @@
 //! # Ok::<(), superschematic_rules::Refusal>(())
 //! ```
 
+mod attachments;
 mod background;
 mod conn;
 mod db;
 mod features;
 pub mod http;
 pub mod hub;
+mod orm;
 mod query;
 mod queues;
 mod recalculate;
 mod record;
+mod references;
 mod replay;
+mod requests;
 pub mod runner;
+mod search;
 #[cfg(feature = "server")]
 pub mod server;
 mod store;
@@ -93,8 +101,10 @@ use superschematic_rules_handler::{
 };
 
 use crate::background::Pass;
+use crate::bucket::Bucket;
 use crate::conn::{run_binary, Conn, SqliteConn};
 use crate::db::Db;
+use crate::features::Features;
 pub use crate::http::Served;
 use crate::recalculate::Recalculations;
 pub use crate::record::{type_document, Record, RECORD_TABLE};
@@ -109,6 +119,9 @@ pub use crate::values::Dialect;
 /// ([`Runtime::with_formulas`]).
 #[cfg(feature = "formulas")]
 pub use superschematic_formulas as formulas;
+/// The bucket a host passes in ([`Runtime::with_bucket`]), and the
+/// providers it opens one on.
+pub use superschematic_http_runtime::bucket;
 pub use superschematic_rules_handler::access::Policy as AccessPolicy;
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 pub use superschematic_rules_handler::JitCache;
@@ -381,6 +394,7 @@ impl Runtime {
         let mut store = RuntimeStore::new(conn, self.core.clone(), self.declarations.clone())?;
         store.set_namespace(&namespace);
         store.evaluates = self.formulas.is_some();
+        store.bucket.clone_from(&self.store.bucket);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         if let Some(jit) = &self.jit {
             store.attach_jit(Arc::clone(jit));
@@ -572,6 +586,20 @@ impl Runtime {
         self
     }
 
+    /// The host with the bucket that holds its rows' files (D154, #1325):
+    /// every object of the runtime's is below `attachments/` in it, whatever
+    /// its namespace. A publish that declares `@attachments` is refused
+    /// without one. The bucket is asked on the thread that calls the
+    /// runtime, but for a request [`server`] serves; one whose client needs
+    /// an async runtime needs a thread of it that may block.
+    pub fn with_bucket(mut self, bucket: Arc<dyn Bucket>) -> Self {
+        for store in self.namespaces.values_mut() {
+            store.bucket = Some(Arc::clone(&bucket));
+        }
+        self.store.bucket = Some(bucket);
+        self
+    }
+
     /// The access policy the host's handler asks.
     pub fn policy(&self) -> &Policy {
         &self.policy
@@ -701,6 +729,17 @@ impl Runtime {
         self.background(namespace, None)
     }
 
+    /// Has the background write the index row of every row of `namespace`'s
+    /// searchable tables again (#1325), as a build's `reindex_search` does.
+    /// A publish that changes what a table is searched by does so for that
+    /// table on its own.
+    pub fn reindex_search_in(&mut self, namespace: &str) -> Result<(), Refusal> {
+        match self.store_for_mut(namespace, false)? {
+            Some(store) => store.reindex(),
+            None => Ok(()),
+        }
+    }
+
     /// What runs after a request: a page of the rows a publish left to
     /// compute again, the changes and the deadlines due, and a few rounds
     /// of the features' steps. What is left waits for the next request, or
@@ -783,6 +822,10 @@ impl Runtime {
                 self.publish_as(caller, &publish)
             }
             _ => {
+                if let Some(feature) = requests::FeatureRequest::of(request)? {
+                    let primary = self.primary_namespace.clone();
+                    return self.feature_in(&primary, caller, &feature);
+                }
                 let request: Request =
                     serde_json::from_value(request.clone()).map_err(|error| {
                         Refusal::invalid_argument(format!("not a request: {error}"))
@@ -822,6 +865,7 @@ impl Runtime {
         dialect: Dialect,
         binaries: &Binaries,
         publish: &Publish,
+        has_bucket: bool,
     ) -> Result<Checked, Refusal> {
         let service = record::service_of(&publish.documents, publish.service.as_deref())?;
         let mut store = store;
@@ -895,6 +939,19 @@ impl Runtime {
                 "the planner's layout is no layout document: {error}"
             ))
         })?;
+        if let Some(files) = Features::of(&layout)?.attachments.filter(|_| !has_bucket) {
+            let holders: Vec<&str> = files.holders.keys().map(String::as_str).collect();
+            return Err(Refusal {
+                class: "RuntimeLayoutError".to_owned(),
+                ..Refusal::new(
+                    Code::InvalidSchema,
+                    format!(
+                        "@attachments on {}: this server keeps no files, since its host passed it no bucket (Runtime::with_bucket)",
+                        holders.join(", ")
+                    ),
+                )
+            });
+        }
         let mut hazards = Vec::new();
         let mut refused = Vec::new();
         let mut steps = Vec::new();
@@ -1079,8 +1136,9 @@ impl Runtime {
     pub fn plan_in(&mut self, namespace: &str, publish: &Publish) -> Result<Value, Refusal> {
         let dialect = self.dialect();
         let binaries = self.binaries.clone();
+        let has_bucket = self.store.bucket.is_some();
         let store = self.store_for_mut(namespace, false)?;
-        let checked = Self::check_on(store, dialect, &binaries, publish)?;
+        let checked = Self::check_on(store, dialect, &binaries, publish, has_bucket)?;
         let mut summary = checked.summary;
         if let Value::Object(members) = &mut summary {
             members.insert("applies".into(), Value::Bool(checked.refused.is_empty()));
@@ -1139,7 +1197,8 @@ impl Runtime {
                 .ok_or_else(|| values::internal("namespace store missing"))?
         };
         let dialect = store.dialect();
-        let checked = Self::check_on(Some(store), dialect, &binaries, publish)?;
+        let has_bucket = store.bucket.is_some();
+        let checked = Self::check_on(Some(store), dialect, &binaries, publish, has_bucket)?;
         if !checked.refused.is_empty() {
             let ids: Vec<String> = checked
                 .refused
@@ -1219,10 +1278,16 @@ impl Runtime {
             }
         }
         store.serve_record(&record)?;
+        let before = match &checked.recorded {
+            Some(before) => features::Features::of(&before.layout)?,
+            None => features::Features::default(),
+        };
+        let indexed = store.refresh().and_then(|()| store.index_again(&before));
         if formulas.is_some() {
             self.recalculations
                 .published(namespace, &checked.summary, &record.documents);
         }
+        indexed?;
         let mut answer = checked.summary;
         if let Value::Object(members) = &mut answer {
             members.insert("applied".into(), Value::Bool(true));

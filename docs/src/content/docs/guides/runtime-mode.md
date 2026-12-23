@@ -84,7 +84,9 @@ collections sub-tables beside it.
 A table may declare
 [`@audience`](/superschematic/guides/api-routes/#a-tables-audience), and
 the handler holds each of its rows to it (see
-[Rows only some callers see](#rows-only-some-callers-see)).
+[Rows only some callers see](#rows-only-some-callers-see)). It may declare
+`@searchable`, `@references` and `@attachments` too (see
+[Search](#search) and [References and files](#references-and-files)).
 
 Development mode's General documents publish as they are, each an
 instance type and its behaviors. They publish as the tables `format
@@ -358,7 +360,8 @@ transaction. Until it has run, a page keeps the audience it had. A folder
 made private shows its pages to whom it showed them, and one made public
 hides them, in a read of one row, a list and a count alike. A host that
 drains after each request, the default, closes that window before it
-answers the write.
+answers the write, as far as [one request's background](#the-background)
+reaches.
 
 - **Reads.** A get, a lookup, a list, an aggregate, a filter through a
   relation and the values a behavior computes answer the rows the caller
@@ -435,6 +438,130 @@ One that names another principal gives the row away.
   [move with rows](#from-development-mode-with-its-rows) gives each row
   the declaration's default, or the audience its own `audience` and
   `audienceNamed` fields give.
+
+## Search
+
+A publish takes a [`@searchable`](/superschematic/guides/database-tables/#search-across-tables)
+table (#1325). Its plan writes the index, the triggers and the queue a
+build writes, on Postgres and SQLite, and the server searches the index
+with a build's own statements:
+
+| Request | Route | Tool |
+|---------|-------|------|
+| `{"kind": "search", "q", "tables"?, "scope"?, "limit"?, "offset"?}` | `GET /namespaces/{namespace}/search?q&tables&scope&limit&offset` | `search` |
+
+It answers what `search_tables` answers in a compiled server: the hits,
+best first, each with its `table`, `key`, `title`, the text that `matched`,
+a `snippet` and its `place`, then the `total` and whether there are `more`.
+A list in the query string is comma-separated or repeated. Runtime mode
+re-ranks by no embedding.
+
+- **Who finds a row.** A hit is a read of its row. A type the
+  [access policy](/superschematic/guides/development-mode/#the-access-policy)
+  refuses the caller is left out, and the statement itself reads each row:
+  it is there, it is live, and its audience lets the caller in, as the row
+  holds it and not as the index copied it. So the total, the places and
+  the pages count no other row, and a change of an audience holds at once.
+- **What is not indexed yet.** The index follows a row's text once the
+  [background](#the-background) has taken its message. Until then the row
+  is found by the text it had, and only where its type has no audience, or
+  by `system`: a caller an audience holds is not given it, since the index
+  may still hold text from before the row was shared.
+- **Rows that are there already.** A table with rows that becomes
+  searchable is indexed by the background, 20 rows of each table a round,
+  where a build asks you to call `reindex_search`. One searched by other
+  fields is indexed again the same way, and found by its old text
+  meanwhile. `Runtime::reindex_search_in` has every row of a namespace
+  indexed again.
+
+A `@searchable` table that is `@tenantScoped` is refused at the publish,
+since a caller of runtime mode names no tenant.
+
+## References and files
+
+A publish takes [`@references`](/superschematic/guides/database-tables/#references-and-files-on-any-row)
+and `@attachments` (#1325). Its plan writes the sub-tables, the triggers
+and the queues a build writes, on Postgres and SQLite, and the server runs
+a build's own statements over them. Each request is a route below
+`/namespaces/{namespace}/schemas/{type}/instances/{id}`, or a request with
+the route's members beside its `type` and `id`:
+
+| Request | Route | Members | Tool |
+|---------|-------|---------|------|
+| `references` | `GET .../references` | | `<type>_references` |
+| `addReference` | `POST .../references` | `to` (`{table, key}`), `role` | `<type>_add_reference` |
+| `removeReference` | `POST .../references/remove` | `to`, `role`; no `role` removes every role | |
+| `backlinks` | `GET .../backlinks?limit` | `limit` | `<type>_backlinks` |
+| `attachments` | `GET .../files` | | `<type>_attachments` |
+| `beginUpload` | `POST .../files` | `name`, `mediaType`, `size`, `sha256`, `caption` | |
+| `completeUpload` | `POST .../files/{file}/complete` | `file` | |
+| `download` | `GET .../files/{file}` | `file` | |
+| `captionAttachment` | `PATCH .../files/{file}` | `file`, `caption` | |
+| `fileAttachment` | `POST .../files/{file}/file` | `file`, `to`, `move`, `role` | |
+| `removeAttachment` | `DELETE .../files/{file}` | `file` | |
+
+They answer what a build's
+[`@rowFeatureOperations`](/superschematic/guides/api-routes/#a-tables-references-and-files)
+answer, and a rule of the declaration's is a 422 whose `code` is the
+rule's (`table_not_allowed`, `too_many`, `media_type`, `row_full`,
+`mismatch` and the rest).
+
+- **Who reads and who writes.** The access policy answers for the row's
+  type first, and then the row's audience. Listing is a read of the row.
+  Adding and removing are a write of it, which needs the type's last
+  level. Filing a file writes the row it is of and the row it goes to.
+- **What is left out.** A reference to a row the caller may not read, and
+  a backlink from one, are left out, whether the policy refuses the type
+  or the audience the row. Only the owner of a row whose audience is not
+  everyone is told how many backlinks are `hidden`, and nothing else of
+  them. A type the policy refuses the caller is no table a reference may
+  point at. A file's `filedFrom` is given to who reads the row it names.
+- **When a target goes.** Its delete clears the references to it, and
+  each is an event of the row that held it: `use` is `references`, `kind`
+  is `cleared`, and the payload has `to` and `role`. A caller is given it
+  when it reads that row and the policy lets it read the type of the row
+  deleted. Where that type has an audience, only `system` is, since no row
+  is left to say whom it was shared with.
+
+### The files' bucket
+
+The host passes in the bucket its rows' files are kept in, any
+`Bucket` of the Rust HTTP runtime:
+
+```rust
+use superschematic_rules_runtime::{bucket, Runtime};
+
+let files = bucket::open(&connection)?; // or your own Arc<dyn Bucket>
+let mut runtime = Runtime::open("shop.db")?.with_bucket(files);
+```
+
+A publish that declares `@attachments` is refused on a server with no
+bucket, and names the types. Every server that serves the files needs one.
+All its objects are below `attachments/`, those of every namespace.
+
+- **An upload** is a pending file and a URL the browser PUTs the bytes to.
+  `completeUpload` reads the object back from the bucket and holds what is
+  there to the size, the SHA-256 and the media type the upload declared.
+  The file is ready only then, and one whose bytes differ is removed.
+- **A URL** is for one method of one object, and works for 15 minutes.
+  A caller asks for it as a read or a write of the row. An audience that
+  narrows afterwards holds the next request at once, and leaves a URL
+  given before working until it expires.
+- **An object goes** once no file names it: the background deletes it
+  after a file is removed or its row deleted, and after an upload that was
+  never completed, an hour after its URL expired. This runs in `run_due`
+  alone and not after a request, so call `run_due` from a loop of your own.
+  A publish that drops `@attachments` leaves the objects in the bucket, as
+  a build's migration does.
+
+The server asks the bucket while it serves other requests, and holds the
+caller to the row again once the bytes are read.
+
+Runtime mode runs no file processor. A publish with `derivatives`,
+`sanitize.stripExif` or `sanitize.canonicalizeMp4` is refused, no text is
+read from a file, and none has a preview. The bucket is a plain one, not
+a content-addressed one (D142). As for a search, a `@tenantScoped` table
+with either decorator is refused.
 
 ## A runner that is a job
 
@@ -566,6 +693,12 @@ deadlines due, and then what a build's generated workers run (#1325):
 | Queue | What its messages do |
 |-------|----------------------|
 | an `@audience`'s `queue` | resolve the rows below a parent whose audience changed |
+| a `@searchable`'s `queue` | write a row's part of the search index, or delete it with the row |
+| an `@attachments`' `released` | delete an object of the bucket no file names, in `run_due` alone |
+
+A `@references` table's `cleared` queue is left to its readers: its
+messages are the [events](#references-and-files) of the rows that held the
+references, and the background takes none.
 
 It takes these messages with a compiled worker's own statements, by the
 database's clock. A message whose work fails is tried again after the
@@ -665,8 +798,6 @@ generated routes.
   The Go library (`runtime/rules-handler/go`) serves development mode's
   host loop and store alone so far; runtime mode in Go and the Python
   library are later steps.
-- `@searchable`, `@references` and `@attachments`
-  ([#1325](https://github.com/parable-work/superschematic/issues/1325)).
 - A move of rows into a database that holds rows, or of a behavior's
   state; a row of a cycle of relations, which is refused; and rows a
   create makes again beside the ones it made in development mode.
