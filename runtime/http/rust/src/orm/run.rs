@@ -1847,7 +1847,7 @@ impl<C: Client> Runner<'_, C> {
         _patch: &Values,
         _options: &WriteOptions,
     ) -> Result<Values, Error> {
-        Err(super::invalid(format!(
+        Err(Error::Definition(format!(
             "{} composes behaviors, whose core guards its delete and has no restore to guard (D103): its repository restores no row",
             self.table.name
         )))

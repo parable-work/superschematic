@@ -30,7 +30,8 @@ func TestTableOperationKindsCompleteness(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load fixture-tracker-api: %v", err)
 	}
-	// Add a PUT upsert operation on Teams so ir.TableOperationUpsert is covered (#679).
+	// Add a PUT upsert (#679) and a restore (#1360) on Teams, the kinds the
+	// fixture has none of.
 	for _, set := range api.OperationSets {
 		if set.Name == "Teams" {
 			set.Operations = append(set.Operations, &ir.FieldDef{
@@ -51,6 +52,15 @@ func TestTableOperationKindsCompleteness(t *testing.T) {
 					Key:      "id",
 					Input:    "CreateTeamInput",
 				},
+			}, &ir.FieldDef{
+				Name:           "restoreTeam",
+				HTTPMethod:     "POST",
+				RestPath:       "teams/{id}/restore",
+				Auth:           true,
+				Required:       true,
+				Arguments:      []*ir.ArgumentDef{{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}}},
+				TypeRef:        ir.TypeRef{Name: "TeamView"},
+				TableOperation: &ir.TableOperation{Kind: ir.TableOperationRestore, Database: "fixture-tracker-db", Type: "Team", Key: "id"},
 			})
 		}
 	}
