@@ -179,13 +179,15 @@ function settleRequest(row: { type: string; id: string }, basis: string, compute
   return { kind: 'operation', type: row.type, id: row.id, use: FORMULAS_USE, operation: 'settle', params: { basis, values: computed.values, errors: computed.errors } };
 }
 
-// rowOf is the row a create or an update answers with: the one of the
-// request's type its unit wrote. None for any other request.
-function rowOf(request: HandlerRequest, unit: Unit): { type: string; id: string } | undefined {
-  if (request.kind === 'update') return { type: request.type, id: request.id };
+// rowOf reads again the row a create, an update or an upsert answers with:
+// the row of the request's type its unit created, the row it names, or the
+// one that holds its key. None for any other request.
+function rowOf(request: HandlerRequest, unit: Unit): HandlerRequest | undefined {
+  if (request.kind === 'update') return { kind: 'get', type: request.type, id: request.id };
+  if (request.kind === 'upsert') return { kind: 'lookup', type: request.type, key: request.key };
   if (request.kind !== 'create') return undefined;
   const written = unit.writes.find(write => write.write === 'insert' && write.type === request.type);
-  return written === undefined || written.write !== 'insert' ? undefined : { type: written.type, id: written.id };
+  return written === undefined || written.write !== 'insert' ? undefined : { kind: 'get', type: written.type, id: written.id };
 }
 
 // settleFormulas settles, in the store's transaction, the sources of each
@@ -226,7 +228,7 @@ function settleFormulas(handler: HandlerModule, store: Store, attempt: Attempt, 
   }
   const answered = settled ? rowOf(request, attempt.unit) : undefined;
   if (answered === undefined) return attempt.outcome;
-  const again = run({ kind: 'get', type: answered.type, id: answered.id }, context, options.respond);
+  const again = run(answered, context, options.respond);
   if (again === MOVED) return MOVED;
   return again.outcome.ok ? again.outcome : attempt.outcome;
 }
@@ -261,7 +263,7 @@ async function settleFormulasAsync(handler: HandlerModule, store: AsyncStore, at
   }
   const answered = settled ? rowOf(request, attempt.unit) : undefined;
   if (answered === undefined) return attempt.outcome;
-  const again = await run({ kind: 'get', type: answered.type, id: answered.id }, context, options.respond);
+  const again = await run(answered, context, options.respond);
   if (again === MOVED) return MOVED;
   return again.outcome.ok ? again.outcome : attempt.outcome;
 }
@@ -294,11 +296,11 @@ function isUndone(tried: Outcome | typeof MOVED | Undone): tried is Undone {
 // attemptBatch runs a batch's items one at a time in the store's
 // transaction, each one's unit applied before the next reads, so an item
 // reads what the ones before it wrote. The formulas the items left stale
-// settle once, after the last, and a create or an update whose row had one
-// answers with the row as the settle left it.
+// settle once, after the last, and a create, an update or an upsert whose
+// row had one answers with the row as the settle left it.
 function attemptBatch(handler: HandlerModule, store: Store, batch: Batch, context: Context, options: ServeOptions, maxReadRounds: number, codec: Codec): Outcome | typeof MOVED | Undone {
   const results: unknown[] = [];
-  const rows: ({ type: string; id: string } | undefined)[] = [];
+  const rows: (HandlerRequest | undefined)[] = [];
   const unit: Unit = { writes: [] };
   for (const [offset, item] of batch.items.entries()) {
     const one = itemOf(batch, offset);
@@ -312,9 +314,8 @@ function attemptBatch(handler: HandlerModule, store: Store, batch: Batch, contex
   const whole: Attempt = { outcome: { ok: true, response: { results } }, unit };
   if (options.formulas === undefined || staleRows(unit).length === 0) return whole.outcome;
   if (settleFormulas(handler, store, whole, batch, context, options, maxReadRounds, codec) === MOVED) return MOVED;
-  for (const [index, row] of rows.entries()) {
-    if (row === undefined) continue;
-    const asked: HandlerRequest = { kind: 'get', type: row.type, id: row.id };
+  for (const [index, asked] of rows.entries()) {
+    if (asked === undefined) continue;
     const again = attemptOnce(handler, store, asked, headOf(asked, context, options, codec, undefined), maxReadRounds, codec);
     if (again === MOVED) return MOVED;
     if (again.outcome.ok) results[index] = again.outcome.response;
@@ -324,7 +325,7 @@ function attemptBatch(handler: HandlerModule, store: Store, batch: Batch, contex
 
 async function attemptBatchAsync(handler: HandlerModule, store: AsyncStore, batch: Batch, context: Context, options: ServeOptions, maxReadRounds: number, codec: Codec): Promise<Outcome | typeof MOVED | Undone> {
   const results: unknown[] = [];
-  const rows: ({ type: string; id: string } | undefined)[] = [];
+  const rows: (HandlerRequest | undefined)[] = [];
   const unit: Unit = { writes: [] };
   for (const [offset, item] of batch.items.entries()) {
     const one = itemOf(batch, offset);
@@ -338,9 +339,8 @@ async function attemptBatchAsync(handler: HandlerModule, store: AsyncStore, batc
   const whole: Attempt = { outcome: { ok: true, response: { results } }, unit };
   if (options.formulas === undefined || staleRows(unit).length === 0) return whole.outcome;
   if ((await settleFormulasAsync(handler, store, whole, batch, context, options, maxReadRounds, codec)) === MOVED) return MOVED;
-  for (const [index, row] of rows.entries()) {
-    if (row === undefined) continue;
-    const asked: HandlerRequest = { kind: 'get', type: row.type, id: row.id };
+  for (const [index, asked] of rows.entries()) {
+    if (asked === undefined) continue;
     const again = await attemptOnceAsync(handler, store, asked, headOf(asked, context, options, codec, undefined), maxReadRounds, codec);
     if (again === MOVED) return MOVED;
     if (again.outcome.ok) results[index] = again.outcome.response;

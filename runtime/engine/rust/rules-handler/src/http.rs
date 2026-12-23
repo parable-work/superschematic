@@ -22,7 +22,7 @@
 //! | POST | `/namespaces/{namespace}/schemas/{type}/instances/{id}/operations/{operation}` | a use's operation of a row |
 //! | POST | `/namespaces/{namespace}/schemas/{type}/operations/{operation}` | a use's operation of the table |
 //! | POST | `/namespaces/{namespace}/schemas/{type}/instances/{id}/signals/{behavior}/{name}` | a caller's signal about a row (D77's primitive 2, [`crate::signals`]): its data the body, 204 |
-//! | POST | `/namespaces/{namespace}/batch` | a batch (#1317): `{items}`, creates, updates, deletes and operations of rows, applied in order, all of them or none ([`crate::batch::request_of`] reads an item) |
+//! | POST | `/namespaces/{namespace}/batch` | a batch (#1317): `{items}`, creates, updates, upserts, deletes and operations of rows, applied in order, all of them or none ([`crate::batch::request_of`] reads an item) |
 //! | POST | `/namespaces/{namespace}/behaviors/{behavior}/operations/{operation}` | an operation of the namespace as a whole (D77's primitive 3), over the types that compose the behavior and that the caller may read |
 //! | GET | `/namespaces/{namespace}/events` | the event queue: a page, or server-sent events ([`crate::events`]), with signals beside them on `signals=1` |
 //! | POST, GET, DELETE | `/namespaces/{namespace}/mcp` | the MCP endpoint, which the host serves |

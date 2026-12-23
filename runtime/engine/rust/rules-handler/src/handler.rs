@@ -114,6 +114,21 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_version: Option<i64>,
     },
+    /// A row by a unique key's values, updated when a row holds them and
+    /// created when none does (#1315): `key` as a lookup's, `data` the row's
+    /// own fields beside it, a merge patch of the row found, and each use's
+    /// create parameters, which a row found leaves unread. It answers the
+    /// row. A batch holds it as an item; it asks the policy to read the
+    /// type and to write it.
+    Upsert {
+        #[serde(rename = "type")]
+        type_name: String,
+        key: Map<String, Value>,
+        #[serde(default)]
+        data: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        params: Map<String, Value>,
+    },
     Delete {
         #[serde(rename = "type")]
         type_name: String,
@@ -238,7 +253,7 @@ pub enum Request {
         #[serde(default)]
         params: Value,
     },
-    /// Several writes as one act (#1317): creates, updates, deletes and
+    /// Several writes as one act (#1317): creates, updates, upserts, deletes and
     /// operations of rows, of one type or several, in order, all of them or
     /// none ([`crate::batch`]). Each item is the request it would be alone.
     /// A host whose store holds a transaction open runs the items one at a
@@ -898,6 +913,12 @@ impl<'a> Handler<'a> {
                 context,
                 &mut reads,
             ),
+            Request::Upsert {
+                type_name,
+                key,
+                data,
+                params,
+            } => self.upsert(type_name, key, data, params, context, &mut reads),
             Request::Delete {
                 type_name,
                 id,
@@ -1010,7 +1031,7 @@ impl<'a> Handler<'a> {
                 params,
             } => self.namespace_operation(behavior, operation, params, context, &mut reads),
             Request::Batch { .. } => Err(Refusal::invalid_argument(
-                "a batch's item is a create, an update, a delete or an operation, not a batch",
+                "a batch's item is a create, an update, an upsert, a delete or an operation, not a batch",
             )),
         };
         outcome.unwrap_or_else(refused)
@@ -1157,47 +1178,9 @@ impl<'a> Handler<'a> {
         let model = live.model(type_name)?;
         let by = lookup_key(model, key)?;
         let reader = live.reader(&context.caller);
-        let found: Option<&StoredRow> = match &by {
-            LookupBy::Id(id) => {
-                let Some(row) = reads.row(type_name, id) else {
-                    return Ok(take(reads).wait());
-                };
-                row
-            }
-            LookupBy::Fields(fields) => match self.reading {
-                Reading::Rows => {
-                    let Some(rows) = reads.rows(type_name) else {
-                        return Ok(take(reads).wait());
-                    };
-                    rows.iter().find(|row| {
-                        fields.iter().all(|(name, kind, value)| {
-                            row.data
-                                .get(name)
-                                .filter(|held| !held.is_null())
-                                .is_some_and(|held| {
-                                    filter::compare(kind, held, value) == Some(Ordering::Equal)
-                                })
-                        })
-                    })
-                }
-                Reading::Queries => {
-                    let Some(rows) = reads.queried(StoreRead::Holders {
-                        type_name: type_name.to_owned(),
-                        values: fields
-                            .iter()
-                            .map(|(name, _, value)| (name.clone(), value.clone()))
-                            .collect(),
-                        predicate: None,
-                        row: Map::new(),
-                        reader: reader.clone(),
-                    }) else {
-                        return Ok(take(reads).wait());
-                    };
-                    rows.first()
-                }
-            },
+        let Some(found) = self.holder(model, &by, reader.as_ref(), reads) else {
+            return Ok(take(reads).wait());
         };
-        let found = found.filter(|row| audience::reads(model, row, reader.as_ref()));
         let row = found.ok_or_else(|| {
             let shown: Vec<String> = key
                 .iter()
@@ -1213,6 +1196,90 @@ impl<'a> Handler<'a> {
             with_view(filter::render(model, row), view),
             Vec::new(),
         ))
+    }
+
+    /// The row that holds a unique key's values and the caller may read;
+    /// the outer `None` while the store has not answered.
+    fn holder<'r>(
+        &self,
+        model: &Model,
+        by: &LookupBy,
+        reader: Option<&Reader>,
+        reads: &mut Reads<'r>,
+    ) -> Option<Option<&'r StoredRow>> {
+        let type_name = model.name.as_str();
+        let found: Option<&StoredRow> = match by {
+            LookupBy::Id(id) => reads.row(type_name, id)?,
+            LookupBy::Fields(fields) => match self.reading {
+                Reading::Rows => {
+                    let rows = reads.rows(type_name)?;
+                    rows.iter().find(|row| {
+                        fields.iter().all(|(name, kind, value)| {
+                            row.data
+                                .get(name)
+                                .filter(|held| !held.is_null())
+                                .is_some_and(|held| {
+                                    filter::compare(kind, held, value) == Some(Ordering::Equal)
+                                })
+                        })
+                    })
+                }
+                Reading::Queries => {
+                    let rows = reads.queried(StoreRead::Holders {
+                        type_name: type_name.to_owned(),
+                        values: fields
+                            .iter()
+                            .map(|(name, _, value)| (name.clone(), value.clone()))
+                            .collect(),
+                        predicate: None,
+                        row: Map::new(),
+                        reader: reader.cloned(),
+                    })?;
+                    rows.first()
+                }
+            },
+        };
+        Some(found.filter(|row| audience::reads(model, row, reader)))
+    }
+
+    /// Updates the row that holds a unique key's values, and creates one
+    /// that does when there is none (#1315). A row that holds them and that
+    /// the caller may not read is none to it, and its create then meets the
+    /// row's unique key as any create does.
+    fn upsert(
+        &self,
+        type_name: &str,
+        key: &Map<String, Value>,
+        data: &Map<String, Value>,
+        params: &Map<String, Value>,
+        context: &Context,
+        reads: &mut Reads<'_>,
+    ) -> Result<HandlerStep, Refusal> {
+        let Some(live) = self.live(reads)? else {
+            return Ok(take(reads).wait());
+        };
+        let model = live.model(type_name)?;
+        let by = lookup_key(model, key)?;
+        if let Some(name) = key.keys().find(|name| data.contains_key(*name)) {
+            return Err(Refusal::invalid_argument(format!(
+                "upsert of {type_name}: {name} is given by the key, and data names it again"
+            )));
+        }
+        let reader = live.reader(&context.caller);
+        let Some(found) = self.holder(model, &by, reader.as_ref(), reads) else {
+            return Ok(take(reads).wait());
+        };
+        match found {
+            Some(row) => {
+                let id = row.id.clone();
+                self.update(type_name, &id, data, &Map::new(), None, context, reads)
+            }
+            None => {
+                let mut whole = key.clone();
+                whole.extend(data.clone());
+                self.create(type_name, &whole, params, context, reads)
+            }
+        }
     }
 
     /// The key a create writes: the one its data names, in its stored form,

@@ -200,7 +200,7 @@ they stand. `describe` lists them under `computed`.
 | `list` | A page of rows a filter keeps, in a sort's order. |
 | `operation` | A behavior's operation of a row. With no use named, the one use that declares the operation. |
 | `tableOperation` | A behavior's operation of the table as a whole, such as Pool's `pick`. |
-| `batch` | Several creates, updates, deletes and operations of rows, applied in order, all of them or none. See [Batches](#batches). |
+| `batch` | Several creates, updates, upserts, deletes and operations of rows, applied in order, all of them or none. See [Batches](#batches). |
 | `aggregate` | The rows a filter keeps, folded into groups by up to three fields, each with its measures. See [Groups and totals](#groups-and-totals). |
 | `types` | The live types the caller may read, each with its version. |
 | `tools` | The MCP tools the caller may call. See below. |
@@ -370,11 +370,19 @@ sheet is:
 |------|-------------|
 | `create` | `type`, `data`, and `id` and `behaviors` as the create route reads them. |
 | `update` | `type`, `id`, `patch`, a merge patch. |
+| `upsert` | `type`, `key`, the fields of one unique key as a lookup names them, `data`, the row's other fields, and `behaviors` for a row it creates. |
 | `delete` | `type`, `id`. |
 | `operation` | `type`, `id`, `operation` (`<use>.<operation>` where two uses declare it), `params`. |
 
 An update, a delete and an operation take `expectedVersion`, the row's
 version as `If-Match` names it, and `preconditions`.
+
+An `upsert` updates the row that holds its key's values, with `data` as a
+merge patch, and creates a row with the key's values and `data` when none
+does. It answers with the row. It passes what the update or the create
+passes, and the policy is asked both to read the type and to write it. A
+row that holds the values and that the caller may not read is refused as
+the create of a second row with them is, `409 conflict`.
 
 - **All of them or none.** The items apply in order in one transaction.
   The first item refused refuses the batch with that item's own code and
@@ -386,14 +394,15 @@ version as `If-Match` names it, and `preconditions`.
   type's validation, its unique fields, its relations and its behaviors'
   rules. A batch may not write what its items could not.
 - **One answer.** The answer's `results` holds each item's answer in the
-  items' order: a create's or an update's row, a delete's `deleted`, an
+  items' order: a create's, an update's or an upsert's row, a delete's `deleted`, an
   operation's own answer.
 - **Later items read earlier ones.** A row a batch creates is there for
   the items after it: a line may name a sheet the batch made, and rows
   added to an `Ordered` table stand in the order of their items.
 - **Formulas settle once.** A host with a formula evaluator settles the
   rows the batch left stale after the last item, in the same transaction,
-  and a create's and an update's result is its row as the settle left it.
+  and the result of a create, an update or an upsert is its row as the
+  settle left it.
 - **A bound.** A batch holds at most 1,000 items, and a larger one is
   `400`. The body limit is the server's own.
 

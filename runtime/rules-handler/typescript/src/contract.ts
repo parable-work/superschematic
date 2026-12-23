@@ -94,6 +94,7 @@ export type HandlerRequest =
   | { kind: 'lookup'; type: string; key: Fields }
   | { kind: 'create'; type: string; data?: Fields; params?: Fields }
   | { kind: 'update'; type: string; id: string; patch: Fields; preconditions?: Fields; expectedVersion?: number }
+  | { kind: 'upsert'; type: string; key: Fields; data?: Fields; params?: Fields }
   | { kind: 'delete'; type: string; id: string; preconditions?: Fields; expectedVersion?: number }
   | { kind: 'list'; type: string; filter?: unknown; sort?: Sort[]; limit?: number; cursor?: string }
   | { kind: 'aggregate'; type: string; filter?: unknown; groupBy?: GroupBy[]; measures?: Measure[]; timeZone?: string; limit?: number; cursor?: string }
@@ -135,12 +136,15 @@ export interface AggregateGroup {
 }
 
 /**
- * One item of a batch (#1317): a create, an update, a delete or an
- * operation of a row, as the request it would be alone.
+ * One item of a batch (#1317): a create, an update, an upsert, a delete
+ * or an operation of a row, as the request it would be alone. An upsert
+ * updates the row that holds its key's values, and creates one that does
+ * when there is none (#1315).
  */
 export type BatchItem =
   | { kind: 'create'; type: string; data?: Fields; params?: Fields }
   | { kind: 'update'; type: string; id: string; patch: Fields; preconditions?: Fields; expectedVersion?: number }
+  | { kind: 'upsert'; type: string; key: Fields; data?: Fields; params?: Fields }
   | { kind: 'delete'; type: string; id: string; preconditions?: Fields; expectedVersion?: number }
   | { kind: 'operation'; type: string; id: string; use: string; operation: string; params?: unknown; preconditions?: Fields; expectedVersion?: number };
 

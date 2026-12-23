@@ -64,17 +64,28 @@ fn stale_rows(unit: &Unit) -> Vec<(&str, &str)> {
     rows
 }
 
-/// The row a create or an update answers with: the one of the request's
-/// type its unit wrote. `None` for any other request.
-pub(crate) fn answered(request: &Request, unit: &Unit) -> Option<(String, String)> {
+/// What reads again the row a create, an update or an upsert answers with:
+/// the row of the request's type its unit created, the row it names, or
+/// the one that holds its key. `None` for any other request.
+pub(crate) fn answered(request: &Request, unit: &Unit) -> Option<Request> {
     match request {
-        Request::Update { type_name, id, .. } => Some((type_name.clone(), id.clone())),
+        Request::Update { type_name, id, .. } => Some(Request::Get {
+            type_name: type_name.clone(),
+            id: id.clone(),
+        }),
+        Request::Upsert { type_name, key, .. } => Some(Request::Lookup {
+            type_name: type_name.clone(),
+            key: key.clone(),
+        }),
         Request::Create { type_name, .. } => unit.writes.iter().find_map(|write| match write {
             StoreWrite::Insert {
                 type_name: written,
                 id,
                 ..
-            } if written == type_name => Some((written.clone(), id.clone())),
+            } if written == type_name => Some(Request::Get {
+                type_name: written.clone(),
+                id: id.clone(),
+            }),
             _ => None,
         }),
         _ => None,
@@ -91,7 +102,7 @@ pub(crate) fn settled<S: Store>(
     settling: Settling<'_>,
     store: &mut S,
     unit: &mut Unit,
-    answers: Vec<(Option<(String, String)>, &mut Value)>,
+    answers: Vec<(Option<Request>, &mut Value)>,
     context: &Context,
 ) -> Result<bool, Refusal> {
     // Who settles each type's rows, read from its describe once a request.
@@ -135,11 +146,10 @@ pub(crate) fn settled<S: Store>(
         return Ok(true);
     }
     for (row, answer) in answers {
-        let Some((type_name, id)) = row else {
+        let Some(again) = row else {
             continue;
         };
-        let get = Request::Get { type_name, id };
-        match ask(handler, store, &get, context)? {
+        match ask(handler, store, &again, context)? {
             None => return Ok(false),
             Some(got) => {
                 if let Ok(row) = got.response {
