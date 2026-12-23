@@ -124,7 +124,9 @@ pub struct Trashed {
 /// Which rows a read as the command's caller keeps: by the caller, the
 /// row's type, its key and the row, live or deleted.
 #[derive(Clone)]
-struct RowFilter(Arc<dyn Fn(&Caller, &str, &str, &StoredRow) -> bool>);
+struct RowFilter(Arc<AdmitsRow>);
+
+type AdmitsRow = dyn Fn(&Caller, &str, &str, &StoredRow) -> bool;
 
 impl std::fmt::Debug for RowFilter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
