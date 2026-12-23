@@ -602,7 +602,7 @@ fn the_route_reads_a_batchs_items_as_the_requests_they_are() {
         ),
         (
             json!({"items": [{"kind": "list", "type": "Task"}]}),
-            "batch item 0: kind is create, update, delete or operation, not list",
+            "batch item 0: kind is create, update, delete, restore or operation, not list",
         ),
         (
             json!({"items": [{"kind": "delete", "type": "Task", "id": "t1"}, {"kind": "update", "type": "Task", "id": "t1"}]}),

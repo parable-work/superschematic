@@ -291,6 +291,11 @@ above. The layout's `changes` is `Table.changes: Option<Changes>`.
 own row (its audit stamps among them) in place of the change set's own
 fields, as the generated repositories pass theirs.
 
+`ExecuteOptions::expected_version` refuses a command whose own row is at
+another version when the command reads it: a `conflict` of the class
+`VERSION_CONFLICT`, nothing written (#1360). A row that moves after that read
+runs the command again, as any other does.
+
 A raw SQL write of an owned column is never refused: no trigger or check
 guards one, and the core reads what was written. The version moves with
 every update (`@optimistic`'s trigger: `BEFORE UPDATE` on Postgres, `AFTER

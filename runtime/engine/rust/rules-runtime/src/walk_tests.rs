@@ -77,8 +77,7 @@ impl Behavior for Nest {
     fn along(&self, cx: &Cx<'_, Value>, what: AlongOf) -> Hook<Along> {
         cx.lock("Nest")?;
         let key = cx.key().unwrap_or_default();
-        let mut along = Along::default();
-        along.rows = match what {
+        let rows = match what {
             AlongOf::Delete => below(cx, Walk::default())?
                 .into_iter()
                 .map(|row| AlongRow::new(row.key, row.row).with("takenWith", key))
@@ -94,7 +93,10 @@ impl Behavior for Nest {
                 .collect(),
             _ => Vec::new(),
         };
-        Ok(along)
+        Ok(Along {
+            rows,
+            ..Along::default()
+        })
     }
 
     fn operation(&self, cx: &Cx<'_, Value>, name: &str, _: &Value) -> Hook<Value> {
@@ -336,11 +338,11 @@ fn column(n: u128) -> String {
 }
 
 fn alice() -> Caller {
-    Caller::new(&id(0xa), Vec::<String>::new())
+    Caller::new(id(0xa), Vec::<String>::new())
 }
 
 fn bob() -> Caller {
-    Caller::new(&id(0xb), Vec::<String>::new())
+    Caller::new(id(0xb), Vec::<String>::new())
 }
 
 /// The host over a database the record's tables are written to, whose clock
@@ -527,6 +529,8 @@ impl Pages {
 fn on_both(name: &str, page: u64, case: fn(&mut Pages)) {
     let runtime = Runtime::open(":memory:").expect("SQLite opens");
     case(&mut Pages::over(runtime, page));
+    #[cfg(not(feature = "postgres"))]
+    println!("{name} runs on SQLite alone without the postgres feature");
     #[cfg(feature = "postgres")]
     {
         let Ok(admin) = std::env::var("SUPERSCHEMATIC_RULES_TEST_DATABASE_URL") else {

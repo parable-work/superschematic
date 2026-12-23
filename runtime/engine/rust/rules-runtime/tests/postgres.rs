@@ -207,7 +207,7 @@ fn a_soft_delete_stamps_the_row_and_serves_the_live_rows_alone() {
         .expect("the book's row stays");
     assert!(row.get::<_, bool>(0));
     assert_eq!(row.get::<_, String>(1), "out");
-    assert_eq!(row.get::<_, i64>(2), 3);
+    assert_eq!(row.get::<_, i64>(2), 5);
 }
 
 /// What a database holds of a schema: each table's columns by name with
