@@ -1453,6 +1453,8 @@ soft-deletable:
 - `FindMany` and `FindOne` leave deleted rows out unless the options set
   `IncludeDeleted`.
 - Unique indexes cover live rows only, as above.
+- On a table that composes [Tree](/superschematic/guides/tree/#delete-and-restore)
+  a delete takes the rows below along, and a restore brings them back.
 
 <Snippet file="testdata/generated/orm/shop-db/interfaces.go" symbol="ReviewRepositoryInterface" />
 
@@ -3620,6 +3622,7 @@ or a bundle of them, Reservation, Barrier, Mailbox or Assignment
 ([Bundles: behaviors with their wiring preset](#bundles-behaviors-with-their-wiring-preset)),
 or Moderation ([Moderation](/superschematic/guides/moderation/)), or
 Collaborative ([Collaborative editing](/superschematic/guides/collaborative/), #697),
+or Tree ([Keep rows in a tree](/superschematic/guides/tree/)),
 stays a table: the behavior's fields are its
 columns, its sub-tables, its deadline queue, its change queue and its
 event queue are tables beside it, and its operations change them through
