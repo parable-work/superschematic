@@ -27,7 +27,7 @@ import { columnKey, decodeRow, decodeValue, decodeVector, encodeParam, vectorDis
 import { queriesOf, type QueryDefinition, type QueryTenantScope } from './queries.js';
 import { HOLDS, SEAT, type SeatFilter } from './row-rule.js';
 import { FORMULAS_CALLER, type FormulaRunner, type FormulaSettling } from './rules-formulas.js';
-import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, tenantRulesStore, runChange, runCreate, runDeadline, runDelete, runTableOperation, runUpdate, spendEvent, RulesRefusal, RulesVersionConflictError, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type PermissionsLookup, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
+import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, tenantRulesStore, runChange, runCreate, runDeadline, runDelete, runRestore, runTableOperation, runUpdate, spendEvent, RulesRefusal, RulesVersionConflictError, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type PermissionsLookup, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
 import { parseArray } from './pgtext.js';
 import { formatDuration, parseDuration } from './queue-core.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
@@ -6861,10 +6861,16 @@ class TableRepository implements PlainRepository<Values> {
             const scope = effectiveTenantOf(this.boundTenant, this.systemBypass);
             return { tenantId: scope.tenant?.tenantId, bypass: scope.bypass };
           });
-    const readFilter = (type: string, args: unknown[], offset: number): readonly string[] => {
-      const peer = Object.values(this.peers).find(p => p.def.name === type) ?? (this.def.name === type ? this : undefined);
-      return peer ? peer.accessConditions(args, offset, false) : [];
-    };
+    // What the caller reads of a type, and what it may write of one: the
+    // rows a delete or a restore of its takes along (#1360).
+    const filter =
+      (write: boolean) =>
+      (type: string, args: unknown[], offset: number): readonly string[] => {
+        const peer = Object.values(this.peers).find(p => p.def.name === type) ?? (this.def.name === type ? this : undefined);
+        return peer ? peer.accessConditions(args, offset, write) : [];
+      };
+    const readFilter = filter(false);
+    const writeFilter = filter(true);
     // What a command leaves the behaviors' queues and signals is collected in
     // the transaction it runs in, and reported once that has committed (#1095, #697).
     const wakes = this.runner.wakes;
@@ -6900,6 +6906,7 @@ class TableRepository implements PlainRepository<Values> {
         store: wrapTenant(sqliteRulesStore(sqlite.db)),
         reaches,
         readFilter,
+        writeFilter,
         ...(lookup ? { permissionsLookup: lookup } : {}),
         ...(formulas ? { formulas } : {}),
         ...(wakes ? { onQueued: messages => wakes.add(messages) } : {}),
@@ -6914,6 +6921,7 @@ class TableRepository implements PlainRepository<Values> {
       store: wrapTenant(postgresRulesStore({ query: config => queryable.query(this.runner.types === undefined ? config : { ...config, types: this.runner.types }) })),
       reaches,
       readFilter,
+      writeFilter,
       ...(permissionsLookup ? { permissionsLookup } : {}),
       ...(formulas ? { formulas } : {}),
       ...(wakes ? { onQueued: messages => wakes.add(messages) } : {}),
@@ -7181,7 +7189,7 @@ class TableRepository implements PlainRepository<Values> {
       if (deletedAt) softDelete[columnKey(deletedAt.column)] = new Date();
       const deletedBy = this.audit('deletedBy');
       if (deletedBy) softDelete[columnKey(deletedBy.column)] = this.encode(user, deletedBy, 'deletedBy');
-    } else if (this.def.historyActor) {
+    } else if (this.recordsActor()) {
       await run(this.runner, `${this.orm.historyActorCTE}SELECT _history_actor FROM history_actor`, [this.actor()]);
     }
     try {
@@ -7202,11 +7210,39 @@ class TableRepository implements PlainRepository<Values> {
   /**
    * restore through the core, in a transaction (this repository's), its
    * caller held to the row, to an acting user and to patch's audience
-   * already (#1360). The core has no restore to run yet, whose guards one
-   * past it would not ask (D103), so it is refused.
+   * already (#1360): the row and those its behaviors bring back with it
+   * live again, deletedAt and deletedBy cleared on each, and patch's fields
+   * set on the row alone, sealed as an update's. As a restore of a table
+   * with no behaviors, one that sets no field leaves updatedAt and
+   * updatedBy as they were. The core reads the soft-deleted row, so a live
+   * row's key is not_found.
    */
-  private async restoreThroughCore(_id: unknown, _patch: Values, _preconditions?: Readonly<Record<string, unknown>>, _expectedVersion?: number): Promise<Values> {
-    throw new Error(`orm: ${this.def.name} composes behaviors, whose core guards its delete and has no restore to guard (D103): its repository restores no row`);
+  private async restoreThroughCore(id: unknown, patch: Values, preconditions?: Readonly<Record<string, unknown>>, expectedVersion?: number): Promise<Values> {
+    const sealed = await this.sealedUpdate(patch, id, 'restore');
+    if (Object.keys(this.coreListOps(sealed)).length > 0) {
+      throw new Error(`orm: ${this.def.name}: a restore sets a list whole, and takes no additions or removals of it`);
+    }
+    const deletedBy = this.audit('deletedBy');
+    const sets = setsField(this.def.columns, sealed);
+    try {
+      await runRestore(this.rulesHost(), this.def.name, this.wireKey(id), this.caller(), {
+        patch: this.coreOwn(sealed),
+        ...(sets ? { ownColumns: this.updateColumns(sealed) } : {}),
+        nowColumns: this.nowColumns(),
+        restoreClears: deletedBy ? [columnKey(deletedBy.column)] : [],
+        preconditions,
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+      });
+    } catch (error) {
+      if (error instanceof RulesVersionConflictError) {
+        throw Object.assign(new VersionConflictError(error.message), { cause: error });
+      }
+      if (error instanceof RulesRefusal && error.refusal.code === 'not_found') {
+        throw Object.assign(new NotFoundError(`${this.def.name} ${String(id)} not found among its deleted rows`), { cause: error });
+      }
+      throw error;
+    }
+    return this.getOne(id);
   }
 
   /** error as the repository throws it: the core's not_found of the row as NotFoundError, as the repository's own statements throw it. */
@@ -7362,7 +7398,14 @@ class TableRepository implements PlainRepository<Values> {
     return this.atomically(async repo => {
       const key = repo.wireKey(deadline.rowKey);
       const due = { key, useId: deadline.useId, name: deadline.name, at: Number(deadline.at), payload: deadline.payload ?? null };
-      return runDeadline(repo.rulesHost(), repo.def.name, due, options.caller ?? repo.caller(), { claim: options.claim, ownColumns: repo.operationColumns(), nowColumns: repo.nowColumns() });
+      // The deadline that purges a soft-deleted row deletes it and the rows
+      // below it for good (#1360), which a @versioned table's history
+      // records the actor of, as it does a hard delete's.
+      const purges = repo.recordsActor() && this.rules?.declarations?.().some(known => (known.purges ?? []).includes(due.name) && repo.behaviors?.uses.some(use => use.id === due.useId && use.behavior === known.name)) === true;
+      if (purges) await run(repo.runner, `${repo.orm.historyActorCTE}SELECT _history_actor FROM history_actor`, [repo.actor()]);
+      const ran = await runDeadline(repo.rulesHost(), repo.def.name, due, options.caller ?? repo.caller(), { claim: options.claim, ownColumns: repo.operationColumns(), nowColumns: repo.nowColumns() });
+      if (purges) await repo.clearActor();
+      return ran;
     });
   }
 
@@ -7629,9 +7672,14 @@ class TableRepository implements PlainRepository<Values> {
     return this.user === undefined ? null : uuidToDb(this.user);
   }
 
+  /** Whether a hard delete names its actor in a statement of its own: a @versioned table's, but SQLite's, whose ORM has no setting to name one in. */
+  private recordsActor(): boolean {
+    return this.def.historyActor === true && this.orm.historyActorCTE !== '';
+  }
+
   /** Empties the history actor after a hard delete in a transaction, so a later statement in it does not record the same actor. */
   private async clearActor(): Promise<void> {
-    if (this.def.historyActor && this.runner.inTransaction) await run(this.runner, this.orm.clearHistoryActor, []);
+    if (this.recordsActor() && this.runner.inTransaction) await run(this.runner, this.orm.clearHistoryActor, []);
   }
 }
 

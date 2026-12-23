@@ -336,11 +336,12 @@ func keyOfColumn(table *Table, value any) (string, error) {
 
 // goneStatements are the statements of a row a change command found gone
 // (D103), with no fence and no expected count: its deadline messages,
-// while no live row of its key is there, and each of its sub-table rows,
+// while no live row of its key is there, but those keeps names while a
+// soft-deleted one is, which purge it (#1360); and each of its sub-table rows,
 // while no row of its key is there at all, so a soft-deleted row keeps
 // them, as a soft delete through the core does. Each is harmless when the
 // row came back.
-func goneStatements(table *Table, dialect Dialect, key string) ([]Statement, error) {
+func goneStatements(table *Table, dialect Dialect, key string, keeps []DeadlineRef) ([]Statement, error) {
 	bound, err := keyValue(table, key)
 	if err != nil {
 		return nil, err
@@ -348,10 +349,24 @@ func goneStatements(table *Table, dialect Dialect, key string) ([]Statement, err
 	p := placeholder(dialect, 1)
 	var out []Statement
 	if queue := table.Deadlines; queue != nil {
+		values := []any{bound}
+		kept := ""
+		if table.Live != nil && len(keeps) > 0 {
+			deleted, err := softDeleted(table)
+			if err != nil {
+				return nil, err
+			}
+			each := make([]string, len(keeps))
+			for i, ref := range keeps {
+				values = append(values, ref.UseID, ref.Name)
+				each[i] = fmt.Sprintf("(%s = %s AND %s = %s)", quote(queue.Use), placeholder(dialect, len(values)-1), quote(queue.Name), placeholder(dialect, len(values)))
+			}
+			kept = fmt.Sprintf(" AND NOT (EXISTS (SELECT 1 FROM %s WHERE %s = %s%s) AND (%s))", quote(table.Table), quote(table.Key.Column), p, deleted, strings.Join(each, " OR "))
+		}
 		out = append(out, Statement{
-			Text: fmt.Sprintf("DELETE FROM %s WHERE %s = %s AND NOT EXISTS (SELECT 1 FROM %s WHERE %s = %s%s)",
-				quote(queue.Table), quote(queue.RowKey), p, quote(table.Table), quote(table.Key.Column), p, live(table)),
-			Values: []any{bound},
+			Text: fmt.Sprintf("DELETE FROM %s WHERE %s = %s AND NOT EXISTS (SELECT 1 FROM %s WHERE %s = %s%s)%s",
+				quote(queue.Table), quote(queue.RowKey), p, quote(table.Table), quote(table.Key.Column), p, live(table), kept),
+			Values: values,
 			Expect: AnyRows,
 		})
 	}

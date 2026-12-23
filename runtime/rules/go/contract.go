@@ -1218,11 +1218,6 @@ type RowRef struct {
 	Key  *string `json:"key"`
 }
 
-// is reports whether ref names the row of a type by its key.
-func (ref RowRef) is(typeName, key string) bool {
-	return ref.Type == typeName && ref.Key != nil && *ref.Key == key
-}
-
 // SubRowChangeKind is what a SubRowChange does. The list is open: a kind
 // the adapter does not know refuses the command as internal.
 type SubRowChangeKind string

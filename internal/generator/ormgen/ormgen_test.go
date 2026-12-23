@@ -427,12 +427,16 @@ const repositoryMethodsParagraph = "Repositories expose `GetOne`, `GetManyByIDs`
 	"`GetVersions`, which reads many `VersionKey` versions in one query, and\n" +
 	"`GetVersionsWithFields`, which reads only the fields a `*Fields` selects.\n" +
 	"Each keeps the order of its keys and returns nil for a missing version or a\n" +
-	"delete. Tables with soft deletes additionally expose `HardDeleteOne`.\n\n"
+	"delete. Tables with soft deletes additionally expose `HardDeleteOne`, and\n" +
+	"`Restore`, which brings a deleted row back, with a patch of its own fields or\n" +
+	"nil, and returns it; one with a `_version` exposes `RestoreIfVersion` too.\n" +
+	"`DeletedOnly` in their find and page options reads the deleted rows alone,\n" +
+	"the last deleted first.\n\n"
 
 // optimisticMethodsSentence follows repositoryMethodsParagraph's last
 // sentence, in the same paragraph, when a table is @optimistic: such a table
 // has the fenced methods and no history.
-const optimisticMethodsSentence = "deletes additionally expose `HardDeleteOne`.\n" +
+const optimisticMethodsSentence = "the last deleted first.\n" +
 	"Optimistic tables expose `UpdateOneIfVersion` and `DeleteOneIfVersion` too,\n" +
 	"but keep no history, so they have no `GetVersion`, `GetVersions`,\n" +
 	"`ListVersions`, or `GetAsOf`.\n\n"
@@ -464,7 +468,7 @@ func TestREADMEListsVersionFencedMethods(t *testing.T) {
 			readme := string(raw)
 			want := repositoryMethodsParagraph
 			if tc.optimistic {
-				want = strings.TrimSuffix(repositoryMethodsParagraph, "deletes additionally expose `HardDeleteOne`.\n\n") + optimisticMethodsSentence
+				want = strings.TrimSuffix(repositoryMethodsParagraph, "the last deleted first.\n\n") + optimisticMethodsSentence
 			}
 			if !strings.Contains(readme, want) {
 				t.Errorf("README.md does not contain\n%s\ngot\n%s", want, readme)

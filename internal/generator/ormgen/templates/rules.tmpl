@@ -135,9 +135,9 @@ func behaviorPreconditions(ctx context.Context) rules.Preconditions {
 // the signals a command sends until it commits (signalsIn, #1169){{ end }}.
 func rulesHost(tx pgx.Tx) rules.Host {
 {{- if and .HasTenancy .Rules.TenantTables }}
-	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewTenantStore(tx, rulesTenantTables, rulesTenantResolver){{ if .Queues }}, Wake: wakeQueue{{ end }}{{ if .HeldByAccess }}, ReadFilter: rulesReadFilter{{ end }}{{ if .Rules.Signals }}, Signals: signalsIn(tx){{ end }}}
+	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewTenantStore(tx, rulesTenantTables, rulesTenantResolver){{ if .Queues }}, Wake: wakeQueue{{ end }}{{ if .HeldByAccess }}, ReadFilter: rulesReadFilter, WriteFilter: rulesWriteFilter{{ end }}{{ if .Rules.Signals }}, Signals: signalsIn(tx){{ end }}}
 {{- else }}
-	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewStore(tx){{ if .Queues }}, Wake: wakeQueue{{ end }}{{ if .HeldByAccess }}, ReadFilter: rulesReadFilter{{ end }}{{ if .Rules.Signals }}, Signals: signalsIn(tx){{ end }}}
+	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewStore(tx){{ if .Queues }}, Wake: wakeQueue{{ end }}{{ if .HeldByAccess }}, ReadFilter: rulesReadFilter, WriteFilter: rulesWriteFilter{{ end }}{{ if .Rules.Signals }}, Signals: signalsIn(tx){{ end }}}
 {{- end }}
 }
 {{- if .Rules.Signals }}
@@ -250,6 +250,13 @@ func reportBehaviorSignals(ctx context.Context, commit *txCommit) {
 // grants (D156, D180).
 func rulesReadFilter(ctx context.Context, typeName string, args *[]any, offset int) ([]string, error) {
 	return AccessConditions(ctx, typeName, args, offset, false), nil
+}
+
+// rulesWriteFilter restricts a read of what ctx's caller may write (#1360),
+// the rows a delete or a restore of its takes along, to the rows of the
+// type an update or a delete of its reaches.
+func rulesWriteFilter(ctx context.Context, typeName string, args *[]any, offset int) ([]string, error) {
+	return AccessConditions(ctx, typeName, args, offset, true), nil
 }
 {{- end }}
 {{- if and .HasTenancy .Rules.TenantTables }}

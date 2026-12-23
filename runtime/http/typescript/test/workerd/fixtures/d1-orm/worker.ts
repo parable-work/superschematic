@@ -44,7 +44,9 @@
 //     claim is due again;
 //   - a page's document links to another page, whose backlink follows the
 //     document's writes and a Collaborative commit, and the document's words
-//     are indexed and not its JSON's (#1348).
+//     are indexed and not its JSON's (#1348);
+//   - a thousand rows below one are deleted, restored and purged, each in
+//     one command and one batch, over a core written here (#1360).
 import { DurableObject } from 'cloudflare:workers';
 import { SecretValue } from '../../../../dist/index.js';
 import {
@@ -54,11 +56,19 @@ import {
   createNotifier,
   indexSearch,
   readCalendar,
+  runDeadline,
+  runDelete,
+  runRestore,
   searchTables,
   sqliteOrm,
+  sqliteRulesStore,
   uuidFromDb,
   uuidToDb,
   type CoreCaller,
+  type CoreReadRequest,
+  type CoreRowWrite,
+  type RulesCore,
+  type RulesHost,
   type SqlDatabase,
   type SqlPreparedStatement,
   type SqlResult,
@@ -208,8 +218,97 @@ export default {
     await documents(database('pages'), rules);
     await notices(database('notices'), rules);
     await searchTextTrigram(database('search-text-trigram'));
+    await rowsAlong(database('rows-along'));
   },
 };
+
+/**
+ * A row and the thousand below it on D1 (#1360): the walk is one recursive
+ * query, and the delete, the restore and the purge that ends them are each
+ * one batch, whose statements bind no more than D1's 100 values. The core is
+ * one written here, which takes every row below along.
+ */
+async function rowsAlong(db: SqlDatabase): Promise<void> {
+  await db.exec(`CREATE TABLE page (id TEXT NOT NULL PRIMARY KEY, parent_id TEXT REFERENCES page (id) ON DELETE CASCADE, deleted_at TEXT, deleted_by TEXT, _version INTEGER DEFAULT 1 NOT NULL);
+CREATE INDEX idx_page_parent ON page (parent_id);
+CREATE TABLE page_deadline_queue (id TEXT DEFAULT (lower(hex(randomblob(16)))) NOT NULL PRIMARY KEY, row_key TEXT NOT NULL, use_id TEXT NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, payload TEXT, state TEXT DEFAULT 'ready' NOT NULL, attempts INTEGER DEFAULT 0 NOT NULL, due_at TEXT, claim_expires_at TEXT, claim_token TEXT, last_error TEXT);
+INSERT INTO page (id) VALUES ('root');
+WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+INSERT INTO page (id, parent_id) SELECT 'p' || i, CASE WHEN i <= 10 THEN 'root' ELSE 'p' || (i / 10) END FROM n ORDER BY i;`);
+  const type = 'Page';
+  const PURGE = { useId: 'Nest', name: 'purge' };
+  const core: RulesCore = {
+    declarations: () => [{ name: 'Nest', purges: ['purge'] }],
+    run(_spec, command, answers = {}) {
+      const action = command.action;
+      if (action.kind !== 'delete' && action.kind !== 'restore' && action.kind !== 'deadline') throw new Error(`nest runs no ${action.kind}`);
+      const { key } = action;
+      // Read under a lock, so the batch walks again before it writes.
+      const held = answers.locks?.length ?? 0;
+      if (held === 0) return { lock: [`Nest/${key}`] };
+      const deleted = action.kind === 'delete' ? {} : { deleted: true };
+      const requests: CoreReadRequest[] = [{ kind: 'row', type, key, ...deleted }, { kind: 'below', type, field: 'parentId', key, depth: 64, limit: 5001, ...deleted }];
+      const found = requests.map(request => (answers.reads ?? []).find(read => read.held === held && JSON.stringify(read.request) === JSON.stringify(request))?.answer);
+      const [own, below] = found;
+      if (own === undefined || below === undefined) return { read: requests };
+      const row = 'row' in own ? own.row : null;
+      if (row === null) return { done: { refused: { code: 'not_found', status: 404, class: 'EngineError', message: `${type} ${key} does not exist` } } };
+      const rows = [{ key, row }, ...('linked' in below ? below.linked.rows : [])];
+      const fenced = (each: (typeof rows)[number]) => ({ type, key: each.key, expectedVersion: each.row.version });
+      const ref = { row: { type, key }, ...PURGE };
+      const writes: CoreRowWrite[] =
+        action.kind === 'restore'
+          ? rows.map(each => ({ kind: 'restore', ...fenced(each), own: {}, owned: {} }))
+          : [...rows].reverse().map(each => ({ kind: action.kind === 'delete' ? 'delete' : 'purge', ...fenced(each) }));
+      const deadlines = action.kind === 'delete' ? [{ kind: 'arm' as const, ...ref, at: command.now, payload: null }] : action.kind === 'restore' ? [{ kind: 'clear' as const, ...ref }] : [];
+      return { done: { changed: { rows: writes, subRows: [], events: [], deadlines, result: null } } };
+    },
+  };
+  let batches = 0;
+  let largest = 0;
+  const counted: SqlDatabase = {
+    ...db,
+    prepare: sql => db.prepare(sql),
+    batch: statements => {
+      batches++;
+      for (const each of statements) largest = Math.max(largest, (each as StandInStatement).values.length);
+      return db.batch(statements);
+    },
+  };
+  const host: RulesHost = {
+    core,
+    layout: {
+      types: {
+        Page: {
+          type,
+          table: 'page',
+          key: { field: 'id', column: 'id', type: 'string' },
+          version: '_version',
+          live: { column: 'deleted_at' },
+          own: [{ field: 'parentId', column: 'parent_id', type: 'string' }],
+          uses: [{ id: 'Nest', behavior: 'Nest', fields: [], operations: [] }],
+          deadlines: { queue: 'PageDeadline', table: 'page_deadline_queue', rowKey: 'row_key', use: 'use_id', name: 'name', at: 'at', payload: 'payload' },
+          spec: { name: type, uses: [{ behavior: 'Nest', anchor: 'type' }] },
+        },
+      },
+    },
+    store: sqliteRulesStore(counted),
+  };
+  const caller: CoreCaller = { subject: ALICE, permissions: [] };
+  const count = async (where: string) => Number((await db.prepare(`SELECT COUNT(*) AS n FROM page WHERE ${where}`).first<{ n: number }>())!.n);
+  const softDelete = () => ({ deleted_at: new Date().toISOString(), deleted_by: ALICE });
+
+  await runDelete(host, type, 'root', caller, { softDelete: softDelete() });
+  check((await count('deleted_at IS NOT NULL AND deleted_by IS NOT NULL')) === 1001 && batches === 1, `a delete takes a thousand rows in one batch: ${batches}`);
+  await runRestore(host, type, 'root', caller, { restoreClears: ['deleted_by'] });
+  check((await count('deleted_at IS NULL AND deleted_by IS NULL AND _version = 3')) === 1001 && batches === 2, `a restore brings them back in one batch: ${batches}`);
+  await runDelete(host, type, 'root', caller, { softDelete: softDelete() });
+  const { at } = (await db.prepare('SELECT at FROM page_deadline_queue').first<{ at: number }>())!;
+  const ran = await runDeadline(host, type, { key: 'root', ...PURGE, at, payload: null }, caller);
+  check(ran.ran && (await count('1 = 1')) === 0 && batches === 4, `a purge deletes them for good in one batch: ${batches}`);
+  check((await db.prepare('SELECT 1 FROM page_deadline_queue').all()).results.length === 0, "a purge spends its row's message");
+  check(largest <= 100, `a statement binds no more than D1 takes: ${largest}`);
+}
 
 /**
  * fixture-notifications-db's notifier on D1 (D153, D189): an event raised

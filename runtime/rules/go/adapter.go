@@ -35,6 +35,20 @@ import (
 // write it does not know (the core's enums are open) refuses the command as
 // internal.
 //
+// A soft-deletable table's deleted rows are the core's to read and write
+// too (#1360). A row read, and a walk below a row, asks for the soft-deleted
+// ones in place of the live with Deleted; a walk above or below a row by an
+// own field that holds the key of a row of the same type (readWalk) is one
+// recursive statement, whose rows the caller's filter leaves out hide none
+// beyond them. A delete, a restore (RunRestore) and a purge write every row
+// the change set names, those a use takes along with the command's own among
+// them: each delete of the command's type takes the caller's soft-delete
+// stamp, a restore clears it, and a purge deletes a soft-deleted row for
+// good. A deadline that purges stays armed on the row a soft delete keeps,
+// and a worker runs it on that row, so nothing here asks for a live row
+// first; on a row that is live again, or gone, the core answers no change
+// and the message is spent.
+//
 // A change set's events, those a behavior emits about a row (Cx::emit,
 // D104), are written to their row's table's event queue (the layout's
 // Events) in the unit, after the sub-table rows, each with the command's
@@ -48,7 +62,8 @@ import (
 // for each use's declared tables, and its deadlines messages of the
 // table's deadline queue (D103): an arm replaces the live message of its
 // row, use and name, a clear deletes it, and a row's delete deletes all of
-// its messages and, hard, its sub-table rows. A deadline command spends
+// its messages but those its own change set arms and, hard, its sub-table
+// rows. A deadline command spends
 // the arming it runs in the unit that applies its change set, right after
 // the row writes and before the deadline changes, so a deadline the fired
 // command arms again survives it: a worker's run (RunDeadline with a
@@ -114,7 +129,9 @@ type Host struct {
 	// a message its worker should not wait for its next start to find,
 	// each once: the event queue of each event, the deadline queue of each
 	// deadline armed due within WakeHorizon of the command's time, and the
-	// change queue of each row it wrote, whose trigger writes the message.
+	// change queue of each row it wrote, every row a delete or a restore
+	// took along among them, whose trigger writes the message, and the
+	// search queue of each, a purge's alone (#1360).
 	// The generated ORM gives the function its OnEnqueue was given, the
 	// HTTP runtime's wake.Notifier's Enqueued, which sends a queue's at
 	// most once in five seconds. It returns at once and fails nothing. Nil
@@ -127,6 +144,13 @@ type Host struct {
 	// typeName to rows ctx's caller may read by the read table's @audience and
 	// row access rules. Nil applies no extra filter.
 	ReadFilter func(ctx context.Context, typeName string, args *[]any, offset int) ([]string, error)
+	// WriteFilter is ReadFilter for a read of what the caller may write
+	// (ReadRequest.Write beside AsCaller, #1360): the rows a delete or a
+	// restore of the caller's reaches. A host that sets a ReadFilter and no
+	// WriteFilter refuses such a read as internal, since it cannot tell a
+	// row the caller may read from one it may write; a host with neither
+	// answers every row.
+	WriteFilter func(ctx context.Context, typeName string, args *[]any, offset int) ([]string, error)
 	// PersistReceipt persists an accepted governance decision receipt inside
 	// the caller's transaction right after the change set applies (#925).
 	PersistReceipt func(ctx context.Context, receipt DecisionReceiptRecord) error
@@ -194,12 +218,19 @@ type ExecuteOptions struct {
 	// NowColumns are the columns an update of the command's own row sets
 	// to the database's clock (stampNow), after its own columns: the
 	// updatedAt a repository stamps, which then comes from the clock its
-	// insert's default read, whatever the host's says.
+	// insert's default read, whatever the host's says. A restore sets them
+	// when it writes an own field of the row (#1360).
 	NowColumns []string
-	// SoftDelete are the columns a delete of the command's own row sets in
-	// place of deleting it, by column, as the store binds them, fenced on
-	// the version as the delete would be.
+	// SoftDelete are the columns a delete of a row of the command's type
+	// sets in place of deleting it, by column, as the store binds them,
+	// fenced on the version as the delete would be. Every row the command
+	// deletes takes them, the ones its own row takes along too (#1360), so
+	// all of them hold one time.
 	SoftDelete map[string]any
+	// RestoreClears are the columns a restore clears beside the layout's
+	// deletedAt (#1360): the deletedBy a repository's delete stamped, on
+	// every row the command restores. Nil for none.
+	RestoreClears []string
 	// Preconditions are the caller's preconditions (D16, D104), each use's
 	// entry by its use id, added to the command's own, an entry here
 	// standing in for the command's of the same use, as TypeScript's and
@@ -207,10 +238,11 @@ type ExecuteOptions struct {
 	// gives an update, a delete, a restore or an operation. The core refuses any other
 	// command that presents one.
 	Preconditions Preconditions
-	// ExpectedVersion, when non-nil, fences an update or delete of the
-	// command's own row on that _version: Execute returns ErrVersionConflict
-	// when the live row exists at another version, and the core's not_found
-	// refusal when no live row holds the key.
+	// ExpectedVersion, when non-nil, fences an update, a delete or a
+	// restore of the command's own row on that _version: Execute returns
+	// ErrVersionConflict when the live row, or for a restore the
+	// soft-deleted one (#1360), exists at another version, and the core's
+	// not_found refusal when no such row holds the key.
 	ExpectedVersion *int64
 	// ListOps are concurrent-safe list deltas on an update command, by own
 	// field name (#814): each entry's additions, removals and optional
@@ -319,8 +351,8 @@ func executeWithSpend(ctx context.Context, host Host, typeName string, command C
 		return nil, err
 	}
 	if opts.ExpectedVersion != nil {
-		if run.Action.Kind != ActionUpdate && run.Action.Kind != ActionDelete {
-			return nil, Internal("expected version check is only supported on update and delete commands")
+		if run.Action.Kind != ActionUpdate && run.Action.Kind != ActionDelete && run.Action.Kind != ActionRestore {
+			return nil, Internal("expected version check is only supported on update, delete and restore commands")
 		}
 		if table.Version == "" {
 			return nil, Internal("expected version check requires a version column on %s", typeName)
@@ -364,7 +396,7 @@ func executeWithSpend(ctx context.Context, host Host, typeName string, command C
 			}
 			return nil, busyOr(err, typeName, run, attempt)
 		}
-		fences, err := fencesOf(host, reads)
+		fences, err := fencesOf(ctx, host, reads)
 		if err != nil {
 			return nil, err
 		}
@@ -423,7 +455,8 @@ func executeWithSpend(ctx context.Context, host Host, typeName string, command C
 // behavior or search worker (D145, D151, D155): each event, on its row's
 // table's event queue; each deadline it armed due within WakeHorizon of now,
 // on its table's deadline queue; each row it wrote, on its table's change
-// queue and search indexing queue; and each sub-table row it wrote whose
+// queue and search indexing queue, a purge on the search queue alone, since
+// the delete before it was heard already (#1360); and each sub-table row it wrote whose
 // sub-table carries a search indexing queue (Comments messages). Each queue
 // is qualified with "<database>/<queue>" when the layout names a database,
 // and named once.
@@ -457,7 +490,7 @@ func wakeQueues(host Host, changes *ChangeSet, now int64) {
 			continue
 		}
 		if t := table(row.Type); t != nil {
-			if t.Changes != nil {
+			if t.Changes != nil && row.Kind != RowPurge {
 				queues = append(queues, qualify(t.Changes.Queue))
 			}
 			if t.SearchQueue != "" {
@@ -481,11 +514,11 @@ func wakeQueues(host Host, changes *ChangeSet, now int64) {
 			}
 		}
 	}
-	var woken []string
+	woken := map[string]bool{}
 	for _, queue := range queues {
-		if !slices.Contains(woken, queue) {
+		if !woken[queue] {
 			host.Wake(queue)
-			woken = append(woken, queue)
+			woken[queue] = true
 		}
 	}
 }
@@ -659,10 +692,30 @@ func RunUpdate(ctx context.Context, host Host, typeName, key string, patch map[s
 	return err
 }
 
-// RunDelete deletes a row through the core, its uses' guards run;
-// opts.SoftDelete stamps it deleted in place of deleting it.
+// RunDelete deletes a row through the core, with the rows its uses take
+// along (#1360), their guards run; opts.SoftDelete stamps each deleted in
+// place of deleting it.
 func RunDelete(ctx context.Context, host Host, typeName, key string, caller Caller, opts *ExecuteOptions) error {
 	_, err := Execute(ctx, host, typeName, commandOf(host, caller, Action{Kind: ActionDelete, Key: key}), opts)
+	return err
+}
+
+// RunRestore restores a soft-deleted row through the core (#1360), with the
+// rows its uses bring back along with it, their guards run: each has the
+// layout's deletedAt and opts.RestoreClears cleared, and the command's own
+// row takes patch, a merge patch as an update's (the row's new parent, when
+// its own is not live; nil for none). A key that holds no soft-deleted row,
+// a live row's among them, is refused as not_found.
+func RunRestore(ctx context.Context, host Host, typeName, key string, patch map[string]any, caller Caller, opts *ExecuteOptions) error {
+	action := Action{Kind: ActionRestore, Key: key}
+	if len(patch) > 0 {
+		encoded, err := encodeValues(patch)
+		if err != nil {
+			return fmt.Errorf("rules: encode the patch of %s %s: %w", typeName, key, err)
+		}
+		action.Patch = encoded
+	}
+	_, err := Execute(ctx, host, typeName, commandOf(host, caller, action), opts)
 	return err
 }
 
@@ -712,7 +765,7 @@ func PrepareCreate(ctx context.Context, host Host, typeName string, own map[stri
 	if !alone || len(changes.SubRows) > 0 || len(changes.SharedRows) > 0 || len(changes.Events) > 0 || len(changes.Deadlines) > 0 {
 		return nil, Internal("an upsert of %s inserts the row a create of the core gives it, and that create writes more than the row; create the row with a create of its own", typeName)
 	}
-	fences, err := fencesOf(host, reads)
+	fences, err := fencesOf(ctx, host, reads)
 	if err != nil {
 		return nil, err
 	}
@@ -737,34 +790,40 @@ func ReadRow(ctx context.Context, host Host, typeName, key string) (*Row, error)
 	if err != nil {
 		return nil, err
 	}
-	return readRow(ctx, host.Store, table, key)
+	return readRow(ctx, host, table, ReadRequest{Kind: ReadKindRow, Type: typeName, Key: key})
 }
 
-func readRow(ctx context.Context, store Store, table *Table, key string) (*Row, error) {
-	return readRowKept(ctx, store, table, key, nil)
-}
-
-// readRowKept is readRow with a caller's read filter (Host.ReadFilter): a
-// row read as its caller (ReadRequest.AsCaller, e.g., a Comments ref
-// block's row) is the row when the filter keeps it, and none for one it
-// does not, as for a key the table holds no row of. A nil filter keeps
-// every row.
-func readRowKept(ctx context.Context, store Store, table *Table, key string, readFilter func(context.Context, string, *[]any, int) ([]string, error)) (*Row, error) {
+// readRow answers a row read. One read as its caller (AsCaller, e.g., a
+// Comments ref block's row) is the row when the caller may read it
+// (Host.ReadFilter), or with Write may write it (Host.WriteFilter, #1360),
+// and none when it may not, as for a key the table holds no row of. With
+// Deleted the row is a soft-deleted one in place of a live one, and none
+// for a table that keeps none.
+func readRow(ctx context.Context, host Host, table *Table, request ReadRequest) (*Row, error) {
+	store, key := host.Store, request.Key
+	state := live(table)
+	if request.Deleted {
+		if table.Live == nil {
+			return nil, nil
+		}
+		var err error
+		if state, err = softDeleted(table); err != nil {
+			return nil, err
+		}
+	}
 	dialect := store.Dialect()
 	bound, err := keyValue(table, key)
 	if err != nil {
 		return nil, err
 	}
 	values := []any{bound}
-	where := fmt.Sprintf("%s = %s%s", quote(table.Key.Column), placeholder(dialect, 1), live(table))
-	if readFilter != nil {
-		extra, err := readFilter(ctx, table.Type, &values, len(values))
-		if err != nil {
-			return nil, err
-		}
-		for _, condition := range extra {
-			where += " AND (" + condition + ")"
-		}
+	where := fmt.Sprintf("%s = %s%s", quote(table.Key.Column), placeholder(dialect, 1), state)
+	extra, err := callerConditions(ctx, host, request, &values)
+	if err != nil {
+		return nil, err
+	}
+	for _, condition := range extra {
+		where += " AND (" + condition + ")"
 	}
 	text := fmt.Sprintf("SELECT %s FROM %s WHERE %s", strings.Join(rowSelect(table), ", "), quote(table.Table), where)
 	rows, err := store.Query(ctx, text, values...)
@@ -983,8 +1042,8 @@ func keyOfCommand(command Command) string {
 	return ""
 }
 
-// refuseOwnedWrites refuses a create or an update whose own fields name a
-// field a behavior owns under its field's IR name (statusEnteredAt), as
+// refuseOwnedWrites refuses a create, an update or a restore whose own
+// fields name a field a behavior owns under its field's IR name (statusEnteredAt), as
 // the core refuses one that names a field anchor's own field (rule owned):
 // only the behavior's operations change it. The anchor field itself is
 // left to the core, which refuses it in its own words.
@@ -997,6 +1056,8 @@ func refuseOwnedWrites(table *Table, command Command) error {
 	case ActionUpdate:
 		own = command.Action.Patch
 		listOps = command.Action.ListOps
+	case ActionRestore:
+		own = command.Action.Patch
 	default:
 		return nil
 	}
@@ -1048,6 +1109,9 @@ func refuseOwnedWrites(table *Table, command Command) error {
 func settle(ctx context.Context, host Host, core Core, spec TypeSpec, command Command, expectedVersion *int64) (*ChangeSet, []Answered, error) {
 	var reads []Answered
 	var locks []string
+	// Where the requests alike in their main members stand in reads: a
+	// delete that takes a thousand rows along asks for some of each (#1360).
+	known := map[string][]int{}
 	for round := 0; round < MaxRounds; round++ {
 		step, err := core.Run(spec, command, Answers{Reads: reads, Locks: locks})
 		if err != nil {
@@ -1079,7 +1143,8 @@ func settle(ctx context.Context, host Host, core Core, spec TypeSpec, command Co
 				}
 				answered := Answered{Request: request, Answer: answer, Held: len(locks), rawSubRows: rawSubRows}
 				replaced := false
-				for i := range reads {
+				like := strings.Join([]string{string(request.Kind), request.Type, request.Key, request.UseID, request.Table, request.Value, request.After}, "\x00")
+				for _, i := range known[like] {
 					if sameRequest(reads[i].Request, request) {
 						reads[i] = answered
 						replaced = true
@@ -1087,6 +1152,7 @@ func settle(ctx context.Context, host Host, core Core, spec TypeSpec, command Co
 					}
 				}
 				if !replaced {
+					known[like] = append(known[like], len(reads))
 					reads = append(reads, answered)
 				}
 			}
@@ -1166,18 +1232,11 @@ func jsonText(value any) string {
 func answerOf(ctx context.Context, host Host, request ReadRequest) (Answer, *rawSubRowsCapture, error) {
 	switch request.Kind {
 	case ReadKindRow:
-		if request.Write || request.Deleted {
-			return Answer{}, nil, Internal("the adapter answers no read of this kind: %s", jsonText(request))
-		}
 		table := host.Layout.Types[request.Type]
 		if table == nil {
 			return Answer{Kind: ReadKindRow}, nil, nil
 		}
-		var readFilter func(context.Context, string, *[]any, int) ([]string, error)
-		if request.AsCaller {
-			readFilter = host.ReadFilter
-		}
-		row, err := readRowKept(ctx, host.Store, table, request.Key, readFilter)
+		row, err := readRow(ctx, host, table, request)
 		if err != nil {
 			return Answer{}, nil, err
 		}
@@ -1305,6 +1364,12 @@ func answerOf(ctx context.Context, host Host, request ReadRequest) (Answer, *raw
 			return Answer{}, nil, err
 		}
 		return Answer{Kind: ReadKindLinked, Linked: neighbor}, nil, nil
+	case ReadKindAbove, ReadKindBelow:
+		walked, err := readWalk(ctx, host, request)
+		if err != nil {
+			return Answer{}, nil, err
+		}
+		return Answer{Kind: ReadKindLinked, Linked: walked}, nil, nil
 	default:
 		return Answer{}, nil, Internal("the adapter answers no read of this kind: %s", jsonText(request))
 	}
@@ -1316,17 +1381,32 @@ func answerOf(ctx context.Context, host Host, request ReadRequest) (Answer, *raw
 // absent is still absent, a table read to have rows still has them or
 // still none, each multi-row page read (linked, holding, rows) still holds
 // the exact page read with each returned row at its version and no phantom
-// inserts before its end, and each sub-table read of a behavior that
-// writes beside its rows still holds the exact sub-rows and values read. A
+// inserts before its end, a walk above or below a row still answers the
+// same rows at the same versions (walkFence, #1360), and each sub-table read
+// of a behavior that writes beside its rows still holds the exact sub-rows and values read. A
 // read of a type the layout lacks, or of a spec, answers from the layout
 // and needs none. Answers made before the latest lock are asked for again,
 // so a command that takes a lock decides on reads made under it alone.
-func fencesOf(host Host, reads []Answered) ([]Statement, error) {
+func fencesOf(ctx context.Context, host Host, reads []Answered) ([]Statement, error) {
 	if host.Store.Locks() != LocksFenced {
 		return nil, nil
 	}
 	dialect := host.Store.Dialect()
 	var fences []Statement
+	// The rows read under a lock, whose versions the checks below hold: one a
+	// row read asked for, and each a walk answered (#1360).
+	heldRows := map[rowID]bool{}
+	for _, read := range reads {
+		switch {
+		case read.Held == 0:
+		case read.Request.Kind == ReadKindRow:
+			heldRows[rowID{read.Request.Type, read.Request.Key}] = true
+		case (read.Request.Kind == ReadKindAbove || read.Request.Kind == ReadKindBelow) && read.Answer.Linked != nil:
+			for _, keyed := range read.Answer.Linked.Rows {
+				heldRows[rowID{read.Request.Type, keyed.Key}] = true
+			}
+		}
+	}
 	for _, read := range reads {
 		if read.Held == 0 || read.Request.Kind == ReadKindSpec || read.Request.Kind == ReadKindComposing || read.Request.Kind == ReadKindPermissions {
 			continue
@@ -1343,7 +1423,25 @@ func fencesOf(host Host, reads []Answered) ([]Statement, error) {
 			// its group's ends row), so it is refused rather than left
 			// unchecked (#1316).
 			return nil, Internal("a neighbor read under a lock of rows of %s cannot be checked when the command writes on a store that holds no lock (D103)", table.Type)
+		case (read.Request.Kind == ReadKindAbove || read.Request.Kind == ReadKindBelow) && read.Answer.Linked != nil:
+			walked, err := walkFence(ctx, host, table, read.Request, read.Answer.Linked)
+			if err != nil {
+				return nil, err
+			}
+			fences = append(fences, walked...)
 		case read.Request.Kind == ReadKindRow && read.Answer.Kind == ReadKindRow:
+			state := live(table)
+			if read.Request.Deleted {
+				// A table with no soft delete holds no deleted row, whatever
+				// is written.
+				if table.Live == nil {
+					continue
+				}
+				var err error
+				if state, err = softDeleted(table); err != nil {
+					return nil, err
+				}
+			}
 			key, err := keyValue(table, read.Request.Key)
 			if err != nil {
 				return nil, err
@@ -1356,17 +1454,17 @@ func fencesOf(host Host, reads []Answered) ([]Statement, error) {
 				if read.Request.AsCaller {
 					continue
 				}
-				found := fmt.Sprintf("SELECT 1 FROM %s WHERE %s = %s%s", quote(table.Table), quote(table.Key.Column), placeholder(dialect, 1), live(table))
+				found := fmt.Sprintf("SELECT 1 FROM %s WHERE %s = %s%s", quote(table.Table), quote(table.Key.Column), placeholder(dialect, 1), state)
 				fences = append(fences, Statement{Text: "NOT EXISTS (" + found + ")", Values: []any{key}, Check: true})
 				continue
 			}
 			if table.Version == "" {
 				// A table the layout holds read-only (D152) is read at version 0.
-				found := fmt.Sprintf("SELECT 1 FROM %s WHERE %s = %s%s", quote(table.Table), quote(table.Key.Column), placeholder(dialect, 1), live(table))
+				found := fmt.Sprintf("SELECT 1 FROM %s WHERE %s = %s%s", quote(table.Table), quote(table.Key.Column), placeholder(dialect, 1), state)
 				fences = append(fences, Statement{Text: "EXISTS (" + found + ")", Values: []any{key}, Check: true})
 				continue
 			}
-			found := fmt.Sprintf("SELECT 1 FROM %s WHERE %s = %s AND %s = %s%s", quote(table.Table), quote(table.Key.Column), placeholder(dialect, 1), quote(table.Version), placeholder(dialect, 2), live(table))
+			found := fmt.Sprintf("SELECT 1 FROM %s WHERE %s = %s AND %s = %s%s", quote(table.Table), quote(table.Key.Column), placeholder(dialect, 1), quote(table.Version), placeholder(dialect, 2), state)
 			fences = append(fences, Statement{Text: "EXISTS (" + found + ")", Values: []any{key, read.Answer.Row.Version}, Check: true})
 		case read.Request.Kind == ReadKindHasRows && read.Answer.Kind == ReadKindHasRows:
 			rows := "SELECT 1 FROM " + quote(table.Table)
@@ -1408,14 +1506,7 @@ func fencesOf(host Host, reads []Answered) ([]Statement, error) {
 			// which moves its version, so the check of the row's own read
 			// under the lock holds them too (Stock's records, Calendar's
 			// bookings, D103's step 4).
-			rowHeld := false
-			for _, other := range reads {
-				if other.Held > 0 && other.Request.Kind == ReadKindRow && other.Request.Type == read.Request.Type && other.Request.Key == read.Request.Key {
-					rowHeld = true
-					break
-				}
-			}
-			if !rowHeld {
+			if !heldRows[rowID{read.Request.Type, read.Request.Key}] {
 				return nil, Internal("a read under a lock of sub-table rows of %s %s is held to its row's version, and the run read no row of it under the lock (D103)", read.Request.Type, read.Request.Key)
 			}
 		case read.Request.Kind == ReadKindCount && read.Answer.Kind == ReadKindCount:
@@ -1816,31 +1907,72 @@ func live(table *Table) string {
 }
 
 // statementsOf is the statements of a change set, in the unit's order
-// (D103). First its row writes: a create's insert of its key, own fields
-// and owned columns, an update's set of the patch's own columns, its owned
-// columns and the next version where the row is live and at the version
-// expected, a delete where the row is live and at the version expected (a
-// soft delete's set of opts.SoftDelete for the command's own row), each
-// fenced to change one row, and a gone row's deletes of what no row of its
-// key keeps (goneStatements). Then a deadline command's spend of its
-// arming (claim's message, or the message armed at the time it names), or
-// a change command's of claim's message; the sub-table row writes; the
-// events, each a message of its row's table's event queue (D104); the
-// deadline changes; and for each row deleted its deadline messages and,
-// hard, its sub-table rows. A sub-table row write or a deadline change of
-// a row the change set deletes is left out, and each sub-table row write
-// is held to change one row; a deleted row's events are written. The
-// command's own row binds its own columns from opts.OwnColumns when the
-// caller encoded them, and an update of it sets opts.NowColumns to the
-// database's clock; an update of another row's columns sets its table's
-// UpdatedAt to that clock (#818). A create of a key the table holds is refused as
-// conflict; an event of a row whose table keeps no event queue, and a kind
-// of write the adapter does not know, refuse the command as internal.
+// (D103). First its row writes, in the change set's order: a create's
+// insert of its key, own fields and owned columns, an update's set of the
+// patch's own columns, its owned columns and the next version where the row
+// is live and at the version expected, a delete where the row is live and at
+// the version expected (for a row of the command's type a soft delete's set
+// of opts.SoftDelete and the owned fields that land with it), a restore's
+// set and a purge's delete where the row is soft-deleted and at the version
+// expected (#1360), each fenced to change the rows it names, rows written
+// alike together (heldWrite), and a gone row's deletes of what no row of its
+// key keeps (goneStatements). Then a deadline command's spend of its arming
+// (claim's message, or the message armed at the time it names), or a change
+// command's of claim's message; the sub-table row writes; the events, each a
+// message of its row's table's event queue (D104); for each row deleted its
+// deadline messages and, on a hard delete and a purge, its sub-table rows;
+// and last the deadline changes, so the deadline that purges a soft-deleted
+// row stays armed (#1360). A sub-table row write of a row the change set
+// deletes is left out, and so is a deadline change of one deleted for good
+// and a clear of a soft-deleted one's; each sub-table row write is held to
+// change one row; a deleted row's events are written. The command's own row
+// binds its own columns from opts.OwnColumns when the caller encoded them,
+// and an update of it sets opts.NowColumns to the database's clock; an
+// update of another row's columns sets its table's UpdatedAt to that clock
+// (#818). A create of a key the table holds is refused as conflict; an event
+// of a row whose table keeps no event queue, and a kind of write the adapter
+// does not know, refuse the command as internal.
 func statementsOf(ctx context.Context, host Host, typeName string, command Command, changes *ChangeSet, opts *ExecuteOptions, spend Statement) ([]Statement, error) {
 	dialect := host.Store.Dialect()
 	commandKey := keyOfCommand(command)
 	var statements []Statement
+	// The rows the change set deletes, purges among them, in its order, and
+	// whether each delete is for good.
 	var deleted []deletedRow
+	hard := map[rowID]bool{}
+	remove := func(table *Table, key any, wire string, forGood bool) {
+		id := rowID{table.Type, wire}
+		if _, twice := hard[id]; !twice {
+			deleted = append(deleted, deletedRow{table: table, key: key, hard: forGood})
+		}
+		hard[id] = forGood
+	}
+	// pending is the held write the last row write made or joined, whose
+	// statements come when a row is written otherwise.
+	var pending *heldWrite
+	flush := func() error {
+		if pending == nil {
+			return nil
+		}
+		held, err := pending.statements(dialect)
+		if err != nil {
+			return err
+		}
+		statements = append(statements, held...)
+		pending = nil
+		return nil
+	}
+	hold := func(write *heldWrite) error {
+		if pending != nil && pending.alike(write) {
+			pending.rows = append(pending.rows, write.rows...)
+			return nil
+		}
+		if err := flush(); err != nil {
+			return err
+		}
+		pending = write
+		return nil
+	}
 	// A shared table's rows first (D103's step 4): a concurrent writer that
 	// moved one, or inserted it first, moves the unit here, before a row
 	// write that a uniqueness over what the shared row counts (a label)
@@ -1868,6 +2000,13 @@ func statementsOf(ctx context.Context, host Host, typeName string, command Comma
 		var encoded map[string]any
 		if mine {
 			encoded = opts.OwnColumns
+		}
+		switch write.Kind {
+		case RowDelete, RowRestore, RowPurge:
+		default:
+			if err := flush(); err != nil {
+				return nil, err
+			}
 		}
 		switch write.Kind {
 		case RowCreate:
@@ -1956,49 +2095,61 @@ func statementsOf(ctx context.Context, host Host, typeName string, command Comma
 			if write.Key == nil {
 				return nil, Internal("a delete of %s reached the adapter without a key", write.Type)
 			}
-			if len(write.Owned) > 0 {
-				return nil, Internal("the adapter takes no row write of this kind: %s", rawOrJSON(write))
-			}
-			if mine && opts.SoftDelete != nil {
-				soft := sortedAssignments(opts.SoftDelete)
-				sets := make([]string, 0, len(soft)+1+len(table.Fences))
-				assignedCols := make(map[string]bool, len(soft))
-				for _, a := range soft {
-					sets = append(sets, quote(a.column)+" = "+bind(a.value))
-					assignedCols[a.column] = true
-				}
-				sets = append(sets, versionBump(table)...)
-				sets = append(sets, fenceBumps(table.Fences, assignedCols, len(sets) > 0)...)
-				where, err := fencedWhere(table, *write.Key, write.ExpectedVersion, bind)
-				if err != nil {
-					return nil, err
-				}
-				statements = append(statements, Statement{
-					Text:   fmt.Sprintf("UPDATE %s SET %s WHERE %s", quote(table.Table), strings.Join(sets, ", "), where),
-					Values: values,
-					Expect: 1,
-				})
-				deleted = append(deleted, deletedRow{table: table, key: *write.Key})
-				continue
-			}
-			where, err := fencedWhere(table, *write.Key, write.ExpectedVersion, bind)
+			key, err := keyValue(table, *write.Key)
 			if err != nil {
 				return nil, err
 			}
-			statements = append(statements, Statement{
-				Text:   fmt.Sprintf("DELETE FROM %s WHERE %s", quote(table.Table), where),
-				Values: values,
-				Expect: 1,
-			})
-			deleted = append(deleted, deletedRow{table: table, key: *write.Key, hard: true})
+			rows := []heldRow{{key: key, version: write.ExpectedVersion}}
+			// Every row of the command's type takes the stamp, the rows its
+			// own takes along too, so one delete is one time (#1360).
+			if write.Type != typeName || opts.SoftDelete == nil {
+				if err := hold(&heldWrite{table: table, rows: rows}); err != nil {
+					return nil, err
+				}
+				remove(table, key, *write.Key, true)
+				continue
+			}
+			owned, err := ownedColumns(table, dialect, write.Owned)
+			if err != nil {
+				return nil, err
+			}
+			sets := heldSets(table, assignedSets(append(sortedAssignments(opts.SoftDelete), owned...)))
+			if err := hold(&heldWrite{table: table, sets: sets, rows: rows}); err != nil {
+				return nil, err
+			}
+			remove(table, key, *write.Key, false)
+		case RowRestore:
+			if write.Key == nil {
+				return nil, Internal("a restore of %s reached the adapter without a key", write.Type)
+			}
+			key, err := keyValue(table, *write.Key)
+			if err != nil {
+				return nil, err
+			}
+			sets, err := restoredSets(table, dialect, command, write, mine, write.Type == typeName, opts)
+			if err != nil {
+				return nil, err
+			}
+			if err := hold(&heldWrite{table: table, sets: sets, deleted: true, rows: []heldRow{{key: key, version: write.ExpectedVersion}}}); err != nil {
+				return nil, err
+			}
+		case RowPurge:
+			if write.Key == nil {
+				return nil, Internal("a purge of %s reached the adapter without a key", write.Type)
+			}
+			key, err := keyValue(table, *write.Key)
+			if err != nil {
+				return nil, err
+			}
+			if err := hold(&heldWrite{table: table, deleted: true, rows: []heldRow{{key: key, version: write.ExpectedVersion}}}); err != nil {
+				return nil, err
+			}
+			remove(table, key, *write.Key, true)
 		case RowGone:
 			if write.Key == nil {
 				return nil, Internal("a gone row of %s reached the adapter without a key", write.Type)
 			}
-			if len(write.Keeps) > 0 {
-				return nil, Internal("the adapter takes no row write of this kind: %s", rawOrJSON(write))
-			}
-			gone, err := goneStatements(table, dialect, *write.Key)
+			gone, err := goneStatements(table, dialect, *write.Key, write.Keeps)
 			if err != nil {
 				return nil, err
 			}
@@ -2007,13 +2158,16 @@ func statementsOf(ctx context.Context, host Host, typeName string, command Comma
 			return nil, Internal("the adapter takes no row write of this kind: %s", rawOrJSON(write))
 		}
 	}
-	gone := func(row RowRef) bool {
-		for _, d := range deleted {
-			if row.is(d.table.Type, d.key) {
-				return true
-			}
+	if err := flush(); err != nil {
+		return nil, err
+	}
+	// gone reports whether the change set deletes the row, and for good.
+	gone := func(row RowRef) (gone, forGood bool) {
+		if row.Key == nil {
+			return false, false
 		}
-		return false
+		forGood, gone = hard[rowID{row.Type, *row.Key}]
+		return gone, forGood
 	}
 
 	if spend.Text != "" {
@@ -2021,7 +2175,7 @@ func statementsOf(ctx context.Context, host Host, typeName string, command Comma
 	}
 
 	for _, write := range changes.SubRows {
-		if gone(write.Row) {
+		if gone, _ := gone(write.Row); gone {
 			continue
 		}
 		statement, err := subRowStatement(host.Layout, dialect, write)
@@ -2041,54 +2195,152 @@ func statementsOf(ctx context.Context, host Host, typeName string, command Comma
 		statements = append(statements, statement)
 	}
 
+	// The rows deleted, by table, so a thousand of them go in a few
+	// statements (#1360).
+	type keys struct {
+		table     *Table
+		all, hard []any
+	}
+	var byTable []*keys
+	for _, d := range deleted {
+		at := slices.IndexFunc(byTable, func(k *keys) bool { return k.table == d.table })
+		if at < 0 {
+			at = len(byTable)
+			byTable = append(byTable, &keys{table: d.table})
+		}
+		byTable[at].all = append(byTable[at].all, d.key)
+		if d.hard {
+			byTable[at].hard = append(byTable[at].hard, d.key)
+		}
+	}
+	for _, of := range byTable {
+		if queue := of.table.Deadlines; queue != nil {
+			statements = append(statements, deletesAmong(dialect, queue.Table, queue.RowKey, of.all)...)
+		}
+		// Deleted explicitly, since SQLite enforces no foreign key unless
+		// the connection turned it on. A soft-deleted row keeps its
+		// sub-table rows, its state for a restore, which no command reads
+		// while it is not live.
+		for _, use := range of.table.Uses {
+			for _, sub := range use.Tables {
+				statements = append(statements, deletesAmong(dialect, sub.Table, sub.Row, of.hard)...)
+			}
+		}
+	}
+
+	// Clears of one deadline that follow one another, which a restore writes
+	// for every row it brings back, go together (#1360).
+	var clears []any
+	var cleared DeadlineChange
+	var queue *Deadlines
+	flushClears := func() {
+		if len(clears) > 0 {
+			statements = append(statements, deletesAmong(dialect, queue.Table, queue.RowKey, clears, assignment{queue.Use, cleared.UseID}, assignment{queue.Name, cleared.Name})...)
+		}
+		clears = nil
+	}
 	for _, change := range changes.Deadlines {
-		if gone(change.Row) {
+		if gone, forGood := gone(change.Row); gone && (forGood || change.Kind != DeadlineArm) {
 			continue
 		}
+		if table := host.Layout.Types[change.Row.Type]; change.Kind == DeadlineClear && change.Row.Key != nil && table != nil && table.Deadlines != nil {
+			key, err := keyValue(table, *change.Row.Key)
+			if err != nil {
+				return nil, err
+			}
+			if len(clears) > 0 && (queue != table.Deadlines || cleared.UseID != change.UseID || cleared.Name != change.Name) {
+				flushClears()
+			}
+			queue, cleared = table.Deadlines, change
+			clears = append(clears, key)
+			continue
+		}
+		flushClears()
 		more, err := deadlineStatements(host.Layout, dialect, change)
 		if err != nil {
 			return nil, err
 		}
 		statements = append(statements, more...)
 	}
-
-	for _, d := range deleted {
-		key, err := keyValue(d.table, d.key)
-		if err != nil {
-			return nil, err
-		}
-		if queue := d.table.Deadlines; queue != nil {
-			statements = append(statements, Statement{
-				Text:   fmt.Sprintf("DELETE FROM %s WHERE %s = %s", quote(queue.Table), quote(queue.RowKey), placeholder(dialect, 1)),
-				Values: []any{key},
-				Expect: AnyRows,
-			})
-		}
-		if !d.hard {
-			// A soft-deleted row keeps its sub-table rows, its state for a
-			// restore, which no command reads while it is not live.
-			continue
-		}
-		// Deleted explicitly, since SQLite enforces no foreign key unless
-		// the connection turned it on.
-		for _, use := range d.table.Uses {
-			for _, sub := range use.Tables {
-				statements = append(statements, Statement{
-					Text:   fmt.Sprintf("DELETE FROM %s WHERE %s = %s", quote(sub.Table), quote(sub.Row), placeholder(dialect, 1)),
-					Values: []any{key},
-					Expect: AnyRows,
-				})
-			}
-		}
-	}
+	flushClears()
 	return statements, nil
 }
 
-// deletedRow is a row a change set deletes: its table, its key, and
-// whether the delete is hard (not a soft delete's stamp).
+// restoredSets are the sets of a restore's write (#1360): the row's own
+// fields it lands and its owned ones, the layout's deletedAt cleared, and
+// for a row of the command's type opts.RestoreClears. Only a restore that
+// writes an own field moves updatedAt: any other leaves the row as its
+// delete found it, as a repository's does.
+func restoredSets(table *Table, dialect Dialect, command Command, write RowWrite, mine, ofType bool, opts *ExecuteOptions) ([]heldSet, error) {
+	var encoded map[string]any
+	if mine {
+		encoded = restoredOwn(table, command, write.Own, opts.OwnColumns)
+	}
+	own, err := ownColumns(table, dialect, write.Own, encoded)
+	if err != nil {
+		return nil, err
+	}
+	owned, err := ownedColumns(table, dialect, write.Owned)
+	if err != nil {
+		return nil, err
+	}
+	stamps := len(own) > 0
+	sets := assignedSets(append(own, owned...))
+	if table.Live != nil {
+		sets = append(sets, heldSet{column: table.Live.Column, sql: "NULL"})
+	}
+	if ofType {
+		for _, column := range opts.RestoreClears {
+			sets = append(sets, heldSet{column: column, sql: "NULL"})
+		}
+	}
+	if stamps {
+		var columns []string
+		switch {
+		case mine:
+			columns = opts.NowColumns
+		case table.UpdatedAt != "":
+			columns = []string{table.UpdatedAt}
+		}
+		for _, column := range columns {
+			if !slices.ContainsFunc(sets, func(set heldSet) bool { return set.column == column }) {
+				sets = append(sets, heldSet{column: column, sql: stampNow(dialect)})
+			}
+		}
+	}
+	return heldSets(table, sets), nil
+}
+
+// restoredOwn is the caller's encoded columns of a restore, less those whose
+// field a behavior set otherwise (#1360): the patch a use lands on the row
+// it restores wins over the caller's own (a parent that is not live, set to
+// none), where an update's caller has no such rival.
+func restoredOwn(table *Table, command Command, own map[string]json.RawMessage, encoded map[string]any) map[string]any {
+	if encoded == nil || command.Action.Kind != ActionRestore {
+		return encoded
+	}
+	out := maps.Clone(encoded)
+	for _, column := range table.Own {
+		landed, ok := own[column.Field]
+		if !ok {
+			continue
+		}
+		if asked, ok := command.Action.Patch[column.Field]; !ok || !sameValue(landed, asked) {
+			delete(out, column.Column)
+		}
+	}
+	return out
+}
+
+// rowID names a row by its type and its key in the core's form.
+type rowID struct{ typeName, key string }
+
+// deletedRow is a row a change set deletes: its table, its key as its
+// column binds it, and whether the delete is hard (not a soft delete's
+// stamp).
 type deletedRow struct {
 	table *Table
-	key   string
+	key   any
 	hard  bool
 }
 
@@ -2121,10 +2373,20 @@ func versionBump(table *Table) []string {
 // or any update when Covers is empty and hasSets is true, unless the write
 // assigns the fence column itself.
 func fenceBumps(fences []Fence, assigned map[string]bool, hasSets bool) []string {
-	if len(fences) == 0 || !hasSets {
+	var bumps []string
+	for _, column := range fencesMoved(fences, assigned, hasSets) {
+		bumps = append(bumps, quote(column)+" = "+quote(column)+" + 1")
+	}
+	return bumps
+}
+
+// fencesMoved are the columns of the fences a write moves, as fenceBumps
+// sets them.
+func fencesMoved(fences []Fence, assigned map[string]bool, hasSets bool) []string {
+	if !hasSets {
 		return nil
 	}
-	var bumps []string
+	var moved []string
 	for _, fence := range fences {
 		if assigned[fence.Column] {
 			continue
@@ -2137,11 +2399,10 @@ func fenceBumps(fences []Fence, assigned map[string]bool, hasSets bool) []string
 			}
 		}
 		if covered {
-			q := quote(fence.Column)
-			bumps = append(bumps, q+" = "+q+" + 1")
+			moved = append(moved, fence.Column)
 		}
 	}
-	return bumps
+	return moved
 }
 
 // rawOrJSON is a row write as the core wrote it, for a message.
