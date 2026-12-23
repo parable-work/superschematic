@@ -1,0 +1,500 @@
+{
+  "limits": {
+    "maxBytes": 100000,
+    "maxLines": 1000,
+    "maxLineBytes": 2000
+  },
+  "files": [
+    {
+      "name": "a header and two rows",
+      "format": "csv",
+      "text": "handle,name\nada,Ada\ngrace,Grace\n",
+      "columns": [
+        "handle",
+        "name"
+      ],
+      "records": [
+        {
+          "n": 2,
+          "c": [
+            "ada",
+            "Ada"
+          ]
+        },
+        {
+          "n": 3,
+          "c": [
+            "grace",
+            "Grace"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "no line end at the end, and CRLF before it",
+      "format": "csv",
+      "text": "a,b\r\n1,2\r\n3,4",
+      "columns": [
+        "a",
+        "b"
+      ],
+      "records": [
+        {
+          "n": 2,
+          "c": [
+            "1",
+            "2"
+          ]
+        },
+        {
+          "n": 3,
+          "c": [
+            "3",
+            "4"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a byte order mark",
+      "format": "csv",
+      "text": "\ufeffa,b\n1,2\n",
+      "columns": [
+        "a",
+        "b"
+      ],
+      "records": [
+        {
+          "n": 2,
+          "c": [
+            "1",
+            "2"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a byte order mark before a quoted name that holds a comma",
+      "format": "csv",
+      "text": "\ufeff\"a,1\",b\n1,2\n",
+      "columns": [
+        "a,1",
+        "b"
+      ],
+      "records": [
+        {
+          "n": 2,
+          "c": [
+            "1",
+            "2"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "quotes, commas and line ends in cells",
+      "format": "csv",
+      "text": "a,b\n\"x, \"\"y\"\"\",\"one\r\ntwo\"\nlast,\"\"\n",
+      "columns": [
+        "a",
+        "b"
+      ],
+      "records": [
+        {
+          "n": 2,
+          "c": [
+            "x, \"y\"",
+            "one\r\ntwo"
+          ]
+        },
+        {
+          "n": 4,
+          "c": [
+            "last",
+            ""
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a quote inside a bare cell is text",
+      "format": "csv",
+      "text": "a,b\n5\" pipe,x\"y\"\n",
+      "columns": [
+        "a",
+        "b"
+      ],
+      "records": [
+        {
+          "n": 2,
+          "c": [
+            "5\" pipe",
+            "x\"y\""
+          ]
+        }
+      ]
+    },
+    {
+      "name": "empty cells and blank lines",
+      "format": "csv",
+      "text": "a,b\n,\n\n\r\n1,\n",
+      "columns": [
+        "a",
+        "b"
+      ],
+      "records": [
+        {
+          "n": 2,
+          "c": [
+            "",
+            ""
+          ]
+        },
+        {
+          "n": 5,
+          "c": [
+            "1",
+            ""
+          ]
+        }
+      ]
+    },
+    {
+      "name": "spaces around a name are no part of it, and around a cell they are",
+      "format": "csv",
+      "text": " a , b\n 1 , 2\n",
+      "columns": [
+        "a",
+        "b"
+      ],
+      "records": [
+        {
+          "n": 2,
+          "c": [
+            " 1 ",
+            " 2"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a row of another width",
+      "format": "csv",
+      "text": "a,b\n1\n1,2,3\n1,2\n",
+      "columns": [
+        "a",
+        "b"
+      ],
+      "records": [
+        {
+          "n": 2,
+          "e": "the line has 1 cells, and the header 2"
+        },
+        {
+          "n": 3,
+          "e": "the line has 3 cells, and the header 2"
+        },
+        {
+          "n": 4,
+          "c": [
+            "1",
+            "2"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a header and no rows",
+      "format": "csv",
+      "text": "a,b\n",
+      "columns": [
+        "a",
+        "b"
+      ],
+      "records": []
+    },
+    {
+      "name": "text beyond ASCII",
+      "format": "csv",
+      "text": "a\n\u00e9\u4e2d\ud83d\ude00\n",
+      "columns": [
+        "a"
+      ],
+      "records": [
+        {
+          "n": 2,
+          "c": [
+            "\u00e9\u4e2d\ud83d\ude00"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an empty file",
+      "format": "csv",
+      "text": "",
+      "refused": {
+        "validator": "importHeader",
+        "message": "the file has no header row"
+      }
+    },
+    {
+      "name": "a name twice",
+      "format": "csv",
+      "text": "a,b,a\n",
+      "refused": {
+        "validator": "importHeader",
+        "message": "the header names \"a\" twice"
+      }
+    },
+    {
+      "name": "a name left out",
+      "format": "csv",
+      "text": "a,,b\n",
+      "refused": {
+        "validator": "importHeader",
+        "message": "column 2 of the header has no name"
+      }
+    },
+    {
+      "name": "text after a closing quote",
+      "format": "csv",
+      "text": "a\n\"x\"y\n",
+      "refused": {
+        "validator": "importCsv",
+        "message": "line 2 has text after a closing quote"
+      }
+    },
+    {
+      "name": "a carriage return after a closing quote",
+      "format": "csv",
+      "text": "a\n\"x\"\ry\n",
+      "refused": {
+        "validator": "importCsv",
+        "message": "line 2 has text after a closing quote"
+      }
+    },
+    {
+      "name": "a quote that is not closed",
+      "format": "csv",
+      "text": "a\n1\n\"x\n2\n",
+      "refused": {
+        "validator": "importCsv",
+        "message": "line 3 opens a quote that is not closed"
+      }
+    },
+    {
+      "name": "a NUL byte",
+      "format": "csv",
+      "text": "a\nx\u0000\n",
+      "refused": {
+        "validator": "importText",
+        "message": "line 2 is not UTF-8 text"
+      }
+    },
+    {
+      "name": "bytes of another encoding",
+      "format": "csv",
+      "base64": "YQoxCmNhZukK",
+      "refused": {
+        "validator": "importText",
+        "message": "line 3 is not UTF-8 text"
+      }
+    },
+    {
+      "name": "half a byte order mark",
+      "format": "csv",
+      "base64": "77thCg==",
+      "refused": {
+        "validator": "importText",
+        "message": "line 1 is not UTF-8 text"
+      }
+    },
+    {
+      "name": "too many bytes",
+      "format": "csv",
+      "text": "a\n12345\n",
+      "refused": {
+        "validator": "uploadMaxBytes",
+        "message": "file is over the 7 bytes allowed"
+      },
+      "limits": {
+        "maxBytes": 7,
+        "maxLines": 1000,
+        "maxLineBytes": 2000
+      }
+    },
+    {
+      "name": "too many lines",
+      "format": "csv",
+      "text": "a\n1\n2\n3\n",
+      "refused": {
+        "validator": "importMaxLines",
+        "message": "file holds more than the 2 lines allowed"
+      },
+      "limits": {
+        "maxBytes": 100000,
+        "maxLines": 2,
+        "maxLineBytes": 2000
+      }
+    },
+    {
+      "name": "a line too long",
+      "format": "csv",
+      "text": "a\n1\n123456\n",
+      "refused": {
+        "validator": "importMaxLineBytes",
+        "message": "line 3 is over the 5 bytes allowed"
+      },
+      "limits": {
+        "maxBytes": 100000,
+        "maxLines": 1000,
+        "maxLineBytes": 5
+      }
+    },
+    {
+      "name": "a line of the most bytes",
+      "format": "csv",
+      "text": "a\n12345\n",
+      "columns": [
+        "a"
+      ],
+      "records": [
+        {
+          "n": 2,
+          "c": [
+            "12345"
+          ]
+        }
+      ],
+      "limits": {
+        "maxBytes": 100000,
+        "maxLines": 1000,
+        "maxLineBytes": 5
+      }
+    },
+    {
+      "name": "objects, each of its own members",
+      "format": "ndjson",
+      "text": "{\"a\":1,\"b\":null}\n{\"b\":[\"x\"],\"c\":{\"d\":true}}\n",
+      "columns": [
+        "a",
+        "b",
+        "c"
+      ],
+      "records": [
+        {
+          "n": 1,
+          "o": {
+            "a": 1,
+            "b": null
+          }
+        },
+        {
+          "n": 2,
+          "o": {
+            "b": [
+              "x"
+            ],
+            "c": {
+              "d": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an export, whose last line says how many rows it holds",
+      "format": "ndjson",
+      "text": "{\"a\":1}\n{\"a\":2}\n{\"$end\":{\"rows\":2}}\n",
+      "columns": [
+        "a"
+      ],
+      "records": [
+        {
+          "n": 1,
+          "o": {
+            "a": 1
+          }
+        },
+        {
+          "n": 2,
+          "o": {
+            "a": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "an export of no rows",
+      "format": "ndjson",
+      "text": "{\"$end\":{\"rows\":0}}\n",
+      "columns": [],
+      "records": []
+    },
+    {
+      "name": "an empty file of objects",
+      "format": "ndjson",
+      "text": "",
+      "columns": [],
+      "records": []
+    },
+    {
+      "name": "lines that are no object",
+      "format": "ndjson",
+      "text": "{\"a\":1}\nnot json\n[1]\n\n \n{\"a\":2}\r\n",
+      "columns": [
+        "a"
+      ],
+      "records": [
+        {
+          "n": 1,
+          "o": {
+            "a": 1
+          }
+        },
+        {
+          "n": 2,
+          "e": "the line is no JSON object"
+        },
+        {
+          "n": 3,
+          "e": "the line is no JSON object"
+        },
+        {
+          "n": 6,
+          "o": {
+            "a": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "an export that lost rows",
+      "format": "ndjson",
+      "text": "{\"a\":1}\n{\"$end\":{\"rows\":2}}\n",
+      "refused": {
+        "validator": "importEnd",
+        "message": "the file says it holds 2 rows, and holds 1"
+      }
+    },
+    {
+      "name": "rows after the end",
+      "format": "ndjson",
+      "text": "{\"$end\":{\"rows\":0}}\n{\"a\":1}\n",
+      "refused": {
+        "validator": "importEnd",
+        "message": "line 2 follows the line that ends the file"
+      }
+    },
+    {
+      "name": "an export that failed",
+      "format": "ndjson",
+      "text": "{\"a\":1}\n{\"$error\":{\"status\":500}}\n",
+      "refused": {
+        "validator": "importEnd",
+        "message": "the file ends in an error: the export that wrote it did not finish"
+      }
+    }
+  ]
+}

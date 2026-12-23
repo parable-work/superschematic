@@ -533,7 +533,7 @@ fn find_bytes(haystack: &[u8], needle: &[u8], from: usize, before: usize) -> Opt
     None
 }
 
-fn multipart_boundary(content_type: &str) -> Option<String> {
+pub(crate) fn multipart_boundary(content_type: &str) -> Option<String> {
     let (_, rest) = content_type.split_once(';')?;
     let params = parse_header_params(rest);
     let boundary = params.get("boundary")?;
@@ -633,7 +633,7 @@ fn parse_multipart<'a>(body: &'a [u8], boundary: &str) -> Result<Vec<RawPart<'a>
     }
 }
 
-fn clean_part_filename(raw: &str) -> Option<String> {
+pub(crate) fn clean_part_filename(raw: &str) -> Option<String> {
     if raw.is_empty() {
         return None;
     }
@@ -649,7 +649,7 @@ fn clean_part_filename(raw: &str) -> Option<String> {
     }
 }
 
-fn parse_header_params(text: &str) -> HashMap<String, String> {
+pub(crate) fn parse_header_params(text: &str) -> HashMap<String, String> {
     let mut params = HashMap::new();
     let bytes = text.as_bytes();
     let mut i = 0usize;

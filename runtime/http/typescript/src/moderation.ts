@@ -237,6 +237,11 @@ function findModerationTable(orm: object, part: 'reports' | 'restrictions' | 'au
   return undefined;
 }
 
+/** Whether orm has a @moderation("restrictions") table, which ormRestrictionReader reads. */
+export function hasRestrictions(orm: object): boolean {
+  return findModerationTable(orm, 'restrictions') !== undefined;
+}
+
 function findTableByType(orm: object, typeName: string): { table: string; def: ModerationTableDef; repo: Record<string, unknown> } | undefined {
   for (const [prop, value] of Object.entries(orm)) {
     if (typeof value !== 'object' || value === null) continue;
