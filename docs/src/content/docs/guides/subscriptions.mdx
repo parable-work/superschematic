@@ -506,7 +506,10 @@ build writes a live client (#698), which the SDK's package exports as
 - `react.ts`, React's binding (React 18 or later, an optional peer
   dependency): a provider, a hook per `@subscribable` operation returning its
   state, `use<Operation>Pages` per `@paginated` one, and a hook per write
-  returning `send`, `retry` and the last write's state.
+  returning `send`, `retry` and the last write's state. A behavior
+  operation that writes nothing, such as `Tree`'s `subtree`, is a read sent
+  as a `POST`: like a `GET` that is not `@subscribable`, it has no hook, and
+  the SDK's method calls it.
 
 With `multiplexWebSocket` set, the live client's reads share one socket to
 the API, a `subscriptions()` client it makes when the runtime has a
