@@ -109,9 +109,11 @@ its own keys. See
 [Write an extension](/superschematic/extending/write-an-extension/#an-auth-provider).
 The installed binary links two official providers:
 [`keyauth`](/superschematic/guides/keyauth/), per-request keypair
-signatures, and [`oidc`](/superschematic/guides/oidc/), ES256 access
-tokens from an external OpenID Connect issuer with backend-for-frontend
-sign-in routes, for TypeScript and Rust servers.
+signatures, and [`oidc`](/superschematic/guides/oidc/), ES256 or RS256
+access tokens from an external OpenID Connect issuer with backend-for-frontend
+sign-in routes, for TypeScript and Rust servers. To sign people in with
+Google and keep the `session` provider, mount the runtime's
+[sign-in routes](/superschematic/guides/oidc/#sign-in-with-google-and-keep-the-built-in-sessions).
 
 A program that calls as a user, an agent over MCP among them, takes an
 API key in place of a session: a named, long-lived, revocable token the
