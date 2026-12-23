@@ -14,9 +14,9 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
     Action, Answer, Answered, Answers, Caller, ChangeSet, Code, Command, Condition, Core,
-    DeadlineChange, KeyedRow, LinkedRows, OutboxEvent, Outcome, ReadRequest, Refusal, Row,
-    RowChange, RowImage, RowWrite, SharedRow, SharedRowChange, SharedRowWrite, Side, Step, SubRow,
-    SubRowChange, SubRowWrite, TableRef, TypeSpec, ValidationIssue, WriteKind,
+    DeadlineChange, DeadlineRef, KeyedRow, LinkedRows, OutboxEvent, Outcome, ReadRequest, Refusal,
+    Row, RowChange, RowImage, RowWrite, SharedRow, SharedRowChange, SharedRowWrite, Side, Step,
+    SubRow, SubRowChange, SubRowWrite, TableRef, TypeSpec, ValidationIssue, WriteKind,
 };
 
 use crate::condition::{and_clauses, condition_clauses, count_clauses};
@@ -588,43 +588,44 @@ async fn attempts_of<S: Store>(
             (Some(due), _) => Some(due.spend(store, run.now, claim).await.map_err(busy)?),
             (None, _) => None,
         };
-        let (changes, answers, captures) = match settle(host, store, &table.spec, run).await {
-            Ok(settled) => settled,
-            Err(Error::Refused(refusal)) if deadline && refusal.code == Code::NotFound => {
-                let (Some(due), Some(spend)) = (&due, spend) else {
-                    return Err(Error::Refused(refusal));
-                };
-                if !due.gone(store).await.map_err(busy)? {
-                    return Err(Error::Refused(refusal));
+        let (changes, answers, captures) =
+            match settle(host, store, &table.spec, run, options.expected_version).await {
+                Ok(settled) => settled,
+                Err(Error::Refused(refusal)) if deadline && refusal.code == Code::NotFound => {
+                    let (Some(due), Some(spend)) = (&due, spend) else {
+                        return Err(Error::Refused(refusal));
+                    };
+                    if !due.gone(host, store).await.map_err(busy)? {
+                        return Err(Error::Refused(refusal));
+                    }
+                    // The row or the use is gone, and so is the arming once
+                    // this unit spends it.
+                    if store.apply(&[spend]).await.map_err(busy)? {
+                        return Ok(DeadlineRun::Gone(refusal));
+                    }
+                    if claim.is_some() {
+                        return Ok(DeadlineRun::ClaimLost);
+                    }
+                    continue;
                 }
-                // The row or the use is gone, and so is the arming once
-                // this unit spends it.
-                if store.apply(&[spend]).await.map_err(busy)? {
-                    return Ok(DeadlineRun::Gone(refusal));
-                }
-                if claim.is_some() {
+                Err(Error::Refused(refusal)) if deadline && refusal.code == Code::Vetoed => {
+                    let (Some(due), Some(claim)) = (&due, claim) else {
+                        return Err(Error::Refused(refusal));
+                    };
+                    // A guard holds the fire: the message falls due again in a
+                    // minute, as the engine's sweep tried it at every run, and
+                    // its sub-table row stays pending (D103).
+                    if store
+                        .apply(&[due.release(store.dialect(), claim)])
+                        .await
+                        .map_err(busy)?
+                    {
+                        return Ok(DeadlineRun::Vetoed(refusal));
+                    }
                     return Ok(DeadlineRun::ClaimLost);
                 }
-                continue;
-            }
-            Err(Error::Refused(refusal)) if deadline && refusal.code == Code::Vetoed => {
-                let (Some(due), Some(claim)) = (&due, claim) else {
-                    return Err(Error::Refused(refusal));
-                };
-                // A guard holds the fire: the message falls due again in a
-                // minute, as the engine's sweep tried it at every run, and
-                // its sub-table row stays pending (D103).
-                if store
-                    .apply(&[due.release(store.dialect(), claim)])
-                    .await
-                    .map_err(busy)?
-                {
-                    return Ok(DeadlineRun::Vetoed(refusal));
-                }
-                return Ok(DeadlineRun::ClaimLost);
-            }
-            Err(error) => return Err(busy(error)),
-        };
+                Err(error) => return Err(busy(error)),
+            };
         let mut statements = fences_of(host, store, &answers, &captures)?;
         statements.extend(
             statements_of(host.layout, store, type_name, run, &changes, options, spend)
@@ -685,7 +686,10 @@ fn wake_queues(host: &Host<'_>, changes: &ChangeSet, now: i64) {
             continue;
         }
         if let Some(t) = table(row.type_name()) {
-            if let Some(written) = &t.changes {
+            // The change trigger writes nothing of a purge: the row was
+            // gone to every reader before it (#1360).
+            let heard = !matches!(row, RowWrite::Purge { .. });
+            if let Some(written) = t.changes.as_ref().filter(|_| heard) {
                 queues.push(&written.queue);
             }
             if let Some(search) = t.search_queue.as_deref().filter(|q| !q.is_empty()) {
@@ -762,9 +766,17 @@ impl Due<'_> {
     /// use of the table, or the table holds no live row of the key. A
     /// `not_found` the core gave while both are there is of something a
     /// rule reached, which the run refuses rather than spends.
-    async fn gone<S: Store>(&self, store: &S) -> Result<bool, Error> {
-        if self.table.uses.iter().all(|used| used.id != self.use_id) {
+    ///
+    /// A deadline that purges ([`superschematic_rules::Declaration::purges`],
+    /// #1360) runs on a row that is not live, and the core never says such a
+    /// row is not found: what it found missing is something a rule reached.
+    async fn gone<S: Store>(&self, host: &Host<'_>, store: &S) -> Result<bool, Error> {
+        let Some(used) = self.table.uses.iter().find(|used| used.id == self.use_id) else {
             return Ok(true);
+        };
+        let declaration = host.core.declaration(&used.behavior);
+        if declaration.is_some_and(|known| known.purges.iter().any(|name| name == self.name)) {
+            return Ok(false);
         }
         Ok(read_row_of(store, self.table, self.key).await?.is_none())
     }
@@ -1090,6 +1102,32 @@ pub(crate) async fn run_delete<S: Store>(
     Ok(())
 }
 
+/// Restores a soft-deleted row through the core (#1360) with a merge patch of
+/// its own fields, and the rows its uses bring back with it.
+pub(crate) async fn run_restore<S: Store>(
+    host: &Host<'_>,
+    store: &S,
+    type_name: &str,
+    key: &str,
+    patch: Map<String, Value>,
+    caller: Caller,
+    options: &ExecuteOptions,
+) -> Result<(), Error> {
+    let action = Action::Restore {
+        key: key.to_owned(),
+        patch,
+    };
+    execute(
+        host,
+        store,
+        type_name,
+        command_of(host, caller, action),
+        options,
+    )
+    .await?;
+    Ok(())
+}
+
 /// Runs a create of a row through the core to its change set and applies
 /// nothing, returning the owned fields the change set gives the row. A
 /// change set that writes anything but the one row, or that reads under a
@@ -1114,7 +1152,7 @@ pub(crate) async fn prepare_create<S: Store>(
     present(&mut command, &options.execute);
     refuse_owned_writes(table, &command.action)?;
     let store = TenantStore::new(store, host);
-    let (changes, answers, captures) = settle(host, &store, &table.spec, &command)
+    let (changes, answers, captures) = settle(host, &store, &table.spec, &command, None)
         .await
         .map_err(|error| busy_or(&store, error, type_name, &command, 1))?;
     let alone = changes.sub_rows.is_empty()
@@ -1285,6 +1323,7 @@ fn refuse_owned_writes(table: &Table, action: &Action) -> Result<(), Error> {
         Action::Update {
             patch, list_ops, ..
         } => (patch, Some(list_ops)),
+        Action::Restore { patch, .. } => (patch, None),
         _ => return Ok(()),
     };
     let own_fields: HashSet<&str> = table
@@ -1346,6 +1385,7 @@ async fn settle<S: Store>(
     store: &S,
     spec: &TypeSpec,
     command: &Command,
+    expected: Option<i64>,
 ) -> Result<(ChangeSet, Answers, Vec<(ReadRequest, RawSubRowsCapture)>), Error> {
     let mut answers = Answers::new();
     let mut captures: Vec<(ReadRequest, RawSubRowsCapture)> = Vec::new();
@@ -1356,6 +1396,7 @@ async fn settle<S: Store>(
             Step::Read(requests) => {
                 for request in requests {
                     let (answer, capture) = answer_of(host, store, &request).await?;
+                    refuse_unexpected(spec, command, expected, &request, &answer)?;
                     if let Some(capture) = capture {
                         if let Some((_, existing)) =
                             captures.iter_mut().find(|(known, _)| *known == request)
@@ -1386,6 +1427,34 @@ async fn settle<S: Store>(
     .into())
 }
 
+/// Refuses a command whose own row, as it reads it, is at another version
+/// than the one its caller expects ([`ExecuteOptions::expected_version`]).
+fn refuse_unexpected(
+    spec: &TypeSpec,
+    command: &Command,
+    expected: Option<i64>,
+    request: &ReadRequest,
+    answer: &Answer,
+) -> Result<(), Error> {
+    let (Some(expected), ReadRequest::Row { type_name, key, .. }, Answer::Row(Some(row))) =
+        (expected, request, answer)
+    else {
+        return Ok(());
+    };
+    if *type_name != spec.name || command.action.key() != Some(key) || row.version == expected {
+        return Ok(());
+    }
+    let mut refusal = Refusal::new(
+        Code::Conflict,
+        format!(
+            "{type_name} {key} is at version {}, not {expected}",
+            row.version
+        ),
+    );
+    refusal.class = crate::VERSION_CONFLICT.to_owned();
+    Err(refusal.into())
+}
+
 /// The answer to one of the core's reads, through the store; a kind of
 /// read the adapter does not take refuses the command as internal.
 async fn answer_of<S: Store>(
@@ -1399,13 +1468,22 @@ async fn answer_of<S: Store>(
             type_name,
             key,
             as_caller,
-            write: false,
-            deleted: false,
-        } => Ok((
-            Answer::Row(match layout.table(type_name) {
-                Some(table) if *as_caller => read_row_as_caller(host, store, table, key).await?,
-                Some(table) => read_row_of(store, table, key).await?,
-                None => None,
+            write,
+            deleted,
+        } => {
+            let whose = Whose::of(*as_caller, *write);
+            Ok((
+                Answer::Row(match layout.table(type_name) {
+                    Some(table) => read_row_kept(host, store, table, key, whose, *deleted).await?,
+                    None => None,
+                }),
+                None,
+            ))
+        }
+        ReadRequest::Above { .. } | ReadRequest::Below { .. } => Ok((
+            Answer::Linked(match walk_of(host, store.dialect(), request)? {
+                Some(walk) => read_walk(store, walk).await?,
+                None => LinkedRows::default(),
             }),
             None,
         )),
@@ -1565,7 +1643,18 @@ async fn answer_of<S: Store>(
             let column = owned_column_of(table, use_id, field)?;
             Ok((
                 Answer::Linked(
-                    read_neighbor(store, table, column, equal, value, *side, except).await?,
+                    read_neighbor(
+                        store,
+                        table,
+                        column,
+                        &NeighborRead {
+                            equal,
+                            value,
+                            side: *side,
+                            except,
+                        },
+                    )
+                    .await?,
                 ),
                 None,
             ))
@@ -1634,40 +1723,318 @@ async fn read_row_of<S: Store>(store: &S, table: &Table, key: &str) -> Result<Op
     Ok(Some(row_of(cells.into_iter(), table, key)?))
 }
 
-/// A row by its key as the command's caller may read it
-/// (`ReadRequest::Row { as_caller: true }`): [`read_row_of`]'s row when the
-/// host's read filter keeps it, and none for one it does not, as for a key
-/// the table holds no row of. A host with no read filter keeps every row.
-async fn read_row_as_caller<S: Store>(
+/// Whose rows a read answers, as its request says (#1360).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Whose {
+    /// Every row, a rule's own read.
+    Anyones,
+    /// The rows the command's caller may read.
+    Readable,
+    /// The rows the command's caller may write.
+    Writable,
+}
+
+impl Whose {
+    fn of(as_caller: bool, write: bool) -> Self {
+        match (as_caller, write) {
+            (true, true) => Whose::Writable,
+            (true, false) => Whose::Readable,
+            (false, _) => Whose::Anyones,
+        }
+    }
+}
+
+/// The conditions that keep a read of a table to the rows of `whose`, by
+/// the host's read or write filter, their values bound after the ones the
+/// binder holds. A host with neither keeps every row.
+fn caller_conditions(
+    host: &Host<'_>,
+    table: &Table,
+    whose: Whose,
+    binder: &mut Binder,
+) -> Result<Vec<String>, Error> {
+    if whose == Whose::Anyones {
+        return Ok(Vec::new());
+    }
+    let (conditions, values) = host
+        .caller_filter(
+            &table.type_name,
+            binder.values.len(),
+            whose == Whose::Writable,
+        )
+        .map_err(internal)?;
+    binder.values.extend(values.iter().map(Bind::of_json));
+    Ok(conditions
+        .into_iter()
+        .map(|condition| format!("({condition})"))
+        .collect())
+}
+
+/// A row by its key as a read of one row asks for it: [`read_row_of`]'s
+/// row, or with `deleted` the soft-deleted one in its place (#1360), when
+/// the host's filter of `whose` rows keeps it, and none for one it does
+/// not, as for a key the table holds no row of. A table with no soft delete
+/// holds no deleted row.
+async fn read_row_kept<S: Store>(
     host: &Host<'_>,
     store: &S,
     table: &Table,
     key: &str,
+    whose: Whose,
+    deleted: bool,
 ) -> Result<Option<Row>, Error> {
+    if deleted && table.live.is_none() {
+        return Ok(None);
+    }
     let dialect = store.dialect();
-    let mut values = vec![key_value(table, key)?];
-    let mut text = format!(
-        "SELECT {} FROM {} WHERE {} = {}{}",
+    let mut binder = Binder::new(dialect);
+    let at = binder.bind(key_value(table, key)?);
+    let mut conditions = vec![format!("{} = {at}", quote(&table.key.column))];
+    conditions.extend(state_of(table, deleted));
+    conditions.extend(caller_conditions(host, table, whose, &mut binder)?);
+    let text = format!(
+        "SELECT {} FROM {} WHERE {}",
         row_list(dialect, table).join(", "),
         quote(&table.table),
-        quote(&table.key.column),
-        placeholder(dialect, 1),
-        live_and(table)
+        conditions.join(" AND ")
     );
-    let (conditions, extra) = host
-        .read_filter(&table.type_name, values.len())
-        .map_err(internal)?;
-    for condition in conditions {
-        text.push_str(&format!(" AND ({condition})"));
-    }
-    for value in extra {
-        values.push(Bind::of_json(&value));
-    }
-    let rows = store.query(&text, &values).await?;
+    let rows = store.query(&text, &binder.values).await?;
     let Some(cells) = rows.into_iter().next() else {
         return Ok(None);
     };
     Ok(Some(row_of(cells.into_iter(), table, key)?))
+}
+
+/// The columns of a walk's own table, which no column of a schema's is named
+/// as: the key of a row it reached, and how far that row is.
+const WALK: &str = "\"_walk\"";
+const WALK_KEY: &str = "\"_walk_key\"";
+const WALK_DEPTH: &str = "\"_walk_depth\"";
+
+/// A walk by an own field of a table that holds the key of another of its
+/// rows ([`ReadRequest::Above`], [`ReadRequest::Below`], #1360), as the one
+/// recursive statement that answers it and that a check of it runs again.
+struct Walk<'t> {
+    table: &'t Table,
+    /// `WITH RECURSIVE ...`: each row reached by its key and its distance.
+    with: String,
+    /// The table's rows the walk reached that the read keeps, after its
+    /// cursor: `FROM ... WHERE ...`.
+    from: String,
+    /// The rows' order: their distance and, below a row, their key.
+    order: String,
+    /// The most rows a page holds; `None` for a walk that has no pages.
+    limit: Option<usize>,
+    binder: Binder,
+}
+
+/// The walk a read asks for; `None` when no row answers it: a type the
+/// layout lacks, and the deleted rows of a table with no soft delete. An own
+/// field the table has no column for is internal.
+///
+/// Each step joins the table on its key (above) or on the field (below), so
+/// the tenant rewrite holds every step to the tenant and not the answer
+/// alone. The caller's filter is the answer's: a row the caller may read
+/// under one it may not is answered. A row's field names one row at most, so
+/// each row below is reached once, by one path, and a cycle comes back only
+/// through the row the walk starts from: the walk leaves that row out, and so
+/// ends. Above it, a cycle runs to the depth, which is the core's to find.
+fn walk_of<'t>(
+    host: &Host<'t>,
+    dialect: Dialect,
+    request: &ReadRequest,
+) -> Result<Option<Walk<'t>>, Error> {
+    let (type_name, field, key, depth, deleted) = match request {
+        ReadRequest::Above {
+            type_name,
+            field,
+            key,
+            depth,
+            ..
+        } => (type_name, field, key, *depth, false),
+        ReadRequest::Below {
+            type_name,
+            field,
+            key,
+            depth,
+            deleted,
+            ..
+        } => (type_name, field, key, *depth, *deleted),
+        other => {
+            return Err(internal(format!(
+                "no walk is a read of this kind: {}",
+                json_of(other)
+            ))
+            .into())
+        }
+    };
+    let layout: &'t Layout = host.layout;
+    let Some(table) = layout.table(type_name) else {
+        return Ok(None);
+    };
+    if deleted && table.live.is_none() {
+        return Ok(None);
+    }
+    let column = own_column_of(table, field)?;
+    let mut binder = Binder::new(dialect);
+    let (rows, id, link) = (
+        quote(&table.table),
+        quote(&table.key.column),
+        quote(&column.column),
+    );
+    let state = state_of(table, deleted)
+        .map(|state| format!(" AND {state}"))
+        .unwrap_or_default();
+    let mut conditions = vec![format!("{WALK_DEPTH} <= {depth}")];
+    let (with, whose, order, limit) = match request {
+        ReadRequest::Below {
+            after,
+            limit,
+            as_caller,
+            write,
+            ..
+        } => {
+            let of = binder.bind(to_column(&Value::String(key.clone()), column, table)?);
+            let start = binder.bind(key_value(table, key)?);
+            let with = format!(
+                "WITH RECURSIVE {WALK} ({WALK_KEY}, {WALK_DEPTH}) AS (SELECT {id}, 1 FROM {rows} WHERE {link} = {of} AND {id} <> {start}{state} UNION ALL SELECT {id}, {WALK_DEPTH} + 1 FROM {WALK} JOIN {rows} ON {link} = {WALK_KEY} WHERE {WALK_DEPTH} < {depth} AND {id} <> {start}{state})"
+            );
+            if let Some(after) = after {
+                let last = binder.bind(key_value(table, &after.key)?);
+                conditions.push(format!(
+                    "({WALK_DEPTH} > {at} OR ({WALK_DEPTH} = {at} AND {id} > {last}))",
+                    at = after.depth
+                ));
+            }
+            (
+                with,
+                Whose::of(*as_caller, *write),
+                format!("{WALK_DEPTH}, {id}"),
+                Some(*limit),
+            )
+        }
+        ReadRequest::Above { as_caller, .. } => {
+            // The row the walk starts from may be live or deleted, and every
+            // row above it is live.
+            let of = binder.bind(key_value(table, key)?);
+            let with = format!(
+                "WITH RECURSIVE {WALK} ({WALK_KEY}, {WALK_DEPTH}) AS (SELECT {link}, 1 FROM {rows} WHERE {id} = {of} UNION ALL SELECT {link}, {WALK_DEPTH} + 1 FROM {WALK} JOIN {rows} ON {id} = {WALK_KEY} WHERE {WALK_DEPTH} < {depth}{state})"
+            );
+            (
+                with,
+                Whose::of(*as_caller, false),
+                WALK_DEPTH.to_owned(),
+                None,
+            )
+        }
+        _ => return Ok(None),
+    };
+    conditions.extend(state_of(table, deleted));
+    conditions.extend(caller_conditions(host, table, whose, &mut binder)?);
+    Ok(Some(Walk {
+        table,
+        with,
+        from: format!(
+            "FROM {WALK} JOIN {rows} ON {id} = {WALK_KEY} WHERE {}",
+            conditions.join(" AND ")
+        ),
+        order,
+        limit,
+        binder,
+    }))
+}
+
+/// The rows of a walk, nearest first, each with its distance and read as a
+/// row read reads it, and whether more follow the page.
+async fn read_walk<S: Store>(store: &S, walk: Walk<'_>) -> Result<LinkedRows, Error> {
+    let table = walk.table;
+    let dialect = store.dialect();
+    let page = walk
+        .limit
+        .map(|limit| format!(" LIMIT {}", limit.saturating_add(1)))
+        .unwrap_or_default();
+    let text = format!(
+        "{} SELECT {} AS k, {WALK_DEPTH} AS d, {} {} ORDER BY {}{page}",
+        walk.with,
+        selected(dialect, &table.key.column),
+        row_list(dialect, table).join(", "),
+        walk.from,
+        walk.order,
+    );
+    let mut found = LinkedRows::default();
+    for cells in store.query(&text, &walk.binder.values).await? {
+        if walk.limit == Some(found.rows.len()) {
+            found.more = true;
+            break;
+        }
+        let mut cells = cells.into_iter();
+        let at = match from_cell(cells.next().unwrap_or(Cell::Null), &table.key, table)? {
+            Some(Value::String(at)) => at,
+            Some(other) => other.to_string(),
+            None => continue,
+        };
+        let depth = cells
+            .next()
+            .as_ref()
+            .and_then(integer_of)
+            .and_then(|depth| u32::try_from(depth).ok())
+            .ok_or_else(|| {
+                internal(format!(
+                    "a walk of {} read no distance of {at}",
+                    table.type_name
+                ))
+            })?;
+        let row = row_of(cells, table, &at)?;
+        found.rows.push(KeyedRow::new(at, row).at_depth(depth));
+    }
+    Ok(found)
+}
+
+/// The check of a walk read under a lock (#1360): the same walk still
+/// reaches the same rows at the same distances and versions and, as far as
+/// the page read, no others, with more after it when there were. It is one
+/// condition however many rows the walk read, whose own statement walks once.
+fn walk_fence(mut walk: Walk<'_>, page: &LinkedRows) -> Result<Statement, Error> {
+    let table = walk.table;
+    held_by_version(table, page)?;
+    let count = page.rows.len();
+    let mut held = vec![format!(
+        "COUNT(*) {} {count}",
+        if page.more { ">" } else { "=" }
+    )];
+    if let Some(last) = page.rows.last() {
+        let mut rows = Vec::with_capacity(count);
+        for keyed in &page.rows {
+            let at = walk.binder.bind(key_value(table, &keyed.key)?);
+            rows.push(format!(
+                "({}, {at}, {})",
+                keyed.depth.unwrap_or_default(),
+                keyed.row.version
+            ));
+        }
+        let id = quote(&table.key.column);
+        held.push(format!(
+            "SUM(CASE WHEN ({WALK_DEPTH}, {id}, {}) IN (VALUES {}) THEN 1 ELSE 0 END) = {count}",
+            quote(&table.version),
+            rows.join(", ")
+        ));
+        if page.more {
+            let at = walk.binder.bind(key_value(table, &last.key)?);
+            held.push(format!(
+                "SUM(CASE WHEN {WALK_DEPTH} < {depth} OR ({WALK_DEPTH} = {depth} AND {id} <= {at}) THEN 1 ELSE 0 END) = {count}",
+                depth = last.depth.unwrap_or_default()
+            ));
+        }
+    }
+    Ok(Statement::check(
+        format!(
+            "({} SELECT {} {})",
+            walk.with,
+            held.join(" AND "),
+            walk.from
+        ),
+        walk.binder.values,
+    ))
 }
 
 /// The select list of a row read: each own column, then each audit
@@ -1735,15 +2102,25 @@ async fn read_linked<S: Store>(
     limit: usize,
     as_caller: bool,
 ) -> Result<LinkedRows, Error> {
-    let Some(column) = table.own.iter().find(|column| column.field == field) else {
-        return Err(internal(format!(
-            "{} has no own field {field} in the behaviors' layout",
-            table.type_name
-        ))
-        .into());
-    };
+    let column = own_column_of(table, field)?;
     let value = to_column(&Value::String(key.to_owned()), column, table)?;
     read_page(host, store, table, column, value, after, limit, as_caller).await
+}
+
+/// The column of an own field, or an internal refusal for one the layout
+/// lacks.
+fn own_column_of<'t>(table: &'t Table, field: &str) -> Result<&'t Column, Error> {
+    table
+        .own
+        .iter()
+        .find(|column| column.field == field)
+        .ok_or_else(|| {
+            internal(format!(
+                "{} has no own field {field} in the behaviors' layout",
+                table.type_name
+            ))
+            .into()
+        })
 }
 
 /// The column of a use's owned field by the use's id and the field's
@@ -1806,7 +2183,7 @@ async fn read_page<S: Store>(
     }
     if as_caller {
         let (conditions, extra) = host
-            .read_filter(&table.type_name, values.len())
+            .caller_filter(&table.type_name, values.len(), false)
             .map_err(internal)?;
         for condition in conditions {
             text.push_str(&format!(" AND ({condition})"));
@@ -1903,11 +2280,55 @@ async fn read_neighbor<S: Store>(
     store: &S,
     table: &Table,
     column: &Column,
-    equal: &Map<String, Value>,
-    value: &Value,
-    side: Side,
-    except: &[String],
+    asked: &NeighborRead<'_>,
 ) -> Result<LinkedRows, Error> {
+    let dialect = store.dialect();
+    let Some(found) = neighbor_of(dialect, table, column, asked)? else {
+        return Ok(LinkedRows::default());
+    };
+    let text = format!(
+        "SELECT {} AS k, {} {}",
+        selected(dialect, &table.key.column),
+        row_list(dialect, table).join(", "),
+        found.from,
+    );
+    let mut read = LinkedRows::default();
+    for cells in store.query(&text, &found.binder.values).await? {
+        let mut cells = cells.into_iter();
+        let at = match from_cell(cells.next().unwrap_or(Cell::Null), &table.key, table)? {
+            Some(Value::String(at)) => at,
+            Some(other) => other.to_string(),
+            None => continue,
+        };
+        let row = row_of(cells, table, &at)?;
+        read.rows.push(KeyedRow::new(at, row));
+        break;
+    }
+    Ok(read)
+}
+
+/// What a neighbor read asks of its table, as the request holds it.
+struct NeighborRead<'a> {
+    equal: &'a Map<String, Value>,
+    value: &'a Value,
+    side: Side,
+    except: &'a [String],
+}
+
+/// The one row of a neighbor read: its statement from its FROM on, and what
+/// that binds.
+struct NeighborRow {
+    from: String,
+    binder: Binder,
+}
+
+/// The row a neighbor read asks for, or `None` where no row can be one.
+fn neighbor_of(
+    dialect: Dialect,
+    table: &Table,
+    column: &Column,
+    asked: &NeighborRead<'_>,
+) -> Result<Option<NeighborRow>, Error> {
     if column.type_name != "string" || column.convert.is_some() || column.list {
         return Err(internal(format!(
             "the adapter reads a neighbor in the order of a string field alone, and {}.{} is {}",
@@ -1915,13 +2336,12 @@ async fn read_neighbor<S: Store>(
         ))
         .into());
     }
-    let Some(at) = value.as_str() else {
-        return Ok(LinkedRows::default());
+    let Some(at) = asked.value.as_str() else {
+        return Ok(None);
     };
-    let dialect = store.dialect();
     let mut binder = Binder::new(dialect);
-    let Some(mut conditions) = equal_conditions(table, equal, &mut binder)? else {
-        return Ok(LinkedRows::default());
+    let Some(mut conditions) = equal_conditions(table, asked.equal, &mut binder)? else {
+        return Ok(None);
     };
     if let Some(live) = &table.live {
         conditions.push(format!("{} IS NULL", quote(&live.column)));
@@ -1930,37 +2350,52 @@ async fn read_neighbor<S: Store>(
         Dialect::Postgres => format!("{} COLLATE \"C\"", quote(&column.column)),
         Dialect::Sqlite => format!("{} COLLATE BINARY", quote(&column.column)),
     };
-    let (test, direction) = match side {
+    let (test, direction) = match asked.side {
         Side::Before => ("<", "DESC"),
         Side::After => (">", "ASC"),
     };
     let bound = binder.bind(Bind::Text(at.to_owned()));
     conditions.push(format!("{held} {test} {bound}"));
-    for key in except {
+    for key in asked.except {
         let bound = binder.bind(key_value(table, key)?);
         conditions.push(format!("{} <> {bound}", quote(&table.key.column)));
     }
-    let text = format!(
-        "SELECT {} AS k, {} FROM {} WHERE {} ORDER BY {held} {direction}, {} LIMIT 1",
-        selected(dialect, &table.key.column),
-        row_list(dialect, table).join(", "),
+    let from = format!(
+        "FROM {} WHERE {} ORDER BY {held} {direction}, {} LIMIT 1",
         quote(&table.table),
         conditions.join(" AND "),
         quote(&table.key.column),
     );
-    let mut found = LinkedRows::default();
-    for cells in store.query(&text, &binder.values).await? {
-        let mut cells = cells.into_iter();
-        let at = match from_cell(cells.next().unwrap_or(Cell::Null), &table.key, table)? {
-            Some(Value::String(at)) => at,
-            Some(other) => other.to_string(),
-            None => continue,
-        };
-        let row = row_of(cells, table, &at)?;
-        found.rows.push(KeyedRow::new(at, row));
-        break;
-    }
-    Ok(found)
+    Ok(Some(NeighborRow { from, binder }))
+}
+
+/// The check that a neighbor read under a lock still answers what it did
+/// (#1360: Tree's moveTo places a row through Ordered under the tree's
+/// locks): the same read finds the same row, at the version read, so none
+/// came between it and the value, or still finds none.
+fn neighbor_fence(
+    table: &Table,
+    mut found: NeighborRow,
+    page: &LinkedRows,
+) -> Result<Statement, Error> {
+    held_by_version(table, page)?;
+    let Some(keyed) = page.rows.first() else {
+        return Ok(Statement::check(
+            format!("NOT EXISTS (SELECT 1 {})", found.from),
+            found.binder.values,
+        ));
+    };
+    let key = found.binder.bind(key_value(table, &keyed.key)?);
+    let version = found.binder.bind(Bind::Int(keyed.row.version));
+    Ok(Statement::check(
+        format!(
+            "EXISTS (SELECT 1 FROM (SELECT {} AS k, {} AS v {}) AS n WHERE n.k = {key} AND n.v = {version})",
+            quote(&table.key.column),
+            quote(&table.version),
+            found.from
+        ),
+        found.binder.values,
+    ))
 }
 
 async fn read_rows<S: Store>(
@@ -2300,13 +2735,72 @@ fn version_of(cell: Option<Cell>, table: &Table, key: &str) -> Result<i64, Error
     })
 }
 
+/// The rows a run read under a lock, by type and key, which a check holds to
+/// the version read: one read alone, and each a walk reached (#1360). Their
+/// sub-table reads are held with them.
+fn rows_held_of(answers: &Answers) -> HashSet<(&str, &str)> {
+    let mut rows = HashSet::new();
+    for read in answers.reads.iter().filter(|read| read.held > 0) {
+        match (&read.request, &read.answer) {
+            (ReadRequest::Row { type_name, key, .. }, _) => {
+                rows.insert((type_name.as_str(), key.as_str()));
+            }
+            (
+                ReadRequest::Above { type_name, .. } | ReadRequest::Below { type_name, .. },
+                Answer::Linked(page),
+            ) => rows.extend(
+                page.rows
+                    .iter()
+                    .map(|row| (type_name.as_str(), row.key.as_str())),
+            ),
+            _ => {}
+        }
+    }
+    rows
+}
+
+/// The check of a row read by its key: it is still there at the version read,
+/// or there is still none, live or soft-deleted as it was asked.
+fn row_fence(
+    dialect: Dialect,
+    table: &Table,
+    key: &str,
+    row: Option<&Row>,
+    deleted: bool,
+) -> Result<Statement, Error> {
+    let mut values = vec![key_value(table, key)?];
+    let at = match row {
+        Some(row) if !table.version.is_empty() => {
+            values.push(Bind::Int(row.version));
+            format!(
+                " AND {} = {}",
+                quote(&table.version),
+                placeholder(dialect, 2)
+            )
+        }
+        _ => String::new(),
+    };
+    let found = format!(
+        "SELECT 1 FROM {} WHERE {} = {}{at}{}",
+        quote(&table.table),
+        quote(&table.key.column),
+        placeholder(dialect, 1),
+        state_of(table, deleted)
+            .map(|state| format!(" AND {state}"))
+            .unwrap_or_default()
+    );
+    let not = if row.is_none() { "NOT " } else { "" };
+    Ok(Statement::check(format!("{not}EXISTS ({found})"), values))
+}
+
 /// The checks that hold a store whose locks are fenced to the reads a
 /// command made under a lock, each a condition the unit checks before its
 /// writes: a row read is still at the version read, a row read absent is
 /// still absent, a table read to have rows still has them or still none,
 /// each multi-row page read (`linked`, `holding`, `rows`) still holds the
 /// exact page read with each returned row at its version and no phantom
-/// inserts before its end, and each sub-table read of a behavior that
+/// inserts before its end, a neighbor read still finds the same row at its
+/// version, or none (#1360), and each sub-table read of a behavior that
 /// writes beside its rows still holds the exact sub-rows and values read.
 /// A read of a type the layout lacks, or of a spec, answers from the
 /// layout and needs none.
@@ -2322,6 +2816,7 @@ fn fences_of<S: Store>(
     let layout = host.layout;
     let dialect = store.dialect();
     let mut fences = Vec::new();
+    let rows_held = rows_held_of(answers);
     for Answered {
         request,
         answer,
@@ -2337,6 +2832,7 @@ fn fences_of<S: Store>(
                     type_name,
                     key,
                     as_caller,
+                    deleted,
                     ..
                 },
                 Answer::Row(row),
@@ -2344,6 +2840,10 @@ fn fences_of<S: Store>(
                 let Some(table) = layout.table(type_name) else {
                     continue;
                 };
+                // A table with no soft delete never holds a deleted row.
+                if *deleted && table.live.is_none() {
+                    continue;
+                }
                 // A row read as the caller that answered none says the
                 // caller reads no such row, not that the table holds none,
                 // and is held by no check: whether the caller reads it is
@@ -2351,27 +2851,7 @@ fn fences_of<S: Store>(
                 if *as_caller && row.is_none() {
                     continue;
                 }
-                let mut values = vec![key_value(table, key)?];
-                let at = match row {
-                    Some(row) if !table.version.is_empty() => {
-                        values.push(Bind::Int(row.version));
-                        format!(
-                            " AND {} = {}",
-                            quote(&table.version),
-                            placeholder(dialect, 2)
-                        )
-                    }
-                    _ => String::new(),
-                };
-                let found = format!(
-                    "SELECT 1 FROM {} WHERE {} = {}{at}{}",
-                    quote(&table.table),
-                    quote(&table.key.column),
-                    placeholder(dialect, 1),
-                    live_and(table)
-                );
-                let not = if row.is_none() { "NOT " } else { "" };
-                fences.push(Statement::check(format!("{not}EXISTS ({found})"), values));
+                fences.push(row_fence(dialect, table, key, row.as_ref(), *deleted)?);
             }
             (ReadRequest::HasRows { type_name }, Answer::HasRows(has)) => {
                 let Some(table) = layout.table(type_name) else {
@@ -2417,11 +2897,7 @@ fn fences_of<S: Store>(
                 // under the lock holds them too (Stock's records, Calendar's
                 // bookings, D103's step 4). A run that read them under the lock
                 // and not their row has nothing to hold them to.
-                let row_held = answers.reads.iter().any(|read| {
-                    read.held > 0
-                        && matches!(&read.request, ReadRequest::Row { type_name: of, key: at, .. } if of == type_name && at == key)
-                });
-                if !row_held {
+                if !rows_held.contains(&(type_name.as_str(), key.as_str())) {
                     return Err(internal(format!(
                         "a read under a lock of sub-table rows of {type_name} {key} is held to its row's version, and the run read no row of it under the lock (D103)"
                     ))
@@ -2614,21 +3090,58 @@ fn fences_of<S: Store>(
                     }
                 }
             }
-            // A neighbor read under a lock would need a check that no row
-            // came between the value and the row read. Nothing asks for
-            // one under a lock (Ordered holds its placements to the
-            // version of its group's ends row), so it is refused rather
-            // than left unchecked (#1316).
-            (ReadRequest::Neighbor { type_name, .. }, _) if layout.table(type_name).is_some() => {
-                return Err(internal(format!(
-                    "a neighbor read under a lock of rows of {type_name} cannot be checked when the command writes on a store that holds no lock (D103)"
-                ))
-                .into());
+            (ReadRequest::Above { .. } | ReadRequest::Below { .. }, Answer::Linked(page)) => {
+                if let Some(walk) = walk_of(host, dialect, request)? {
+                    fences.push(walk_fence(walk, page)?);
+                }
+            }
+            (
+                ReadRequest::Neighbor {
+                    type_name,
+                    use_id,
+                    field,
+                    equal,
+                    value,
+                    side,
+                    except,
+                },
+                Answer::Linked(page),
+            ) => {
+                let Some(table) = layout.table(type_name) else {
+                    continue;
+                };
+                let column = owned_column_of(table, use_id, field)?;
+                let asked = NeighborRead {
+                    equal,
+                    value,
+                    side: *side,
+                    except,
+                };
+                if let Some(found) = neighbor_of(dialect, table, column, &asked)? {
+                    fences.push(neighbor_fence(table, found, page)?);
+                }
             }
             _ => {}
         }
     }
     Ok(fences)
+}
+
+/// Refuses the check of a page of a table whose rows nothing holds. A row is
+/// held by its version, which every write of it moves. A table the layout
+/// holds read-only (D152) has none, so nothing in a row says a write changed
+/// what the core read of it: its rows are not held, and the read is refused
+/// rather than checked by key and filter alone. A page of no rows is held
+/// whole by the checks of what matches.
+fn held_by_version(table: &Table, page: &LinkedRows) -> Result<(), Error> {
+    if table.version.is_empty() && !page.rows.is_empty() {
+        return Err(internal(format!(
+            "a read under a lock of rows of {}, which has no version column, cannot be checked when the command writes: nothing in a row says it moved since (D103)",
+            table.table
+        ))
+        .into());
+    }
+    Ok(())
 }
 
 /// Fence checks for one page of a `linked`, `holding` or `rows` read under
@@ -2649,18 +3162,7 @@ fn page_fences(
             format!(" WHERE {}", all.join(" AND "))
         }
     };
-    // A row is held by its version, which every write of it moves. A table
-    // the layout holds read-only (D152) has none, so nothing in a row says
-    // a write changed what the core read of it: its rows are not held, and
-    // the read is refused rather than checked by key and filter alone. A
-    // page of no rows is held whole by the checks of what matches.
-    if table.version.is_empty() && !page.rows.is_empty() {
-        return Err(internal(format!(
-            "a read under a lock of rows of {}, which has no version column, cannot be checked when the command writes: nothing in a row says it moved since (D103)",
-            table.table
-        ))
-        .into());
-    }
+    held_by_version(table, page)?;
     let mut fences = Vec::new();
     for keyed in &page.rows {
         let mut values = base_values.to_vec();
@@ -2927,10 +3429,11 @@ fn writes_beside(host: &Host<'_>, type_name: &str, use_id: &str) -> bool {
 /// a deadline command's spend of its arming, or a change command's of its
 /// message; the sub-table row writes; the events, each a message of its
 /// row's table's event queue with the command's time, a deleted row's
-/// among them (D104); the deadlines armed and cleared; then, for each row
-/// the change set deletes, its deadlines' messages and, deleted for good,
-/// its sub-table rows, whose writes and deadlines the unit skips, its
-/// events' messages kept for the app to hear. An event of a table the
+/// among them (D104); for each row the change set deletes or purges
+/// (#1360), its deadlines' messages and, deleted for good, its sub-table
+/// rows, whose writes the unit skips, its events' messages kept for the app
+/// to hear; then the deadlines armed and cleared, but for those of a row
+/// that is no longer there. An event of a table the
 /// layout gives no event queue, and a kind of write the adapter does not
 /// know, refuse the command as internal.
 async fn statements_of<S: Store>(
@@ -3022,21 +3525,31 @@ async fn statements_of<S: Store>(
                     &format!("UPDATE {} SET {}", quote(&table.table), sets.join(", ")),
                 )?
             }
+            // One stamp for every row of the command's type the delete takes
+            // (#1360), each with the owned fields a use marks it with; a
+            // delete for good has nowhere to keep them.
             RowWrite::Delete {
                 key,
                 expected_version,
                 owned,
                 ..
-            } if owned.is_empty() => match options.soft_delete.as_ref().filter(|_| mine) {
+            } => match options
+                .soft_delete
+                .as_ref()
+                .filter(|_| write.type_name() == type_name)
+            {
                 Some(soft) => {
                     deleted.push((table, key, false));
                     let mut binder = Binder::new(dialect);
                     let mut assigned_cols: HashSet<String> = HashSet::new();
                     let mut sets: Vec<String> = soft
                         .iter()
+                        .map(|(column, value)| (column.clone(), Bind::of_json(value)))
+                        .chain(owned_columns(table, owned)?)
                         .map(|(column, value)| {
-                            assigned_cols.insert(column.clone());
-                            format!("{} = {}", quote(column), binder.bind(Bind::of_json(value)))
+                            let set = format!("{} = {}", quote(&column), binder.bind(value));
+                            assigned_cols.insert(column);
+                            set
                         })
                         .collect();
                     sets.extend(next_version(table));
@@ -3061,8 +3574,46 @@ async fn statements_of<S: Store>(
                     )?
                 }
             },
-            RowWrite::Gone { key, keeps, .. } if keeps.is_empty() => {
-                statements.extend(gone_of(dialect, table, key)?);
+            RowWrite::Restore {
+                key,
+                expected_version,
+                own,
+                owned,
+                ..
+            } => {
+                let encoded = options.own_columns.as_ref().filter(|_| mine);
+                let encoded = encoded.map(|given| restored_columns(table, command, own, given));
+                let mut sets = own_columns(table, own, encoded.as_ref())?;
+                let patched = !sets.is_empty();
+                sets.extend(owned_columns(table, owned)?);
+                let stamps = (mine && patched).then_some(options);
+                let clears = &options.restore.clear;
+                restore_of(
+                    dialect,
+                    table,
+                    (key, *expected_version),
+                    sets,
+                    stamps,
+                    clears,
+                )?
+            }
+            RowWrite::Purge {
+                key,
+                expected_version,
+                ..
+            } => {
+                deleted.push((table, key, true));
+                let mut binder = Binder::new(dialect);
+                held_deleted(
+                    &mut binder,
+                    table,
+                    key,
+                    *expected_version,
+                    &format!("DELETE FROM {}", quote(&table.table)),
+                )?
+            }
+            RowWrite::Gone { key, keeps, .. } => {
+                statements.extend(gone_of(dialect, table, key, keeps)?);
                 continue;
             }
             other => {
@@ -3078,15 +3629,20 @@ async fn statements_of<S: Store>(
     // The arming a deadline command spends, or the message a change
     // command does, after the rows it holds to their versions, so its lock
     // comes after theirs as every command's does, and before the deadlines
-    // the command arms again.
+    // the command arms again. A purge deletes its row's messages, the one
+    // spent here among them, so the spend is checked before they go (#1360).
     statements.extend(spend);
-    let gone = |type_name: &str, key: Option<&str>| {
-        deleted
-            .iter()
-            .any(|(table, deleted, _)| table.type_name == type_name && key == Some(*deleted))
+    // Whether each row the change set deletes goes for good.
+    let gone: HashMap<(&str, &str), bool> = deleted
+        .iter()
+        .map(|(table, key, hard)| ((table.type_name.as_str(), *key), *hard))
+        .collect();
+    let gone_of_row = |row: &superschematic_rules::RowRef| {
+        let key = row.key.as_deref()?;
+        gone.get(&(row.type_name.as_str(), key)).copied()
     };
     for write in &changes.sub_rows {
-        if gone(&write.row.type_name, write.row.key.as_deref()) {
+        if gone_of_row(&write.row).is_some() {
             continue;
         }
         statements.extend(sub_row_of(layout, dialect, write)?);
@@ -3094,52 +3650,170 @@ async fn statements_of<S: Store>(
     // The events after the sub-table rows, in the change set's order, a
     // deleted row's too: the app may still need to hear them (D104).
     statements.extend(events);
+    statements.extend(cleared_of(dialect, &deleted)?);
+    // The deadlines last, so one armed on a row a soft delete keeps, which
+    // purges it, outlives the row's others (#1360). A row that is not there
+    // takes none.
     for change in &changes.deadlines {
-        let row = change.row();
-        if gone(&row.type_name, row.key.as_deref()) {
+        if gone_of_row(change.row()) == Some(true) {
             continue;
         }
         statements.extend(deadline_of(layout, dialect, change)?);
     }
-    for (table, key, hard) in deleted {
-        let at_row = || key_value(table, key);
-        if let Some(queue) = &table.deadlines {
-            statements.push(Statement::any(
-                format!(
-                    "DELETE FROM {} WHERE {} = {}",
-                    quote(&queue.table),
-                    quote(&queue.row_key),
-                    placeholder(dialect, 1)
-                ),
-                vec![at_row()?],
-            ));
+    Ok(statements)
+}
+
+/// How many rows one statement of [`cleared_of`] names, well under what a
+/// statement of either database binds.
+const CLEARED_ROWS: usize = 500;
+
+/// The statements that take the deleted rows' messages and sub-table rows
+/// with them: each row's deadlines, and of a row deleted for good its
+/// sub-table rows. A soft-deleted row keeps those, its state for a restore;
+/// SQLite deletes them with the row only when its connection enforces
+/// foreign keys, so the unit deletes them. The rows of one table go
+/// together, so a delete that takes a thousand rows along clears them in a
+/// few statements (#1360).
+fn cleared_of(dialect: Dialect, deleted: &[(&Table, &str, bool)]) -> Result<Vec<Statement>, Error> {
+    let mut statements = Vec::new();
+    let mut tables: Vec<&Table> = Vec::new();
+    for (table, ..) in deleted {
+        if !tables
+            .iter()
+            .any(|known| known.type_name == table.type_name)
+        {
+            tables.push(table);
         }
-        // A soft-deleted row keeps its sub-table rows, its state for a
-        // restore; SQLite deletes them with the row only when its
-        // connection enforces foreign keys, so the unit deletes them.
-        if hard {
-            for sub in table.uses.iter().flat_map(|used| &used.tables) {
+    }
+    for table in tables {
+        let keys = |hard_only: bool| -> Vec<&str> {
+            deleted
+                .iter()
+                .filter(|(of, _, hard)| of.type_name == table.type_name && (*hard || !hard_only))
+                .map(|(_, key, _)| *key)
+                .collect()
+        };
+        let mut clear = |from: &str, column: &str, keys: &[&str]| -> Result<(), Error> {
+            for some in keys.chunks(CLEARED_ROWS) {
+                let mut binder = Binder::new(dialect);
+                let mut bound = Vec::with_capacity(some.len());
+                for key in some {
+                    bound.push(binder.bind(key_value(table, key)?));
+                }
+                let at = match bound.as_slice() {
+                    [one] => format!("= {one}"),
+                    many => format!("IN ({})", many.join(", ")),
+                };
                 statements.push(Statement::any(
-                    format!(
-                        "DELETE FROM {} WHERE {} = {}",
-                        quote(&sub.table),
-                        quote(&sub.row),
-                        placeholder(dialect, 1)
-                    ),
-                    vec![at_row()?],
+                    format!("DELETE FROM {} WHERE {} {at}", quote(from), quote(column)),
+                    binder.values,
                 ));
             }
+            Ok(())
+        };
+        if let Some(queue) = &table.deadlines {
+            clear(&queue.table, &queue.row_key, &keys(false))?;
+        }
+        let hard = keys(true);
+        for sub in table.uses.iter().flat_map(|used| &used.tables) {
+            clear(&sub.table, &sub.row, &hard)?;
         }
     }
     Ok(statements)
+}
+
+/// The columns a restore of the command's own row binds as its caller encoded
+/// its patch (`given`), but for a field a use's own patch set to another
+/// value (#1360), which the layout converts.
+fn restored_columns(
+    table: &Table,
+    command: &Command,
+    own: &Map<String, Value>,
+    given: &Map<String, Value>,
+) -> Map<String, Value> {
+    let mut encoded = given.clone();
+    if let Action::Restore { patch, .. } = &command.action {
+        for column in &table.own {
+            let set = own.get(&column.field);
+            if set.is_some() && set != patch.get(&column.field) {
+                encoded.shift_remove(&column.column);
+            }
+        }
+    }
+    encoded
+}
+
+/// The statement that makes a soft-deleted row live again (#1360): `sets`,
+/// its own and owned columns; with `stamps`, the options of a restore that
+/// changes the command's own row's own fields, their stamp of an update; its
+/// delete's stamp cleared (the live column and `clears`); its version moved
+/// on. It is held to the version expected and to the row being soft-deleted.
+/// A table with no soft delete holds no such row, so its restore is
+/// internal.
+fn restore_of(
+    dialect: Dialect,
+    table: &Table,
+    (key, expected): (&str, i64),
+    sets: Vec<(String, Bind)>,
+    stamps: Option<&ExecuteOptions>,
+    clears: &[String],
+) -> Result<Statement, Error> {
+    let Some(live) = &table.live else {
+        return Err(no_soft_delete(table).into());
+    };
+    let mut binder = Binder::new(dialect);
+    let mut columns: Vec<(String, String)> = Vec::new();
+    for (column, value) in sets {
+        columns.push((column, binder.bind(value)));
+    }
+    if let Some(options) = stamps {
+        for (column, value) in &options.restore.stamp {
+            columns.push((column.clone(), binder.bind(Bind::of_json(value))));
+        }
+        for column in &options.now_columns {
+            columns.push((column.clone(), stamp_now(dialect).to_owned()));
+        }
+    }
+    for column in std::iter::once(&live.column).chain(clears) {
+        columns.push((column.clone(), "NULL".to_owned()));
+    }
+    let mut sets: Vec<String> = columns
+        .iter()
+        .map(|(column, value)| format!("{} = {value}", quote(column)))
+        .collect();
+    sets.extend(next_version(table));
+    let assigned: HashSet<String> = columns.into_iter().map(|(column, _)| column).collect();
+    sets.extend(fence_bumps(&table.fences, &assigned, true));
+    held_deleted(
+        &mut binder,
+        table,
+        key,
+        expected,
+        &format!("UPDATE {} SET {}", quote(&table.table), sets.join(", ")),
+    )
+}
+
+/// The refusal of a restore or a purge of a row of a table with no soft
+/// delete, which holds no deleted row for either.
+fn no_soft_delete(table: &Table) -> Refusal {
+    internal(format!(
+        "{} has no soft delete in the behaviors' layout, so no row of it is restored or purged (#1360)",
+        table.type_name
+    ))
 }
 
 /// The statements of a row a change command found gone (D103), neither
 /// fenced nor held to a count, each harmless when the row came back: its
 /// deadlines' messages, unless a live row of its key is there, and its
 /// sub-table rows, unless any row of its key is there (a soft-deleted row
-/// keeps them, as a soft delete through the core does).
-fn gone_of(dialect: Dialect, table: &Table, key: &str) -> Result<Vec<Statement>, Error> {
+/// keeps them, as a soft delete through the core does). A soft-deleted row
+/// keeps the deadlines `keeps` names too, which purge it (#1360).
+fn gone_of(
+    dialect: Dialect,
+    table: &Table,
+    key: &str,
+    keeps: &[DeadlineRef],
+) -> Result<Vec<Statement>, Error> {
     let p1 = placeholder(dialect, 1);
     let row = |live: &str| {
         format!(
@@ -3150,14 +3824,32 @@ fn gone_of(dialect: Dialect, table: &Table, key: &str) -> Result<Vec<Statement>,
     };
     let mut statements = Vec::new();
     if let Some(queue) = &table.deadlines {
+        let mut binder = Binder::new(dialect);
+        binder.bind(key_value(table, key)?);
+        let mut kept = Vec::new();
+        for keep in keeps.iter().filter(|_| table.live.is_some()) {
+            kept.push(format!(
+                "({} = {} AND {} = {})",
+                quote(&queue.use_id),
+                binder.bind(Bind::Text(keep.use_id.clone())),
+                quote(&queue.name),
+                binder.bind(Bind::Text(keep.name.clone()))
+            ));
+        }
+        // With no live row of the key, any row of it is a deleted one.
+        let kept = if kept.is_empty() {
+            String::new()
+        } else {
+            format!(" AND (NOT ({}) OR {})", kept.join(" OR "), row(""))
+        };
         statements.push(Statement::any(
             format!(
-                "DELETE FROM {} WHERE {} = {p1} AND {}",
+                "DELETE FROM {} WHERE {} = {p1} AND {}{kept}",
                 quote(&queue.table),
                 quote(&queue.row_key),
                 row(&live_and(table))
             ),
-            vec![key_value(table, key)?],
+            binder.values,
         ));
     }
     for sub in table.uses.iter().flat_map(|used| &used.tables) {
@@ -3813,6 +4505,38 @@ fn held_write(
     expected: i64,
     head: &str,
 ) -> Result<Statement, Error> {
+    held_in(binder, table, key, expected, head, &live_and(table))
+}
+
+/// [`held_write`] of a soft-deleted row (#1360): a restore's or a purge's.
+fn held_deleted(
+    binder: &mut Binder,
+    table: &Table,
+    key: &str,
+    expected: i64,
+    head: &str,
+) -> Result<Statement, Error> {
+    let Some(deleted) = state_of(table, true) else {
+        return Err(no_soft_delete(table).into());
+    };
+    held_in(
+        binder,
+        table,
+        key,
+        expected,
+        head,
+        &format!(" AND {deleted}"),
+    )
+}
+
+fn held_in(
+    binder: &mut Binder,
+    table: &Table,
+    key: &str,
+    expected: i64,
+    head: &str,
+    state: &str,
+) -> Result<Statement, Error> {
     let at_key = binder.bind(key_value(table, key)?);
     // A table the layout holds read-only (D152) has no version column:
     // its row is held by its key alone.
@@ -3826,9 +4550,8 @@ fn held_write(
         )
     };
     let text = format!(
-        "{head} WHERE {} = {at_key}{at_version}{}",
-        quote(&table.key.column),
-        live_and(table)
+        "{head} WHERE {} = {at_key}{at_version}{state}",
+        quote(&table.key.column)
     );
     Ok(Statement::write(text, std::mem::take(&mut binder.values)))
 }
@@ -3975,6 +4698,17 @@ fn selected(dialect: Dialect, column: &str) -> String {
     }
 }
 
+/// The condition a soft-deletable table's live rows meet, or with `deleted`
+/// its deleted ones (#1360); `None` for a table with no soft delete, every
+/// row of which is live.
+fn state_of(table: &Table, deleted: bool) -> Option<String> {
+    let not = if deleted { "NOT " } else { "" };
+    table
+        .live
+        .as_ref()
+        .map(|live| format!("{} IS {not}NULL", quote(&live.column)))
+}
+
 /// The condition a statement adds for a soft-deletable table: the row is
 /// live.
 fn live_and(table: &Table) -> String {
@@ -3997,3 +4731,7 @@ fn live_where(table: &Table) -> String {
 fn json_of(value: &impl Serialize) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
+
+#[cfg(all(test, feature = "sqlite"))]
+#[path = "walk_tests.rs"]
+mod walk_tests;

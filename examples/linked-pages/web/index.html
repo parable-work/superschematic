@@ -10,16 +10,24 @@
   <body>
     <nav>
       <form id="search"><input name="q" type="search" placeholder="Search" aria-label="Search" /></form>
-      <ul id="pages"></ul>
+      <ul id="hits"></ul>
+      <ul id="pages" aria-label="Pages"></ul>
       <button id="new">New page</button>
+      <button id="trash">Trash</button>
       <p id="who"></p>
+      <p id="said" role="status"></p>
     </nav>
     <main hidden>
+      <ol id="above" aria-label="The pages this page is in"></ol>
       <input id="title" aria-label="Title" maxlength="200" />
       <div id="tools">
         <select id="link" aria-label="Link to a page"></select>
         <select id="card" aria-label="Add a page card"></select>
         <button id="comment">Comment</button>
+        <button id="add">New page inside</button>
+        <button id="copy">Duplicate</button>
+        <button id="copy-all">Duplicate with pages inside</button>
+        <button id="delete">Delete</button>
       </div>
       <div id="body"></div>
     </main>
@@ -29,6 +37,11 @@
       <h2>Comments</h2>
       <ul id="comments"></ul>
     </aside>
+    <section hidden>
+      <h1>Trash</h1>
+      <p>A page stays here for 30 days, with the pages that were in it, and is then gone for good.</p>
+      <ul id="deleted"></ul>
+    </section>
     <script type="module" src="/main.js"></script>
   </body>
 </html>

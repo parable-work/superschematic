@@ -16,10 +16,13 @@
 //! pool_too_large past 2,000 members; pick refused as an operation of a
 //! row; and the config change.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 mod tables;
 
 use serde_json::{json, Map, Value};
+use soft::Soft;
 use superschematic_rules::{
     Action, Behavior, Caller, Declaration, FieldSpec, Outcome, ReadRequest, Row, TableRef,
     TypeSpec, UseSpec,
@@ -1261,4 +1264,49 @@ fn pick_filters_rows_by_d156_audience() {
         result(pick_as(&mut host, &bob, T0, json!({}))),
         json!({"member": null, "until": T0 + 60_000})
     );
+}
+
+/// A restore arms the recheck of a member that is out (#1360): at its until,
+/// or at once when that passed, with the time in its payload; an available
+/// member has none.
+#[test]
+fn a_restore_arms_an_out_members_recheck() {
+    let mut host = Soft::new(core(), [pooled(config())]);
+    let until = T0 + HOUR;
+    for key in ["a1", "a2", "a3"] {
+        host.create(
+            "Account",
+            &alice(),
+            T0,
+            key,
+            json!({"name": key, "rank": 1}),
+        )
+        .unwrap();
+        if key != "a3" {
+            host.call(
+                "Account",
+                &alice(),
+                T0,
+                key,
+                "Pool.markOut",
+                json!({"until": until, "reason": "quota"}),
+            )
+            .unwrap();
+        }
+        host.delete("Account", &alice(), T0, key).unwrap();
+        assert!(host.armed("Account", key).is_empty());
+    }
+    host.restore("Account", &alice(), T0 + MINUTE, "a1", json!({}))
+        .unwrap();
+    host.restore("Account", &alice(), T0 + 2 * HOUR, "a2", json!({}))
+        .unwrap();
+    host.restore("Account", &alice(), T0 + MINUTE, "a3", json!({}))
+        .unwrap();
+    let armed = |host: &Soft, key| host.armed("Account", key).first().map(|(_, _, at)| *at);
+    assert_eq!(armed(&host, "a1"), Some(until));
+    assert_eq!(armed(&host, "a2"), Some(T0 + 2 * HOUR));
+    assert_eq!(armed(&host, "a3"), None);
+    let before = host.events().len();
+    assert_eq!(host.fall_due(T0 + 2 * HOUR).len(), 2);
+    assert_eq!(host.events().len(), before + 2);
 }

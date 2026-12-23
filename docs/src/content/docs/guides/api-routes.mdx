@@ -1852,13 +1852,17 @@ row took since is the 409 of a unique key: send a body that frees it, to
 an operation that takes one. On a table with `_version`, the TypeScript
 server fences it on `If-Match`, as an update.
 
+On a table that composes [Tree](/superschematic/guides/tree/#delete-and-restore)
+a restore also brings back the rows its delete took along. The body
+applies to the restored row alone, and the answer is that row.
+
 It takes a [`batch`](#a-batch-of-rows), at
 `POST /api/folders/batch-restore-folder`. Its MCP tool says it is not
 destructive. The TypeScript, Go and Rust servers serve both shapes, on
 Postgres and SQLite. The load refuses them on a table with no `deletedAt`
-and on a projection. A table that composes behaviors has the routes, and
-its repository refuses the restore
-([Restore a row](/superschematic/guides/database-tables/#restore-a-row)).
+and on a projection. A table that composes behaviors restores through
+their core, which may refuse it
+([Restore a row that has behaviors](/superschematic/guides/database-tables/#restore-a-row-that-has-behaviors)).
 
 A generated resource UI shows live rows, so it leaves both out and the
 build says so. Their operation models are there to build a trash page
@@ -3777,7 +3781,7 @@ A refusal of the core is the problem every route answers
 | 409 | `vetoed` | the behavior refuses the change, a move no transition leads to, say; `details.vetoCode` names the rule (`transition_not_allowed`; `not_principal` and `stale`, [below](#who-may-move-a-row-and-a-move-that-changes-nothing)) |
 | 409 | `conflict` | a row the operation would write collides with one that exists |
 | 422 | `invalid_instance` | the behavior's validation refuses the fields the operation would store |
-| 503 | `busy` | the row kept changing while the operation ran again, and it gave up; try again |
+| 503 | `busy` | the row kept changing while the operation ran again, and it gave up, or another transaction kept it from the database: a deadlock, a serialization failure, or a lock or statement timeout. Nothing is written; try again |
 
 A malformed key or body is the 400 any route answers, before the core
 runs, and any other failure is the server's own 500.
@@ -4046,7 +4050,9 @@ fired again, and neither do Timers' own operations (`fireTimer`,
 `resetTimer`, `snoozeTimer`) and its other deadlines: they write Timers'
 state alone, and a snooze outlasts the command that made it. A write
 beside the row, a message of its conversation (`Comments`), moves no
-version of the row and starts nothing. An `updatedAt` column is no
+version of the row and starts nothing. A soft delete drops a row's
+deadlines, and a restore arms the pending ones again, each at its own
+time, and starts this one again (#1360). An `updatedAt` column is no
 substitute: a repository stamps it in its statement, after the behaviors
 have run. Each write of the row rewrites the deadline's sub-table row and
 replaces its message in the deadline queue, in the write's transaction.
@@ -4696,7 +4702,7 @@ Content-Type: application/json
 | Types | `JobPreconditions`, whose `Lease` is `JobLeasePrecondition` (`token`, an integer of at least 0); every input of the table's behavior operations has it, optional |
 | SDK | `sdk.job.lease.heartbeat(id, { preconditions: { Lease: { token } } })`, `sdk.job.status.transition(id, { to: "running", preconditions: { Lease: { token } } })` |
 | MCP tool | the tool's `preconditions` argument, `job_lease_heartbeat` with `{ id, preconditions: { Lease: { token: 3 } } }` |
-| Repositories | TypeScript's `updateOne(id, update, { preconditions })`, `deleteOne(id, { preconditions })`; Go's `orm.WithPreconditions(ctx, ...)`; Rust's `ExecuteOptions.preconditions` |
+| Repositories | TypeScript's `updateOne(id, update, { preconditions })`, `deleteOne(id, { preconditions })`, `restore(id, patch, { preconditions })`; Go's `orm.WithPreconditions(ctx, ...)`; Rust's `ExecuteOptions.preconditions` |
 
 It is a member of the body rather than a header, so an SDK's call and an
 MCP tool carry it as any other member, and the build refuses a parameter
@@ -4963,8 +4969,11 @@ names the members whose field holds no value, so
 `{ "match": { "owner": "...", "rank": null } }` keeps the owner's
 accounts that have no rank, and leaving `rank` out keeps them whatever
 their rank. A Go and a TypeScript server hand the core a body's null; a
-Rust server's input types hold an optional member as an `Option`, which
-reads a null as absent, so it answers as if the member were left out.
+Rust server's input types hold a member of `match` as an `Option`, which
+reads a null as absent, so it answers as if the member were left out. A
+parameter of the operation itself that takes null, such as the `parent` of
+[Tree](/superschematic/guides/tree/#move-a-row)'s `moveTo`, reaches the
+core as null on every server.
 `pick`'s `key` is the
 member's key as its routes take it, a UUID in base62. The SDK methods
 and MCP tools follow the use: `sdk.account.pool.pick({ match: { owner }

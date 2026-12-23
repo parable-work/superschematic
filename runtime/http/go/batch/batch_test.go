@@ -18,6 +18,13 @@ type deadlock struct{}
 func (deadlock) Error() string    { return "deadlock detected" }
 func (deadlock) SQLState() string { return "40P01" }
 
+// ptServersBusy is a refusal of the behaviors' core for a deadlock
+// (rules.Refusal), which does not unwrap to the driver's error.
+type ptServersBusy bool
+
+func (ptServersBusy) Error() string            { return "busy" }
+func (b ptServersBusy) TransactionEnded() bool { return bool(b) }
+
 type refused struct {
 	status  int
 	details any
@@ -139,6 +146,23 @@ func TestBatchOpRunsAgainAfterADeadlock(t *testing.T) {
 	})
 	if status != 500 || opened != 1 || answer["code"] == "busy" {
 		t.Errorf("%d %v, %d opened", status, answer, opened)
+	}
+}
+
+// A behavior's command a deadlock ended runs its batch again, and one that
+// is busy for another reason does not (#1360).
+func TestPtServersBatchRunsAgainAfterABusyCommand(t *testing.T) {
+	for ended, want := range map[bool]int{true: 2, false: 1} {
+		ran := 0
+		_, _, opened, _ := serve(t, context.Background(), []int{1}, true, func(int) (string, error) {
+			if ran++; ran == 1 {
+				return "", ptServersBusy(ended)
+			}
+			return "row", nil
+		})
+		if opened != want {
+			t.Errorf("ended %t: %d opened, want %d", ended, opened, want)
+		}
 	}
 }
 

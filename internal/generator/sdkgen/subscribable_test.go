@@ -360,7 +360,7 @@ func TestLiveWritesTouchTheReadsThatWatchTheirTable(t *testing.T) {
 				ep("note", "POST", nil),
 			}, Members: []BehaviorMemberInfo{{Name: "status", Endpoints: []EndpointInfo{
 				{Name: "transition", Member: "status", Method: "POST", WriteTable: writeTable(&ir.FieldDef{BehaviorOperation: &ir.BehaviorOperation{Type: "LineItem", Writes: true}})},
-				{Name: "peek", Member: "status", Method: "POST", WriteTable: writeTable(&ir.FieldDef{BehaviorOperation: &ir.BehaviorOperation{Type: "LineItem"}})},
+				{Name: "peek", Member: "status", Method: "POST", ReadsByPost: readsByPost(&ir.FieldDef{BehaviorOperation: &ir.BehaviorOperation{Type: "LineItem"}})},
 			}}}},
 		},
 	})
@@ -376,7 +376,6 @@ func TestLiveWritesTouchTheReadsThatWatchTheirTable(t *testing.T) {
 		"orders.archive":           {"", []string{"orders.list", "orders.products"}},
 		"orders.note":              {"", []string{"orders.list", "orders.products"}},
 		"orders.status.transition": {"LineItem", []string{"orders.list"}},
-		"orders.status.peek":       {"", []string{"orders.list", "orders.products"}},
 	} {
 		w, ok := writes[op]
 		if !ok {
@@ -385,6 +384,10 @@ func TestLiveWritesTouchTheReadsThatWatchTheirTable(t *testing.T) {
 		if w.Table != want.table || !slices.Equal(w.Touches, want.touches) {
 			t.Errorf("%s: table %q, touches %v; want %q, %v", op, w.Table, w.Touches, want.table, want.touches)
 		}
+	}
+	// A read that is a POST is no write, and has no hook (#1360).
+	if w, ok := writes["orders.status.peek"]; ok {
+		t.Errorf("orders.status.peek is the write %+v", w)
 	}
 	if w := writes["orders.cancel"]; !w.Idempotent || w.OptionsIndex != 2 {
 		t.Errorf("orders.cancel: idempotent %v at %d, want true at 2 (id, input)", w.Idempotent, w.OptionsIndex)

@@ -266,7 +266,8 @@ Its entry points:
   (#1316, `readNeighbor`: the one live row whose use's string field holds
   the nearest value before or after a value, by the column's bytes, among
   the rows `equal` keeps and no key of `except`, one read on that column's
-  index), refused under a lock on SQLite and D1; its `above` and `below`
+  index), checked again in the unit when it is made under a lock on SQLite
+  and D1 (#1360); its `above` and `below`
   walks (#1360, `readWalk`: the rows above or below a row by an own field
   that holds a parent's key, one recursive query each, over live or
   soft-deleted rows), a walk under a lock on SQLite and D1 checked again in

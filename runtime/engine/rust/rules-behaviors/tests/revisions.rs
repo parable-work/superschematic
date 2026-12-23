@@ -7,9 +7,12 @@
 //! with its proposal; propose's evidence, checked against other types' rows
 //! as the run reads them; and the config held while the table has rows.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{Action, Command, FieldSpec, Row, RowWrite, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::{core, revisions};
 use support::{caller, changed, define, refused, result, shape, veto_of, Host};
@@ -251,4 +254,24 @@ fn revisions_stays_on_a_table_with_rows_and_its_review_may_change() {
         removed.message
     );
     assert!(publish(&mut host, &document(json!({}))).is_ok());
+}
+
+/// A restore records a revision of what its patch changed, and none when it
+/// changed nothing (#1360).
+#[test]
+fn a_restore_records_a_revision_of_its_patch_alone() {
+    let who = caller("alice", &[]);
+    let mut host = Soft::new(core(), [document(json!({}))]);
+    host.create("Document", &who, 1, "d1", json!({"title": "One"}))
+        .unwrap();
+    for (patch, revision) in [(json!({}), 1), (json!({"title": "Two"}), 2)] {
+        host.delete("Document", &who, 2, "d1").unwrap();
+        host.restore("Document", &who, 3, "d1", patch).unwrap();
+        assert_eq!(
+            host.owned("Document", "d1", USE, revisions::REVISION),
+            revision
+        );
+        let kept = host.sub_rows("Document", "d1", USE, "revisions").len();
+        assert_eq!(json!(kept), revision);
+    }
 }

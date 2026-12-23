@@ -391,7 +391,11 @@ impl StateRules {
         request: &GuardRequest<'_>,
     ) -> Hook<Option<Veto>> {
         match request {
-            GuardRequest::Update { after, .. } => update_guard(view, after),
+            // A restore's patch is an update of the row it brings back
+            // (#1360).
+            GuardRequest::Update { after, .. } | GuardRequest::Restore { after, .. } => {
+                update_guard(view, after)
+            }
             _ => match request.operation_of(&view.config().status, workflow::TRANSITION) {
                 Some(params) => transition_guard(view, params),
                 None => Ok(None),

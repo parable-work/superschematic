@@ -1575,3 +1575,48 @@ func TestExpectedVersionOptionFencesUpdateAndDelete(t *testing.T) {
 		}
 	})
 }
+
+// ptServersFailing is a store whose units the database ends with err.
+type ptServersFailing struct {
+	rules.Store
+	err error
+}
+
+func (s ptServersFailing) Apply(context.Context, []rules.Statement) (bool, error) {
+	return false, s.err
+}
+
+// ptServersState is a driver's error of a SQLSTATE.
+type ptServersState string
+
+func (s ptServersState) Error() string    { return "SQLSTATE " + string(s) }
+func (s ptServersState) SQLState() string { return string(s) }
+
+// A command another transaction kept from the database is refused as busy,
+// and the refusal says whether the database ended the transaction, which a
+// batch runs again for, without unwrapping to the driver's error (#1360).
+func TestPtServersABusyRefusalSaysTheTransactionEnded(t *testing.T) {
+	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
+		createOrders(t, db, "order")
+		insertOrder(t, db, "o1", "Chair", "draft", 1000)
+		for state, ended := range map[ptServersState]bool{"40P01": true, "40001": true, "55P03": false} {
+			failing := func(_ *rulestest.Tx, store rules.Store) rules.Store {
+				return ptServersFailing{Store: store, err: fmt.Errorf("%w: %w", rules.ErrBusy, state)}
+			}
+			err := inTx(t, db, coreHost(orderLayout("string", false)), failing, func(host rules.Host, _ *rulestest.Tx) error {
+				_, err := rules.Execute(context.Background(), host, "Order", transition("o1", "paid"), nil)
+				if refusal := refusalOf(t, err); refusal.Code != rules.CodeBusy || refusal.Status != 503 || refusal.TransactionEnded() != ended {
+					t.Errorf("%s: the refusal = %+v, want busy, 503, its transaction ended %t", state, refusal, ended)
+				}
+				var driver interface{ SQLState() string }
+				if errors.As(err, &driver) {
+					t.Errorf("%s: err unwraps to the driver's %v", state, driver)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}

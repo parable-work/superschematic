@@ -17,14 +17,23 @@ export interface OpenPageOptions {
   readonly onOpen?: (id: string) => void;
   /** The document changed, by whoever's edit. */
   readonly onChange?: () => void;
+  /** The page can no longer be written, since someone deleted it. */
+  readonly onGone?: () => void;
 }
 
-export async function openPage({ wiki, id, place, onOpen, onChange }: OpenPageOptions) {
+export async function openPage({ wiki, id, place, onOpen, onChange, onGone }: OpenPageOptions) {
   let binding: RichTextBinding | undefined;
+  let closed = false;
   const session = createCollaborativeSession(bindCollaborativeRow(wiki.sdk.page.collaborative, id), {
     createDoc: () => new LoroDoc(),
     onPresence: event => binding?.receivePresence(event),
     onReset: ({ doc }) => binding?.rebind(doc),
+    // A session closed by nobody here is one the server ended.
+    onStateChange: ({ status }) => {
+      if (status !== 'closed' || closed) return;
+      closed = true;
+      onGone?.();
+    },
   });
   await session.connect();
 
@@ -41,6 +50,7 @@ export async function openPage({ wiki, id, place, onOpen, onChange }: OpenPageOp
   const editor = new Editor({ element: place, extensions: [...richTextExtensions(bound), linkedPages(wiki, onOpen)], onUpdate: () => onChange?.() });
 
   const close = (): void => {
+    closed = true;
     editor.destroy();
     bound.destroy();
     session.disconnect();

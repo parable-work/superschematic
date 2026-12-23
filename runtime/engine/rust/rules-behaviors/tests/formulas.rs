@@ -12,10 +12,13 @@
 //! stale rows a page at a time, and every row after a revision moved; and
 //! the config change.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 mod tables;
 
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{Action, Caller, FieldSpec, Outcome, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::{core, formulas};
 use support::{changed, define, refused, result, rule, shape, undescribed, veto_of};
@@ -953,4 +956,24 @@ fn an_override_outlasts_a_config_that_no_longer_marks_its_field() {
         json!({"recomputed": ["total"]})
     );
     assert_eq!(read(&plain, "l1")["stale"], json!(["total", "margin"]));
+}
+
+/// A restore's patch may not write a formula's field, and what it moved of
+/// its inputs makes the fields read from them stale (#1360).
+#[test]
+fn a_restores_patch_is_an_update_to_the_formulas() {
+    let mut host = Soft::new(core(), [formulas_on(config())]);
+    let own = json!({"quantity": 2, "unitPrice": 5, "taxRate": 0.5, "cost": 4});
+    host.create("Line", &alice(), T0, "l1", own).unwrap();
+    host.delete("Line", &alice(), T0, "l1").unwrap();
+    assert!(host
+        .restore("Line", &alice(), T0, "l1", json!({"total": 1}))
+        .is_err());
+    host.restore("Line", &alice(), T0, "l1", json!({"quantity": 3}))
+        .unwrap();
+    let pending = host
+        .call("Line", &computer(), T0, "l1", "Formulas.pending", json!({}))
+        .unwrap();
+    assert_eq!(fields_of(&pending), ["subtotal", "total", "margin"]);
+    assert_eq!(pending["items"][0]["inputs"]["quantity"], 3);
 }

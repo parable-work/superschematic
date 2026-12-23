@@ -224,6 +224,32 @@ pub fn run_delete(
     ))
 }
 
+/// Restores a soft-deleted row through the core (#1360), its uses' guards
+/// run, with a merge patch of its own fields and the rows its uses bring back
+/// with it. The options' `restore` names the columns of the delete's stamp to
+/// clear beside the live one, and `own_columns` encodes the patch, as an
+/// update's does. A key that holds no soft-deleted row is the core's
+/// `not_found`.
+pub fn run_restore(
+    host: &Host<'_>,
+    conn: &Connection,
+    type_name: &str,
+    key: &str,
+    patch: Map<String, Value>,
+    caller: Caller,
+    options: &ExecuteOptions,
+) -> Result<(), Error> {
+    finish(run::run_restore(
+        host,
+        &SqliteStore { conn },
+        type_name,
+        key,
+        patch,
+        caller,
+        options,
+    ))
+}
+
 /// Runs a create of a row through the core to its change set and applies
 /// nothing: what an upsert's insert binds. It returns the owned fields the
 /// change set gives the row, or the core's refusal. A change set that

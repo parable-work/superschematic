@@ -3,12 +3,15 @@
 //! valid, explicit commit vs autoCommit, discardDraft, truncated commit
 //! history, size and rate limits, and draft/presence signals.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use loro::{ExportMode, LoroDoc};
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{Action, Caller, FieldSpec, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::core;
 use support::{caller, changed, result, veto_of, Host};
@@ -813,4 +816,36 @@ fn a_markdown_field_whose_pattern_has_white_space_commits() {
     );
     let hist = op(&mut host, &alice(), 1_030, "n1", "listHistory", json!({}));
     assert_eq!(hist["items"].as_array().unwrap().len(), 1);
+}
+
+/// The draft stays over a delete, and a restore's patch is written into it as
+/// an update's is (#1360), so the draft's next commit keeps it.
+#[test]
+fn a_restores_patch_reaches_the_draft() {
+    let config = json!({"fields": ["title", "body", "meta", "tags"], "autoCommit": true});
+    let mut host = Soft::new(core(), [note_spec(config)]);
+    host.create(
+        "Note",
+        &alice(),
+        1_000,
+        "n1",
+        json!({"title": "Hello", "body": "World", "meta": {}, "tags": []}),
+    )
+    .unwrap();
+    host.delete("Note", &alice(), 1_010, "n1").unwrap();
+    host.restore("Note", &alice(), 1_020, "n1", json!({"body": "Again"}))
+        .unwrap();
+    let draft = host
+        .call(
+            "Note",
+            &alice(),
+            1_030,
+            "n1",
+            "Collaborative.readDraft",
+            json!({}),
+        )
+        .unwrap();
+    let doc = decode_doc(draft["snapshot"].as_str().unwrap(), 101);
+    assert_eq!(doc.get_text("body").to_string(), "Again");
+    assert_eq!(doc.get_text("title").to_string(), "Hello");
 }

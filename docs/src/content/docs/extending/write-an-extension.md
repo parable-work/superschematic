@@ -1123,8 +1123,8 @@ r.RegisterBehavior(registry.BehaviorSpec{Extension: Name, Declaration: ratingDec
   with a code the declaration does not list.
 - `preconditionSchema`, a closed object schema, declares what a caller
   may assert to the behavior with a write: the entry it sends under the
-  behavior's name in the preconditions of an update, a delete or an
-  operation, which the core checks and hands to the behavior's guard.
+  behavior's name in the preconditions of an update, a delete, a restore
+  or an operation, which the core checks and hands to the behavior's guard.
   Lease's is `{ token }`.
 - `rules`, optional, states the behavior's rules in the declarative
   vocabulary the behaviors' core interprets (D103's step 5), so a table

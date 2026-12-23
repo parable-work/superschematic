@@ -251,63 +251,15 @@ func equalConditions(table *Table, equal map[string]json.RawMessage, dialect Dia
 // other as internal rather than order it some other way. A value that is no
 // string is beside no row.
 func readNeighbor(ctx context.Context, store Store, table *Table, request ReadRequest) (*LinkedRows, error) {
-	use := useOf(table, request.UseID)
-	if use == nil {
-		return nil, Internal("%s has no use %s in the behaviors' layout", table.Type, request.UseID)
-	}
-	field := fieldOf(use, request.Field)
-	if field == nil {
-		return nil, Internal("%s's use %s (%s) has no field %s in the behaviors' layout", table.Type, request.UseID, use.Behavior, request.Field)
-	}
-	column := field.Column
-	if column.Type != "string" || column.Convert != ConvertNone || column.List {
-		return nil, Internal("the adapter reads a neighbor in the order of a string field alone, and %s.%s is %s", table.Type, column.Field, column.Type)
-	}
-	test, direction := "", ""
-	switch request.Side {
-	case SideBefore:
-		test, direction = "<", "DESC"
-	case SideAfter:
-		test, direction = ">", "ASC"
-	default:
-		return nil, Internal("a neighbor read of %s names the side %q, which is neither %s nor %s", table.Type, request.Side, SideBefore, SideAfter)
-	}
 	none := &LinkedRows{Rows: []KeyedRow{}}
-	var at string
-	if isNull(json.RawMessage(request.Value)) || json.Unmarshal(json.RawMessage(request.Value), &at) != nil {
-		return none, nil
-	}
-	dialect := store.Dialect()
-	var values []any
-	bind := func(value any) string {
-		values = append(values, value)
-		return placeholder(dialect, len(values))
-	}
-	conditions, impossible, err := equalConditions(table, request.Equal, dialect, bind)
+	text, values, err := neighborStatement(store.Dialect(), table, request, rowSelect(table))
 	if err != nil {
 		return nil, err
 	}
-	if impossible {
+	if text == "" {
 		return none, nil
 	}
-	if table.Live != nil {
-		conditions = append(conditions, quote(table.Live.Column)+" IS NULL")
-	}
-	held := quote(column.Column) + ` COLLATE "C"`
-	if dialect == DialectSQLite {
-		held = quote(column.Column) + " COLLATE BINARY"
-	}
-	conditions = append(conditions, held+" "+test+" "+bind(at))
-	for _, key := range request.Except {
-		left, err := keyValue(table, key)
-		if err != nil {
-			return nil, err
-		}
-		conditions = append(conditions, quote(table.Key.Column)+" <> "+bind(left))
-	}
-	selected := append([]string{quote(table.Key.Column) + " AS k"}, rowSelect(table)...)
-	rows, err := store.Query(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE %s ORDER BY %s %s, %s LIMIT 1",
-		strings.Join(selected, ", "), quote(table.Table), strings.Join(conditions, " AND "), held, direction, quote(table.Key.Column)), values...)
+	rows, err := store.Query(ctx, text, values...)
 	if err != nil {
 		return nil, err
 	}
@@ -327,4 +279,88 @@ func readNeighbor(ctx context.Context, store Store, table *Table, request ReadRe
 		return nil, err
 	}
 	return &LinkedRows{Rows: []KeyedRow{{Key: key, Row: *row}}}, nil
+}
+
+// neighborStatement is the statement of a neighbor read, its row's key as k
+// and selected after it; empty for a value that is beside no row.
+func neighborStatement(dialect Dialect, table *Table, request ReadRequest, selected []string) (string, []any, error) {
+	use := useOf(table, request.UseID)
+	if use == nil {
+		return "", nil, Internal("%s has no use %s in the behaviors' layout", table.Type, request.UseID)
+	}
+	field := fieldOf(use, request.Field)
+	if field == nil {
+		return "", nil, Internal("%s's use %s (%s) has no field %s in the behaviors' layout", table.Type, request.UseID, use.Behavior, request.Field)
+	}
+	column := field.Column
+	if column.Type != "string" || column.Convert != ConvertNone || column.List {
+		return "", nil, Internal("the adapter reads a neighbor in the order of a string field alone, and %s.%s is %s", table.Type, column.Field, column.Type)
+	}
+	test, direction := "", ""
+	switch request.Side {
+	case SideBefore:
+		test, direction = "<", "DESC"
+	case SideAfter:
+		test, direction = ">", "ASC"
+	default:
+		return "", nil, Internal("a neighbor read of %s names the side %q, which is neither %s nor %s", table.Type, request.Side, SideBefore, SideAfter)
+	}
+	var at string
+	if isNull(json.RawMessage(request.Value)) || json.Unmarshal(json.RawMessage(request.Value), &at) != nil {
+		return "", nil, nil
+	}
+	var values []any
+	bind := func(value any) string {
+		values = append(values, value)
+		return placeholder(dialect, len(values))
+	}
+	conditions, impossible, err := equalConditions(table, request.Equal, dialect, bind)
+	if err != nil {
+		return "", nil, err
+	}
+	if impossible {
+		return "", nil, nil
+	}
+	if table.Live != nil {
+		conditions = append(conditions, quote(table.Live.Column)+" IS NULL")
+	}
+	held := quote(column.Column) + ` COLLATE "C"`
+	if dialect == DialectSQLite {
+		held = quote(column.Column) + " COLLATE BINARY"
+	}
+	conditions = append(conditions, held+" "+test+" "+bind(at))
+	for _, key := range request.Except {
+		left, err := keyValue(table, key)
+		if err != nil {
+			return "", nil, err
+		}
+		conditions = append(conditions, quote(table.Key.Column)+" <> "+bind(left))
+	}
+	return fmt.Sprintf("SELECT %s AS k, %s FROM %s WHERE %s ORDER BY %s %s, %s LIMIT 1",
+		quote(table.Key.Column), strings.Join(selected, ", "), quote(table.Table), strings.Join(conditions, " AND "), held, direction, quote(table.Key.Column)), values, nil
+}
+
+// neighborFence is the check of a neighbor read made under a lock on a
+// store that holds none (#1360): the read made again finds the same row at
+// the version it was read at, or none again. Ordered asks one under Tree's
+// locks, for a move beside a row of another parent and for a restore.
+func neighborFence(dialect Dialect, table *Table, request ReadRequest, page *LinkedRows) ([]Statement, error) {
+	text, values, err := neighborStatement(dialect, table, request, []string{versionRead(table) + " AS v"})
+	if err != nil || text == "" {
+		return nil, err
+	}
+	if len(page.Rows) == 0 {
+		return []Statement{{Text: "NOT EXISTS (" + text + ")", Values: values, Check: true}}, nil
+	}
+	found := page.Rows[0]
+	key, err := keyValue(table, found.Key)
+	if err != nil {
+		return nil, err
+	}
+	n := len(values)
+	return []Statement{{
+		Text:   fmt.Sprintf("EXISTS (SELECT 1 FROM (%s) AS n WHERE n.k = %s AND n.v = %s)", text, placeholder(dialect, n+1), placeholder(dialect, n+2)),
+		Values: append(values, key, found.Row.Version),
+		Check:  true,
+	}}, nil
 }

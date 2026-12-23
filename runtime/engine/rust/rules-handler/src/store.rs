@@ -26,7 +26,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use superschematic_rules::{Refusal, RowChange, SharedRow, SharedRowChange, SubRow, SubRowChange};
+use superschematic_rules::{
+    Cursor, DeadlineRef, Refusal, RowChange, SharedRow, SharedRowChange, SubRow, SubRowChange,
+};
 
 use crate::filter::Sort;
 
@@ -66,6 +68,15 @@ pub enum StoreRead {
     },
     /// One row of a type by its id ([`StoreAnswer::Row`]).
     Row {
+        #[serde(rename = "type")]
+        type_name: String,
+        id: String,
+    },
+    /// One row of a type that a delete kept, by its id
+    /// ([`StoreAnswer::Row`], #1360): none for a live row and for a type
+    /// whose rows a delete removes. Asked by [`Reading::Queries`] alone: a
+    /// store that reads rows removes what a delete deletes.
+    Deleted {
         #[serde(rename = "type")]
         type_name: String,
         id: String,
@@ -130,6 +141,11 @@ pub enum StoreRead {
         /// type and of each type the read's filter reaches (D156).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reader: Option<crate::audience::Reader>,
+        /// The rows a delete kept, in place of the live ones (#1360). A row
+        /// a Tree's delete took along with another is not among them: the
+        /// row it went with is.
+        #[serde(default, skip_serializing_if = "is_false")]
+        deleted: bool,
     },
     /// The rows of a type whose own fields hold every one of the values,
     /// each compared as a unique index compares it: a unique key's
@@ -207,6 +223,42 @@ pub enum StoreRead {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reader: Option<crate::audience::Reader>,
     },
+    /// The live rows above the row `key` by the own field that holds the key
+    /// of another row of the type, nearest first, at most `depth` of them
+    /// ([`StoreAnswer::Walked`], #1360), those `reader` may read. The filter
+    /// is the answer's and never the walk's. Asked by [`Reading::Queries`]
+    /// alone for `ReadRequest::Above`.
+    Above {
+        #[serde(rename = "type")]
+        type_name: String,
+        field: String,
+        key: String,
+        depth: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reader: Option<crate::audience::Reader>,
+    },
+    /// One page of the rows below the row `key`, at most `depth` levels
+    /// down, by distance and then key, after `after`, at most `limit`
+    /// ([`StoreAnswer::Walked`], #1360): the live rows reached through live
+    /// rows, or with `deleted` the rows a delete kept, reached through such
+    /// rows; those `reader` may read, or with `write` may write. Asked by
+    /// [`Reading::Queries`] alone for `ReadRequest::Below`.
+    Below {
+        #[serde(rename = "type")]
+        type_name: String,
+        field: String,
+        key: String,
+        depth: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Cursor>,
+        limit: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reader: Option<crate::audience::Reader>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        write: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        deleted: bool,
+    },
     /// The row of a type next before or after `value` in the order of its
     /// use `use_id`'s owned field `field` ([`StoreAnswer::Rows`], one row
     /// or none, #1316): among the live rows whose own fields match every
@@ -254,6 +306,11 @@ pub enum StoreRead {
     },
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(flag: &bool) -> bool {
+    !*flag
+}
+
 /// A store's answer to one read, of the variant the read asks for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -267,6 +324,16 @@ pub enum StoreAnswer {
     SharedRow(Option<SharedRow>),
     Armed(Option<Armed>),
     Groups(Vec<crate::aggregate::Group>),
+    Walked(Vec<WalkedRow>),
+}
+
+/// A row a walk of a type's rows reached, with its distance from the row the
+/// walk started at: 1 for a parent or a child (#1360).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WalkedRow {
+    pub depth: u32,
+    pub row: StoredRow,
 }
 
 /// A published version of a type: its number, from 1, and the schema
@@ -378,7 +445,10 @@ pub enum StoreWrite {
         owned: BTreeMap<String, Map<String, Value>>,
     },
     /// A row's delete, its sub-table rows and deadlines with it. Moved when
-    /// the row is gone, or not at `expected` when one is given.
+    /// the row is gone, or not at `expected` when one is given. A store that
+    /// keeps a deleted row keeps its sub-table rows too, and sets `owned` on
+    /// it, a null clearing a field (#1360); one that removes it has no row to
+    /// set them on.
     Delete {
         #[serde(rename = "type")]
         type_name: String,
@@ -387,13 +457,40 @@ pub enum StoreWrite {
         expected: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        owned: BTreeMap<String, Map<String, Value>>,
+    },
+    /// Brings back a row a delete kept (#1360): its own and owned fields,
+    /// whole, live again and its version moved on by one. Moved when the
+    /// store keeps no deleted row of the id at `expected`. Asked of a store
+    /// that keeps one alone.
+    Restore {
+        #[serde(rename = "type")]
+        type_name: String,
+        id: String,
+        expected: i64,
+        data: Map<String, Value>,
+        owned: BTreeMap<String, Map<String, Value>>,
+    },
+    /// Removes a row a delete kept, for good, its sub-table rows and its
+    /// deadlines with it (#1360). Moved when the store keeps no deleted row
+    /// of the id at `expected`. Asked of a store that keeps one alone.
+    Purge {
+        #[serde(rename = "type")]
+        type_name: String,
+        id: String,
+        expected: i64,
     },
     /// A row a change command found gone (D103): its deadlines and its
-    /// sub-table rows go, unless a row of the id is there again.
+    /// sub-table rows go, unless a row of the id is there again. A store
+    /// that keeps the deleted row keeps its sub-table rows and the deadlines
+    /// `keeps` names, which purge it (#1360).
     Gone {
         #[serde(rename = "type")]
         type_name: String,
         id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keeps: Vec<DeadlineRef>,
     },
     /// A write of one sub-table row in its behavior's shared sub-table: an
     /// insert (moved when the key is held), an update that sets the values
@@ -700,6 +797,15 @@ pub trait Store {
     /// and a refusal, with none applied, when the unit cannot apply as it
     /// stands (a row of the id exists).
     fn apply(&mut self, unit: &Unit) -> Result<bool, Refusal>;
+}
+
+/// The refusal of a store that removes what a delete deletes, development
+/// mode's, of a write of a deleted row (#1360).
+pub fn unkept(write: &StoreWrite) -> Refusal {
+    Refusal::internal(format!(
+        "this store keeps no deleted row, and the handler wrote one: {}",
+        serde_json::to_string(write).unwrap_or_default()
+    ))
 }
 
 /// The refusal of a store that reads rows, development mode's, of a query

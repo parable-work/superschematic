@@ -220,6 +220,7 @@ fn memory_store_isolates_types_rows_events_and_signals_per_namespace() {
             sort: Vec::new(),
             limit: None,
             cursor: None,
+            deleted: false,
         },
         &ctx(&admin, "tenant-b", 52),
     )

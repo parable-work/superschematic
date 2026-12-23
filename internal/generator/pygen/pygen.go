@@ -191,6 +191,10 @@ type ModuleOutput struct {
 	// <T>Behaviors and the models and enums its behaviors' fields hold
 	// (D58), written as behaviors.py. Nil when no type composes one.
 	Behaviors []behaviortypes.Type
+
+	// behaviorNulls are the input types' fields that take null as a value
+	// (ir.Schema.BehaviorNulls, #1360).
+	behaviorNulls map[string]map[string]bool
 }
 
 // CompositeDefaultInfo is one generated fresh-value accessor.
@@ -457,6 +461,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		PythonModuleName: ModuleNameFor(opts.SchemaName, opts.Naming),
 		Naming:           opts.Naming,
 		Timestamp:        opts.Clock.RFC3339(),
+		behaviorNulls:    schema.BehaviorNulls(),
 	}
 
 	extraction := codegen.ExtractionConfig{

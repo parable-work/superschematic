@@ -628,12 +628,23 @@ impl Behavior for Schedules {
     }
 
     // endOn on every write through the core but a create and a delete: a
-    // Workflow transition, an update, a deadline, a heard write's own.
+    // Workflow transition, an update, a deadline, a heard write's own. A
+    // restore then arms each active schedule again at its due, which the
+    // soft delete dropped (#1360): one past while the row was deleted falls
+    // due at once and fires once, as an overdue one does.
     fn after_change(&self, cx: &Cx<'_, SchedulesConfig>, change: &Change<'_>) -> Hook<()> {
         if change.removes() || matches!(change, Change::Create) {
             return Ok(());
         }
-        end_on(cx)
+        end_on(cx)?;
+        if matches!(change, Change::Restore { .. }) {
+            for schedule in schedules_of(&cx.sub_rows(SCHEDULES)?) {
+                if let (ACTIVE, Some(due)) = (schedule.state.as_str(), schedule.due()) {
+                    cx.arm(&schedule.name, due, json!({}))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     // endOn on a write of the row its change queue carries: a raw SQL

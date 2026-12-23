@@ -737,6 +737,8 @@ route reads it: a path argument into the path, a query argument into the
 query string (a list as repeated keys), a filter (`FilterBy`, D106) into
 the query string as the bracket form, and an input type's fields or the
 body arguments into the JSON body, as `tools/mcp-binding.json` binds them.
+A call that gives no body argument sends `{}` when the route requires a
+body and none of its members is required, as Tree's `subtree` does (#1360).
 A filter's member that holds a value is `filter[field]=value`, and one
 that holds an object of operators is `filter[field][op]=value` for each,
 an `in`'s list joined by commas.

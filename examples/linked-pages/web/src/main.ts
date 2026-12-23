@@ -1,10 +1,14 @@
-// The wiki's page: the list of pages, the one that is open with its editor,
-// the pages that link to it and the comments on its words. ?as=bob is Bob.
+// The wiki's page: the tree of pages, the one that is open with its editor,
+// the pages that link to it and the comments on its words, and the trash.
+// ?as=bob is Bob.
 import '@superschematic/richtext/style.css';
 import 'prosemirror-view/style/prosemirror.css';
 import { commentRanges } from '@superschematic/richtext';
 import { people } from '../../server/people.ts';
 import { addCard, commentOn, linkTo, openPage, resolveThread, type OpenPage } from './editor.ts';
+import { refusal } from './refusals.ts';
+import { showTrash } from './trash.ts';
+import { PageTree } from './tree.ts';
 import { Wiki } from './wiki.ts';
 
 const person = people.find(one => one.name.toLowerCase() === new URLSearchParams(location.search).get('as')) ?? people[0]!;
@@ -14,6 +18,19 @@ const at = <T extends HTMLElement>(id: string) => document.getElementById(id) as
 let open: OpenPage | undefined;
 let openId: string | undefined;
 
+const say = (words: string) => void (at('said').textContent = words);
+const ask = (question: string) => confirm(question);
+const tree = new PageTree({
+  wiki,
+  place: at('pages'),
+  onOpen: id => void show(id),
+  onAdded: id => void show(id).then(() => at<HTMLInputElement>('title').select()),
+  onGone: leave,
+  onChange: () => void around(),
+  say,
+  ask,
+});
+
 /** An element with its text and children, none of it read as HTML. */
 function element(tag: string, ...children: (Node | string)[]): HTMLElement {
   const made = document.createElement(tag);
@@ -22,19 +39,34 @@ function element(tag: string, ...children: (Node | string)[]): HTMLElement {
 }
 
 function pageLink(id: string, title: string): HTMLElement {
-  const link = element('a', title);
-  link.setAttribute('role', 'link');
+  const link = element('a', title) as HTMLAnchorElement;
+  link.href = `#${id}`;
   if (id === openId) link.setAttribute('aria-current', 'page');
-  link.onclick = () => void show(id);
+  link.onclick = event => {
+    event.preventDefault();
+    void show(id);
+  };
   return link;
 }
 
-async function list(): Promise<void> {
-  const pages = await wiki.pages();
-  at('pages').replaceChildren(...pages.map(page => element('li', pageLink(page.id, page.title))));
+/** Shows the open page, the trash, or neither. */
+function view(shown?: 'page' | 'trash'): void {
+  for (const part of document.querySelectorAll<HTMLElement>('main, aside')) part.hidden = shown !== 'page';
+  document.querySelector('section')!.hidden = shown !== 'trash';
+}
+
+/** What names other pages: the tree, the pages above the title and the lists to link from. */
+async function around(): Promise<void> {
+  const id = openId;
+  // A page deleted this moment is in none; its editor tells of it.
+  const [pages, above] = await Promise.all([wiki.pages(), id ? wiki.above(id).catch(() => []) : []]);
+  if (id !== openId) return;
+  at('above').replaceChildren(...above.map(page => element('li', pageLink(page.id, page.title))));
   for (const [id, label] of [['link', 'Link to…'], ['card', 'Page card…']] as const) {
     at(id).replaceChildren(new Option(label, ''), ...pages.map(page => new Option(page.title, page.id)));
   }
+  if (id) await tree.show(id, above.map(page => page.id));
+  else await tree.refresh();
 }
 
 let shows = 0;
@@ -42,17 +74,58 @@ let shows = 0;
 /** Opens a page in place of the one shown. One asked for while another loads takes its place. */
 async function show(id: string): Promise<void> {
   const turn = ++shows;
-  const page = await wiki.sdk.pages.getPage(id);
-  if (turn !== shows) return;
-  open?.close();
-  const next = await openPage({ wiki, id, place: at('body'), onOpen: other => void show(other), onChange: () => void (open?.id === id && comments()) });
-  if (turn !== shows) return next.close();
-  open = next;
+  say('');
+  try {
+    const page = await wiki.sdk.pages.getPage(id);
+    if (turn !== shows) return;
+    open?.close();
+    open = undefined;
+    const next = await openPage({
+      wiki,
+      id,
+      place: at('body'),
+      onOpen: other => void show(other),
+      onChange: () => void (open?.id === id && comments()),
+      onGone: () => void (open?.id === id && gone()),
+    });
+    if (turn !== shows) return next.close();
+    open = next;
+    at<HTMLInputElement>('title').value = page.title;
+  } catch (error) {
+    if (turn !== shows) return;
+    // A page that is still open stays, with the words beside it.
+    if (!open) leave();
+    say(refusal(error));
+    return tree.refresh();
+  }
   openId = id;
   history.replaceState(null, '', `#${id}`);
-  at<HTMLInputElement>('title').value = page.title;
-  for (const part of document.querySelectorAll<HTMLElement>('main, aside')) part.hidden = false;
-  await Promise.all([list(), links(), comments(true)]);
+  view('page');
+  await Promise.all([around(), links(), comments(true)]);
+}
+
+/** Closes the open page. */
+function leave(): void {
+  open?.close();
+  open = openId = tree.current = undefined;
+  history.replaceState(null, '', location.pathname + location.search);
+  view();
+}
+
+/** The open page was deleted, by whoever did. */
+function gone(): void {
+  leave();
+  say('This page was deleted. It is in the trash.');
+  void around();
+}
+
+async function trash(): Promise<void> {
+  shows++;
+  leave();
+  say('');
+  await showTrash({ wiki, place: at('deleted'), onRestored: id => void show(id).then(() => tree.focus(id)), say });
+  view('trash');
+  await around();
 }
 
 async function links(): Promise<void> {
@@ -86,13 +159,17 @@ async function comments(read = false): Promise<void> {
 }
 
 at('who').textContent = `You are ${person.name}.`;
-at('new').onclick = async () => {
-  const { id } = await wiki.sdk.pages.createPage({ title: 'New page' });
-  await show(id);
-};
+at('new').onclick = () => void tree.add(null);
+at('trash').onclick = () => void trash();
+at('add').onclick = () => void tree.add(openId!);
+at('copy').onclick = () => void tree.duplicate(openId!, false);
+at('copy-all').onclick = () => void tree.duplicate(openId!, true);
+at('delete').onclick = () => void tree.remove(openId!);
+// What other people did meanwhile.
+window.onfocus = () => void tree.refresh();
 at<HTMLInputElement>('title').onchange = async event => {
   await wiki.sdk.pages.updatePage(openId!, { title: (event.target as HTMLInputElement).value });
-  await list();
+  await around();
 };
 at<HTMLSelectElement>('link').onchange = event => pick(event, id => linkTo(open!, id));
 at<HTMLSelectElement>('card').onchange = event => pick(event, id => addCard(open!, id));
@@ -109,12 +186,12 @@ at('comment').onclick = async () => {
 at<HTMLFormElement>('search').onsubmit = async event => {
   event.preventDefault();
   const q = String(new FormData(event.target as HTMLFormElement).get('q'));
-  if (!q) return list();
-  const hits = await wiki.search(q);
-  at('pages').replaceChildren(
+  const hits = q ? await wiki.search(q) : [];
+  at('pages').hidden = q !== '';
+  at('hits').replaceChildren(
     ...hits.map(hit => element('li', pageLink(hit.key, hit.title), element('div', ...hit.snippet.map(part => (part.match ? element('mark', part.text) : part.text)))))
   );
 };
 
-await list();
 if (location.hash) await show(location.hash.slice(1));
+else await around();

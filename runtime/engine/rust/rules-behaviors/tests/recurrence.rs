@@ -10,9 +10,12 @@
 //! occurrence falling due at its due (#601); and the permissions and
 //! vetoes.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 
 use serde_json::{json, Map, Value};
+use soft::Soft;
 use superschematic_rules::{Action, Caller, Outcome, Row, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::core;
 use support::{caller, changed, define, refused, result, rule, veto_of, Host};
@@ -860,4 +863,54 @@ fn an_occurrence_moved_past_its_due_falls_due_again_at_the_new_one() {
         fired(&mut host, again),
         vec![("due".to_owned(), "2026-03-01T09:00".to_owned())]
     );
+}
+
+/// A restore plans again as a late fire does (#1360): what fell due while the
+/// row was deleted opens and is missed, once, and the row waits for
+/// the next.
+#[test]
+fn a_restore_catches_the_occurrences_up_once() {
+    let mut config = monthly();
+    for name in ["relative", "holidays"] {
+        config.as_object_mut().unwrap().remove(name);
+    }
+    config["anchors"] = json!(["calendar"]);
+    let mut host = Soft::new(core(), [filing(config)]);
+    let who = manager();
+    host.create("Filing", &who, T0, "f1", json!({})).unwrap();
+    host.call(
+        "Filing",
+        &who,
+        T0,
+        "f1",
+        "Recurrence.setRecurrence",
+        first_of_month(),
+    )
+    .unwrap();
+    host.delete("Filing", &who, T0, "f1").unwrap();
+    assert!(host.armed("Filing", "f1").is_empty());
+    let before = host.events().len();
+    let back = T0 + 40 * DAY;
+    host.restore("Filing", &who, back, "f1", json!({})).unwrap();
+    let states: Vec<Value> = host
+        .sub_rows("Filing", "f1", "Recurrence", "occurrences")
+        .into_iter()
+        .map(|(_, values)| values["state"].clone())
+        .collect();
+    assert_eq!(
+        &states[..3],
+        [json!("missed"), json!("missed"), json!("upcoming")]
+    );
+    let told = host.events().len();
+    assert!(told > before);
+    let armed = host.armed("Filing", "f1");
+    assert!(
+        !armed.is_empty() && armed.iter().all(|(_, _, at)| *at > back),
+        "{armed:?}"
+    );
+    // Nothing is told twice.
+    assert!(host.fall_due(back).is_empty());
+    host.delete("Filing", &who, back, "f1").unwrap();
+    host.restore("Filing", &who, back, "f1", json!({})).unwrap();
+    assert_eq!(host.events().len(), told);
 }

@@ -12,9 +12,12 @@
 //! shared delete); a name whose holder is gone taken over; two creates of
 //! one name, the second run again; and the name no update sets.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{
     Action, Caller, Command, FieldSpec, Outcome, SharedRowChange, TypeSpec, UseSpec,
 };
@@ -481,4 +484,40 @@ fn the_parameters_are_checked() {
         .as_str()
         .unwrap()
         .contains("must NOT have more than 256 characters"));
+}
+
+/// A soft delete frees the row's names, and a restore claims them again
+/// (#1360), or is refused when another row took one meanwhile: its name, or
+/// an alias. The refused row stays deleted.
+#[test]
+fn a_restore_claims_the_rows_names_again() {
+    let who = alice();
+    let mut host = Soft::new(core(), [company(json!({}))]);
+    host.create("Company", &who, 1, "c1", json!({"name": "Acme"}))
+        .unwrap();
+    host.call(
+        "Company",
+        &who,
+        2,
+        "c1",
+        "name.addAlias",
+        json!({"alias": "Acme Ltd"}),
+    )
+    .unwrap();
+    host.delete("Company", &who, 3, "c1").unwrap();
+    host.restore("Company", &who, 4, "c1", json!({})).unwrap();
+    for name in ["Acme", "Acme Ltd"] {
+        let (code, _) = soft::vetoed(host.create("Company", &who, 5, "c2", json!({"name": name})));
+        assert_eq!(code, aliased::NAME_TAKEN);
+    }
+    host.delete("Company", &who, 6, "c1").unwrap();
+    host.create("Company", &who, 7, "c2", json!({"name": "acme ltd"}))
+        .unwrap();
+    let (code, details) = soft::vetoed(host.restore("Company", &who, 8, "c1", json!({})));
+    assert_eq!(code, aliased::NAME_TAKEN);
+    assert_eq!(details["name"], "Acme Ltd");
+    assert_eq!(host.0.store().trash("Company"), ["c1"]);
+    // The refusal claimed nothing.
+    host.create("Company", &who, 9, "c3", json!({"name": "Acme"}))
+        .unwrap();
 }

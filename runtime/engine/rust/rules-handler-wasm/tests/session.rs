@@ -92,6 +92,7 @@ fn script() -> Vec<Request> {
         sort,
         limit: Some(2),
         cursor: None,
+        deleted: false,
     };
     let publish = |type_name: &str, discard: bool| Request::Publish {
         type_name: type_name.into(),

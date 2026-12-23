@@ -14,9 +14,12 @@
 //! `observedAt`, a no-op on a terminal row and its vetoed move recording
 //! drift; a Workflow anchored on the type; and two Workflow fields.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{
     Behavior, Caller, ConfigError, ConfigTarget, Declaration, FieldSpec, GuardRequest, Hook,
     Outcome, TypeSpec, UseSpec, Veto, View,
@@ -970,4 +973,38 @@ fn any_config_change_is_allowed() {
     )
     .is_ok());
     assert!(publish(without, sandbox(Vec::new(), flow(), watch()), &mut host).is_ok());
+}
+
+/// A restore arms the stale deadline of the last observation (#1360), which
+/// moves a row nothing has observed since to unreachable at once; a row
+/// found unreachable arms none.
+#[test]
+fn a_restored_row_goes_stale_at_its_last_observations_time() {
+    let mut host = Soft::new(core(), [sandbox(Vec::new(), flow(), watch())]);
+    host.create("Sandbox", &poller(), START, "s1", json!({"name": "box"}))
+        .unwrap();
+    host.call(
+        "Sandbox",
+        &poller(),
+        START,
+        "s1",
+        "observed.observe",
+        json!({"state": "running", "at": START}),
+    )
+    .unwrap();
+    host.delete("Sandbox", &poller(), START, "s1").unwrap();
+    host.restore("Sandbox", &poller(), START + 10_000, "s1", json!({}))
+        .unwrap();
+    assert_eq!(host.armed("Sandbox", "s1")[0].2, START + 60_000);
+    host.delete("Sandbox", &poller(), START + 10_000, "s1")
+        .unwrap();
+    host.restore("Sandbox", &poller(), START + 90_000, "s1", json!({}))
+        .unwrap();
+    assert_eq!(host.fall_due(START + 90_000).len(), 1);
+    assert_eq!(host.owned("Sandbox", "s1", "status", "status"), "lost");
+    host.delete("Sandbox", &poller(), START + 90_000, "s1")
+        .unwrap();
+    host.restore("Sandbox", &poller(), START + 95_000, "s1", json!({}))
+        .unwrap();
+    assert!(host.armed("Sandbox", "s1").is_empty());
 }

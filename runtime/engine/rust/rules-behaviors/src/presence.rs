@@ -389,7 +389,8 @@ impl Behavior for Presence {
         view: &View<'_, PresenceConfig>,
         request: &GuardRequest<'_>,
     ) -> Hook<Option<Veto>> {
-        let GuardRequest::Update { after, .. } = request else {
+        let (GuardRequest::Update { after, .. } | GuardRequest::Restore { after, .. }) = request
+        else {
             return Ok(None);
         };
         let field = &view.config().principal_field;
@@ -439,12 +440,19 @@ impl Behavior for Presence {
     // With ttlByState, every write of the row through the core arms its miss
     // again when the deadline its state gives moved: a transition's entry, a
     // beat, a create once its status is set. A delete takes the row's
-    // deadline with it.
+    // deadline with it, and a restore arms it again at the time the row
+    // holds (#1360): one that passed while the row was deleted is missed at
+    // once, so a principal long gone is not present again.
     fn after_change(&self, cx: &Cx<'_, PresenceConfig>, change: &Change<'_>) -> Hook<()> {
-        if change.removes()
-            || cx.config().ttl_by_state.is_empty()
-            || is_missed(cx.get("missed").as_ref())
-        {
+        if change.removes() || is_missed(cx.get("missed").as_ref()) {
+            return Ok(());
+        }
+        if matches!(change, Change::Restore { .. }) {
+            if let Some(deadline) = millis(cx.get("deadline").as_ref()) {
+                cx.arm(MISS, deadline, Value::Null)?;
+            }
+        }
+        if cx.config().ttl_by_state.is_empty() {
             return Ok(());
         }
         let Some(due) = due_of(cx) else {

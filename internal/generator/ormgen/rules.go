@@ -1039,8 +1039,10 @@ func attachTableRules(schema *ir.Schema, repo *Repository, table *behaviorlayout
 			}
 			repo.CreatesRows = repo.CreatesRows || creates
 			opGo := codegen.ToPascalCase(op.Name)
+			b.sent = true
 			params, _, err := b.typeOf(narrowed.Params[op.Name], base+opGo+"Params",
 				fmt.Sprintf("%s are the parameters of %s's %s.", base+opGo+"Params", member, op.Name))
+			b.sent = false
 			if err != nil {
 				return fmt.Errorf("ormgen: table %s: use %s: operation %s's parameters: %w", repo.TypeName, use.ID, op.Name, err)
 			}
@@ -1106,6 +1108,10 @@ type goTypeBuilder struct {
 	enums   []GoEnum
 	structs []GoStruct
 	named   map[string]bool
+	// sent types what a caller sends the core rather than what it answers:
+	// a required member that takes null tells one left out from null, so
+	// the core refuses the first, as it does TypeScript's (#1360).
+	sent bool
 }
 
 func newGoTypeBuilder(aliases []behaviortypes.Alias, scalars map[string]*ir.ScalarDef) *goTypeBuilder {
@@ -1233,7 +1239,8 @@ func (b *goTypeBuilder) valueTypeOf(schema any, name, doc string) (valueType str
 // order of their keys: a required member by value (or pointer if nullable),
 // an optional non-nullable member a pointer (or slice / json.RawMessage) with
 // omitempty, and an optional nullable member rules.Optional[T] with omitzero
-// so explicit null stays distinct from absent.
+// so explicit null stays distinct from absent, as a required nullable one of
+// an operation's parameters is (sent).
 func (b *goTypeBuilder) object(s, properties map[string]any, name, doc string) error {
 	if err := b.claim(name); err != nil {
 		return err
@@ -1265,7 +1272,7 @@ func (b *goTypeBuilder) object(s, properties map[string]any, name, doc string) e
 		goType := valueType
 		omitZero := false
 		switch {
-		case optional && nullable && valueType != "json.RawMessage":
+		case (optional || b.sent) && nullable && valueType != "json.RawMessage":
 			goType = "rules.Optional[" + valueType + "]"
 			omitZero = true
 		case (optional || nullable) && !strings.HasPrefix(goType, "*") && !strings.HasPrefix(goType, "[]") && goType != "json.RawMessage":

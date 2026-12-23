@@ -55,7 +55,7 @@ func (*store) Locks() rules.LockMode { return rules.LocksHeld }
 func (s *store) Query(ctx context.Context, text string, values ...any) ([][]any, error) {
 	rows, err := s.tx.Query(ctx, text, values...)
 	if err != nil {
-		return nil, fmt.Errorf("rules: %w", err)
+		return nil, failed(err)
 	}
 	defer rows.Close()
 	fields := rows.FieldDescriptions()
@@ -63,7 +63,7 @@ func (s *store) Query(ctx context.Context, text string, values ...any) ([][]any,
 	for rows.Next() {
 		row, err := rows.Values()
 		if err != nil {
-			return nil, fmt.Errorf("rules: %w", err)
+			return nil, failed(err)
 		}
 		for i, value := range row {
 			// A json or jsonb column's value as the JSON it holds, which pgx
@@ -80,7 +80,7 @@ func (s *store) Query(ctx context.Context, text string, values ...any) ([][]any,
 		out = append(out, row)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("rules: %w", err)
+		return nil, failed(err)
 	}
 	return out, nil
 }
@@ -92,13 +92,13 @@ func (s *store) Apply(ctx context.Context, statements []rules.Statement) (bool, 
 	// A savepoint, so a moved row or a failed statement undoes the unit and
 	// leaves the caller's transaction going on.
 	if _, err := s.tx.Exec(ctx, "SAVEPOINT "+Savepoint); err != nil {
-		return false, fmt.Errorf("rules: %w", err)
+		return false, failed(err)
 	}
 	for _, statement := range statements {
 		held, err := s.run(ctx, statement)
 		if err != nil {
 			s.undo(ctx)
-			return false, fmt.Errorf("rules: %w", constrained(err))
+			return false, failed(err)
 		}
 		if !held {
 			s.undo(ctx)
@@ -106,19 +106,27 @@ func (s *store) Apply(ctx context.Context, statements []rules.Statement) (bool, 
 		}
 	}
 	if _, err := s.tx.Exec(ctx, "RELEASE SAVEPOINT "+Savepoint); err != nil {
-		return false, fmt.Errorf("rules: %w", err)
+		return false, failed(err)
 	}
 	return true, nil
 }
 
-// constrained is a driver's error, in a rules.ConstraintError when a
-// constraint refused the statement: SQLSTATE class 23.
-func constrained(err error) error {
+// failed is a driver's error as the store returns it: wrapped, in a
+// rules.ConstraintError when a constraint refused the statement (SQLSTATE
+// class 23), and wrapping rules.ErrBusy too when another transaction kept
+// this one from the database (#1360): a serialization failure, a deadlock, a
+// lock or statement timeout, as the Rust adapter's busy class.
+func failed(err error) error {
 	var refused *pgconn.PgError
-	if errors.As(err, &refused) && strings.HasPrefix(refused.Code, "23") {
-		return &rules.ConstraintError{Message: refused.Message, Err: err}
+	if errors.As(err, &refused) {
+		switch code := refused.Code; {
+		case strings.HasPrefix(code, "23"):
+			return fmt.Errorf("rules: %w", &rules.ConstraintError{Message: refused.Message, Err: err})
+		case code == "40001", code == "40P01", code == "55P03", code == "57014":
+			return fmt.Errorf("%w: %w", rules.ErrBusy, err)
+		}
 	}
-	return err
+	return fmt.Errorf("rules: %w", err)
 }
 
 // run runs one statement of a unit: whether its check held, or whether its
@@ -160,7 +168,7 @@ func (s *store) undo(ctx context.Context) {
 
 func (s *store) Lock(ctx context.Context, key string) error {
 	if _, err := s.tx.Exec(ctx, LockStatement, key); err != nil {
-		return fmt.Errorf("rules: lock %s: %w", key, err)
+		return failed(fmt.Errorf("lock %s: %w", key, err))
 	}
 	return nil
 }

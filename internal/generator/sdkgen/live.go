@@ -194,8 +194,9 @@ type LiveParam struct {
 	Optional bool
 }
 
-// LiveWrite is an operation that writes (any method but GET), which React's
-// binding gives a hook.
+// LiveWrite is an operation that writes (any method but GET, but for a
+// behavior operation that writes nothing, #1360), which React's binding
+// gives a hook.
 type LiveWrite struct {
 	// Path is the method below its namespace (status.transition for a
 	// behavior operation, D103), and Hook its React hook.
@@ -309,6 +310,13 @@ func writeTable(op *ir.FieldDef) string {
 		return b.Type
 	}
 	return ""
+}
+
+// readsByPost reports whether an operation is a read its route takes as a
+// POST (#1360): a behavior operation whose declaration writes nothing, such
+// as Tree's subtree, which sends its parameters in a body.
+func readsByPost(op *ir.FieldDef) bool {
+	return op != nil && op.BehaviorOperation != nil && !op.BehaviorOperation.Writes
 }
 
 // watchedTables are the tables a @subscribable operation watches, each
@@ -495,10 +503,11 @@ func buildLive(output *SDKOutput) *LiveClient {
 	return live
 }
 
-// liveWrite is the write of an endpoint that writes (any method but GET),
-// whose positional arguments leave out scope when it is not "".
+// liveWrite is the write of an endpoint that writes (LiveWrite), whose
+// positional arguments leave out scope when it is not "". A read that is a
+// POST has no hook, as a GET that is not @subscribable has none.
 func liveWrite(namespace string, e EndpointInfo, scope string) (LiveWrite, bool) {
-	if e.Method == "GET" || e.Method == "HEAD" {
+	if e.Method == "GET" || e.Method == "HEAD" || e.ReadsByPost {
 		return LiveWrite{}, false
 	}
 	path := e.MethodPath()

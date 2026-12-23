@@ -17,8 +17,7 @@ import (
 // except aside; among the rows equal keeps; a soft-deleted row and a row
 // that holds none left out; none for a value that is no string and for a
 // type the layout lacks. A field that is no string column, a field the
-// use lacks and a side that is none are the adapter's own failure, and so
-// is the read under a lock on a store that fences its reads.
+// use lacks and a side that is none are the adapter's own failure.
 func TestTheCoreReadsARowsNeighborInAFieldsOrder(t *testing.T) {
 	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
 		createJobs(t, db)
@@ -118,12 +117,9 @@ func TestTheCoreReadsARowsNeighborInAFieldsOrder(t *testing.T) {
 		_, err = read(false, neighbor(map[string]any{"value": "abe", "side": "beside"}))
 		wantRefusal(t, err, rules.Refusal{Code: rules.CodeInternal, Status: 500, Class: "Error", Message: `rules: a neighbor read of Job names the side "beside", which is neither before nor after`})
 
-		// Under a lock, Postgres answers it under the advisory lock; a
-		// store that fences its reads has no check for it and refuses.
-		_, err = read(true, neighbor(map[string]any{"value": "abe", "side": "after"}))
-		if db.Dialect == rules.DialectSQLite {
-			wantRefusal(t, err, rules.Refusal{Code: rules.CodeInternal, Status: 500, Class: "Error", Message: "rules: a neighbor read under a lock of rows of Job cannot be checked when the command writes on a store that holds no lock (D103)"})
-		} else if err != nil {
+		// Under a lock, Postgres answers it under the advisory lock, and a
+		// store that fences its reads checks it again in the unit.
+		if _, err = read(true, neighbor(map[string]any{"value": "abe", "side": "after"})); err != nil {
 			t.Errorf("a neighbor read under a lock: %v", err)
 		}
 	})

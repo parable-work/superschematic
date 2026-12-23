@@ -240,13 +240,14 @@ impl Behavior for Revisions {
     // A create records revision 1, and each change of the own fields the
     // next: an update that changed them, and an operation that wrote them
     // with update(), unless the operation recorded the revision itself (an
-    // approval, by its proposal). A change of nothing records none.
+    // approval, by its proposal). A change of nothing records none, so a
+    // restore records one for its patch alone (#1360).
     fn after_change(&self, cx: &Cx<'_, RevisionsConfig>, change: &Change<'_>) -> Hook<()> {
         match change {
             Change::Create => {
                 record(cx, None)?;
             }
-            Change::Update { before, .. } => {
+            Change::Update { before, .. } | Change::Restore { before } => {
                 if cx.own() != **before {
                     record(cx, None)?;
                 }

@@ -1559,6 +1559,7 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
         if (await host.store.apply([releaseOf(host, table, spending.claim)])) return { ran: false, why: 'vetoed', refusal: error.refusal };
         return { ran: false, why: 'claim lost' };
       }
+      if (isDatabaseBusyError(error)) throw new RulesRefusal(busyRefusal(type, run, attempt), { cause: error });
       if (deadline === undefined || spend === undefined || !spending.gone || !(error instanceof RulesRefusal) || error.refusal.code !== 'not_found') throw error;
       if (!(await deadlineGone(host, table, deadline))) throw error;
       // The row or the use is gone: its arming is spent alone.
@@ -1572,6 +1573,7 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
     try {
       applied = await host.store.apply(statements);
     } catch (error) {
+      if (isDatabaseBusyError(error)) throw new RulesRefusal(busyRefusal(type, run, attempt), { cause: error });
       if (isDatabaseConstraintError(error) && run.action.kind === 'operation') {
         const opAction = run.action;
         const use = table.uses.find(u => u.id === opAction.useId);
@@ -1643,6 +1645,18 @@ async function settleStale(host: RulesHost, formulas: FormulaSettling, type: str
   if (rows.length === 0) return;
   const { formulas: _settling, ...alone } = host;
   await settleFormulas(formulas, host.layout, rows, command.now, (rowType, asked, options) => execute(alone, rowType, asked, options), error => error instanceof RulesRefusal);
+}
+
+/** The SQLSTATEs of another transaction's keeping this one from the database, as the Go and Rust adapters take them: a serialization failure, a deadlock, a lock or statement timeout. */
+const BUSY_STATES: ReadonlySet<unknown> = new Set(['40001', '40P01', '55P03', '57014']);
+
+/**
+ * Whether another transaction kept a command from Postgres (#1360): it is
+ * refused as busy, whose cause is the database's error, which a batch runs
+ * its transaction again for.
+ */
+function isDatabaseBusyError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && BUSY_STATES.has((error as { code?: unknown }).code);
 }
 
 /** Returns true when an error raised by SQL apply is a database constraint violation (UNIQUE, FK, CHECK, NOT NULL, EXCLUSION) across Postgres and SQLite. */
@@ -2183,6 +2197,24 @@ export async function readNeighbor(
   const none: CoreLinkedRows = { rows: [], more: false };
   const table = host.layout.types[type];
   if (table === undefined) return none;
+  const statement = neighborStatement(host, table, { useId, field, equal, value, side, except }, rowList(table));
+  if (statement === undefined) return none;
+  const found = await host.store.query(statement.text, statement.values);
+  return { rows: found.slice(0, 1).map(row => ({ key: wireKeyOf(table, row.k), row: rowFrom(table, row, host.store.dialect) })), more: false };
+}
+
+/** A neighbor read (#1316), as the core asks it. */
+type CoreNeighborRequest = Extract<CoreReadRequest, { kind: 'neighbor' }>;
+
+/** The neighbor read of a row of table, its key as k and list selected; undefined when the value is beside no row. */
+function neighborStatement(
+  host: RulesHost,
+  table: RulesTable,
+  asked: Omit<CoreNeighborRequest, 'kind' | 'type'>,
+  list: string
+): { text: string; values: unknown[] } | undefined {
+  const { useId, field, equal, value, side, except = [] } = asked;
+  const type = table.type;
   const use = table.uses.find(u => u.id === useId);
   if (use === undefined) throw internal(`${type} has no use ${useId} in the behaviors' layout`);
   const column = use.fields.find(f => f.name === field);
@@ -2191,11 +2223,11 @@ export async function readNeighbor(
     throw internal(`the adapter reads a neighbor in the order of a string field alone, and ${type}.${column.field} is ${column.type}`);
   }
   if (side !== 'before' && side !== 'after') throw internal(`a neighbor read of ${type} names the side ${JSON.stringify(side)}, which is neither before nor after`);
-  if (typeof value !== 'string') return none;
+  if (typeof value !== 'string') return undefined;
   const dialect = host.store.dialect;
   const values: unknown[] = [];
   const conditions = equalConditions(table, equal, dialect, values);
-  if (conditions === undefined) return none;
+  if (conditions === undefined) return undefined;
   if (table.live) conditions.push(`${quote(table.live.column)} IS NULL`);
   const held = `${quote(column.column)} COLLATE ${dialect === 'postgres' ? '"C"' : 'BINARY'}`;
   values.push(value);
@@ -2204,9 +2236,24 @@ export async function readNeighbor(
     values.push(keyValue(table, key));
     conditions.push(`${quote(table.key.column)} <> ${placeholder(dialect, values.length)}`);
   }
-  const text = `SELECT ${quote(table.key.column)} AS k, ${rowList(table)} FROM ${quote(table.table)} WHERE ${conditions.join(' AND ')} ORDER BY ${held} ${side === 'before' ? 'DESC' : 'ASC'}, ${quote(table.key.column)} LIMIT 1`;
-  const found = await host.store.query(text, values);
-  return { rows: found.slice(0, 1).map(row => ({ key: wireKeyOf(table, row.k), row: rowFrom(table, row, dialect) })), more: false };
+  const text = `SELECT ${quote(table.key.column)} AS k, ${list} FROM ${quote(table.table)} WHERE ${conditions.join(' AND ')} ORDER BY ${held} ${side === 'before' ? 'DESC' : 'ASC'}, ${quote(table.key.column)} LIMIT 1`;
+  return { text, values };
+}
+
+/**
+ * The check of a neighbor read made under a lock on a store that holds none
+ * (#1360): the read made again finds the same row at the version it was
+ * read at, or none again. Ordered asks one under Tree's locks, for a move
+ * beside a row of another parent and for a restore.
+ */
+function neighborFence(host: RulesHost, table: RulesTable, request: CoreNeighborRequest, page: CoreLinkedRows): RulesStatement[] {
+  const statement = neighborStatement(host, table, request, `${quote(table.version)} AS v`);
+  if (statement === undefined) return [];
+  const [found] = page.rows;
+  if (found === undefined) return [{ text: `NOT EXISTS (${statement.text})`, values: statement.values, check: true }];
+  const values = [...statement.values, keyValue(table, found.key), found.row.version];
+  const at = (n: number) => placeholder(host.store.dialect, statement.values.length + n);
+  return [{ text: `EXISTS (SELECT 1 FROM (${statement.text}) AS n WHERE n.k = ${at(1)} AND n.v = ${at(2)})`, values, check: true }];
 }
 
 /**
@@ -3061,7 +3108,8 @@ export async function readQueuedEvents(host: RulesHost, type: string): Promise<Q
  * each multi-row page read (linked, holding, rows) still holds the exact
  * page read with each returned row at its version and no phantom inserts
  * before its end, a walk above or below a row still answers the same rows
- * at the same versions (walkFence, #1360), and each sub-table read of a behavior that writes beside
+ * at the same versions (walkFence, #1360), a neighbor read still finds the
+ * same row at its version, or none (neighborFence, #1360), and each sub-table read of a behavior that writes beside
  * its rows still holds the exact sub-rows and values read. A read of a
  * type the layout lacks, of a spec, or of the types that compose a
  * behavior, answers from the layout and needs none, as a read of
@@ -3091,11 +3139,6 @@ function fencesOf(host: RulesHost, reads: readonly CoreAnswered[], captures?: Re
     if (captures?.get(entry)?.kind === 'member') continue;
     const table = host.layout.types[request.type];
     if (table === undefined) continue;
-    // A neighbor read under a lock would need a check that no row came
-    // between the value and the row read. Nothing asks for one under a lock
-    // (Ordered holds its placements to the version of its group's ends
-    // row), so it is refused rather than left unchecked (#1316).
-    if (request.kind === 'neighbor') throw internal(`a neighbor read under a lock of rows of ${request.type} cannot be checked when the command writes on a store that holds no lock (D103)`);
     if (request.kind === 'row' && 'row' in answer) {
       const row = answer.row;
       // A row read as the caller that answered none says the caller reads
@@ -3134,6 +3177,8 @@ function fencesOf(host: RulesHost, reads: readonly CoreAnswered[], captures?: Re
       fences.push({ text: `(${text}) = ${placeholder(dialect, values.length + 1)}`, values: [...values, answer.count], check: true });
     } else if ((request.kind === 'above' || request.kind === 'below') && 'linked' in answer) {
       fences.push(...walkFence(host, table, request, answer.linked));
+    } else if (request.kind === 'neighbor' && 'linked' in answer) {
+      fences.push(...neighborFence(host, table, request, answer.linked));
     } else if (request.kind === 'linked' && 'linked' in answer) {
       const column = table.own.find(c => c.field === request.field);
       if (column === undefined) throw internal(`${request.type} has no own field ${request.field} in the behaviors' layout`);
@@ -4119,10 +4164,10 @@ export class RulesRefusal extends HttpProblem {
   /** The refusal as the core returned it. */
   readonly refusal: CoreRefusal;
 
-  constructor(refusal: CoreRefusal) {
+  constructor(refusal: CoreRefusal, options: { readonly cause?: unknown } = {}) {
     // The class rides as an extension, so a served problem keeps it as the
     // core's error JSON does.
-    super(refusal.status, refusal.message, { code: refusal.code, details: refusal.details, extensions: { class: refusal.class } });
+    super(refusal.status, refusal.message, { code: refusal.code, details: refusal.details, extensions: { class: refusal.class }, ...options });
     this.name = 'RulesRefusal';
     this.class = refusal.class;
     this.refusal = refusal;

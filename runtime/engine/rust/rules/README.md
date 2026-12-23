@@ -540,9 +540,10 @@ host keys and gives to every entry that names it so):
 - `rows`: every row the command writes, each held to its own version: the
   command's own row first, when it writes it, then each other row in the
   order the run reached it through `call_on`, `update_on` or `create_row`.
-  A delete's and a purge's rows taken along come before its own, the
-  farthest first, so no row is deleted before the ones that point at it; a
-  restore's come after its own, the nearest first (#1360).
+  The rows a delete, a restore or a purge takes along come before its own,
+  the farthest first (#1360): no row is deleted before the ones that point at
+  it, and none is written after a row above it, whose audience's trigger may
+  write it too and move the version it is held to.
   `RowWrite::Create { type, key, own, owned }`, `RowWrite::Update { type,
   key, expected_version, own, owned }` (`own` the command's patch, or the
   fields an operation's `update` or a hook's `update_on` wrote, empty for

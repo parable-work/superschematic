@@ -190,6 +190,10 @@ An exclusive, time-bounded lease on the row, held by one principal.
   `"Timers.fireTimer"` to let a
   [`Timers`](/superschematic/guides/api-routes/#a-tables-deadlines-timers-and-its-worker) deadline
   move leased work on.
+- **Restores.** A lease does not come back with its row. A restore of a
+  soft-deleted row ends the lease it held, whoever restores it, and the
+  worker expires it at once: `onExpiry` moves the status, and it counts as
+  an expiry (#1360).
 - **Not yet.** `directOn`, which sends a directive when a linked row
   gains a revision or a release, waits for the core to hear one on a
   table, and the build refuses it. The engine's `sweepMs` has no use: a
@@ -220,7 +224,8 @@ renewed strictly after the worker's last beat is spared: its heartbeats
 show the process holding it is alive, and it expires on its own if they
 stop. Keep lease heartbeats at most the presence `ttlMs` apart. The miss
 records the ids it expired in `released`. A later `beat` clears the miss,
-and `ttlByState` keeps a state's rows present longer.
+and `ttlByState` keeps a state's rows present longer. A soft-deleted row
+is not missed; one restored after its deadline is, at once.
 
 The example's test shows it on a clock it moves, with a worker `ttlMs`
 of 15 seconds and a lease of 30:
@@ -281,6 +286,9 @@ enclosing scopes its `scope` relation points at.
   its status by its own config.
 - On a table with `Lease`, a reservation lasts as long as the lease: a
   release or an expiry settles it.
+- A delete gives the row's reservation back to its scopes. A restore of a
+  soft-deleted row reserves it there again, or is refused with
+  `over_limit` when it no longer fits (#1360).
 - A `scope` relation to a pool or a project applies that scope's own
   limit too, in the same write.
 - A table's meters reset `hourly`, `daily`, `weekly`, `monthly` or
@@ -315,6 +323,8 @@ Attempts counted per failure class, against per-class caps and a total.
 - A worker cannot raise its own caps: `limitsField` needs
   `limitsPermission`, and the lease holder may not change it.
 - Nothing resets exhaustion.
+- A soft-deleted row waits for no retry. A restore arms it again, at once
+  when `retryAt` passed.
 
 ## Where to go next
 

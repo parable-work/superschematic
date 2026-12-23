@@ -617,15 +617,14 @@ pub fn {{.NormalizeFn}}_by(by: Option<&str>, value: &mut Value) {
 {{- $f := .Field}}
 {{- $name := rustString $f.Name}}
 {{- if $f.RichTextID}}
-        match field.filter(|document| !document.is_null()) {
-            Some(document) => {
-                // A message for each problem, at its place in the document.
-                for message in rt::rich_text_messages(&{{$f.RichTextID}}.check(document)) {
-                    errors.add({{$name}}, "richText", message);
-                }
+        if let Some(document) = field.filter(|document| !document.is_null()) {
+            // A message for each problem, at its place in the document.
+            for message in rt::rich_text_messages(&{{$f.RichTextID}}.check(document)) {
+                errors.add({{$name}}, "richText", message);
             }
-            None => {{if $f.Required}}errors.push({{$name}}, ValidationError::required()){{else}}{}{{end}},
-        }
+        }{{if $f.Required}} else {
+            errors.push({{$name}}, ValidationError::required());
+        }{{end}}
 {{- end}}
 {{- /* tsgen: expectList for a list field. */}}
 {{- if and $f.IsArray (not $f.IsMap)}}

@@ -431,6 +431,18 @@ the row is in as no change (D104, [Who may move a
 row](/superschematic/guides/api-routes/#who-may-move-a-row-and-a-move-that-changes-nothing)).
 An SDK leaves an unset `from` out of the body.
 
+A few parameters take null as a value of its own: `null` as the `parent`
+of [Tree](/superschematic/guides/tree/#move-a-row)'s `moveTo` is the top,
+and a `moveTo` with no `parent` is refused (#1360). Each SDK tells the two
+apart:
+
+| Language | Left out | Null |
+| --- | --- | --- |
+| Go | `types.PageTreeMoveToInput{}` | `types.PageTreeMoveToInput{Parent: types.InputField[string]{Set: true, Null: true}}` |
+| TypeScript | `{}`, or `{ parent: undefined }` | `{ parent: null }` |
+| Python | `PageTreeMoveToInput()` | `PageTreeMoveToInput(parent=None)` |
+| Rust | `parent: None` | `parent: Some(None)`; a value is `Some(Some(id))` |
+
 A behavior the table implements, rather than one on a field, puts its
 operations under a member named for the behavior, in each language's case
 (`timers`, `Timers`), an operations class of its own

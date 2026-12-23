@@ -30,9 +30,10 @@ use serde_json::{Map, Value};
 pub struct ChangeSet {
     /// The rows the command writes, each held to its own version: the
     /// command's own row first, when it writes it, then each other row in
-    /// the order the run reached it. The rows a delete or a purge takes
-    /// along ([`crate::Behavior::along`], #1360) come before the command's
-    /// own, the farthest first, so a row goes before the row it points at;
+    /// the order the run reached it. The rows a delete, a restore or a
+    /// purge takes along ([`crate::Behavior::along`], #1360) come before the
+    /// command's own, the farthest first, so a row goes before the row it
+    /// points at;
     /// a host tells the command's own by its type and key, never by its
     /// place. Empty for a command that writes no row (a read-only
     /// operation, the define and publish checks).

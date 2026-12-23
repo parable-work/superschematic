@@ -65,6 +65,10 @@ pub struct RouteTool {
     /// Where each argument goes in the route's request.
     #[serde(default)]
     pub arguments: Vec<ToolArgument>,
+    /// Whether the route requires a body none of whose members is required:
+    /// a call that gives none sends `{}` (#1360).
+    #[serde(default, rename = "emptyBody", skip_serializing_if = "is_false")]
+    pub empty_body: bool,
     /// Whether a call runs only once the person confirms it: true for a
     /// tool whose invocation policy is one the build's policy confirms,
     /// ask in the core's (D93).
@@ -347,7 +351,7 @@ pub fn tool_request<B>(
     let mut path = path_template.to_owned();
     let mut query: Vec<(String, String)> = Vec::new();
     let mut body = Map::new();
-    let mut has_body = false;
+    let mut has_body = tool.empty_body;
     for argument in &tool.arguments {
         let value = arguments.get(&argument.key);
         match argument.location {

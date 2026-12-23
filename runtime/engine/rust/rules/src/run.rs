@@ -394,10 +394,8 @@ pub(crate) struct Run<'a> {
     creates: Cell<bool>,
     /// Set once the command's own operation said it writes nothing.
     pub unchanged: Cell<bool>,
-    /// The places of the rows the command took along, nearest first (#1360),
-    /// and whether the change set writes them before the command's own row.
+    /// The places of the rows the command took along, nearest first (#1360).
     taken: RefCell<Vec<usize>>,
-    taken_first: Cell<bool>,
 }
 
 impl<'a> Run<'a> {
@@ -562,7 +560,6 @@ impl<'a> Run<'a> {
             creates: Cell::new(false),
             unchanged: Cell::new(false),
             taken: RefCell::new(Vec::new()),
-            taken_first: Cell::new(false),
         }
     }
 
@@ -2429,7 +2426,6 @@ impl<'a> Run<'a> {
                 Rc::make_mut(&mut rows[frame.row]).write = write.clone();
             }
         }
-        self.taken_first.set(true);
         self.each(&removed, |_, frame| {
             self.after_change(frame, &change, what.as_str())
         })?;
@@ -3138,17 +3134,17 @@ impl<'a> Run<'a> {
 
     // changes is the run's change set: each row it writes, in the order it
     // reached them, the command's own first, and the rest it built. The rows
-    // a delete or a purge took along come before the command's own, the
-    // farthest first, so no row goes before one that points at it (#1360).
+    // a delete, a restore or a purge took along come before the command's own,
+    // the farthest first (#1360): no row goes before one that points at it, and
+    // each row is written before a write above it has an audience's trigger
+    // write it too, which would move the version it is held to.
     fn changes(&self, result: Value) -> ChangeSet {
         let mut rows = self.rows.take();
         let pending = self.pending.take();
-        let mut first = Vec::new();
-        if self.taken_first.get() {
-            let taken: BTreeSet<usize> = self.taken.borrow().iter().copied().collect();
-            for at in self.taken.borrow().iter().rev() {
-                first.push(rows[*at].clone());
-            }
+        let taken = self.taken.borrow();
+        let first: Vec<_> = taken.iter().rev().map(|at| rows[*at].clone()).collect();
+        if !first.is_empty() {
+            let taken: BTreeSet<usize> = taken.iter().copied().collect();
             let mut at = 0;
             rows.retain(|_| {
                 at += 1;

@@ -64,6 +64,11 @@ an ordinary create and update among them.
 Each is a veto, and the write changes nothing. A parent the caller may
 not read is `not_found`, the same as one that does not exist.
 
+A table with an `@audience` looks for the new parent among the live rows
+its caller may read before Tree is asked. There a create, an update or a
+restore that names a deleted parent answers `400 bad_request`, as for a
+row that does not exist.
+
 Two moves at once do not close a cycle between them: the moves of one
 table wait for each other. A create waits only for a write of its own
 parent.
@@ -142,6 +147,8 @@ A restore of the row brings back what its delete took:
 - A page that was deleted before its parent was stays in the trash.
 - One page taken along can be restored alone. It comes back with the
   pages that were below it.
+- The fields a restore sets apply to the row it names, not to the rows
+  below.
 - When the parent is not live, the row comes back at the top. Name a
   live parent in the restore to put it elsewhere.
 - With `order`, the row keeps its position under its old parent
