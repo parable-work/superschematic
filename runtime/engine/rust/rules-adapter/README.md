@@ -136,7 +136,9 @@ brief:
    deleted, one time for them all, and the owned fields a use marks it with
    (#1360); a restore, which clears the live column and the columns
    `ExecuteOptions::restore` names, held to the version and to the row being
-   soft-deleted; a purge, a delete held to the same. A row
+   soft-deleted; a purge, a delete held to the same. Restores go the
+   farthest row first: a table's audience trigger writes the rows below one
+   whose audience changed, which moves the versions they are held to. A row
    that moved or a check that failed rolls the unit back, and the command
    runs again from fresh state, up to `MAX_ATTEMPTS` (8) runs, then is
    refused as `busy`. A run still asking after `MAX_ROUNDS` (256) is

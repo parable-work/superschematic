@@ -36,6 +36,20 @@ use crate::store::{Reading, StoreAnswer, StoreAnswers, StoreRead, StoreWrite, St
 use crate::values::same;
 use crate::walk;
 
+/// Puts the restores of a change set the farthest row first, in the places
+/// they hold: the core names the command's own row first (#1360). A row that
+/// comes back under no parent may resolve another audience, and its table's
+/// trigger then writes the rows below it, which moves their versions. A row
+/// below is held to the version the command read, so it goes before.
+fn farthest_restore_first(writes: &mut [StoreWrite]) {
+    let at: Vec<usize> = (0..writes.len())
+        .filter(|place| matches!(writes[*place], StoreWrite::Restore { .. }))
+        .collect();
+    for (first, last) in at.iter().zip(at.iter().rev()).take(at.len() / 2) {
+        writes.swap(*first, *last);
+    }
+}
+
 /// The own fields a delete stamps on the row it keeps, and a restore clears
 /// (#1360).
 pub const DELETE_STAMPS: [&str; 2] = ["deletedAt", "deletedBy"];
@@ -1482,6 +1496,7 @@ impl Bridge<'_> {
         if !need.is_empty() {
             return Ran::Read(need);
         }
+        farthest_restore_first(&mut writes);
         writes.extend(spend);
         let gone =
             |type_name: &str, id: &str| deleted.contains(&(type_name.to_owned(), id.to_owned()));

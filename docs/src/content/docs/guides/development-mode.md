@@ -128,6 +128,9 @@ Calendar and Payments
 [Formulas](/superschematic/guides/formulas/),
 [Ordered](/superschematic/guides/ordered/) and
 [Tree](/superschematic/guides/tree/).
+Development mode keeps no deleted rows, so a delete of a Tree's row deletes
+the rows below it for good, whether or not its config has `trash`.
+
 `examples/engine-notes` and `examples/engine-jobs` run on development mode
 alone. `test/notes.dev.test.ts` serves the notes schema with
 `@superschematic/rules-handler` over a SQLite file, and

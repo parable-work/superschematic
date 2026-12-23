@@ -3453,7 +3453,7 @@ async fn statements_of<S: Store>(
     // Each row the change set deletes: its table, its key and whether it
     // is deleted for good.
     let mut deleted: Vec<(&Table, &str, bool)> = Vec::new();
-    for write in &changes.rows {
+    for write in farthest_restore_first(&changes.rows) {
         let table = table_of(layout, write.type_name())?;
         // The command's own row binds the columns its caller encoded.
         let mine = write.type_name() == type_name && write.key() == command_key;
@@ -3648,6 +3648,23 @@ async fn statements_of<S: Store>(
         statements.extend(deadline_of(layout, dialect, change)?);
     }
     Ok(statements)
+}
+
+/// The row writes of a change set in the order the unit takes them: the core's
+/// own, but its restores the farthest row first, where the core names the
+/// command's own row first (#1360). A row that comes back under no parent may
+/// resolve another audience, and its table's trigger then writes the rows
+/// below it, which moves their versions. A row below is held to the version
+/// the command read, so it goes before.
+fn farthest_restore_first(rows: &[RowWrite]) -> Vec<&RowWrite> {
+    let restore = |write: &&RowWrite| matches!(write, RowWrite::Restore { .. });
+    let mut farthest = rows.iter().rev().filter(restore);
+    rows.iter()
+        .map(|write| match write {
+            RowWrite::Restore { .. } => farthest.next().unwrap_or(write),
+            other => other,
+        })
+        .collect()
 }
 
 /// How many rows one statement of [`cleared_of`] names, well under what a

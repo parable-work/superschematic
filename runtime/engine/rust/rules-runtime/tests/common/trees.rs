@@ -87,10 +87,7 @@ impl Wiki {
 
     fn refused(&mut self, by: &Caller, request: Value) -> String {
         match self.runtime.answer(by, &request) {
-            Err(refusal) => {
-                println!("{request}: {refusal:?}");
-                why(&refusal)
-            }
+            Err(refusal) => why(&refusal),
             Ok(answer) => panic!("{request} answered {answer}"),
         }
     }
@@ -258,6 +255,20 @@ pub fn reach(open: Open<'_>, binaries: &Binaries) {
     assert_eq!(wiki.refused(&editor, restore(5, json!({}))), "not_found");
     assert_eq!(wiki.titles(&editor, true), ["p2", "p4"]);
     wiki.ok(&editor, restore(2, json!({})));
+
+    // One taken along comes back at the top, where its audience is its
+    // owner's alone. The table resolves the pages below it again, which
+    // moves their versions in the same command.
+    let open = json!({"audience": "named", "audienceNamed": [editor.subject], "audienceEdit": [editor.subject]});
+    wiki.page(&owner, 10, None, open);
+    wiki.page(&owner, 11, Some(10), json!({}));
+    wiki.page(&owner, 12, Some(11), json!({}));
+    wiki.page(&owner, 13, Some(12), json!({}));
+    assert_eq!(wiki.below(&editor, 10), ["p11@1", "p12@2", "p13@3"]);
+    wiki.ok(&owner, delete("Page", 10));
+    wiki.ok(&owner, restore(11, json!({})));
+    assert_eq!(wiki.below(&owner, 11), ["p12@1", "p13@2"]);
+    assert_eq!(wiki.refused(&editor, read("Page", 13, "subtree", json!({}))), "not_found");
 }
 
 /// A table with no soft delete, asked of development and runtime mode.

@@ -1531,8 +1531,10 @@ them, as `deleteOne` of a row already deleted is. A unique index covers
 live rows only, so a restore of a row whose key another live row took in
 the meantime fails with the database's unique violation, and the row stays
 deleted: restore it with a patch that frees the key. A table that composes
-behaviors deletes through the behaviors' core, whose guards a restore
-would not run, so its repository refuses a restore.
+behaviors restores through the behaviors' core, as it deletes: each
+behavior may refuse the restore, and
+[Tree](/superschematic/guides/tree/#delete-and-restore) brings back the
+rows its delete took along.
 
 An API serves both without code of yours: a list with
 `@tableOperation({ deleted: true })`, and a `POST` whose path ends in
