@@ -13,7 +13,7 @@
 //!   or freezes and who may change them (`by`), as StateRules has them,
 //!   with `status` the Workflow use the states are of and `permission` the
 //!   one a caller needs to change a frozen field.
-//! - `guards`: conditions a create, an update, a delete or an operation,
+//! - `guards`: conditions a create, an update, a delete, a restore or an operation,
 //!   the behavior's own or another use's (`Lease.acquire`), must meet; one
 //!   that does not is vetoed with the guard's code.
 //! - `operations`: each declared operation's rules: a condition its

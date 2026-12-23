@@ -244,8 +244,8 @@ fn a_soft_delete_keeps_the_rows_and_their_sub_rows_and_the_deadline_that_purges(
     let purge = deadline("p1", "purge");
     assert_eq!(host.store().armed_at(&purge), Some(NOW + DAY));
 
-    // The deletes are heard, as updates of the rows they keep, and the command that finds each row gone keeps
-    // the deadline that purges it.
+    // The deletes are heard, as updates of the rows they keep, and the
+    // command that finds each row gone keeps the deadline that purges it.
     let queued: Vec<(String, WriteKind)> = host
         .store()
         .changes()
