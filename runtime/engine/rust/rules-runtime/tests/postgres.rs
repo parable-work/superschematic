@@ -175,6 +175,26 @@ scenario!(
     "parity",
     common::parity::lists_answer_as_development_mode
 );
+scenario!(
+    a_trees_trash_comes_back_in_part_or_whole_and_is_purged,
+    "tree_trash",
+    common::trees::trash
+);
+scenario!(
+    a_tree_is_deleted_and_moved_within_its_callers_reach,
+    "tree_reach",
+    common::trees::reach
+);
+scenario!(
+    a_tree_answers_as_development_mode_does,
+    "tree_parity",
+    common::trees::answers_as_development_mode
+);
+scenario!(
+    two_moves_at_once_close_no_cycle,
+    "tree_moves",
+    common::trees::moves_at_once
+);
 
 /// A soft-deletable table serves its live rows alone, and its table keeps
 /// the deleted row, stamped, with its behavior's columns.

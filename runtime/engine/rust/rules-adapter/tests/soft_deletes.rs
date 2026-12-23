@@ -270,7 +270,7 @@ fn ddl(on_postgres: bool, tenants: bool) -> Vec<String> {
     };
     let mut ddl = vec![
         format!(
-            "CREATE TABLE \"page\" ({tenant}id TEXT NOT NULL, title TEXT, parent_id TEXT, audience TEXT DEFAULT 'write' NOT NULL, nest_taken_with TEXT, deleted_at {ts}, deleted_by TEXT, updated_at {ts}, updated_by TEXT, _version {version}, PRIMARY KEY ({key}id))",
+            "CREATE TABLE \"page\" ({tenant}id TEXT NOT NULL, title TEXT, parent_id TEXT, audience TEXT DEFAULT 'write' NOT NULL, nest_taken_with TEXT, tree_deleted_with TEXT, deleted_at {ts}, deleted_by TEXT, updated_at {ts}, updated_by TEXT, _version {version}, PRIMARY KEY ({key}id))",
             ts = t.timestamp,
             version = t.version
         ),
@@ -397,6 +397,16 @@ impl Db {
 
     /// Runs the deadline of a row, as a worker with no claim does.
     async fn due(&mut self, host: &Host<'_>, key: &str, name: &str) -> DeadlineRun {
+        self.due_of(host, "Nest", key, name).await
+    }
+
+    async fn due_of(
+        &mut self,
+        host: &Host<'_>,
+        use_id: &str,
+        key: &str,
+        name: &str,
+    ) -> DeadlineRun {
         let at = self
             .text(
                 "SELECT CAST(at AS TEXT) FROM page_deadline_queue WHERE row_key = %1 AND name = %2",
@@ -405,7 +415,7 @@ impl Db {
             .await;
         let deadline = Deadline {
             key: key.into(),
-            use_id: "Nest".into(),
+            use_id: use_id.into(),
             name: name.into(),
             at: at[0].parse().expect("a time"),
             payload: Value::Null,
@@ -984,6 +994,22 @@ async fn another_tenants_rows_are_never_walked_restored_or_purged() {
 /// Two connections on Postgres whose commands wait for one lock: `first`
 /// holds its transaction open until `second` is waiting.
 async fn race(first: Action, second: Action) -> (Vec<String>, Vec<String>, Option<Code>) {
+    race_over(core(), layout(json!({}), false), seeded, first, second).await
+}
+
+type Seeding<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
+
+fn seeded<'a>(host: &'a Host<'a>, db: &'a mut Db) -> Seeding<'a> {
+    Box::pin(db.seed(host))
+}
+
+async fn race_over(
+    core: Core,
+    layout: Layout,
+    seed: for<'a> fn(&'a Host<'a>, &'a mut Db) -> Seeding<'a>,
+    first: Action,
+    second: Action,
+) -> (Vec<String>, Vec<String>, Option<Code>) {
     let (send, receive) = tokio::sync::oneshot::channel();
     let Some(url) = common::pg::dsn("skipping the race: no database") else {
         return Default::default();
@@ -993,12 +1019,9 @@ async fn race(first: Action, second: Action) -> (Vec<String>, Vec<String>, Optio
         for text in ddl(true, false) {
             one.batch_execute(&text).await.expect("the tables");
         }
-        let (core, layout) = (
-            std::sync::Arc::new(core()),
-            std::sync::Arc::new(layout(json!({}), false)),
-        );
+        let (core, layout) = (std::sync::Arc::new(core), std::sync::Arc::new(layout));
         let mut db = Db::Postgres(schema.client().await);
-        db.seed(&Host::new(&core, &layout)).await;
+        seed(&Host::new(&core, &layout), &mut db).await;
         let tx = one.transaction().await.expect("a transaction");
         let host = Host::new(&core, &layout);
         let command = Command::new(alice(), 1_000_000, first);
@@ -1059,3 +1082,7 @@ async fn two_deletes_of_one_tree_at_once_delete_each_row_once() {
     assert_eq!(refused, Some(Code::NotFound));
     assert_eq!(trash, ["p1", "p2", "p3", "p4"]);
 }
+
+// The same tables under the real behavior; last, for on_both.
+#[path = "common/tree_pages.rs"]
+mod tree_pages;

@@ -1643,7 +1643,18 @@ async fn answer_of<S: Store>(
             let column = owned_column_of(table, use_id, field)?;
             Ok((
                 Answer::Linked(
-                    read_neighbor(store, table, column, equal, value, *side, except).await?,
+                    read_neighbor(
+                        store,
+                        table,
+                        column,
+                        &NeighborRead {
+                            equal,
+                            value,
+                            side: *side,
+                            except,
+                        },
+                    )
+                    .await?,
                 ),
                 None,
             ))
@@ -2269,11 +2280,55 @@ async fn read_neighbor<S: Store>(
     store: &S,
     table: &Table,
     column: &Column,
-    equal: &Map<String, Value>,
-    value: &Value,
-    side: Side,
-    except: &[String],
+    asked: &NeighborRead<'_>,
 ) -> Result<LinkedRows, Error> {
+    let dialect = store.dialect();
+    let Some(found) = neighbor_of(dialect, table, column, asked)? else {
+        return Ok(LinkedRows::default());
+    };
+    let text = format!(
+        "SELECT {} AS k, {} {}",
+        selected(dialect, &table.key.column),
+        row_list(dialect, table).join(", "),
+        found.from,
+    );
+    let mut read = LinkedRows::default();
+    for cells in store.query(&text, &found.binder.values).await? {
+        let mut cells = cells.into_iter();
+        let at = match from_cell(cells.next().unwrap_or(Cell::Null), &table.key, table)? {
+            Some(Value::String(at)) => at,
+            Some(other) => other.to_string(),
+            None => continue,
+        };
+        let row = row_of(cells, table, &at)?;
+        read.rows.push(KeyedRow::new(at, row));
+        break;
+    }
+    Ok(read)
+}
+
+/// What a neighbor read asks of its table, as the request holds it.
+struct NeighborRead<'a> {
+    equal: &'a Map<String, Value>,
+    value: &'a Value,
+    side: Side,
+    except: &'a [String],
+}
+
+/// The one row of a neighbor read: its statement from its FROM on, and what
+/// that binds.
+struct NeighborRow {
+    from: String,
+    binder: Binder,
+}
+
+/// The row a neighbor read asks for, or `None` where no row can be one.
+fn neighbor_of(
+    dialect: Dialect,
+    table: &Table,
+    column: &Column,
+    asked: &NeighborRead<'_>,
+) -> Result<Option<NeighborRow>, Error> {
     if column.type_name != "string" || column.convert.is_some() || column.list {
         return Err(internal(format!(
             "the adapter reads a neighbor in the order of a string field alone, and {}.{} is {}",
@@ -2281,13 +2336,12 @@ async fn read_neighbor<S: Store>(
         ))
         .into());
     }
-    let Some(at) = value.as_str() else {
-        return Ok(LinkedRows::default());
+    let Some(at) = asked.value.as_str() else {
+        return Ok(None);
     };
-    let dialect = store.dialect();
     let mut binder = Binder::new(dialect);
-    let Some(mut conditions) = equal_conditions(table, equal, &mut binder)? else {
-        return Ok(LinkedRows::default());
+    let Some(mut conditions) = equal_conditions(table, asked.equal, &mut binder)? else {
+        return Ok(None);
     };
     if let Some(live) = &table.live {
         conditions.push(format!("{} IS NULL", quote(&live.column)));
@@ -2296,37 +2350,52 @@ async fn read_neighbor<S: Store>(
         Dialect::Postgres => format!("{} COLLATE \"C\"", quote(&column.column)),
         Dialect::Sqlite => format!("{} COLLATE BINARY", quote(&column.column)),
     };
-    let (test, direction) = match side {
+    let (test, direction) = match asked.side {
         Side::Before => ("<", "DESC"),
         Side::After => (">", "ASC"),
     };
     let bound = binder.bind(Bind::Text(at.to_owned()));
     conditions.push(format!("{held} {test} {bound}"));
-    for key in except {
+    for key in asked.except {
         let bound = binder.bind(key_value(table, key)?);
         conditions.push(format!("{} <> {bound}", quote(&table.key.column)));
     }
-    let text = format!(
-        "SELECT {} AS k, {} FROM {} WHERE {} ORDER BY {held} {direction}, {} LIMIT 1",
-        selected(dialect, &table.key.column),
-        row_list(dialect, table).join(", "),
+    let from = format!(
+        "FROM {} WHERE {} ORDER BY {held} {direction}, {} LIMIT 1",
         quote(&table.table),
         conditions.join(" AND "),
         quote(&table.key.column),
     );
-    let mut found = LinkedRows::default();
-    for cells in store.query(&text, &binder.values).await? {
-        let mut cells = cells.into_iter();
-        let at = match from_cell(cells.next().unwrap_or(Cell::Null), &table.key, table)? {
-            Some(Value::String(at)) => at,
-            Some(other) => other.to_string(),
-            None => continue,
-        };
-        let row = row_of(cells, table, &at)?;
-        found.rows.push(KeyedRow::new(at, row));
-        break;
-    }
-    Ok(found)
+    Ok(Some(NeighborRow { from, binder }))
+}
+
+/// The check that a neighbor read under a lock still answers what it did
+/// (#1360: Tree's moveTo places a row through Ordered under the tree's
+/// locks): the same read finds the same row, at the version read, so none
+/// came between it and the value, or still finds none.
+fn neighbor_fence(
+    table: &Table,
+    mut found: NeighborRow,
+    page: &LinkedRows,
+) -> Result<Statement, Error> {
+    held_by_version(table, page)?;
+    let Some(keyed) = page.rows.first() else {
+        return Ok(Statement::check(
+            format!("NOT EXISTS (SELECT 1 {})", found.from),
+            found.binder.values,
+        ));
+    };
+    let key = found.binder.bind(key_value(table, &keyed.key)?);
+    let version = found.binder.bind(Bind::Int(keyed.row.version));
+    Ok(Statement::check(
+        format!(
+            "EXISTS (SELECT 1 FROM (SELECT {} AS k, {} AS v {}) AS n WHERE n.k = {key} AND n.v = {version})",
+            quote(&table.key.column),
+            quote(&table.version),
+            found.from
+        ),
+        found.binder.values,
+    ))
 }
 
 async fn read_rows<S: Store>(
@@ -3013,16 +3082,31 @@ fn fences_of<S: Store>(
                     fences.push(walk_fence(walk, page)?);
                 }
             }
-            // A neighbor read under a lock would need a check that no row
-            // came between the value and the row read. Nothing asks for
-            // one under a lock (Ordered holds its placements to the
-            // version of its group's ends row), so it is refused rather
-            // than left unchecked (#1316).
-            (ReadRequest::Neighbor { type_name, .. }, _) if layout.table(type_name).is_some() => {
-                return Err(internal(format!(
-                    "a neighbor read under a lock of rows of {type_name} cannot be checked when the command writes on a store that holds no lock (D103)"
-                ))
-                .into());
+            (
+                ReadRequest::Neighbor {
+                    type_name,
+                    use_id,
+                    field,
+                    equal,
+                    value,
+                    side,
+                    except,
+                },
+                Answer::Linked(page),
+            ) => {
+                let Some(table) = layout.table(type_name) else {
+                    continue;
+                };
+                let column = owned_column_of(table, use_id, field)?;
+                let asked = NeighborRead {
+                    equal,
+                    value,
+                    side: *side,
+                    except,
+                };
+                if let Some(found) = neighbor_of(dialect, table, column, &asked)? {
+                    fences.push(neighbor_fence(table, found, page)?);
+                }
             }
             _ => {}
         }

@@ -200,8 +200,9 @@ brief:
    `COLLATE BINARY` on SQLite), among the rows its `equal` keeps and no key
    of its `except`, `ORDER BY` that column and then the key, `LIMIT 1`, so
    the column's index answers it. A field that is no string column is
-   `internal`, and so is one made under a lock on SQLite, which has no
-   check for it. An `above` and a `below` read (#1360: the rows above and
+   `internal`. One made under a lock on SQLite, as Ordered's move is inside
+   Tree's `moveTo`, is fenced in the unit: the same read finds the same row
+   at its version, or still none (#1360). An `above` and a `below` read (#1360: the rows above and
    below a row by an own field that holds the key of another of its rows)
    are each one recursive statement, every step of it joined to the table
    and so held to the tenant: `above` runs to its depth or to a row whose
