@@ -93,7 +93,10 @@ follows from a write of the row to the uses of the target type that listen
 to it (a change command, below). A field a behavior hands a model carries
 its JSON Schema (`schema`, `FieldSpec::with_schema`): the layout gives each
 field a Derived use derives its own, the output a deriver asks for, which
-Derived hashes and holds a value to (D73).
+Derived hashes and holds a value to (D73). A field a copy of a row leaves
+out says so (`uncopied`, `FieldSpec::uncopied`, #1360): the key, a field a
+write stamps, one of the audience's, a unique one, one the database
+computes.
 
 An operation's handler writes its row's own fields with `Cx::update`, a
 merge patch held to an update's validation and to every use's guard, or

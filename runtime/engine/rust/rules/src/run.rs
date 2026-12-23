@@ -2580,6 +2580,19 @@ impl<'a> Run<'a> {
         Ok(taken)
     }
 
+    /// Whether the run wrote an owned field of a use of the row at a place.
+    pub(crate) fn wrote(&self, row: usize, use_id: &str, field: &str) -> bool {
+        self.rows.borrow()[row]
+            .set
+            .get(use_id)
+            .is_some_and(|fields| fields.contains_key(field))
+    }
+
+    /// Whether a use had the command take the row at a place along.
+    pub(crate) fn is_taken(&self, row: usize) -> bool {
+        self.taken.borrow().contains(&row)
+    }
+
     // check_along holds what a use takes along to what it may ask for: rows
     // of other keys than the command's, fields it declares, and only what
     // the action writes.
