@@ -2,7 +2,7 @@
 // binary knows, for a reader that authors schemas: a person, or a coding
 // agent with no copy of this repository. `superschematic catalog` prints
 // them, so each matches the binary that prints it, the extensions it links
-// included. Nothing is restated by hand:
+// included. All but the last are read from their sources:
 //
 //   - scalars: every scalar of the registry's catalog, from superscalar's
 //     metadata (and an extension's, when one replaces the catalog).
@@ -11,6 +11,9 @@
 //   - behaviors: every registered behavior @behavior composes, from its
 //     declaration, with the core's config types.
 //   - capabilities: the docs' capability map, with links to the docs site.
+//   - runtime: what a handler calls, by language: the one catalog written
+//     here, since the runtimes are modules and packages of their own. A test
+//     holds each signature to the file that declares it.
 //
 // A decorator's entry joins two sources. The registry says where it may
 // sit, which kinds may use it and the JSON Schema its argument is checked
@@ -52,7 +55,7 @@ const (
 )
 
 // Names lists every catalog.
-func Names() []string { return []string{Scalars, Decorators, Behaviors, Capabilities} }
+func Names() []string { return []string{Scalars, Decorators, Behaviors, Capabilities, Runtime} }
 
 // Sources are the files a catalog reads besides the registry.
 type Sources struct {
@@ -61,6 +64,9 @@ type Sources struct {
 	Packages fs.FS
 	// CapabilityMap is the docs' capability map page, frontmatter and all.
 	CapabilityMap []byte
+	// Language is the runtime catalog's: one of RuntimeLanguages, or ""
+	// for the first.
+	Language string
 }
 
 // Render returns the named catalog as Markdown, narrowed to the registry's
@@ -91,6 +97,8 @@ func renderPage(name string, reg *registry.Registry, src Sources) ([]byte, error
 		return renderBehaviors(decls[schemaPackage], reg)
 	case Capabilities:
 		return renderCapabilities(src.CapabilityMap)
+	case Runtime:
+		return renderRuntime(src.Language)
 	}
 	return nil, fmt.Errorf("no catalog named %q; the catalogs are %s", name, strings.Join(Names(), ", "))
 }
