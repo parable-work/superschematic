@@ -86,7 +86,7 @@ pub use audience_resolve::resolve_audience;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use audience_resolve::{AudienceResolving, AUDIENCE_RESOLVE_BATCH};
 pub use fieldcrypt::FieldKeyring;
-pub use plan::{access_read_filter, fill};
+pub use plan::{access_read_filter, access_write_filter, fill};
 // A value in its wire form, as a member of [`Values`] holds one, for a
 // types crate's `orm` module to name without a serde_json of its own.
 pub use serde_json::Value;
@@ -2326,6 +2326,40 @@ pub struct CoreDelete<'a> {
     pub session: &'a Session<'a>,
 }
 
+/// A restore of a soft-deleted row through the core (#1360), with the rows
+/// its behaviors bring back with it.
+#[derive(Clone, Debug)]
+pub struct CoreRestore<'a> {
+    /// The table.
+    pub table: &'a Table,
+    /// The row's key, in its wire form.
+    pub key: String,
+    /// The fields the restore's patch sets, in their wire form, by unquoted
+    /// column, as an update's are.
+    pub fields: Values,
+    /// The own columns as the restore binds them, by unquoted column, a
+    /// `None` setting NULL.
+    pub columns: CoreColumns,
+    /// The unquoted columns of the delete's stamp cleared on every row that
+    /// comes back beside `deleted_at`, which the behaviors' layout names:
+    /// `deleted_by`.
+    pub clear: Vec<String>,
+    /// The stamps of an update, by unquoted column, that the row takes when
+    /// the restore changes its own fields: `updated_by`.
+    pub stamps: CoreColumns,
+    /// The unquoted columns such a restore sets to the database's clock:
+    /// `updated_at`.
+    pub now: Vec<String>,
+    /// The version the deleted row must be at, when the caller names one.
+    pub expected_version: Option<i64>,
+    /// The caller's preconditions.
+    pub preconditions: Option<&'a Values>,
+    /// Who the command runs as.
+    pub caller: Caller,
+    /// The repository session (active tenant, system bypass, access caller).
+    pub session: &'a Session<'a>,
+}
+
 /// A field of a table as the behaviors' layout names it (D103): the name
 /// the core gives it, its unquoted column, and whether the core holds it
 /// as epoch milliseconds, a timestamp.
@@ -2507,6 +2541,16 @@ pub(crate) fn no_deadlines(deadline: &CoreDeadline<'_>) -> Error {
     Error::Definition(format!(
         "{}.{} has a deadline {}, and the repositories' rules run none: regenerate the types crate, whose rules do (#622)",
         deadline.table.name, deadline.use_id, deadline.name
+    ))
+}
+
+/// The refusal of a restore by a dialect's `Rules` that run none: a binding
+/// written before they could (#1360).
+#[allow(dead_code)]
+pub(crate) fn no_restores(restore: &CoreRestore<'_>) -> Error {
+    Error::Definition(format!(
+        "{} composes behaviors, and the repositories' rules restore no row through the core: regenerate the types crate, whose rules do (#1360)",
+        restore.table.name
     ))
 }
 

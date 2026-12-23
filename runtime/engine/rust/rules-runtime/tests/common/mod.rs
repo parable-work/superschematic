@@ -14,6 +14,7 @@
 pub mod audience;
 pub mod moves;
 pub mod parity;
+pub mod trees;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};

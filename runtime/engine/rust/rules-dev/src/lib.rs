@@ -668,6 +668,7 @@ mod jit_tests {
             sort: Vec::new(),
             cursor: None,
             limit: None,
+            deleted: false,
         };
         let list_a = plain.request(&caller, &list_req).expect("plain list");
         let list_b = jit.request(&caller, &list_req).expect("jit list");

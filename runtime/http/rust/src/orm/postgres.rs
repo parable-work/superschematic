@@ -32,7 +32,7 @@ use super::routes::{self, Routes, TableOperation, TableOutcome, TableRequest};
 use super::run::{Client, Runner};
 use super::{
     row, values, wire, AccessCaller, AudienceNeed, Bound, Caller, Column, Constraint,
-    ConstraintKind, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead,
+    ConstraintKind, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore,
     CoreTableOperation, CoreUpdate, CreateOptions, DeadlineClaim, DeadlineRun, Definition, Dialect,
     Error, FieldKeys, FindOptions, Found, PageOptions, RowPage, Session, Table, UpsertManyOptions,
     UpsertOptions, Upserted, Values, WriteOptions,
@@ -66,6 +66,13 @@ pub trait Rules<C>: Send + Sync {
     fn update<'a>(&'a self, client: &'a C, update: CoreUpdate<'a>) -> CoreFuture<'a, ()>;
     /// Deletes the live row a command names, or stamps it deleted.
     fn delete<'a>(&'a self, client: &'a C, delete: CoreDelete<'a>) -> CoreFuture<'a, ()>;
+    /// Restores the soft-deleted row a command names (#1360). Rules written
+    /// before they could restore one refuse it.
+    fn restore<'a>(&'a self, client: &'a C, restore: CoreRestore<'a>) -> CoreFuture<'a, ()> {
+        let _ = client;
+        let refused = super::no_restores(&restore);
+        Box::pin(async move { Err(refused) })
+    }
     /// Runs an operation of one of the table's behaviors on the live row
     /// a command names, and answers its result.
     fn operation<'a>(
@@ -1495,6 +1502,13 @@ impl<C: GenericClient + Sync> Client for PostgresClient<'_, C> {
         self.ensure_tenant_local(delete.table).await?;
         self.rules(&delete.table.name)?
             .delete(self.client, delete)
+            .await
+    }
+
+    async fn core_restore(&self, restore: CoreRestore<'_>) -> Result<(), Error> {
+        self.ensure_tenant_local(restore.table).await?;
+        self.rules(&restore.table.name)?
+            .restore(self.client, restore)
             .await
     }
 

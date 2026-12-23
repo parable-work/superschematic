@@ -188,7 +188,10 @@ fn a_soft_delete_stamps_the_row_and_serves_the_live_rows_alone() {
         .expect("the book's row stays");
     assert!(book_deleted.is_some());
     assert_eq!(status, "out", "its behavior's columns stay");
-    assert_eq!(version, 3, "the create, the transition and the delete");
+    assert_eq!(
+        version, 5,
+        "the create, the transition, the delete, the restore and the delete"
+    );
 }
 
 /// What a file holds of a schema, by table: each column's type,
@@ -608,4 +611,36 @@ fn an_audience_holds_an_operation_of_the_namespace() {
         &opener(file("audience-namespace")),
         &binaries,
     );
+}
+
+#[test]
+fn a_trees_trash_comes_back_in_part_or_whole_and_is_purged() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::trees::trash(&opener(file("tree-trash")), &binaries);
+}
+
+#[test]
+fn a_tree_is_deleted_and_moved_within_its_callers_reach() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::trees::reach(&opener(file("tree-reach")), &binaries);
+}
+
+#[test]
+fn a_tree_answers_as_development_mode_does() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::trees::answers_as_development_mode(&opener(file("tree-parity")), &binaries);
+}
+
+#[test]
+fn two_moves_at_once_close_no_cycle() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::trees::moves_at_once(&opener(file("tree-moves")), &binaries);
 }

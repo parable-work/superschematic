@@ -93,6 +93,7 @@ fn a_lookup_answers_the_row_a_unique_keys_values_name_as_a_get_does() {
         sort: Vec::new(),
         limit: None,
         cursor: None,
+        deleted: false,
     });
     assert_eq!(listed["items"][0]["id"], "m1");
     assert_eq!(

@@ -38,6 +38,7 @@ fn page(host: &mut Host, sort: Vec<Sort>, limit: Option<usize>, cursor: Option<S
         sort,
         limit,
         cursor,
+        deleted: false,
     })
 }
 

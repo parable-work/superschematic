@@ -2347,8 +2347,8 @@ mod tests {
 
         use super::super::plan::Statement;
         use super::super::{
-            CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreTableOperation,
-            CoreUpdate, DeadlineRun, Session,
+            CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore,
+            CoreTableOperation, CoreUpdate, DeadlineRun, Session,
         };
 
         struct FakeClient {
@@ -2406,6 +2406,9 @@ mod tests {
             }
 
             async fn core_delete(&self, _delete: CoreDelete<'_>) -> Result<(), Error> {
+                Ok(())
+            }
+            async fn core_restore(&self, _restore: CoreRestore<'_>) -> Result<(), Error> {
                 Ok(())
             }
 

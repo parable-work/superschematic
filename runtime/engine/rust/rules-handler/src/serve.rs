@@ -25,6 +25,13 @@ pub const MAX_READ_ROUNDS: usize = 256;
 /// the runs queue among them.
 pub const MAX_RUNS: usize = 1024;
 
+/// How many changes [`run_due`] runs from one read of the queue. What a run
+/// queues comes after everything the queue held, so the order is the one a
+/// read before each would give; a delete of a thousand rows queues a
+/// thousand changes (#1360), and reading them all before each is what a
+/// drain of them would spend its time on.
+const QUEUE_PAGE: usize = 64;
+
 /// Runs one request to its response over a store, in a transaction of its
 /// own: committed when its unit applies (a refused request's unit, a
 /// deadline's spend, among them), rolled back otherwise.
@@ -281,20 +288,28 @@ pub fn run_due<S: Store>(
         let mut progressed = false;
         loop {
             let queued = store.queued()?;
-            let Some(first) = queued.into_iter().next() else {
+            if queued.is_empty() {
                 break;
-            };
-            if ran.len() >= MAX_RUNS {
-                return Ok(ran);
             }
-            let request = Request::Change {
-                type_name: first.type_name,
-                id: first.id,
-                change: first.change,
-                seq: Some(first.seq),
-            };
-            ran.push(served(handler, store, request, &context(fresh)));
-            progressed = true;
+            for first in queued.into_iter().take(QUEUE_PAGE) {
+                if ran.len() >= MAX_RUNS {
+                    return Ok(ran);
+                }
+                let request = Request::Change {
+                    type_name: first.type_name,
+                    id: first.id,
+                    change: first.change,
+                    seq: Some(first.seq),
+                };
+                let one = served(handler, store, request, &context(fresh));
+                let refused = one.outcome.is_err();
+                ran.push(one);
+                progressed = true;
+                // Another runner may have taken what is left of the page.
+                if refused {
+                    break;
+                }
+            }
         }
         for due in store.due(now)? {
             if ran.len() >= MAX_RUNS {
