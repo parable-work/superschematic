@@ -7,7 +7,9 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
+	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/generator/stackgen"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/loader/verify"
@@ -31,8 +33,9 @@ import (
 //   - the keys of Encrypted<T> fields (D85): a DB service's config names
 //     one, and each API server that opens the DB's ORM holds that secret in
 //     its @envVars (checkEncryptionKeys);
-//   - a Formulas field that gives its source (#1314): a Go or a Rust API
-//     server has no evaluator to run one (checkFormulaSources);
+//   - a Formulas field that gives its source (#1314): a Go API server has
+//     no evaluator to run one, and a Rust one takes it from a checkout
+//     (checkFormulaSources);
 //   - a Stack service's environments (checkStack, #1130): each resolves as
 //     the stack generator resolves it, a provider of each runtime feature
 //     its APIs use among the checks, with nothing written.
@@ -105,15 +108,16 @@ func CheckPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaConfig, opts Opti
 	return errors.Join(problems...)
 }
 
-// checkFormulaSources refuses a Go or a Rust API server over a database
-// one of whose tables gives a Formulas field its source (#1314). The
-// behaviors' core runs no function: a host with an evaluator runs a
-// source, and the evaluator (@superschematic/formulas) is TypeScript's.
-// Behind a Go or a Rust server the field would never hold a value, so the
-// build says so, as it refuses a Go or a Rust worker of event sinks
-// (#1096). The first such field is reported, tables in name order and
-// fields in name order. A database the check cannot load is reported by
-// its own check.
+// checkFormulaSources refuses a Go API server over a database one of whose
+// tables gives a Formulas field its source (#1314), and a Rust one whose
+// naming file names no evaluator. The behaviors' core runs no function: a
+// host with an evaluator runs a source, and there is one for TypeScript
+// (@superschematic/formulas) and one for Rust (superschematic-formulas,
+// unpublished, which the server depends on by path). Behind a server with
+// none the field would never hold a value, so the build says so, as it
+// refuses a Go or a Rust worker of event sinks (#1096). The first such
+// field is reported, tables in name order and fields in name order. A
+// database the check cannot load is reported by its own check.
 func (r run) checkFormulaSources() error {
 	if r.Schema.Kind != ir.SchemaKindAPI || !r.Outputs.APIEnabled() {
 		return nil
@@ -131,15 +135,33 @@ func (r run) checkFormulaSources() error {
 		return nil
 	}
 	if table, field, ok := firstFormulaSource(schema); ok {
-		return fmt.Errorf("schema %s: its %s server opens %s, whose %s.%s gives its formula's source (#1314), which a host with an evaluator runs: a %s server has none, so the field would never hold a value; name a function for the field and settle it from the implementation, or serve %s in TypeScript and settle it with @superschematic/formulas",
+		if language == "Rust" {
+			return rustFormulaPaths(r.Options.Paths, fmt.Sprintf("schema %s: its Rust server opens %s, whose %s.%s gives its formula's source (#1314)", r.Config.Name, db, table, field))
+		}
+		return fmt.Errorf("schema %s: its %s server opens %s, whose %s.%s gives its formula's source (#1314), which a host with an evaluator runs: a %s server has none, so the field would never hold a value; name a function for the field and settle it from the implementation, or serve %s in TypeScript or Rust, whose servers have one",
 			r.Config.Name, language, db, table, field, language, r.Config.Name)
+	}
+	return nil
+}
+
+// rustFormulaPaths refuses a Rust server that settles formulas' sources
+// (#1314) when the naming file leaves unset a crate it does so with, both
+// unpublished: the behaviors' adapter and the evaluator.
+func rustFormulaPaths(paths naming.LocalPaths, what string) error {
+	for _, c := range []struct{ dir, crate, key, checkout string }{
+		{paths.RulesAdapterRust, rustrestgen.RulesAdapterCrate, "rules_adapter_rust", "runtime/engine/rust/rules-adapter"},
+		{paths.FormulasRust, servergen.FormulasCrate, "formulas_rust", "runtime/engine/rust/formulas"},
+	} {
+		if c.dir == "" {
+			return fmt.Errorf("%s, which the server settles through %s, an unpublished crate the naming file's [paths] %s names, and it is unset; set it to a superschematic checkout's %s, or name a function for the field and settle it from the implementation", what, c.crate, c.key, c.checkout)
+		}
 	}
 	return nil
 }
 
 // firstFormulaSource is the first Formulas field of schema's tables that
 // gives its source (#1314), tables in name order and fields in name order:
-// what a Go or a Rust server is refused for, and what a TypeScript server
+// what a Go server is refused for, and what a TypeScript or a Rust server
 // makes its evaluator for.
 func firstFormulaSource(schema *ir.Schema) (table, field string, ok bool) {
 	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {

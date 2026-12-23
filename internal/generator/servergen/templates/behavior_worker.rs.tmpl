@@ -112,6 +112,7 @@ async fn main() -> ExitCode {
 /// second signal ends the process at once.
 async fn run() -> Result<(), Failure> {
     let shutdown = Shutdown::on_signals()?;
+{{- template "rs-formulas" . }}
 {{- if $w.Emits }}
 {{- template "rs-background-deps" . }}
 {{- if $w.Behavior.NeedsWorkers }}

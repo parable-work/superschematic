@@ -431,18 +431,20 @@ export interface Ran {
 export type Fresh = () => { request: string; id: string };
 
 /**
- * Runs what the change queue holds, first in first out, then the
- * deadlines due at now, earliest first, then the changes those queued, and
- * on, until neither holds any or the layout's maxRuns have run: each a
+ * Runs what the change queue holds, first in first out and at most the
+ * layout's changesInTurn at a time, then the deadlines due at now, earliest
+ * first, then the changes still there and the ones those queued, and on,
+ * until neither holds any or the layout's maxRuns have run: each a
  * request of its own as caller, at now.
  */
 export function runDue(handler: HandlerModule, store: Store, now: number, caller: Caller, fresh: Fresh, options: ServeOptions = {}): Ran[] {
-  const { maxRuns } = handler.layout();
+  const { maxRuns, changesInTurn } = handler.layout();
   const ran: Ran[] = [];
   const namespace = store.namespace?.() ?? 'default';
   const context = (): Context => ({ caller, now, namespace, ...fresh() });
   for (;;) {
     let progressed = false;
+    let changes = 0;
     for (;;) {
       const first = store.queued()[0];
       if (first === undefined) {
@@ -451,6 +453,10 @@ export function runDue(handler: HandlerModule, store: Store, now: number, caller
       if (ran.length >= maxRuns) {
         return ran;
       }
+      if (changes === changesInTurn) {
+        break;
+      }
+      changes += 1;
       const request: HandlerRequest = { kind: 'change', type: first.type, id: first.id, change: first.change, seq: first.seq };
       ran.push({ request, outcome: serve(handler, store, request, context(), options) });
       progressed = true;
@@ -553,7 +559,7 @@ async function attemptOnceAsync(
 
 /**
  * Runs what the change queue holds and the deadlines due at now over an
- * asynchronous store, until neither holds any or maxRuns have run.
+ * asynchronous store, as runDue does.
  */
 export async function runDueAsync(
   handler: HandlerModule,
@@ -563,12 +569,13 @@ export async function runDueAsync(
   fresh: Fresh,
   options: ServeOptions = {},
 ): Promise<Ran[]> {
-  const { maxRuns } = handler.layout();
+  const { maxRuns, changesInTurn } = handler.layout();
   const ran: Ran[] = [];
   const namespace = (await store.namespace?.()) ?? 'default';
   const context = (): Context => ({ caller, now, namespace, ...fresh() });
   for (;;) {
     let progressed = false;
+    let changes = 0;
     for (;;) {
       const queued = await store.queued();
       const first = queued[0];
@@ -578,6 +585,10 @@ export async function runDueAsync(
       if (ran.length >= maxRuns) {
         return ran;
       }
+      if (changes === changesInTurn) {
+        break;
+      }
+      changes += 1;
       const request: HandlerRequest = { kind: 'change', type: first.type, id: first.id, change: first.change, seq: first.seq };
       ran.push({ request, outcome: await serveAsync(handler, store, request, context(), options) });
       progressed = true;

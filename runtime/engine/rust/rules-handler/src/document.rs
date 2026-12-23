@@ -183,6 +183,9 @@ impl Use {
 pub struct Unique {
     pub fields: Vec<String>,
     pub predicate: Option<String>,
+    /// Whether the index is over an SQL expression of the fields
+    /// (`lower(email)`), which two rows of different values may share.
+    pub expression: bool,
 }
 
 /// A type as development mode runs it: its name, the document it was read
@@ -477,6 +480,8 @@ fn read_field(
         .unwrap_or(false);
     let relation = entry.get("relation").and_then(Value::as_object);
     let flag = |name: &str| entry.get(name).and_then(Value::as_bool).unwrap_or(false);
+    // A field encrypted at rest is a secret one, as the compiler writes it.
+    let secret = flag("secret") || flag("encryptedAtRest");
     if let Some(relation) = relation {
         let target = relation
             .get("type")
@@ -528,7 +533,7 @@ fn read_field(
             list: false,
             required: flag("required"),
             unique: flag("unique"),
-            secret: flag("secret"),
+            secret,
             relation: Some(Relation {
                 name: field_name.to_owned(),
                 target,
@@ -627,7 +632,7 @@ fn read_field(
         list,
         required: flag("required"),
         unique: flag("unique"),
-        secret: flag("secret"),
+        secret,
         relation: None,
         min_length: count(entry.get("validateMinLength")),
         max_length: count(entry.get("validateMaxLength")),
@@ -789,6 +794,7 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
             uniques.push(Unique {
                 fields: vec![field.name.clone()],
                 predicate: None,
+                expression: false,
             });
         }
     }
@@ -911,6 +917,10 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
             let unique = Unique {
                 fields: keys,
                 predicate,
+                expression: entry
+                    .get("expression")
+                    .and_then(Value::as_str)
+                    .is_some_and(|sql| !sql.trim().is_empty()),
             };
             if !uniques.contains(&unique) {
                 uniques.push(unique);
@@ -983,6 +993,7 @@ mod tests {
             [Unique {
                 fields: vec!["reference".to_owned()],
                 predicate: None,
+                expression: false,
             }]
         );
         let spec = model.spec();

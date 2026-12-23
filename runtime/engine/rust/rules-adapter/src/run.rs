@@ -23,6 +23,7 @@ use crate::condition::{and_clauses, condition_clauses, count_clauses};
 use crate::convert::{
     base62, from_cell, internal, key_value, to_column, uuid_value, Bind, Cell, UUID_TYPES,
 };
+use crate::formulas::{settle_stale, stale_rows, StaleRow};
 use crate::host::Host;
 use crate::layout::{
     Changes, Column, Deadlines, Events, Fence, Layout, SharedTable, SubTable, Table,
@@ -547,6 +548,10 @@ impl<'a> Spent<'a> {
 /// lost or the attempts run out. A deadline run ([`Spent::Deadline`])
 /// spends a deadline whose row or use the core finds gone, and releases
 /// one whose fire a guard vetoed with a claim, each in a unit of its own.
+///
+/// On a host with a formula evaluator, the rows a unit that applied left
+/// with a stale formula are settled after it, in the same transaction
+/// ([`crate::formulas`]).
 async fn attempts<S: Store>(
     host: &Host<'_>,
     store: &S,
@@ -555,15 +560,57 @@ async fn attempts<S: Store>(
     options: &ExecuteOptions,
     spent: Spent<'_>,
 ) -> Result<DeadlineRun, Error> {
+    let now = command.now;
+    let mut stale = Vec::new();
+    let ran = attempts_beside(host, store, type_name, command, options, spent, &mut stale).await?;
+    if !stale.is_empty() {
+        settle_stale(host, store, &stale, now).await?;
+    }
+    Ok(ran)
+}
+
+/// The runs of a command that spends nothing and settles no formula: a
+/// settle's own.
+pub(crate) async fn alone<S: Store>(
+    host: &Host<'_>,
+    store: &S,
+    type_name: &str,
+    command: Command,
+    options: &ExecuteOptions,
+) -> Result<DeadlineRun, Error> {
+    let spent = Spent::Nothing;
+    attempts_beside(
+        host,
+        store,
+        type_name,
+        command,
+        options,
+        spent,
+        &mut Vec::new(),
+    )
+    .await
+}
+
+/// [`attempts`], with the rows left with a stale formula named in `stale`.
+async fn attempts_beside<S: Store>(
+    host: &Host<'_>,
+    store: &S,
+    type_name: &str,
+    command: Command,
+    options: &ExecuteOptions,
+    spent: Spent<'_>,
+    stale: &mut Vec<StaleRow>,
+) -> Result<DeadlineRun, Error> {
     let table = table_of(host.layout, type_name)?;
     refuse_checked(host, type_name)?;
     let mut run = prepared(host, table, command, options)?;
     refuse_owned_writes(table, &run.action)?;
     loop {
-        let error = match attempts_of(host, store, type_name, table, &run, options, spent).await {
-            Err(error) => error,
-            ran => return ran,
-        };
+        let error =
+            match attempts_of(host, store, type_name, table, &run, options, spent, stale).await {
+                Err(error) => error,
+                ran => return ran,
+            };
         // The unit the database refused is undone. The same merge again,
         // its commit put off, starts a run of its own.
         match store.constraint(&error) {
@@ -573,7 +620,8 @@ async fn attempts<S: Store>(
     }
 }
 
-/// [`attempts`] of a command that is ready to run.
+/// [`attempts_beside`] of a command that is ready to run.
+#[allow(clippy::too_many_arguments)]
 async fn attempts_of<S: Store>(
     host: &Host<'_>,
     store: &S,
@@ -582,6 +630,7 @@ async fn attempts_of<S: Store>(
     run: &Command,
     options: &ExecuteOptions,
     spent: Spent<'_>,
+    stale: &mut Vec<StaleRow>,
 ) -> Result<DeadlineRun, Error> {
     let claim = spent.claim();
     let deadline = matches!(spent, Spent::Deadline(_));
@@ -671,6 +720,9 @@ async fn attempts_of<S: Store>(
         if store.apply(&statements).await.map_err(busy)? {
             wake_queues(host, &changes, run.now);
             host.signal(&changes.signals);
+            if host.formulas().is_some() {
+                *stale = stale_rows(host.layout, run.action.key(), &changes, &answers);
+            }
             let result = changes.result.clone();
             return Ok(DeadlineRun::Ran(Box::new(Executed {
                 changes,

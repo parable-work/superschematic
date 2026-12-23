@@ -117,10 +117,9 @@ pub(crate) fn lookup_problem(models: &Models<'_>, model: &Model, config: &Value)
         };
         let by_key = whole(std::slice::from_ref(&found.key.name));
         if !by_key
-            && !found
-                .uniques
-                .iter()
-                .any(|unique| unique.predicate.is_none() && whole(&unique.fields))
+            && !found.uniques.iter().any(|unique| {
+                unique.predicate.is_none() && !unique.expression && whole(&unique.fields)
+            })
         {
             let named: Vec<&str> = key.iter().map(|(theirs, _)| *theirs).collect();
             return Some(format!(

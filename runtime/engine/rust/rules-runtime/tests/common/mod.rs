@@ -12,6 +12,7 @@
 #![allow(dead_code)]
 
 pub mod audience;
+pub mod formulas;
 pub mod moves;
 pub mod parity;
 

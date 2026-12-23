@@ -28,12 +28,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
+use superschematic_rules::formulas::{self, FormulaError};
 use superschematic_rules::{Code, ConfigIssue, ConfigIssueKind, Refusal, ValidationIssue};
 
 use crate::bridge;
 use crate::document::{self, Field, Kind, Model, Use};
 use crate::formulas_rows::{self, Row};
-use crate::handler::{names_row, unpublished_target, Context, Done, Handler, HandlerStep, Reads};
+use crate::handler::{
+    names_row, unpublished_target, Context, Done, Handler, HandlerStep, Reads, Sources,
+};
 use crate::store::{StoreWrite, StoredRow, Unit};
 use crate::validate;
 use crate::values::{same, uuid_of};
@@ -491,39 +494,43 @@ fn waiting(reads: &mut Reads<'_>) -> HandlerStep {
 }
 
 /// formulas_source_check refuses a Formulas field that gives its source
-/// (#1314) on a host with no evaluator to run one (`sources` is `None`),
+/// (#1314) on a host with no evaluator to run one ([`Sources::None`]),
 /// and a source the host's evaluator refused, with its reason. The core
 /// only compares a source; what runs it is the host's.
-pub(crate) fn formulas_source_check(
-    model: &Model,
-    sources: Option<&BTreeMap<String, String>>,
-) -> Result<(), Refusal> {
+pub(crate) fn formulas_source_check(model: &Model, sources: Sources<'_>) -> Result<(), Refusal> {
     for used in &model.uses {
         if used.spec.behavior != "Formulas" {
             continue;
         }
-        let Some(fields) = used
-            .spec
-            .config
-            .as_ref()
-            .and_then(|config| config.get("fields"))
-            .and_then(Value::as_object)
-        else {
+        let Some(config) = used.spec.config.as_ref() else {
             continue;
         };
-        for (name, entry) in fields {
-            let Some(source) = entry.get("source").and_then(Value::as_str) else {
+        for (name, source) in formulas::sources_of(config) {
+            let refused = match sources {
+                Sources::None => {
+                    let reason = format!(
+                        "fields: {name} gives its source, and this host has no evaluator to run one"
+                    );
+                    return Err(rule_refusal(model, used, "Formulas", reason));
+                }
+                Sources::Refused(refused) => refused.get(source).cloned(),
+                Sources::Runner(settling) => {
+                    settling
+                        .runner
+                        .check(source)
+                        .err()
+                        .map(|error| match error {
+                            FormulaError::Failed { message, .. } => message,
+                            FormulaError::Host(message) => {
+                                format!("the host's evaluator did not run: {message}")
+                            }
+                        })
+                }
+            };
+            let Some(why) = refused else {
                 continue;
             };
-            let reason = match sources {
-                None => format!(
-                    "fields: {name} gives its source, and this host has no evaluator to run one"
-                ),
-                Some(refused) => match refused.get(source) {
-                    Some(why) => format!("fields: {name}'s source is refused: {why}"),
-                    None => continue,
-                },
-            };
+            let reason = format!("fields: {name}'s source is refused: {why}");
             return Err(rule_refusal(model, used, "Formulas", reason));
         }
     }

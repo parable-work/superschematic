@@ -66,11 +66,17 @@
 //! (`customer.tier`) reads a field of the row a chain of to-one relations
 //! reaches. A set, declared under `sets` and read by its name, is the rows
 //! of another table that point at the row through a to-one relation, those
-//! that meet its `where`: folded to one number (`count`, or the `sum`,
-//! `min` or `max` of a field) or handed as the fields it names of each, in
-//! key order. A `where` is a [`Condition`] over the rows' own fields, a
-//! bare value an `eq`, which the core judges on the rows the link read. Each is in the field's hash and the basis by the
-//! name `from` gives it, as an own field is. A set reads at most
+//! that meet its `where` and one of its `or`: folded to one number
+//! (`count`, or the `sum`, `min` or `max` of a field) or handed as the
+//! fields it names of each, in key order. A `where` is a [`Condition`] over
+//! the rows' own fields and the fields of the row one relation of theirs
+//! reaches, a bare value an `eq`, which the core judges on the rows the
+//! link read. A lookup, declared under `lookups`, is the one row of another
+//! table whose unique key holds what fields of this row hold, and `before`
+//! names the row next before this one in an Ordered field's order, within
+//! its group: each is read by a field of it (`price.unit`,
+//! `previous.balance`). Each input is in the field's hash and the basis by
+//! the name `from` gives it, as an own field is. A set reads at most
 //! [`MAX_SET_READ`] rows and hands at most [`MAX_SET_ROWS`]: past that it
 //! holds no value, and a field that reads it settles with an error, as one
 //! that reads a failed field does.
@@ -81,9 +87,22 @@
 //! ([`Behavior::read_view`]). A write of a row of a set is heard
 //! ([`Behavior::listens`], [`Behavior::heard`]) by the row it points at,
 //! and pointed at before, whose `hasStale` is judged again, off the
-//! writer's command. A write of a row a path reaches flags no row, since
-//! the rows that read it are not found from it: `staleFormulas` reads every
-//! row of a table whose config has a path, as Derived's does (#650).
+//! writer's command. So is a write of a row a lookup reads, by the rows
+//! whose fields hold its key now and held it before, and a write of a row
+//! some row comes after, by the rows after the place it left and the place
+//! it took ([`Behavior::concerns`]), a page of them a command. A write of a
+//! row a path reaches flags no row, since the rows that read it are not
+//! found from it: `staleFormulas` reads every row of a table whose config
+//! has a path, in an input or in a `where`, as Derived's does (#650).
+//!
+//! A formula may read a formula of the row before, itself among them (a
+//! running total). It then waits for that row: its `awaits` names the input
+//! while the field there is stale, or was settled by another version of the
+//! config's formula, and `staleFormulas` leaves out a row that only waits.
+//! The settle of a row is a write of it, which the row after hears, so a
+//! running total settles in order, a row at a time along the queue. No
+//! other circle of formulas is taken: one that passes a relation, a set or
+//! a lookup as well has no order.
 //!
 //! A path whose relations stay on the type is held to it at define: its
 //! field is the type's, is not the field that reads it, and joins the

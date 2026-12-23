@@ -18,10 +18,12 @@ fn rate_doc(more: Value) -> Value {
             {"name": "grade", "typeRef": {"name": "number"}},
             {"name": "day", "typeRef": {"name": "Temporal.Date"}, "unique": true},
             {"name": "value", "typeRef": {"name": "number"}},
-            {"name": "token", "typeRef": {"name": "string"}, "secret": true}
+            {"name": "token", "typeRef": {"name": "string"}, "secret": true},
+            {"name": "sealed", "typeRef": {"name": "string"}, "encryptedAtRest": true}
         ],
         "indexes": [
             {"keys": ["region", "grade"], "unique": true},
+            {"keys": ["region"], "unique": true, "expression": "lower(region)"},
             {"keys": ["grade"], "unique": true, "where": "grade > 0"}
         ]
     });
@@ -151,6 +153,10 @@ fn a_publish_holds_what_a_lookup_and_a_sets_conditions_read() {
         (
             lookup(json!({"currency": "currency"}), "unit.token"),
             "fields: converted reads unit.token, which is secret: a secret is in no operation's result",
+        ),
+        (
+            lookup(json!({"currency": "currency"}), "unit.sealed"),
+            "fields: converted reads unit.sealed, which is secret: a secret is in no operation's result",
         ),
         (
             set(json!({"where": {"product.maker.name": "x"}})),

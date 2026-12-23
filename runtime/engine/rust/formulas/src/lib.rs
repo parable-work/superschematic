@@ -27,6 +27,8 @@ use std::fmt;
 
 use serde_json::{Map, Value};
 
+use superschematic_rules::formulas::{FormulaError, FormulaRunner};
+
 use engine::{Asked, Call};
 
 /// The steps one call may take when a host names none: a second at the
@@ -132,6 +134,29 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl From<Error> for FormulaError {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Failed(failure) => FormulaError::Failed {
+                class: failure.class.as_str().to_owned(),
+                message: failure.message,
+            },
+            Error::Host(message) => FormulaError::Host(message),
+        }
+    }
+}
+
+/// The evaluator as the Rust hosts of the behaviors take one.
+impl FormulaRunner for Evaluator {
+    fn check(&self, source: &str) -> Result<(), FormulaError> {
+        Evaluator::check(self, source).map_err(FormulaError::from)
+    }
+
+    fn evaluate(&self, source: &str, inputs: &Map<String, Value>) -> Result<Value, FormulaError> {
+        Evaluator::evaluate(self, source, inputs).map_err(FormulaError::from)
+    }
+}
+
 /// Runs formula sources. One evaluator serves any number of threads.
 #[derive(Clone, Copy, Debug)]
 pub struct Evaluator {
@@ -149,20 +174,32 @@ impl Evaluator {
     }
 
     /// An evaluator with the limits given. The first in a process compiles
-    /// the engine, a tenth of a second; the rest share it.
+    /// the engine, half a second; the rest share it.
     ///
     /// # Errors
     ///
     /// [`Error::Host`] when this host cannot run the engine, or when the
     /// heap asked for is more than [`MAX_MEMORY_LIMIT_BYTES`].
     pub fn with(options: Options) -> Result<Self, Error> {
+        let evaluator = Self::deferred(options)?;
+        engine::start()?;
+        Ok(evaluator)
+    }
+
+    /// As [`Evaluator::with`], with the engine compiled at the first call: a
+    /// server whose schemas give no source never compiles it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Host`] when the heap asked for is more than
+    /// [`MAX_MEMORY_LIMIT_BYTES`].
+    pub fn deferred(options: Options) -> Result<Self, Error> {
         if options.memory_limit_bytes > MAX_MEMORY_LIMIT_BYTES {
             return Err(Error::Host(format!(
                 "a call's heap is at most {MAX_MEMORY_LIMIT_BYTES} bytes, not {}",
                 options.memory_limit_bytes
             )));
         }
-        engine::start()?;
         Ok(Evaluator {
             options: Options {
                 steps: options.steps.clamp(1, i64::MAX as u64),

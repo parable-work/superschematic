@@ -446,6 +446,7 @@ var initPathKeys = []struct{ key, dir string }{
 	{"formulas_typescript", "runtime/formulas/typescript"},
 	{"rules_adapter_rust", "runtime/engine/rust/rules-adapter"},
 	{"rules_behaviors_rust", "runtime/engine/rust/rules-behaviors"},
+	{"formulas_rust", "runtime/engine/rust/formulas"},
 	{"migrate_rust", "runtime/migrate/rust"},
 }
 

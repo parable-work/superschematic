@@ -337,6 +337,8 @@ export interface Layout {
   maxAttempts: number;
   maxReadRounds: number;
   maxRuns: number;
+  /** How many changes a run of the queues takes before it looks at the deadlines due. */
+  changesInTurn: number;
   heartbeat: string;
 }
 

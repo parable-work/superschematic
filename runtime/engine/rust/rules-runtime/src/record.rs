@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
+use superschematic_rules::formulas::FormulaRunner;
 use superschematic_rules::{
     Action, Answer, Caller, Code, Command, Core, Outcome, ReadRequest, Refusal, Source, StaleUse,
 };
@@ -148,26 +149,44 @@ fn invalid(type_name: &str, text: impl std::fmt::Display) -> Refusal {
     }
 }
 
+/// What [`serve`] does with a Formulas field's source (#1314).
+#[derive(Clone, Copy)]
+pub(crate) enum Sources<'a> {
+    /// The host has no evaluator, and serves no type that gives one.
+    Refused,
+    /// The record is a publish's, which checked its sources.
+    Published,
+    /// A publish asks the evaluator of each.
+    Checked(&'a dyn FormulaRunner),
+}
+
 /// The types a record serves: each table of its layout read through the
 /// handler's reader from its document, checked by the core's define check,
 /// and each own field of the model matched to its column. A field the
 /// layout has no column of, a key that is not the layout's, or a use the
 /// layout does not lay out refuses the record: the handler could not serve
 /// the type over the tables the plan wrote.
+///
+/// A type whose Formulas gives a source (#1314) is refused by a host with no
+/// evaluator, and by one whose evaluator refuses the source, as `sources`
+/// says.
 pub(crate) fn serve(
     record: &Record,
     core: &superschematic_rules::Core,
     declarations: &Declarations,
+    sources: Sources<'_>,
 ) -> Result<Types, Refusal> {
     // The tables the publish leaves hold their rows to an audience, so a
     // type may declare one.
+    let publisher = Caller::new("runtime-publish", Vec::<String>::new());
     let handler = Handler::new(core, declarations).with_reading(Reading::Queries);
-    let context = Context::new(
-        Caller::new("runtime-publish", Vec::<String>::new()),
-        0,
-        String::new(),
-        0,
-    );
+    let none_refused = BTreeMap::new();
+    let handler = match sources {
+        Sources::Refused => handler,
+        Sources::Published => handler.with_formula_sources(&none_refused),
+        Sources::Checked(formulas) => handler.with_formulas(formulas, &publisher),
+    };
+    let context = Context::new(publisher.clone(), 0, String::new(), 0);
     let mut types = BTreeMap::new();
     for (type_name, table) in &record.layout.types {
         let document = type_document(&record.documents, type_name).ok_or_else(|| {

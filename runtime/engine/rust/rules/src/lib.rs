@@ -85,6 +85,7 @@ mod command;
 mod context;
 mod core;
 mod erased;
+pub mod formulas;
 mod namespace;
 mod patch;
 mod permissions;

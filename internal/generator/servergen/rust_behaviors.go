@@ -188,11 +188,11 @@ func (w *RustWorker) BehaviorSQLiteTenantDrainLets(api *RustAPI) string {
 // behaviorDockerIncludes are the paths, relative to the build context, of
 // the crates a Rust image builds for an API with behavior operations or a
 // behavior worker (D103): the Cargo workspace of
-// superschematic-rules-adapter and of superschematic-rules-behaviors
-// ([paths] rules_adapter_rust and rules_behaviors_rust, the engine's
-// workspace in a checkout), which holds the core they reach by path and
-// the manifest they inherit their package fields from, and the crates
-// outside it the workspace names. A workspace is taken in whenever it is on
+// superschematic-rules-adapter, of superschematic-rules-behaviors and of
+// superschematic-formulas ([paths] rules_adapter_rust, rules_behaviors_rust
+// and formulas_rust, the engine's workspace in a checkout), which holds the
+// core they reach by path and the manifest they inherit their package
+// fields from, and the crates outside it the workspace names. A workspace is taken in whenever it is on
 // disk, since any member of the output root's workspace may reach it, and
 // the entrypoint whose APIs run behaviors needs it; the crates outside it
 // are taken in when they are on disk. It says why there is no image when a
@@ -205,6 +205,7 @@ func behaviorDockerIncludes(in RustInput, rel func(string) (string, bool)) ([]st
 	for _, crate := range []struct{ what, dir string }{
 		{"the behaviors' adapter, superschematic-rules-adapter", in.Paths.RulesAdapterRust},
 		{"the behaviors' crate, superschematic-rules-behaviors", in.Paths.RulesBehaviorsRust},
+		{"the formula evaluator, superschematic-formulas", in.Paths.FormulasRust},
 	} {
 		if crate.dir == "" {
 			continue

@@ -27,6 +27,8 @@ required-features = ["engine-tool"]
 # members' order, so a source reads the inputs a TypeScript host hands it
 # and a value is read back to the bit.
 serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve_order"] }
+# The trait of the evaluators the Rust hosts take (FormulaRunner).
+superschematic-rules = { path = "../rules" }
 # The WebAssembly runtime: Cranelift and nothing else. No WASI, no async, no
 # threads, no component model and no cache on disk.
 wasmtime = { version = "51.0.2", default-features = false, features = ["cranelift", "runtime", "std"] }

@@ -74,6 +74,9 @@ pub struct RuntimeStore {
     /// Whether the record's table is known to exist: a server role that
     /// may not create it reads no record until the runner writes one.
     recorded: bool,
+    /// Whether the host has an evaluator, and so serves a type whose
+    /// Formulas gives a source (#1314).
+    pub(crate) evaluates: bool,
     /// Shared Cranelift JIT cache pre-warmed whenever published schemas are
     /// loaded or refreshed from the database.
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
@@ -163,9 +166,19 @@ impl RuntimeStore {
             next_seq: 0,
             rests: Rests::default(),
             recorded,
+            evaluates: false,
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
             jit: None,
         })
+    }
+
+    // What serving a recorded type does with a formula's source.
+    fn sources(&self) -> record::Sources<'static> {
+        if self.evaluates {
+            record::Sources::Published
+        } else {
+            record::Sources::Refused
+        }
     }
 
     /// Whether the record's table exists, once it does.
@@ -369,7 +382,12 @@ impl RuntimeStore {
         let record = self
             .read_record()?
             .ok_or_else(|| internal("the runtime record went while it was read"))?;
-        self.types = Arc::new(record::serve(&record, &self.core, &self.declarations)?);
+        self.types = Arc::new(record::serve(
+            &record,
+            &self.core,
+            &self.declarations,
+            self.sources(),
+        )?);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         self.warm_jit();
         Ok(())
@@ -455,7 +473,12 @@ impl RuntimeStore {
     /// Serves the types of a record from now, as a publish that recorded it
     /// does in its own process.
     pub(crate) fn serve_record(&mut self, record: &Record) -> Result<(), Refusal> {
-        self.types = Arc::new(record::serve(record, &self.core, &self.declarations)?);
+        self.types = Arc::new(record::serve(
+            record,
+            &self.core,
+            &self.declarations,
+            self.sources(),
+        )?);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         self.warm_jit();
         Ok(())

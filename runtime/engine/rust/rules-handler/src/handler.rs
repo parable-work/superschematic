@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use superschematic_rules::formulas::FormulaRunner;
 use superschematic_rules::{
     Action, Caller, Code, Command, Core, Outcome, Refusal, RowChange, RowWrite, SignalAccess, Step,
     TypeSpec, ValidationIssue,
@@ -331,9 +332,20 @@ pub struct Handler<'a> {
     declarations: &'a Declarations,
     policy: &'a Policy,
     reading: Reading,
-    sources: Option<&'a BTreeMap<String, String>>,
+    sources: Sources<'a>,
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
     jit: Option<Arc<crate::jit::JitCache>>,
+}
+
+/// What a handler knows of the sources its host's evaluator takes (#1314).
+#[derive(Clone, Copy)]
+pub(crate) enum Sources<'a> {
+    /// The host has no evaluator.
+    None,
+    /// The host has one, and refused these, each with why.
+    Refused(&'a BTreeMap<String, String>),
+    /// The handler's own host loop runs one ([`crate::serve_publishing`]).
+    Runner(crate::settle::Settling<'a>),
 }
 
 /// The reads a run has and the ones it still needs.
@@ -669,7 +681,7 @@ impl<'a> Handler<'a> {
             declarations,
             policy: &ALLOW_ALL,
             reading: Reading::default(),
-            sources: None,
+            sources: Sources::None,
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
             jit: None,
         }
@@ -744,8 +756,28 @@ impl<'a> Handler<'a> {
     /// every field that gives a source.
     #[must_use]
     pub fn with_formula_sources(mut self, refused: &'a BTreeMap<String, String>) -> Self {
-        self.sources = Some(refused);
+        self.sources = Sources::Refused(refused);
         self
+    }
+
+    /// The handler of a host in one process that runs a Formulas field's
+    /// source (#1314) in the host loop ([`crate::serve_publishing`],
+    /// [`crate::run_due`]): a define takes a source the evaluator does not
+    /// refuse, and a request that leaves a row with a stale formula settles
+    /// the row's sources in its own transaction, as `caller`, which a settle
+    /// gives the permission the type's config names.
+    #[must_use]
+    pub fn with_formulas(mut self, runner: &'a dyn FormulaRunner, caller: &'a Caller) -> Self {
+        self.sources = Sources::Runner(crate::settle::Settling { runner, caller });
+        self
+    }
+
+    /// What the host loop settles formulas with, if anything.
+    pub(crate) fn settling(&self) -> Option<crate::settle::Settling<'a>> {
+        match self.sources {
+            Sources::Runner(settling) => Some(settling),
+            Sources::None | Sources::Refused(_) => None,
+        }
     }
 
     /// How the handler asks its store for a list, a unique field and a

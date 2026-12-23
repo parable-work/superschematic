@@ -1,6 +1,6 @@
 ---
 title: Compute columns with Formulas
-description: Declare fields a named function computes from other fields of the row, formula fields among them, from linked rows and from the rows that point at it, and settle them in dependency order.
+description: Declare fields a named function computes from other fields of the row, formula fields among them, from linked and looked-up rows, from the rows that point at it and from the row before it, and settle them in dependency order.
 sidebar:
   order: 4.73
 ---
@@ -187,10 +187,36 @@ Numbers compare by value, so `1` equals `1.0`. Strings order by code
 point, which puts `"B"` before `"a"`. A field with no value passes no
 `eq`, `in`, `gt`, `gte`, `lt` or `lte`.
 
-A `where` names string, number, boolean and enum fields. `gt`, `gte`,
-`lt` and `lte` take a number or a string field, and an operand of the
-same kind. A boolean and an enum have no order. A date and a date-time
-field are not taken yet.
+A `where` names string, number, boolean, enum, date and date-time
+fields. `gt`, `gte`, `lt` and `lte` take a number, a string, a date or a
+date-time field, and an operand of the same kind. A boolean and an enum
+have no order.
+
+A date's operand is its text, `"2026-01-31"`, and compares by the day. A
+date-time's is its text with its zone, `"2026-01-31T09:00:00Z"`, and
+compares by the instant, so two texts of one instant are equal.
+
+A member may name a field of the row one to-one relation of the set's
+table reaches:
+
+```ts
+where: { "product.category": "tea"; shipped: { gte: "2026-01-01T00:00:00Z" } }
+```
+
+A relation that is not set, and a row that is gone, hold no value.
+
+`or` lists up to 8 conditions of the same shape. A row is in the set
+when it meets the `where`, if there is one, and at least one of them:
+
+```ts
+goods: {
+  schema: "Line"; link: "order"; fold: "sum"; field: "amount";
+  where: { kind: "goods" };
+  or: [{ billable: true }, { "product.category": "tea" }];
+}
+```
+
+An `or` holds no `or` of its own.
 
 Each of these is refused, and the refusal names the set, the field and
 the test:
@@ -200,14 +226,13 @@ the test:
 | A test `where` does not have, an empty object of tests, `gt: true`, an `isNull` that is no boolean, an `in` that is no list | the build, a define and a publish, as the config's shape |
 | `gt`, `gte`, `lt` or `lte` on a boolean or an enum field | the build, and a publish in development mode |
 | `gt`, `gte`, `lt` or `lte` on a number field with a string operand, or on a string field with a number | the build, and a publish in development mode |
+| Any test of a date or a date-time field whose operand is no such text | the build, and a publish in development mode |
+| A path of two relations, or through a relation or to a field the types do not have | the build, and a publish in development mode |
 
 A write of a set's row that moves it into or out of the condition makes
 the fields that read the set stale on the row it points at, whichever
 test it crossed. A write that leaves the row on the same side changes
 nothing a set holds, and flags nothing.
-
-A `where` has no `or`, and no condition on a path: it reads the set's
-own rows and nothing they link to.
 
 What makes a field stale depends on which kind of input moved:
 
@@ -215,7 +240,13 @@ What makes a field stale depends on which kind of input moved:
 | --- | --- |
 | The row itself | in the same command, as before |
 | A row of a set (created, updated, deleted, or moved to another parent) | when the runner next runs the set table's change queue, which sets `hasStale` on the row it points at, and on the row it pointed at before |
-| A row a path reaches | at the next read of the row: `stale` is judged against the linked row as it is, and `hasStale` moves at the row's next write |
+| A row a path reaches, in `from` or in a `where` | at the next read of the row: `stale` is judged against the linked row as it is, and `hasStale` moves at the row's next write |
+| A row [a lookup](#look-a-row-up-by-a-key) reads, or one whose key changes | when the runner next runs that table's change queue, on the rows whose fields hold the key it has now or had before |
+| [The row before](#read-the-row-before) (written, moved or deleted) | when the runner next runs this table's change queue, on the row after the place it left and the row after the place it took |
+
+One write may concern many rows: every line that looks one price up. A
+change is then worked off 100 rows at a time, and its message waits its
+turn again between them, so other changes run in between.
 
 No row is found from a linked row's write, so `staleFormulas` reads
 every row of a table whose config has a path, instead of reading
@@ -231,6 +262,104 @@ circle through another table. A set's table composes at least one
 behavior, so that it keeps a change queue. In development mode a
 publish makes the same checks against the published types, and a set
 whose type is not published yet reads no rows until it is.
+
+### Look a row up by a key
+
+A line holds a product's code and a region, and no relation to the row
+that holds the price. A lookup finds that row by its unique key:
+
+```ts
+export abstract class Line implements Formulas<Line, {
+  lookups: { price: { schema: "Price"; key: { sku: "sku"; region: "region" } } };
+  fields: {
+    amount: { from: ["quantity", "price.unit"]; function: "lines.amount" };
+  };
+  permission: "lines.compute";
+}> {
+  @key id: AutoGenerate<Identity.UUID>;
+  sku: string;
+  region: string;
+  quantity: number;
+  amount?: number;
+}
+```
+
+`key` names each field of the other table's key with the field of this
+table that holds its value. Together they are the table's `@key` or
+every field of one unique index of it, so a lookup finds one row or none.
+An index with a condition or over an expression is no such key. `from`
+reads a field of the row found, by the lookup's name and a dot. A key
+field that holds no value finds no row, and no row gives no value.
+
+- A lookup stays in the row's tenant and leaves out soft-deleted rows.
+- The looked-up table composes at least one behavior, as a set's does,
+  so that it keeps a change queue.
+- A key is taken from what the row holds, and never from a formula
+  field. It holds a string, a number, a boolean, an enum's value or an
+  id. A lookup by the table's `@key` takes a text one.
+- The build adds an index over the fields a lookup takes its key from,
+  so a write of a price finds the lines that read it.
+
+### Read the row before
+
+A ledger's balance is the balance of the entry before plus this entry's
+amount. `before` names an [Ordered](/superschematic/guides/ordered/)
+field of the table, and the input reads the row next before this one in
+its order:
+
+```ts
+export abstract class Entry implements Formulas<Entry, {
+  before: { previous: "position" };
+  fields: {
+    balance: { from: ["previous.balance", "amount"]; function: "ledger.balance" };
+  };
+  permission: "ledger.compute";
+}> {
+  @key id: AutoGenerate<Identity.UUID>;
+  account: Account;
+  position: Ordered<{ within: "account" }>;
+  amount: number;
+  balance?: number;
+}
+```
+
+The row before is the nearest one in the same group (`within`), of the
+rows that are not soft-deleted. The first row of a group has none, and
+its inputs hold no value. Write the function for that:
+`(previous ?? 0) + amount`. The build adds an index over the group and the
+position, so the read finds the one row.
+
+A formula may read itself on the row before, as `balance` does. It then
+waits for that row: `pending` names the input under `awaits` until the row
+before is settled, and `staleFormulas` leaves out a row that only waits.
+Each settle is a write that the next row hears, so a running total
+settles in order, one row at a time, two messages of the queue a row. A
+change at the head of a long group takes as long as the group is, and
+changes of other tables run between its rows. It stops where a value did
+not move.
+
+That is the one circle a config may hold. Formulas that read one another
+in a circle through a relation, a set or a lookup are refused, whether
+the row before is on the way or not.
+
+### What a formula shows of another row
+
+The core reads the rows an input names by the rule the config states,
+not by what the caller may read. What the function gives is a column of
+this row, and whoever reads the row reads it. So a formula over linked
+rows, a set or a lookup may tell a reader something of a row they may
+not see: declare the inputs with that in mind.
+
+A caller chooses which row a relation names, and a write of a relation to
+a row they may not see is refused. Nothing holds a lookup's key or a
+row's place in an order so. A lookup of a table that declares
+[`@audience`](/superschematic/guides/api-routes/#a-tables-audience), and a `before` on a table
+that declares one, are therefore refused by the build, a define and a
+publish, and so is an `@audience` added later to a table that is looked
+up or has a `before`.
+
+No input, no key and no condition reads a `Secret<T>` or an
+`Encrypted<T>` field.
 
 ## When a function fails
 
@@ -383,13 +512,16 @@ A field has a function or a source, never both. An edit of the source
 makes the field stale like a moved `revision`, and `pending` gives the
 source in place of the function's name.
 
-`@superschematic/formulas` runs a source in a QuickJS sandbox compiled
-to WebAssembly. A function sees its inputs and JavaScript's built-ins
+A host runs a source in a QuickJS sandbox compiled to WebAssembly:
+`@superschematic/formulas` in TypeScript and the crate
+`superschematic-formulas` in Rust. Both run one engine, so a source gives
+the same value in both, to the last bit. A function sees its inputs and JavaScript's built-ins
 and nothing else: no network, no file, no clock, no `Math.random`, no
 `eval`, and globals it cannot change, so the same inputs give the same
 value. A call that runs past its budget, grows past its memory limit or
 returns what JSON cannot hold fails with the class `timeout`, `memory`
-or `result`.
+or `result`. The budget is a count of steps, 200,000,000 unless the host
+says otherwise, so a source stops at the same place on every machine.
 
 Give development mode's TypeScript host the evaluator:
 
@@ -421,10 +553,10 @@ source compiles. It does not check the source against the types of the
 fields it reads. A value the field's type refuses settles as an error of
 class `invalid`.
 
-A host without an evaluator refuses to define a field that gives its
-source: the Rust development server, runtime mode, and the TypeScript
-host without the `formulas` option. The build refuses a Go or a Rust
-API server over a table with such a field.
+A host without an evaluator refuses to define or publish a field that
+gives its source: the TypeScript host without the `formulas` option, and
+[a Rust host](#rust-hosts) given none. The build refuses a Go API server
+over a table with such a field, since Go has no evaluator.
 
 A generated TypeScript server takes one and settles it. A server, a job
 or a worker whose database has a formula that gives its source depends
@@ -466,17 +598,56 @@ Repositories you open yourself take the evaluator the same way:
 `createOrm(pool, { formulas: evaluator })`, with `formulasCaller` for
 who settles.
 
+### Rust hosts
+
+The Rust hosts of development mode, of runtime mode and a generated Rust
+server run the same sources by the same rules: a define and a publish
+check each source, a write settles in its own transaction as the host,
+and a publish computes the type's rows again. The Rust evaluator runs
+JavaScript alone. It takes no TypeScript source, and says so.
+
+The evaluator is a crate a host takes when it wants one. A host without
+it compiles none of the engine:
+
+```rust
+use std::sync::Arc;
+use superschematic_formulas::Evaluator;
+
+let evaluator = Arc::new(Evaluator::new()?);
+let dev = superschematic_rules_dev::Dev::open("dev.db")?.with_formulas(evaluator.clone());
+let runtime = superschematic_rules_runtime::Runtime::open("shop.db")?.with_formulas(evaluator);
+```
+
+`superschematic-dev` built with the `formulas` feature has one:
+
+```sh
+cargo run -p superschematic-rules-dev --features server,formulas \
+  --bin superschematic-dev -- --db dev.db
+```
+
+[Runtime mode](/superschematic/guides/runtime-mode/#formulas-that-give-their-source)
+says how a publish computes rows again while the servers go on.
+
+A generated Rust server, job or worker whose database has a formula that
+gives its source depends on the evaluator, starts it once before it
+serves, and settles as a generated TypeScript server does. A process that
+serves several APIs settles as the first of them whose database has such
+a formula. Set the naming file's
+[`[paths] formulas_rust`](/superschematic/reference/naming/#pathsformulas_rust)
+and `rules_adapter_rust` to a checkout's crates; the build refuses such a
+server while either is unset.
+
 ## Limits
 
 A config holds up to 64 formula fields of up to 16 inputs each, and up
-to 16 sets, each read by at least one field. A set's `where` holds up
-to 8 fields, each a string, a number, a boolean or an enum, with a
-value or its tests; it has no `or` and no condition on a path.
+to 16 sets, 16 lookups and 4 rows before, each read by at least one
+field. A set's `where` holds up to 8 fields, each with a value or its
+tests, and its `or` up to 8 such conditions.
 A set reads at most 10,000 rows, and one handed as `fields`
 hands at most 1,000 rows of up to 16 fields. Every write of a row
 reads its sets again, so a row with large sets costs more to write.
-A lookup of a row by a field's value and the row before in an order
-are not inputs yet. A formula is a column's: a row whose function
+A lookup of a table that declares `@audience`, and the row before on
+such a table, are not inputs. A formula is a column's: a row whose function
 differs is another column, or an input the function branches on, and a
 cell of any type is not a formula's to give. A named function runs in your host, outside the
 command that changed an input, so a row can be read while stale; check

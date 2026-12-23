@@ -55,3 +55,41 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# The compiler that a test of superschematic-formulas' evaluator starts the
+# engine with: unoptimized it takes half a minute, and so optimized a second.
+[profile.dev.package.cranelift-bforest]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.cranelift-entity]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.regalloc2]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.wasmparser]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.wasmtime]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.wasmtime-environ]
+opt-level = 2
+debug-assertions = false
+
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 2
+debug-assertions = false
