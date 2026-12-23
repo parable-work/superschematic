@@ -36,7 +36,7 @@ use superschematic_rules_testkit::{
 
 /// The transcripts and the floors `superschematic-rules-adapter`'s replay
 /// holds them to: each store replays every one.
-const TRANSCRIPTS: [(&str, usize); 47] = [
+const TRANSCRIPTS: [(&str, usize); 48] = [
     ("core-workflow", 96),
     ("core-timers", 138),
     ("core-reactions", 618),
@@ -59,6 +59,7 @@ const TRANSCRIPTS: [(&str, usize); 47] = [
     ("core-fulfillment", 22),
     ("core-formulas", 80),
     ("core-ordered", 63),
+    ("core-tree", 43),
     ("core-pool", 82),
     ("core-recurrence", 101),
     ("core-rollups", 180),
@@ -403,6 +404,7 @@ impl<'s, S: Inspect> Scenario<'s, S> {
             own: None,
             readable: None,
             reading: superschematic_rules_handler::Reading::Rows,
+            keeps: &std::collections::BTreeSet::new(),
             namespace: superschematic_rules_handler::access::DEFAULT_NAMESPACE,
             holds: None,
         };

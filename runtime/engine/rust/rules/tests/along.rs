@@ -781,6 +781,8 @@ fn trash() -> Pages {
 
 #[test]
 fn a_restore_patches_the_row_and_brings_back_what_its_delete_took() {
+    // The farthest row is written first and the command's own last, as a
+    // delete writes them.
     let changes = changed(core().drive(
         &plain(),
         &restore("d1", json!({"title": "Back"})),
@@ -789,9 +791,9 @@ fn a_restore_patches_the_row_and_brings_back_what_its_delete_took() {
     assert_eq!(
         written(&changes),
         json!([
-            {"kind": "restore", "type": "Page", "key": "d1", "expectedVersion": 4, "own": {"title": "Back"}, "owned": {"Nest": {"takenWith": null}}},
-            {"kind": "restore", "type": "Page", "key": "d2", "expectedVersion": 4, "own": {}, "owned": {"Nest": {"takenWith": null}}},
             {"kind": "restore", "type": "Page", "key": "d3", "expectedVersion": 4, "own": {}, "owned": {"Nest": {"takenWith": null}}},
+            {"kind": "restore", "type": "Page", "key": "d2", "expectedVersion": 4, "own": {}, "owned": {"Nest": {"takenWith": null}}},
+            {"kind": "restore", "type": "Page", "key": "d1", "expectedVersion": 4, "own": {"title": "Back"}, "owned": {"Nest": {"takenWith": null}}},
         ])
     );
     // Each hears the restore, with its own fields before the patch, and
@@ -835,7 +837,7 @@ fn a_use_patches_a_restored_row_after_its_caller() {
         &restore("d2", json!({"title": "Alone"})),
         &mut trash(),
     ));
-    let Some(RowWrite::Restore { key, own, .. }) = changes.rows.first() else {
+    let Some(RowWrite::Restore { key, own, .. }) = changes.rows.last() else {
         panic!("{changes:?}");
     };
     assert_eq!(key, "d2");

@@ -112,6 +112,8 @@ export interface Responses {
   create: Row;
   update: Row;
   delete: { deleted: { type: string; id: string }[] };
+  /** The row as the restore brought it back (#1360). */
+  restore: Row;
   list: { items: Row[]; next: string | null };
   /** A page of groups in their keys' order (#1318). */
   aggregate: { groups: AggregateGroup[]; next: string | null };

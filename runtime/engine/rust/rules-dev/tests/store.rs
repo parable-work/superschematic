@@ -94,6 +94,7 @@ fn script() -> Vec<Request> {
         sort,
         limit: Some(2),
         cursor: None,
+        deleted: false,
     };
     let points = |points: u64| Request::Update {
         type_name: "Task".into(),
@@ -497,6 +498,7 @@ fn a_file_keeps_its_versions_and_rows_across_opens() {
                 sort: Vec::new(),
                 limit: None,
                 cursor: None,
+                deleted: false,
             },
         )
         .expect("listed");

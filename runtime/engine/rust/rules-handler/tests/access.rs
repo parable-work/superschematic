@@ -212,6 +212,7 @@ fn the_permission_shorthand_asks_for_the_types_action() {
         sort: Vec::new(),
         limit: None,
         cursor: None,
+        deleted: false,
     };
     host.as_(&reader, &list).expect("listed");
     let describe = Request::Describe {
@@ -730,6 +731,7 @@ fn blueprint_child_create_checks_write_access_on_child_type() {
                 sort: Vec::new(),
                 limit: None,
                 cursor: None,
+                deleted: false,
             },
         )
         .expect("list runs");
@@ -757,6 +759,7 @@ fn blueprint_child_create_checks_write_access_on_child_type() {
                 sort: Vec::new(),
                 limit: None,
                 cursor: None,
+                deleted: false,
             },
         )
         .expect("list steps");

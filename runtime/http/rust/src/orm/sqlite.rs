@@ -42,7 +42,7 @@ use super::routes::{self, Routes, TableOperation, TableOutcome, TableRequest};
 use super::run::{finish, Client, Runner};
 use super::{
     row, values, wire, AccessCaller, AudienceNeed, Bound, Caller, Column, Constraint,
-    ConstraintKind, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead,
+    ConstraintKind, CoreCreate, CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore,
     CoreTableOperation, CoreUpdate, CreateOptions, DeadlineClaim, DeadlineRun, Definition, Dialect,
     Error, FieldKeys, FindOptions, Found, Marks, PageOptions, RowPage, Session, Table,
     UpsertManyOptions, UpsertOptions, Upserted, Values, WriteOptions,
@@ -69,6 +69,12 @@ pub trait Rules: Send + Sync {
     fn update(&self, connection: &Connection, update: CoreUpdate<'_>) -> Result<(), Error>;
     /// Deletes the live row a command names, or stamps it deleted.
     fn delete(&self, connection: &Connection, delete: CoreDelete<'_>) -> Result<(), Error>;
+    /// Restores the soft-deleted row a command names (#1360). Rules written
+    /// before they could restore one refuse it.
+    fn restore(&self, connection: &Connection, restore: CoreRestore<'_>) -> Result<(), Error> {
+        let _ = connection;
+        Err(super::no_restores(&restore))
+    }
     /// Runs an operation of one of the table's behaviors on the live row
     /// a command names, and answers its result.
     fn operation(
@@ -1255,6 +1261,11 @@ impl Client for SqliteClient<'_> {
     async fn core_delete(&self, delete: CoreDelete<'_>) -> Result<(), Error> {
         self.rules(&delete.table.name)?
             .delete(self.connection, delete)
+    }
+
+    async fn core_restore(&self, restore: CoreRestore<'_>) -> Result<(), Error> {
+        self.rules(&restore.table.name)?
+            .restore(self.connection, restore)
     }
 
     async fn core_operation(&self, operation: CoreOperation<'_>) -> Result<Value, Error> {

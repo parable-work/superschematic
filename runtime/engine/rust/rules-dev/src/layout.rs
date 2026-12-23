@@ -651,7 +651,12 @@ impl Layout {
                 }
                 self.drop_row(db, namespace, type_name, id)?;
             }
-            StoreWrite::Gone { type_name, id } => {
+            StoreWrite::Restore { .. } | StoreWrite::Purge { .. } => {
+                return Err(Stop::Refused(superschematic_rules_handler::store::unkept(
+                    write,
+                )))
+            }
+            StoreWrite::Gone { type_name, id, .. } => {
                 if self.row(db, namespace, type_name, id)?.is_none() {
                     self.drop_row(db, namespace, type_name, id)?;
                 }
@@ -1076,6 +1081,9 @@ impl Layout {
             | StoreRead::Holding { .. }
             | StoreRead::Matching { .. }
             | StoreRead::Neighbor { .. }
+            | StoreRead::Deleted { .. }
+            | StoreRead::Above { .. }
+            | StoreRead::Below { .. }
             | StoreRead::Groups { .. } => {
                 return Err(superschematic_rules_handler::store::unqueried(read))
             }

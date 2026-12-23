@@ -304,6 +304,28 @@ does. It reaches no row that points at it, since a foreign key fires on a
 delete and not on an update. A create of a deleted row's key is a
 `conflict`, and a relation to it is refused as a row that does not exist.
 
+A behavior may take more rows of the type along with a delete. They are
+stamped with the same time, in the same transaction, and the answer's
+`deleted` names the ones the caller may read (#1360).
+
+A restore clears the stamp and brings back the row with what its delete
+took along. Over HTTP it is `POST .../instances/{id}/restore`, in a batch
+an item of kind `restore`, and over MCP `<type>_restore_deleted`. It takes
+an optional merge patch of the row's own fields, for a unique value
+another row took since, and answers the restored row. It is held to what
+an update is: the access policy, the type's validation, its unique fields
+and its relations. A live row, a row purged since and a key no row holds
+are `not_found`.
+
+A list with `?deleted=true` answers the deleted rows in place of the live
+ones, the last deleted first unless it is given a sort. A row another
+row's delete took along is not listed: the row it went with stands for
+it.
+
+Development mode keeps no deleted row, whatever the type declares. A
+delete there is for good, a restore is `not_found` and the list of
+deleted rows is empty.
+
 ## Rows only some callers see
 
 A type whose table declares
@@ -326,13 +348,13 @@ one, resolves every row in the plan's own steps, as a migration does.
   a page is full and a count counts no other row. A row the caller may
   not read is the `404` of a key no row holds.
 - **Writes.** Whoever reads a row of a table without levels may write it.
-  On a table with levels an update or a delete needs the last one, and a
-  behavior's operation the level its declaration or `operationLevels`
-  gives. A caller who reads the row and lacks the level is answered `403
-  forbidden`, with the level in `details.needs`. Changing whom a row is
-  shared with, its owner included, needs its owner or an editor who holds
-  `sharePermission`, and is otherwise a `403` whose `details.needs` is
-  `share`.
+  On a table with levels an update, a delete or a restore needs the last
+  one, and a behavior's operation the level its declaration or
+  `operationLevels` gives. A caller who reads the row and lacks the
+  level is answered `403 forbidden`, with the level in `details.needs`.
+  Changing whom a row is shared with, its owner included, needs its
+  owner or an editor who holds `sharePermission`, and is otherwise a
+  `403` whose `details.needs` is `share`.
 - **Relations.** A write that points a row at one its caller may not read
   is refused as one that points at no row. A create under the row an
   audience inherits from, and a move there, need that row's last level.

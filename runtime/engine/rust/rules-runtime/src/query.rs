@@ -29,10 +29,10 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
-use superschematic_rules::{Refusal, Side};
+use superschematic_rules::{Cursor, Refusal, Side};
 use superschematic_rules_adapter::Convert;
 use superschematic_rules_handler::aggregate::{self, Bucket, Group, Op, Plan};
-use superschematic_rules_handler::audience::{self, Reader};
+use superschematic_rules_handler::audience::{self, Need, Reader};
 use superschematic_rules_handler::document::{kind_of_ir, Kind, Model};
 use superschematic_rules_handler::filter::{self, Cond, Order, Place, Sort};
 use superschematic_rules_handler::values::{instant_of, iso_of, uuid_of};
@@ -236,6 +236,16 @@ fn live(served: &Served, alias: &str) -> Option<String> {
         .map(|live| format!("{alias}.{} IS NULL", quote(&live.column)))
 }
 
+/// The condition the rows a delete kept meet, under an alias (#1360).
+/// `None` for a table whose rows a delete removes.
+fn kept(served: &Served, alias: &str) -> Option<String> {
+    served
+        .table
+        .live
+        .as_ref()
+        .map(|live| format!("{alias}.{} IS NOT NULL", quote(&live.column)))
+}
+
 /// The condition of the rows a reader may read, under an alias, as a
 /// compiled repository writes it (`audienceConditions`): the resolved
 /// audience is no value, for everyone, or lists one of the reader's ids,
@@ -247,7 +257,21 @@ fn admits(
     alias: &str,
     reader: Option<&Reader>,
 ) -> Result<Option<String>, Refusal> {
-    let (Some(_), Some(reader)) = (&served.model.audience, reader) else {
+    admits_to(statement, served, alias, reader, &Need::Read)
+}
+
+/// The condition of the rows a reader reaches as `need` asks, as the
+/// handler's `audience::reach` holds one row: every list the need compares
+/// admits the reader, and a need to write is no agent run's on a row that
+/// only lets one read (#1360).
+fn admits_to(
+    statement: &mut Statement,
+    served: &Served,
+    alias: &str,
+    reader: Option<&Reader>,
+    need: &Need,
+) -> Result<Option<String>, Refusal> {
+    let (Some(audience), Some(reader)) = (&served.model.audience, reader) else {
         return Ok(None);
     };
     let column = |name: &str| {
@@ -263,28 +287,39 @@ fn admits(
                 ))
             })
     };
-    let list = column(audience::EFFECTIVE_AUDIENCE)?;
     let ids: Vec<String> = reader
         .ids
         .iter()
         .map(|id| statement.bind(&Kind::Uuid, Value::String(id.clone())))
         .collect();
-    let mut condition = if ids.is_empty() {
-        format!("{list} IS NULL")
-    } else {
-        let ids = ids.join(", ");
-        match statement.dialect {
-            Dialect::Postgres => format!("({list} IS NULL OR {list} && ARRAY[{ids}])"),
-            Dialect::Sqlite => format!(
-                "({list} IS NULL OR EXISTS (SELECT 1 FROM json_each({list}) AS named WHERE named.value IN ({ids})))"
-            ),
-        }
-    };
+    let ids = ids.join(", ");
+    let mut conditions = Vec::new();
+    for list in audience.lists(need) {
+        let list = column(&list)?;
+        conditions.push(if ids.is_empty() {
+            format!("{list} IS NULL")
+        } else {
+            match statement.dialect {
+                Dialect::Postgres => format!("({list} IS NULL OR {list} && ARRAY[{ids}])"),
+                Dialect::Sqlite => format!(
+                    "({list} IS NULL OR EXISTS (SELECT 1 FROM json_each({list}) AS named WHERE named.value IN ({ids})))"
+                ),
+            }
+        });
+    }
     if reader.agent {
         let agents = column(audience::EFFECTIVE_AGENTS)?;
-        condition = format!("({condition} AND {agents} <> 'none')");
+        conditions.push(if need.writes() {
+            format!("{agents} = '{}'", audience::AGENT_ACCESSES[0])
+        } else {
+            format!("{agents} <> 'none'")
+        });
     }
-    Ok(Some(condition))
+    Ok(Some(if conditions.len() == 1 {
+        conditions.remove(0)
+    } else {
+        all(conditions)
+    }))
 }
 
 /// Whether the row a queue's message names is one a reader may read, as an
@@ -493,13 +528,16 @@ struct Term {
 
 /// The statement of a list's page: at most `limit` of the type's rows the
 /// filter keeps, in the sort's order, after the cursor. Its rows are the
-/// table's columns, as a row read reads them.
+/// table's columns, as a row read reads them. With `deleted` they are the
+/// rows a delete kept in place of the live ones, but not one a Tree's delete
+/// took along: the row it went with stands for it (#1360).
 pub(crate) fn page(
     types: &Types,
     served: &Served,
     dialect: Dialect,
     (filter_given, sort, cursor, limit): (&Value, &[Sort], Option<&str>, usize),
     reader: Option<&Reader>,
+    deleted: bool,
 ) -> Result<(String, Vec<Value>), Refusal> {
     let model = types.models.get(&served.table.type_name).ok_or_else(|| {
         internal(format!(
@@ -511,7 +549,21 @@ pub(crate) fn page(
     let order = filter::ordering(model, sort)?;
     let mut statement = Statement::new(dialect);
     let alias = statement.alias();
-    let mut conditions: Vec<String> = live(served, &alias).into_iter().collect();
+    let mut conditions: Vec<String> = if deleted {
+        let taken = served
+            .table
+            .uses
+            .iter()
+            .filter(|used| used.behavior == "Tree")
+            .flat_map(|used| &used.fields)
+            .filter(|field| field.name == "deletedWith")
+            .map(|field| format!("{alias}.{} IS NULL", quote(&field.column.column)));
+        std::iter::once(kept(served, &alias).unwrap_or_else(|| FALSE.to_owned()))
+            .chain(taken)
+            .collect()
+    } else {
+        live(served, &alias).into_iter().collect()
+    };
     conditions.extend(admits(&mut statement, served, &alias, reader)?);
     conditions.push(Filtering { types, reader }.conds(&mut statement, served, &alias, &conds)?);
     let terms: Vec<Term> = order
@@ -813,6 +865,130 @@ pub(crate) fn linked(
         "SELECT {alias}.* FROM {} AS {alias} WHERE {} ORDER BY {key_expr} ASC LIMIT {limit}",
         quote(&served.table.table),
         all(conditions)
+    );
+    Ok(Some((sql, statement.params)))
+}
+
+/// The columns a walk's statement reads beside the row's own: how far each
+/// row is from the one the walk starts at.
+pub(crate) const WALK_DEPTH: &str = "_walk_depth";
+
+/// A walk of a type's rows (#1360), as `StoreRead::Above` and
+/// `StoreRead::Below` name it.
+pub(crate) struct Walk<'w> {
+    pub field: &'w str,
+    pub key: &'w str,
+    pub depth: u32,
+    pub reader: Option<&'w Reader>,
+    /// A walk down, and what its page is; a walk up for `None`.
+    pub below: Option<Below<'w>>,
+}
+
+pub(crate) struct Below<'w> {
+    pub after: Option<&'w Cursor>,
+    pub limit: usize,
+    pub write: bool,
+    pub deleted: bool,
+}
+
+/// The statement of a walk (#1360): one recursive query however deep it
+/// goes. Each step joins the table on its key (above) or on the field
+/// (below) and is held to the rows walked, live or deleted; whom the answer
+/// is for is the answer's condition alone, so a row the reader may read
+/// under one it may not is answered. A row's field names one row at most, so
+/// each row below is reached once and a cycle comes back only through the
+/// row the walk starts at, which it leaves out. Above, a cycle runs to the
+/// depth, and the core finds it. `None` for a key no row has.
+pub(crate) fn walk(
+    served: &Served,
+    walk: &Walk<'_>,
+    dialect: Dialect,
+) -> Result<Option<(String, Vec<Value>)>, Refusal> {
+    let key_kind = served.model.key.kind.clone();
+    let Some((own, column)) = served.own.iter().find(|(own, _)| own.name == walk.field) else {
+        return Err(internal(format!(
+            "{} has no own field {} to walk by",
+            served.table.type_name, walk.field
+        )));
+    };
+    let Some(start) = comparable(&key_kind, &Value::String(walk.key.to_owned()), dialect) else {
+        return Ok(None);
+    };
+    let deleted = walk.below.as_ref().is_some_and(|below| below.deleted);
+    if own.list || (deleted && served.table.live.is_none()) {
+        return Ok(None);
+    }
+    let mut statement = Statement::new(dialect);
+    let (first, next, row) = (statement.alias(), statement.alias(), statement.alias());
+    let (rows, id, link) = (
+        quote(&served.table.table),
+        quote(&served.table.key.column),
+        quote(&column.column),
+    );
+    let state = |alias: &str| {
+        let state = if deleted {
+            kept(served, alias)
+        } else {
+            live(served, alias)
+        };
+        state
+            .map(|state| format!(" AND {state}"))
+            .unwrap_or_default()
+    };
+    let place = |alias: &str, name: &str| Operand {
+        column: Some(format!("{alias}.{name}")),
+        kind: key_kind.clone(),
+    };
+    let depth = walk.depth;
+    let of = if walk.below.is_some() { &link } else { &id };
+    let from = statement.held(&place(&first, of), &format!("{first}.{of}"), start.clone());
+    let key = statement.typed(&key_kind, &format!("{row}.{id}"));
+    let mut conditions = vec![format!("w.{WALK_DEPTH} <= {depth}")];
+    let (with, order) = if let Some(below) = &walk.below {
+        let mut other = |alias: &str| {
+            let is = statement.held(&place(alias, &id), &format!("{alias}.{id}"), start.clone());
+            format!("NOT ({is})")
+        };
+        let (first_other, next_other) = (other(&first), other(&next));
+        if let Some(after) = below.after {
+            let Some(last) = comparable(&key_kind, &Value::String(after.key.clone()), dialect)
+            else {
+                return Ok(None);
+            };
+            let last = statement.bind(&key_kind, last);
+            conditions.push(format!(
+                "(w.{WALK_DEPTH} > {at} OR (w.{WALK_DEPTH} = {at} AND {key} > {last}))",
+                at = after.depth
+            ));
+        }
+        (
+            format!(
+                "SELECT {first}.{id}, 1 FROM {rows} AS {first} WHERE {from} AND {first_other}{} UNION ALL SELECT {next}.{id}, w.{WALK_DEPTH} + 1 FROM _walk AS w JOIN {rows} AS {next} ON {next}.{link} = w._walk_key WHERE w.{WALK_DEPTH} < {depth} AND {next_other}{}",
+                state(&first),
+                state(&next)
+            ),
+            format!("w.{WALK_DEPTH}, {key} LIMIT {}", below.limit),
+        )
+    } else {
+        // The row the walk starts at may be deleted; each above it is live.
+        (
+            format!(
+                "SELECT {first}.{link}, 1 FROM {rows} AS {first} WHERE {from} UNION ALL SELECT {next}.{link}, w.{WALK_DEPTH} + 1 FROM _walk AS w JOIN {rows} AS {next} ON {next}.{id} = w._walk_key WHERE w.{WALK_DEPTH} < {depth}{}",
+                state(&next)
+            ),
+            format!("w.{WALK_DEPTH}"),
+        )
+    };
+    let need = if walk.below.as_ref().is_some_and(|below| below.write) {
+        Need::Write
+    } else {
+        Need::Read
+    };
+    conditions.extend(admits_to(&mut statement, served, &row, walk.reader, &need)?);
+    let sql = format!(
+        "WITH RECURSIVE _walk (_walk_key, {WALK_DEPTH}) AS ({with}) SELECT {row}.*, w.{WALK_DEPTH} AS {WALK_DEPTH} FROM _walk AS w JOIN {rows} AS {row} ON {row}.{id} = w._walk_key WHERE {}{} ORDER BY {order}",
+        conditions.join(" AND "),
+        state(&row)
     );
     Ok(Some((sql, statement.params)))
 }

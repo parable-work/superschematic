@@ -1532,7 +1532,9 @@ live rows only, so a restore of a row whose key another live row took in
 the meantime fails with the database's unique violation, and the row stays
 deleted: restore it with a patch that frees the key. A table that composes
 behaviors restores through the behaviors' core
-([below](#restore-a-row-that-has-behaviors)).
+([below](#restore-a-row-that-has-behaviors)): each behavior may refuse the
+restore, and [Tree](/superschematic/guides/tree/#delete-and-restore) brings
+back the rows its delete took along.
 
 An API serves both without code of yours: a list with
 `@tableOperation({ deleted: true })`, and a `POST` whose path ends in

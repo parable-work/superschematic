@@ -659,6 +659,41 @@ pub fn soft_deletes(open: Open<'_>, binaries: &Binaries) -> (String, String) {
     .expect("the book deleted");
     let books = ask(&mut runtime, json!({"kind": "list", "type": "Book"})).expect("the books");
     assert_eq!(books["items"].as_array().map(Vec::len), Some(1), "{books}");
+
+    // The deleted rows are listed when asked for, and a restore brings one
+    // back as it was, with its behaviors' state (#1360).
+    let deleted = ask(
+        &mut runtime,
+        json!({"kind": "list", "type": "Shelf", "deleted": true}),
+    )
+    .expect("the deleted shelves");
+    assert_eq!(deleted["items"][0]["id"], shelf_id, "{deleted}");
+    assert_eq!(deleted["items"].as_array().map(Vec::len), Some(1));
+    let restored = ask(
+        &mut runtime,
+        json!({"kind": "restore", "type": "Shelf", "id": shelf_id, "patch": {"name": "Ash"}}),
+    )
+    .expect("the shelf restored");
+    assert_eq!(restored["name"], "Ash");
+    let restored = ask(
+        &mut runtime,
+        json!({"kind": "restore", "type": "Book", "id": book_id}),
+    )
+    .expect("the book restored");
+    assert_eq!(restored["status"], "out", "{restored}");
+    for (type_name, id) in [("Shelf", &shelf_id), ("Book", &book_id)] {
+        let again = ask(
+            &mut runtime,
+            json!({"kind": "restore", "type": type_name, "id": id}),
+        )
+        .expect_err("a live row is not restored");
+        assert_eq!(again.code, Code::NotFound);
+        ask(
+            &mut runtime,
+            json!({"kind": "delete", "type": type_name, "id": id}),
+        )
+        .expect("deleted again");
+    }
     (shelf_id, book_id)
 }
 

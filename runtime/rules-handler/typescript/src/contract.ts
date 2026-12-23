@@ -84,7 +84,12 @@ export interface RowChange {
  * row a unique key's values name, as a get answers it: `key` names exactly
  * the fields of one unique key of the type (a field marked `unique`, the
  * fields of a unique index with no `where`, or the type's key), each with
- * one value of its type, and no row that holds them is `not_found`.
+ * one value of its type, and no row that holds them is `not_found`. A
+ * restore (#1360) brings back a row a delete kept, with what the delete
+ * took along, `patch` changing the row's own fields as it comes back, and a
+ * list with `deleted` answers the rows deletes kept. Runtime mode keeps
+ * them; development mode deletes a row for good, so there a restore finds
+ * none and the list is empty.
  */
 export type HandlerRequest =
   | { kind: 'define'; document: Document }
@@ -95,7 +100,8 @@ export type HandlerRequest =
   | { kind: 'create'; type: string; data?: Fields; params?: Fields }
   | { kind: 'update'; type: string; id: string; patch: Fields; preconditions?: Fields; expectedVersion?: number }
   | { kind: 'delete'; type: string; id: string; preconditions?: Fields; expectedVersion?: number }
-  | { kind: 'list'; type: string; filter?: unknown; sort?: Sort[]; limit?: number; cursor?: string }
+  | { kind: 'restore'; type: string; id: string; patch?: Fields; preconditions?: Fields; expectedVersion?: number }
+  | { kind: 'list'; type: string; filter?: unknown; sort?: Sort[]; limit?: number; cursor?: string; deleted?: boolean }
   | { kind: 'aggregate'; type: string; filter?: unknown; groupBy?: GroupBy[]; measures?: Measure[]; timeZone?: string; limit?: number; cursor?: string }
   | { kind: 'operation'; type: string; id: string; use: string; operation: string; params?: unknown; preconditions?: Fields; expectedVersion?: number }
   | { kind: 'tableOperation'; type: string; use: string; operation: string; params?: unknown }
@@ -135,13 +141,14 @@ export interface AggregateGroup {
 }
 
 /**
- * One item of a batch (#1317): a create, an update, a delete or an
- * operation of a row, as the request it would be alone.
+ * One item of a batch (#1317): a create, an update, a delete, a
+ * restore or an operation of a row, as the request it would be alone.
  */
 export type BatchItem =
   | { kind: 'create'; type: string; data?: Fields; params?: Fields }
   | { kind: 'update'; type: string; id: string; patch: Fields; preconditions?: Fields; expectedVersion?: number }
   | { kind: 'delete'; type: string; id: string; preconditions?: Fields; expectedVersion?: number }
+  | { kind: 'restore'; type: string; id: string; patch?: Fields; preconditions?: Fields; expectedVersion?: number }
   | { kind: 'operation'; type: string; id: string; use: string; operation: string; params?: unknown; preconditions?: Fields; expectedVersion?: number };
 
 /** What a request runs with beside itself: its caller, the time in epoch milliseconds, the host's id for it, a fresh version 4 UUID, hyphenated, and its namespace (defaulting to "default"). */
@@ -225,8 +232,8 @@ export type StoreWrite =
   | { write: 'insert'; type: string; id: string; data: unknown; owned: unknown; by?: string }
   | { write: 'update'; type: string; id: string; expected: number; data: unknown; owned: unknown }
   | { write: 'rewrite'; type: string; id: string; data: unknown; owned: unknown }
-  | { write: 'delete'; type: string; id: string; expected?: number; by?: string }
-  | { write: 'gone'; type: string; id: string }
+  | { write: 'delete'; type: string; id: string; expected?: number; by?: string; owned?: unknown }
+  | { write: 'gone'; type: string; id: string; keeps?: { useId: string; name: string }[] }
   | { write: 'subRow'; type: string; id: string; behavior: string; useId: string; table: string; key: string; change: SubRowChange }
   | { write: 'sharedRow'; type: string; useId: string; table: string; key: string; change: SharedRowChange }
   | { write: 'dropUse'; type: string; behavior: string; useId: string }
