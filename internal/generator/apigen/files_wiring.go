@@ -44,10 +44,11 @@ func (p *DepsProviders) HasInterface(iface string) bool {
 }
 
 // Wires reports whether an entrypoint wires anything of w: the notifier,
-// the calendar, search or the grants. A wiring that holds the file
+// the calendar, search, or a step of its Authenticator, which the grants,
+// the teams and the restrictions are. A wiring that holds the file
 // processor's pass alone is the implementation's to call.
 func (w *DepsWiring) Wires() bool {
-	return w != nil && (w.Builds() || w.Calendar || w.Search || w.Grants)
+	return w != nil && (w.Builds() || w.Calendar || w.Search || w.Authenticates())
 }
 
 // HasFileProcessing reports whether wiring.go holds ProcessPendingFiles.

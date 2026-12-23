@@ -55,8 +55,8 @@ func (a *API) WiredCORSVar() string { return a.Var + "WiredCORS" }
 
 // UsesAuthenticate reports whether the server establishes the callers of
 // the API's routes with the API package's Authenticator: a server's API
-// whose database keeps grants or the agent dispatcher, or whose routes the
-// runtime serves beside it.
+// whose database keeps grants, teams, restrictions or the agent dispatcher,
+// or whose routes the runtime serves beside it.
 func (a *API) UsesAuthenticate() bool {
 	return a.Wiring != nil && (a.Wiring.Authenticates() || a.Wiring.Serves())
 }
