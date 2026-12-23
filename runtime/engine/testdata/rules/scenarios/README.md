@@ -227,6 +227,16 @@ writes them, and `test/corpus.test.ts` does not list them.
   which leaves its group's ends; a table with no `within`, one order;
   `within` held while the table has rows; and each define refusal. No
   engine implements Ordered.
+- `core-tree.json` (#1360): Tree on a type whose link `parent` points at the
+  type itself: rows made under one another in Ordered's order; `moveTo`
+  under a row below it refused, beside a row of the new parent, last, and
+  where the row already is, which writes nothing; `ancestors`, and `subtree`
+  a page at a time and one level down; `copy` with what is below and to the
+  top beside a row; a move under no row, beside a row of another parent and
+  beside two; a delete that takes the rows below along; `maxDepth` and
+  `maxRows`, and a type with no order and no label; and each define refusal.
+  A type here keeps no deleted row, so a restore, a purge and the trash are
+  in `rules-behaviors/tests/tree.rs`. No engine implements Tree.
 
 Constants and StateRules are declarative behaviors of the core itself
 (step 5's question): their registered declarations state rules that read

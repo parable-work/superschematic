@@ -32,6 +32,9 @@
 //! `core-ordered` (#1316) places rows by their creates, moves and arranges,
 //! each holding the ends row of its group, a shared row, and a move that
 //! leaves its row where it is writing nothing.
+//! `core-tree` (#1360) puts rows under one another: its moves, copies and
+//! delete write rows beside the command's own, and read the rows above and
+//! below a row at once, which no other transcript asks of an adapter.
 //! `core-fulfillment` prices a claim at a date boundary, offers a released
 //! unit to the next claimant, then reconciles a lost shipment response.
 
@@ -64,6 +67,11 @@ const FORMULAS_FLOOR: usize = 80;
 /// create, each refused, and a delete. The 17 left out are the opens and
 /// the reads of the host's.
 const ORDERED_FLOOR: usize = 63;
+
+/// The steps `core-tree.transcript.json` holds, of `core-tree.json`'s 53
+/// (#1360): the 8 define and publish checks, four of them refused, and the
+/// 35 commands. The 10 left out are the opens and the reads of the host's.
+const TREE_FLOOR: usize = 43;
 
 /// The steps `core-workflow.transcript.json` holds, of `core-workflow.json`'s
 /// 159: each one the reference host maps onto the core (61 define and
@@ -628,6 +636,7 @@ fn the_hand_written_transcripts_are_what_the_writer_writes() {
         ("core-reactions-set", REACTIONS_SET_FLOOR, false),
         ("core-formulas", FORMULAS_FLOOR, false),
         ("core-ordered", ORDERED_FLOOR, false),
+        ("core-tree", TREE_FLOOR, false),
     ] {
         let written = written(name, &hand_written_path(name), &hand_written_transcript);
         let mut repeats = 0;
