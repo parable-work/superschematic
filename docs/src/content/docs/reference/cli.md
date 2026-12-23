@@ -1797,7 +1797,9 @@ the secrets with no value, the servers and jobs with no image or bundle
 yet and the sites with no files yet (which a deploy builds), the migration
 phases a failed deploy left part-way, the jobs the deploy runs once after
 its rollout, the records to create by hand
-for a domain no DNS platform holds, and the run's deploy lock when a
+for a domain no DNS platform holds, the superscalar sources this checkout
+lacks for an image it would build, with the command that checks them out
+(`scripts/superscalar-dep.sh --checkout`), and the run's deploy lock when a
 deploy holds it, since what the plan reads may change when that deploy
 ends. It takes no lock itself. It exits 1 after printing when a plan
 has a hazard of a `--fail-on` class that no `--allow` names and no
@@ -1894,7 +1896,9 @@ error, and the next deploy runs it again. Before any step, it builds the image o
 server and job
 `--image` names none for whose build context changed since the image the
 manifest records, as `stack build` does; one with no Dockerfile keeps the
-manifest's image. It builds each site `--site` names no files for, and
+manifest's image. A checkout without the superscalar sources those images
+compile is refused before that, with the paths it lacks and the command
+that checks them out. It builds each site `--site` names no files for, and
 before the wave that rolls the site out it uploads the site's files under
 their digest when they are new and writes the site's config for the run,
 each API it calls with its public address; the wave's apply then serves

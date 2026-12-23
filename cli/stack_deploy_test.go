@@ -211,6 +211,44 @@ func TestStackConflictsAreWarnings(t *testing.T) {
 	assert.Contains(t, stderr, "warning: Staging and Preview name resources alike")
 }
 
+// TestStackPlanNamesMissingSources: in a checkout with superscalar's
+// prebuilt bindings alone, the plan names the sources its image builds from
+// and the command that checks them out, and the deploy refuses before it
+// changes anything, unless the image is given.
+func TestStackPlanNamesMissingSources(t *testing.T) {
+	stackDir := demoTree(t)
+	schemasRoot := filepath.Dir(filepath.Dir(stackDir))
+	server := filepath.Join(schemasRoot, "dist", "server", "demo-stack", "demo-api")
+	require.NoError(t, os.MkdirAll(server, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(server, "Dockerfile"), []byte("FROM scratch\nCOPY third_party/superscalar/crates ./crates\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(server, "Dockerfile.dockerignore"), []byte("*\n!third_party/superscalar/crates\n"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(filepath.Dir(schemasRoot), "third_party", "superscalar", "go"), 0o755))
+	ext := &stacktest.Extension{}
+	useTerminal(t, nil)
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		var stdout bytes.Buffer
+		root := New(Config{}, ext)
+		root.SetOut(&stdout)
+		root.SetErr(io.Discard)
+		root.SetArgs(append([]string{"stack"}, append(args, "--stack", stackDir)...))
+		err := root.Execute()
+		return stdout.String(), err
+	}
+	out, err := run("plan", "Staging")
+	require.NoError(t, err)
+	assert.Contains(t, out, "This checkout cannot build the images of demo-api, so a deploy from it stops before it changes anything.")
+	assert.Contains(t, out, "\n  third_party/superscalar/crates\nRun `scripts/superscalar-dep.sh --checkout` before the deploy, or give each image with --image.\n")
+	out, err = run("plan", "Staging", "--image", demoImage(1))
+	require.NoError(t, err)
+	assert.NotContains(t, out, "cannot build")
+
+	n := len(ext.Provisioner.Calls())
+	_, err = run("deploy", "Staging")
+	require.ErrorContains(t, err, "it lacks third_party/superscalar/crates; run `scripts/superscalar-dep.sh --checkout`")
+	assert.Empty(t, ext.Provisioner.Calls()[n:], "the refused deploy reached the provisioner")
+}
+
 // TestStackCommands runs plan, deploy, secrets set, outputs, bootstrap and
 // destroy over the demo tree on the fake target, which records the calls.
 func TestStackCommands(t *testing.T) {

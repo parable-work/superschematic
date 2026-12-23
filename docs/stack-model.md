@@ -5659,7 +5659,13 @@ store keeps no lock deploys without one, and the deploy says so.
 with the images pinned, plans each database's migration the same way, and
 prints both, with the secrets that have no value, the servers and jobs
 with no image yet, and the records to create by hand for a `manual` domain. It
-changes nothing, so the read-only `planner` account runs it. `stack
+changes nothing, so the read-only `planner` account runs it. It also names
+the superscalar sources the checkout lacks for the images a deploy would
+build, read from the ignore file beside each Dockerfile, with the command
+that checks them out: a checkout staged with `superscalar-dep.sh
+--prebuilt` has the bindings and not the sources. `stack deploy`, `stack
+build` and `stack prepare` refuse on the same, before a build and, in a
+deploy, before the lock. `stack
 destroy` removes a run's resources and its manifest, and `stack outputs`
 prints the run's outputs file, or writes it with `--out`, which the
 bindings generator reads (section 6.6).

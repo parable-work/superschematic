@@ -2309,7 +2309,12 @@ superschematic stack unlock Staging
   which the shell's history would keep.
 - **`plan`** changes nothing: the provisioner's plan of every resource,
   each database's migration plan, the secrets with no value and the
-  servers and jobs with no image.
+  servers and jobs with no image. It also names what this checkout lacks
+  to build the images: one staged with `scripts/superscalar-dep.sh
+  --prebuilt` holds superscalar's bindings and not the sources an image
+  compiles, which `scripts/superscalar-dep.sh --checkout` adds. `build`,
+  `deploy` and `prepare` refuse such a checkout before they build or
+  change anything, unless `--image` gives each image.
 - **`build`** builds the image of each server and job whose build context
   changed, on Cloud Build, and prints each as a `--image` flag. It
   deploys nothing.

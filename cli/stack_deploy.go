@@ -807,6 +807,11 @@ why it is safe. A missing file or directory acknowledges nothing.`,
 			if err := gate.acknowledge(&g, c); err != nil {
 				return err
 			}
+			// What --prepared names was checked as stack prepare wrote it.
+			var src *stackdeploy.Sources
+			if c.prepared == nil {
+				src = c.project.sources()
+			}
 			result, err := stackdeploy.Plan(cmd.Context(), stackdeploy.PlanOptions{
 				Options: c.options(cmd, params),
 				Images:  imgs,
@@ -814,6 +819,7 @@ why it is safe. A missing file or directory acknowledges nothing.`,
 				Bundles: bundled,
 				Planner: c.planner(),
 				Gate:    g,
+				Sources: src,
 			})
 			if err != nil {
 				return err
@@ -896,6 +902,13 @@ func writePlanText(w io.Writer, environment string, r *stackdeploy.PlanResult) e
 	}
 	if len(r.Unpinned) > 0 {
 		fmt.Fprintf(&b, "\nServers and jobs with no image yet, planned at their repository: %s (deploy builds them, or takes them with --image)\n", strings.Join(r.Unpinned, ", "))
+	}
+	if m := r.MissingSources; m != nil {
+		fmt.Fprintf(&b, "\nThis checkout cannot build the images of %s, so a deploy from it stops before it changes anything. It lacks superscalar's sources, which a checkout staged with --prebuilt does not have:\n", strings.Join(m.Deployables, ", "))
+		for _, p := range m.Paths {
+			fmt.Fprintf(&b, "  %s\n", p)
+		}
+		fmt.Fprintf(&b, "Run `%s` before the deploy, or give each image with --image.\n", m.Fix)
 	}
 	if len(r.Unpublished) > 0 {
 		fmt.Fprintf(&b, "\nSites with no files yet, planned with no digest: %s (deploy builds them, or takes them with --site)\n", strings.Join(r.Unpublished, ", "))
