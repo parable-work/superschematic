@@ -1,9 +1,12 @@
 //! ServiceClock through the same command, queue and in-memory adapter as
 //! the other built-ins. Every timestamp is an explicit UTC instant.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 
 use serde_json::{json, Map, Value};
+use soft::Soft;
 use superschematic_rules::{
     Action, Caller, ChangeSet, RowChange, RowImage, TypeSpec, UseSpec, WriteKind,
 };
@@ -319,4 +322,62 @@ fn checks_workflow_partition_hours_holidays_and_thresholds() {
     let mut missing = config();
     missing.as_object_mut().unwrap().remove("paused");
     assert!(define(&core(), &ticket(missing)).is_err());
+}
+
+/// The clock runs on while a row is deleted, and a restore arms its warning
+/// and its breach again (#1360): each that passed is told once, at once, and
+/// a stopped clock arms neither.
+#[test]
+fn a_restore_arms_the_warning_and_the_breach() {
+    let start = at("2026-03-10T13:00:00Z");
+    let who = reader();
+    let mut host = Soft::new(core(), [ticket(config())]);
+    host.create("Ticket", &who, start, "t", json!({})).unwrap();
+    host.delete("Ticket", &who, start + MIN, "t").unwrap();
+    assert!(host.armed("Ticket", "t").is_empty());
+    host.restore("Ticket", &who, start + 30 * MIN, "t", json!({}))
+        .unwrap();
+    assert_eq!(
+        host.armed_at("Ticket", "t", NAME, WARNING),
+        Some(start + 60 * MIN)
+    );
+    assert_eq!(
+        host.armed_at("Ticket", "t", NAME, BREACH),
+        Some(start + 120 * MIN)
+    );
+    host.delete("Ticket", &who, start + 30 * MIN, "t").unwrap();
+    host.restore("Ticket", &who, start + 90 * MIN, "t", json!({}))
+        .unwrap();
+    host.fall_due(start + 90 * MIN);
+    let clock = host
+        .call(
+            "Ticket",
+            &who,
+            start + 90 * MIN,
+            "t",
+            "ServiceClock.getServiceClock",
+            json!({}),
+        )
+        .unwrap();
+    assert_eq!(
+        (&clock["warned"], &clock["breached"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(
+        host.armed_at("Ticket", "t", NAME, BREACH),
+        Some(start + 120 * MIN)
+    );
+    host.call(
+        "Ticket",
+        &who,
+        start + 91 * MIN,
+        "t",
+        "status.transition",
+        json!({"to": "resolved"}),
+    )
+    .unwrap();
+    host.delete("Ticket", &who, start + 91 * MIN, "t").unwrap();
+    host.restore("Ticket", &who, start + 200 * MIN, "t", json!({}))
+        .unwrap();
+    assert!(host.armed("Ticket", "t").is_empty());
 }

@@ -23,9 +23,13 @@
 //! last key, a deadline whose rule no longer holds doing nothing, and a
 //! next on the row itself.
 
+#[path = "support/soft.rs"]
+mod soft;
+
 use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
+use soft::Soft;
 use superschematic_rules::{
     key_of, merge_patch, Action, Answer, Behavior, Caller, ChangeSet, Code, Command, ConfigError,
     ConfigTarget, Core, Declaration, FieldSpec, GuardRequest, Hook, KeyedRow, LinkedRows, Listen,
@@ -2705,4 +2709,76 @@ fn next_on_the_row_itself_and_a_type_without_workflow_for_unfinished() {
         "{}",
         refusal.message
     );
+}
+
+/// A restored row's status enters nothing, so no `enters` rule runs again,
+/// while a rule over the rows that link to one counts the row again, once
+/// (#1360).
+#[test]
+fn a_restore_runs_no_rule_twice_and_counts_its_row_again() {
+    let core = superschematic_rules_behaviors::core().with(Freeze);
+    let mut host = Soft::new(core, [project(project_rules()), task(task_rules())]);
+    let who = worker();
+    host.create("Project", &who, NOW, "p1", json!({"name": "Launch"}))
+        .unwrap();
+    for key in ["t1", "t2"] {
+        host.create(
+            "Task",
+            &who,
+            NOW,
+            key,
+            json!({"title": key, "projectId": "p1"}),
+        )
+        .unwrap();
+    }
+    host.call(
+        "Task",
+        &who,
+        NOW,
+        "t2",
+        "status.transition",
+        json!({"to": "doing"}),
+    )
+    .unwrap();
+    let heard = |host: &mut Soft| {
+        for (queued, outcome) in host.0.run_changes(&worker(), NOW + 1) {
+            outcome.unwrap_or_else(|refusal| panic!("{}: {refusal:?}", queued.key));
+        }
+    };
+    heard(&mut host);
+    let status =
+        |host: &Soft, type_name: &str, key: &str| host.owned(type_name, key, "status", "status");
+    let entered = host.owned("Project", "p1", "status", "enteredAt");
+    host.delete("Task", &who, NOW + 2, "t2").unwrap();
+    heard(&mut host);
+    host.restore("Task", &who, NOW + 3, "t2", json!({}))
+        .unwrap();
+    heard(&mut host);
+    assert_eq!(status(&host, "Task", "t2"), "doing");
+    assert_eq!(host.owned("Project", "p1", "status", "enteredAt"), entered);
+    // t1 done alone does not finish the project while t2 is live again.
+    for to in ["doing", "done"] {
+        host.call(
+            "Task",
+            &who,
+            NOW + 4,
+            "t1",
+            "status.transition",
+            json!({"to": to}),
+        )
+        .unwrap();
+    }
+    heard(&mut host);
+    assert_ne!(status(&host, "Project", "p1"), "done");
+    host.call(
+        "Task",
+        &who,
+        NOW + 5,
+        "t2",
+        "status.transition",
+        json!({"to": "done"}),
+    )
+    .unwrap();
+    heard(&mut host);
+    assert_eq!(status(&host, "Project", "p1"), "done");
 }

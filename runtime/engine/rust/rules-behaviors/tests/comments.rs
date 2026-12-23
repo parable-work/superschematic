@@ -7,9 +7,12 @@
 //! window and the most edits a message has; and the config held while the
 //! table has rows.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{Action, FieldSpec, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::{comments, core};
 use support::{caller, changed, define, refused, result, rule, shape, undescribed, veto_of, Host};
@@ -622,5 +625,56 @@ fn comments_joins_a_table_with_rows_and_does_not_leave_one() {
             |message| message.contains("the messages its instances have would stay behind")
         ),
         "{refusal}"
+    );
+}
+
+/// A soft delete keeps the conversation, and a restore arms the idle deadline
+/// of a message its author was still writing (#1360), which interrupts it at
+/// once when its time passed.
+#[test]
+fn a_restore_interrupts_the_draft_nobody_is_writing() {
+    let who = caller("alice", &[]);
+    let mut host = Soft::new(core(), [review(json!({"composeTimeoutMs": 5000}))]);
+    host.create("Review", &who, 1000, "r1", json!({"title": "Q3 plan"}))
+        .unwrap();
+    host.call(
+        "Review",
+        &who,
+        1000,
+        "r1",
+        "Comments.post",
+        json!({"body": "First."}),
+    )
+    .unwrap();
+    host.call("Review", &who, 2000, "r1", "Comments.begin", json!({}))
+        .unwrap();
+    host.call(
+        "Review",
+        &who,
+        3000,
+        "r1",
+        "Comments.appendDraft",
+        json!({"message": 2, "text": "Half a"}),
+    )
+    .unwrap();
+    host.delete("Review", &who, 4000, "r1").unwrap();
+    assert!(host.armed("Review", "r1").is_empty());
+    host.restore("Review", &who, 90_000, "r1", json!({}))
+        .unwrap();
+    assert_eq!(host.armed("Review", "r1")[0].2, 8000);
+    assert_eq!(host.fall_due(90_000).len(), 1);
+    let read = host
+        .call(
+            "Review",
+            &who,
+            90_000,
+            "r1",
+            "Comments.getMessage",
+            json!({"message": 2}),
+        )
+        .unwrap();
+    assert_eq!(
+        (&read["state"], &read["body"]),
+        (&json!("interrupted"), &json!("Half a"))
     );
 }

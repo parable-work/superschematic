@@ -13,9 +13,12 @@
 //! guard, and with a Timers fire whose move the gate vetoes; and the config
 //! and the operations' parameters held to the declaration file's schemas.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{
     Action, Behavior, Command, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec, GuardRequest,
     Hook, TableDecl, TypeSpec, UseSpec, Veto, View,
@@ -1020,4 +1023,50 @@ fn a_timers_fire_whose_move_approvals_vetoes_is_recorded_vetoed() {
         host.read_fields("d1", "Timers", "deadlines")["deadlines"]["approve"]["outcome"],
         "vetoed"
     );
+}
+
+/// Sign-offs stay over a delete and a restore, unless the restore's patch
+/// changes a field that resets them, as an update of it does (#1360).
+#[test]
+fn a_restores_patch_resets_the_sign_offs_an_update_would() {
+    let mut watched = gate(2);
+    watched["resetOn"] = json!(["proof"]);
+    let mut host = Soft::new(core(), [doc(json!({"gates": {"approved": watched}}))]);
+    host.create(
+        "Doc",
+        &alice(),
+        1,
+        "d1",
+        json!({"title": "Plan", "proof": "v1"}),
+    )
+    .unwrap();
+    host.call(
+        "Doc",
+        &alice(),
+        2,
+        "d1",
+        "status.transition",
+        json!({"to": "review"}),
+    )
+    .unwrap();
+    host.call(
+        "Doc",
+        &ann(),
+        3,
+        "d1",
+        "Approvals.signOff",
+        json!({"state": "approved"}),
+    )
+    .unwrap();
+    let signed = |host: &Soft| {
+        host.sub_rows("Doc", "d1", "Approvals", "signOffs")
+            .iter()
+            .filter(|(_, values)| !values.contains_key("consumedAt"))
+            .count()
+    };
+    for (patch, stay) in [(json!({"title": "Plan B"}), 1), (json!({"proof": "v2"}), 0)] {
+        host.delete("Doc", &alice(), 4, "d1").unwrap();
+        host.restore("Doc", &alice(), 5, "d1", patch).unwrap();
+        assert_eq!(signed(&host), stay);
+    }
 }

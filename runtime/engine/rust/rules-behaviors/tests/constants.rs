@@ -8,9 +8,12 @@
 //! type's order refused, a constant beside a one-way field; and the config
 //! held to the declaration file's schema and to the type's own fields.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{Declaration, FieldSpec, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::{
     constants, core, ConstantsConfig, ConstantsOneWay, OneWayDirection, OneWayKind,
@@ -527,4 +530,33 @@ fn any_config_change_is_allowed() {
             .into_result()
             .is_ok());
     }
+}
+
+/// A restore's patch is held to the constants as an update is (#1360): a
+/// field that moves one way moves no other in it.
+#[test]
+fn a_restores_patch_moves_no_field_back() {
+    let config = json!({"fields": ["key"], "oneWay": {"attempts": "up"}});
+    let mut host = Soft::new(core(), [run(config)]);
+    host.create(
+        "Run",
+        &alice(),
+        1,
+        "r1",
+        json!({"key": "r1", "attempts": 2}),
+    )
+    .unwrap();
+    host.delete("Run", &alice(), 2, "r1").unwrap();
+    for patch in [json!({"attempts": 1}), json!({"key": "r2"})] {
+        let refused = host.restore("Run", &alice(), 3, "r1", patch.clone());
+        assert!(refused.is_err(), "{patch}");
+    }
+    host.restore(
+        "Run",
+        &alice(),
+        3,
+        "r1",
+        json!({"key": "r1", "attempts": 3}),
+    )
+    .unwrap();
 }

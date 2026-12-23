@@ -9,10 +9,13 @@
 //! to a caller; states; the permission; a pull a page at a time; and the
 //! config change.
 
+#[path = "support/soft.rs"]
+mod soft;
 mod support;
 mod tables;
 
 use serde_json::{json, Value};
+use soft::Soft;
 use superschematic_rules::{Action, Caller, FieldSpec, Outcome, TypeSpec, UseSpec};
 use superschematic_rules_behaviors::{core, derived};
 use support::{changed, define, refused, result, rule, shape, undescribed, veto_of};
@@ -1328,4 +1331,55 @@ fn multi_hop_self_relation_paging_and_define_refusals() {
         }));
         assert_eq!(rule(&core(), &bad_spec, USE), expected, "{bad_from}");
     }
+}
+
+/// A restored row's derived fields are stale where its patch moved what they
+/// derive from (#1360), and are served to be derived again, once.
+#[test]
+fn a_restore_derives_what_its_patch_moved() {
+    let mut host = Soft::new(core(), [derived_on(config())]);
+    host.create(
+        "Ticket",
+        &alice(),
+        T0,
+        "t1",
+        json!({"subject": "Card", "body": "Refused."}),
+    )
+    .unwrap();
+    let table = |host: &mut Soft, name: &str, params: Value| {
+        let action = Action::TableOperation {
+            use_id: USE.into(),
+            operation: name.into(),
+            params,
+        };
+        host.run("Ticket", &deriver(), T0 + 10, action).unwrap()
+    };
+    let settle = |host: &mut Soft, pulled: &Value| {
+        let items: Vec<Value> = pulled["items"].as_array().unwrap().iter().map(|item| {
+            let value = if item["field"] == "category" { "bug" } else { "Short." };
+            json!({"id": "t1", "field": item["field"], "sourceHash": item["sourceHash"], "value": value})
+        }).collect();
+        table(host, "settleDerivations", json!({ "items": items }));
+        items.len()
+    };
+    let pulled = table(&mut host, "staleDerivations", json!({}));
+    assert_eq!(settle(&mut host, &pulled), 2);
+    host.delete("Ticket", &alice(), T0 + 11, "t1").unwrap();
+    host.restore("Ticket", &alice(), T0 + 12, "t1", json!({}))
+        .unwrap();
+    let pulled = table(&mut host, "staleDerivations", json!({}));
+    assert_eq!(pulled["items"], json!([]));
+    host.delete("Ticket", &alice(), T0 + 13, "t1").unwrap();
+    // category reads the subject, summary the body alone.
+    host.restore(
+        "Ticket",
+        &alice(),
+        T0 + 14,
+        "t1",
+        json!({"subject": "Login"}),
+    )
+    .unwrap();
+    let pulled = table(&mut host, "staleDerivations", json!({}));
+    assert_eq!(pulled["items"].as_array().unwrap().len(), 1);
+    assert_eq!(pulled["items"][0]["field"], "category");
 }
