@@ -3344,7 +3344,9 @@ The workflow:
   which resolves every environment and checks its graph, fails when the
   installed workflow is not committed, or differs from the one
   `build-all` just wrote, naming the command that writes it again (#637),
-  and compiles
+  runs [`check --strict`](/superschematic/reference/cli/#check---strict),
+  which fails on a warning no `accepted-warnings.json` entry accepts, and
+  compiles
   each Go server's, job's and worker's entrypoint module with `go build
   -mod=mod`. It needs no credentials, and no Rust or superscalar checkout
   for a stack with no Rust server, job or worker. For a stack with one it

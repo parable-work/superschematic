@@ -68,6 +68,17 @@ ready to import (D71, #648):
 | `api-worker` | `<project>-db` (`Item` and `@queue()` `ItemQueued`) and `<project>-api` (`Items` CRUD, `enqueueItem` and `@worker` `ProcessItems`) |
 | `full-stack` | `<project>-db` with sign-in, `<project>-api` wired to it, and `<project>-web` (`Site` wired with `calls: [<Project>Api]`) |
 
+With `--agents`, `init` also writes what a coding agent reads first,
+beside the schemas root:
+
+| File | What it holds |
+| --- | --- |
+| `AGENTS.md` | the skills under `agent/skills` of the checkout the project builds against, and when to read each; the `catalog` commands; what to run before a change is done |
+| `.claude/skills/superschematic/SKILL.md` | the same, as a skill Claude Code loads by itself |
+
+Both point at the checkout and the binary and copy neither, so what an
+agent reads is as old as the project's toolchain.
+
 With any non-empty template, `--language` picks the API server's language
 (`go`, `typescript` or `rust`, default `go`); passing `--language` with
 `empty` is an error.
@@ -92,6 +103,7 @@ superschematic init --superschematic ~/src/superschematic
 superschematic init ./schemas --go-module-root example.com/acme --npm-scope @acme
 superschematic init --template api-auth --superschematic ~/src/superschematic
 superschematic init --template full-stack --language typescript --superschematic ~/src/superschematic
+superschematic init --template api-db --agents --superschematic ~/src/superschematic
 ```
 
 | Flag | Default | Meaning |
@@ -101,6 +113,7 @@ superschematic init --template full-stack --language typescript --superschematic
 | `--superschematic` | the checkout that holds the schemas root | the superschematic checkout the schema files and generated packages build against |
 | `--template` | `empty` | starter scenario template to write under `services/`: `api-auth`, `api-db`, `api-worker`, `empty`, or `full-stack` |
 | `--language` | `go` (for templates with an API) | the API server's language for scenario templates: `go`, `typescript` or `rust` |
+| `--agents` | false | write `AGENTS.md` and a Claude Code skill beside the schemas root |
 
 ## `new service <name> --kind DB|API|General|Bucket|Site|MemoryStore|Tasks`
 
@@ -219,7 +232,8 @@ A service whose load fails only because a service it reads failed, such
 as an API whose user model reads its `authDb`, is `blocked` by that
 service rather than reported with the same errors again. A finding in a
 dependency's file is the dependency's. The command exits 1 when any
-finding is an error; warnings leave it at 0. Among the warnings are a
+finding is an error; warnings leave it at 0 unless
+[`--strict`](#check---strict) is set. Among the warnings are a
 view that omits a `@sourceMustProject` field and an API's MCP and prompt
 hygiene lints (#1133), which a build prints too:
 
@@ -257,6 +271,33 @@ Paths are relative to the working directory when they are under it, else
 absolute. A diagnostic has no `line` and `column` when its finding names a
 file and no position, as the JSON and YAML readers' findings do, and no
 `file` when it names none.
+
+### `check --strict`
+
+With `--strict`, a warning fails the run as an error does. The
+[generated CI](/superschematic/guides/stacks/#generated-ci) checks this
+way after its build.
+
+A warning that is wrong for the project is accepted by name, in
+`accepted-warnings.json` at the schemas root:
+
+```json
+{
+  "accepted": [
+    {
+      "service": "shop-api",
+      "message": "visible @mcp tools",
+      "reason": "Two agents share this API, and neither is given more than 14 of them."
+    }
+  ]
+}
+```
+
+Each entry takes the warnings of one service whose text holds `message`,
+and must give a `reason`. An accepted warning is still printed, with its
+reason, and fails nothing. An entry that matches no warning of a service
+the run checked is a warning of its own, so the file does not outlive
+what it accepts.
 
 ### `check --watch`
 
@@ -2065,7 +2106,7 @@ eval "$(superschematic env)" && go build ./...
 go env -w CGO_LDFLAGS="$(superschematic env CGO_LDFLAGS)"
 ```
 
-## `catalog scalars|decorators|behaviors|capabilities`
+## `catalog scalars|decorators|behaviors|capabilities|runtime`
 
 Print a Markdown reference of what the binary knows, written from the
 registry it assembles, so the reference lists an extension's scalars,
@@ -2090,6 +2131,9 @@ place of documentation that could describe another version.
   behavior gives its config's JSON Schema.
 - `capabilities`: the [capability map](/superschematic/start/capabilities/),
   with its links pointing at this site.
+- `runtime`: what the hand-written code of a generated server calls, by
+  task, each with its signature and when to use it. `--language` picks
+  `typescript` (the default), `go` or `rust`.
 
 A binary whose extension registers a
 [capability profile](/superschematic/extending/write-an-extension/#a-curated-subset-of-the-core)
@@ -2098,11 +2142,13 @@ wrappers, behaviors and bundles the profile prohibits, and what names one
 as code.
 
 `--naming` reads a naming file first, for a binary whose extensions read
-it. A name that is not one of the four fails, listing them.
+it. A name that is not one of the five fails, listing them, and so does
+`--language` with a page other than `runtime`.
 
 ```
 superschematic catalog decorators | grep -A 12 '^### `@paginated`'
 superschematic catalog scalars > scalars.md
+superschematic catalog runtime --language go
 ```
 
 ## `tasks <tasks-service-dir>`
@@ -2467,6 +2513,48 @@ superschematic provider test sandbox --provider builtin --json
 | `--idle-seconds` | `3` | `idleShutdownSeconds` used in the idle self-reaping test |
 | `--ttl-seconds` | `2` | `maxLifetimeSeconds` used in the substrate TTL backstop test |
 | `--json` | false | emit the conformance report as JSON |
+
+## `audit code [<services-root>]`
+
+Read the hand-written code beside the schemas, and report what a server's
+image cannot hold and what a generated surface already does. It reads each
+TypeScript API's implementation and apps, each site, and the packages the
+naming file's `[implementation_paths] typescript_packages` lists, and
+leaves out tests and generated files.
+
+| Rule | Severity | Raised when |
+| --- | --- | --- |
+| `escaped-import` | error | an implementation imports a file outside its package, which its server's image does not hold |
+| `raw-sql` | warning | a handler sends SQL that names a modeled table through its database client, past the repository's audience, tenant and transaction |
+| `manual-behavior-caller` | warning | a handler writes `withBehaviorCaller({ ... })` out of its request, in place of [`behaviorCaller(ctx)`](/superschematic/guides/handler-cheat-sheet/#whom-it-runs-as) |
+| `raw-fetch` | warning | code calls `/api/...` with `fetch` where the API generates a TypeScript SDK |
+| `unused-workflow` | warning | no operation set serves a table's `Workflow`, and no code runs it |
+| `unused-import-permission` | warning | a DB sets `outputs.sql.importPermission`, and no create names a row's own times |
+| `ignore` | warning | an ignore comment names no rule, or gives no reason |
+
+A finding you mean to keep takes a comment on its line or the one above:
+
+```ts
+// superschematic-audit-ignore raw-sql: a vector scan no @query states
+```
+
+The command exits 1 on an error, and with `--strict` on a warning too.
+The schemas must load: run `check` first. A build of a stack acts on
+`escaped-import` as well: it writes no Dockerfile for that server, and its
+log says which import is why.
+
+```
+superschematic audit code
+superschematic audit code --strict --json
+superschematic audit code ./schemas/services --client ./apps/console/src
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--strict` | false | exit 1 on a warning, as on an error |
+| `--client` | none | a further directory of code that calls the APIs or imports rows, such as a web app the stack does not know; repeatable |
+| `--json` | false | write the result as one JSON document |
+| `--naming` | `<services-root>/../superschematic.toml` | naming config file |
 
 ## `audit verify <export.json>`
 
