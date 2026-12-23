@@ -313,6 +313,9 @@ type Operation struct {
 	// it writes nothing of it (Comments' markRead, Tree's copy, #1360).
 	// Empty for any other.
 	Asks string `json:"asks,omitempty"`
+	// Creates is true for an operation that makes rows of the table (Tree's
+	// copy, #1360).
+	Creates bool `json:"creates,omitempty"`
 }
 
 // ParseLayout reads a layout document, refusing one whose table names no

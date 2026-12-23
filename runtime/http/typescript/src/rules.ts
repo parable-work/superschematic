@@ -706,6 +706,8 @@ export interface RulesOperation {
    * of it: Comments' markRead, Tree's copy (#1360). Absent for any other.
    */
   readonly asks?: 'read';
+  /** True for an operation that makes rows of the table (Tree's copy, #1360). */
+  readonly creates?: boolean;
 }
 
 /**
