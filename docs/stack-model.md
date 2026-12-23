@@ -3085,9 +3085,10 @@ export abstract class Backoffice {}
   no bundle (#654). gcp runs a Cloud Run
   service, `gcp.cloudrunapp`, whose startup probe is a GET of the
   readiness path on the server's `/readyz` schedule, or, with none, a
-  TCP connection, and whose liveness probe is a TCP connection either
-  way: the readiness path may answer 503 while a database is down,
-  which is no reason to restart the instance. An app not exposed is
+  TCP connection. It has no liveness probe: Cloud Run's liveness probes
+  are HTTP or gRPC, never TCP, an app declares no path for one, and the
+  readiness path may answer 503 while a database is down, which is no
+  reason to restart the instance. An app not exposed is
   internal-only and reachable by no one. cloudflare runs it in a
   container, `cloudflare.container-app`, whose version binds the
   readiness path as `CONTAINER_READINESS`; its proxy forwards no request
@@ -7535,7 +7536,8 @@ once its program says it is ready and leaves its Service while it says
 otherwise; with none, each is a TCP connection to its port. Its liveness
 probe is a TCP connection either way: a program may answer its readiness
 path with 503 while a database it reaches is down, and the kubelet would
-restart a pod that only waits for it, as on Cloud Run. An
+restart a pod that only waits for it. Cloud Run takes no TCP liveness
+probe, so an app has none there (section 8.6). An
 app the environment turns off lowers to nothing, as on Cloudflare, and
 has no address; its edges still derive its endpoint and its callee's
 entry, but no NetworkPolicy, since no pod of it runs. Its http edges are
