@@ -2125,6 +2125,8 @@ export interface PlainRepository<Row = Record<string, unknown>> {
   deleteOne(id: unknown, options?: WriteOptions): Promise<void>;
   deleteOneIfVersion?(id: unknown, expectedVersion: number, options?: WriteOptions): Promise<void>;
   deleteMany(filter: Readonly<Record<string, unknown>> | null): Promise<number>;
+  /** On a table with deletedAt (SoftDeleteRepository). */
+  restore?(id: unknown, patch?: Readonly<Record<string, unknown>>, options?: WriteOptions): Promise<Row>;
 }
 
 /** What createOrm and ormOf take beside the pool. */

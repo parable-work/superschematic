@@ -53,7 +53,7 @@ func runRustBatchOp(t *testing.T, dialect, store string, cases []string, env ...
 		t.Skip("cargo not found, skipping the generated Rust server's batches")
 	}
 	const crate = "server/batch"
-	outputRoot := batchOpBuild(t, dialect, APILanguageRust, crate+"/create.sql")
+	outputRoot := batchOpBuild(t, batchOpDB, batchOpAPI, dialect, APILanguageRust, crate+"/create.sql")
 	apiDir, crateDir := APIDir(outputRoot, batchOpAPI), filepath.Join(outputRoot, filepath.FromSlash(crate))
 	lock, err := os.ReadFile(filepath.Join(testpaths.Local(t).HTTPRuntimeRust, "Cargo.lock"))
 	if err != nil {

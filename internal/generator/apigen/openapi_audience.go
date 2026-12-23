@@ -40,9 +40,9 @@ func addAudienceErrorResponses(responses map[string]interface{}, endpoint Endpoi
 
 // sharePermission is the sharePermission of the table the endpoint writes a
 // row of, when the write may change whom the row is shared with (#1324): an
-// update whose body holds a field that says so, or a proposal of Revisions,
-// whose patch may. "" for any other endpoint. The permission catalog lists
-// it, so a project's own permission matcher is asked about it.
+// update or a restore whose body holds a field that says so, or a proposal
+// of Revisions, whose patch may. "" for any other endpoint. The permission
+// catalog lists it, so a project's own permission matcher is asked about it.
 func sharePermission(endpoint EndpointInfo, schema *ir.Schema, dependencies map[string]*ir.Schema) string {
 	if bo := endpoint.BehaviorOperation(); bo != nil {
 		table := databaseType(bo.Database, bo.Type, schema, dependencies)
@@ -52,7 +52,7 @@ func sharePermission(endpoint EndpointInfo, schema *ir.Schema, dependencies map[
 		return table.Audience.SharePermission
 	}
 	op := endpoint.TableOperation()
-	if op == nil || op.Kind != ir.TableOperationUpdate {
+	if !op.TakesPatch() {
 		return ""
 	}
 	table := databaseType(op.Database, op.Type, schema, dependencies)

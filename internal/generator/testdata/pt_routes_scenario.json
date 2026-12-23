@@ -1,0 +1,168 @@
+{
+  "callers": {
+    "owner": ["a1", "folders.write"],
+    "guest": ["a2", "folders.write"],
+    "reader": ["a2", ""],
+    "paul": ["a3", "folders.write"],
+    "admin": ["a4", "memos.admin"]
+  },
+  "cases": [
+    {
+      "name": "a restore answers the row, live again",
+      "steps": [
+        {"as": "owner", "do": "POST folders", "body": {"name": "One"}, "save": {"one": "id"}},
+        {"as": "owner", "do": "DELETE folders/$one"},
+        {"as": "owner", "do": "GET folders/$one", "status": 404},
+        {"as": "owner", "do": "POST folders/$one/restore", "data": {"id": "$one", "name": "One", "deletedAt": null, "deletedBy": null}},
+        {"as": "owner", "do": "GET folders/$one", "data": {"name": "One", "deletedAt": null}}
+      ]
+    },
+    {
+      "name": "a live row and a key no row holds are not found",
+      "steps": [
+        {"as": "owner", "do": "POST folders", "body": {"name": "Live"}, "save": {"live": "id"}},
+        {"as": "owner", "do": "POST folders/$live/restore", "status": 404, "problem": {"code": "not_found", "detail": "Folder not found"}},
+        {"as": "owner", "do": "POST folders/$live/place/restore", "body": {"name": "Moved"}, "status": 404},
+        {"as": "owner", "do": "POST folders/$nowhere/restore", "status": 404, "problem": {"code": "not_found", "detail": "Folder not found"}},
+        {"as": "owner", "do": "GET folders/$live", "data": {"name": "Live"}}
+      ]
+    },
+    {
+      "name": "a caller restores what it may write, and is told of no row it may not read",
+      "steps": [
+        {"as": "owner", "do": "POST folders", "body": {"name": "Shelf", "audience": "named", "audienceNamed": ["$guestId"]}, "save": {"shelf": "id"}},
+        {"as": "owner", "do": "POST folders", "body": {"name": "Read", "parentId": "$shelf", "audience": "named", "audienceNamed": ["$guestId"]}, "save": {"read": "id"}},
+        {"as": "owner", "do": "POST folders", "body": {"name": "Edit", "parentId": "$shelf", "audience": "named", "audienceEdit": ["$guestId"]}, "save": {"edit": "id"}},
+        {"as": "owner", "do": "POST folders", "body": {"name": "Hidden", "parentId": "$shelf", "audience": "private"}, "save": {"hidden": "id"}},
+        {"as": "owner", "do": "POST folders", "body": {"name": "Kept", "parentId": "$shelf", "audience": "named", "audienceNamed": ["$guestId"]}},
+        {"as": "owner", "do": "DELETE folders/$read"},
+        {"as": "owner", "do": "DELETE folders/$edit"},
+        {"as": "owner", "do": "DELETE folders/$hidden"},
+        {"as": "guest", "do": "GET folders/$shelf/trash", "list": ["Edit", "Read"]},
+        {"as": "owner", "do": "GET folders/$shelf/trash", "list": ["Edit", "Hidden", "Read"]},
+        {"as": "guest", "do": "POST folders/$read/restore", "status": 403},
+        {"as": "guest", "do": "POST folders/$read/place/restore", "body": {"name": "Mine"}, "status": 403},
+        {"as": "guest", "do": "POST folders/$hidden/restore", "status": 404, "problem": {"code": "not_found", "detail": "Folder not found"}},
+        {"as": "reader", "do": "POST folders/$edit/restore", "status": 403},
+        {"as": "guest", "do": "POST folders/$edit/restore", "data": {"name": "Edit", "deletedAt": null}},
+        {"as": "owner", "do": "GET folders/$shelf/trash", "list": ["Hidden", "Read"]}
+      ]
+    },
+    {
+      "name": "a body is written with the restore, and held as an update's is",
+      "steps": [
+        {"as": "owner", "do": "POST folders", "body": {"name": "Place"}, "save": {"place": "id"}},
+        {"as": "owner", "do": "POST folders", "body": {"name": "Taken"}, "save": {"taken": "id"}},
+        {"as": "owner", "do": "DELETE folders/$taken"},
+        {"as": "owner", "do": "POST folders", "body": {"name": "Taken"}, "save": {"since": "id"}},
+        {"as": "owner", "do": "POST folders/$taken/restore", "status": 409, "problem": {"detail": "Folder with that name already exists"}},
+        {"as": "owner", "do": "POST folders/$taken/place/restore", "body": {}, "status": 409},
+        {"as": "owner", "do": "POST folders/$taken/place/restore", "body": {"name": null}, "status": 400, "problem": {"errors": {"name": [{"validator": "required"}]}}},
+        {"as": "owner", "do": "POST folders/$taken/place/restore", "body": {"name": ""}, "status": 400},
+        {"as": "owner", "do": "POST folders/$taken/place/restore", "body": {"parentId": "$nowhere", "name": "Free"}, "status": 400, "problem": {"errors": {"parentId": [{"validator": "reference"}]}}},
+        {"as": "owner", "do": "GET folders/$taken", "status": 404},
+        {"as": "owner", "do": "POST folders/$taken/place/restore", "body": {"parentId": "$place", "name": "Free"}, "data": {"id": "$taken", "parentId": "$place", "name": "Free", "deletedAt": null}},
+        {"as": "owner", "do": "GET folders/$taken", "data": {"parentId": "$place", "name": "Free"}},
+        {"as": "owner", "do": "GET folders/$since", "data": {"name": "Taken", "parentId": null}}
+      ]
+    },
+    {
+      "name": "a restore under a parent the caller may not write is refused, and the row stays deleted",
+      "steps": [
+        {"as": "owner", "do": "POST folders", "body": {"name": "Closed", "audience": "named", "audienceNamed": ["$guestId"]}, "save": {"closed": "id"}},
+        {"as": "owner", "do": "POST folders", "body": {"name": "Open", "audience": "named", "audienceEdit": ["$guestId"]}, "save": {"open": "id"}},
+        {"as": "owner", "do": "POST folders", "body": {"name": "Secret"}, "save": {"secret": "id"}},
+        {"as": "guest", "do": "POST folders", "body": {"name": "Guest's"}, "save": {"own": "id"}},
+        {"as": "guest", "do": "DELETE folders/$own"},
+        {"as": "guest", "do": "POST folders/$own/place/restore", "body": {"parentId": "$closed"}, "status": 403},
+        {"as": "guest", "do": "POST folders/$own/place/restore", "body": {"parentId": "$secret"}, "status": 400, "problem": {"errors": {"parentId": [{"validator": "reference"}]}}},
+        {"as": "guest", "do": "GET folders/$own", "status": 404},
+        {"as": "guest", "do": "POST folders/$own/place/restore", "body": {"parentId": "$open"}, "data": {"parentId": "$open", "deletedAt": null}}
+      ]
+    },
+    {
+      "name": "a path's parent holds the row, and is live",
+      "steps": [
+        {"as": "owner", "do": "POST folders", "body": {"name": "Parent"}, "save": {"parent": "id"}},
+        {"as": "owner", "do": "POST folders", "body": {"name": "Other"}, "save": {"other": "id"}},
+        {"as": "owner", "do": "POST folders", "body": {"name": "Child", "parentId": "$parent"}, "save": {"child": "id"}},
+        {"as": "owner", "do": "DELETE folders/$child"},
+        {"as": "owner", "do": "POST folders/$other/children/$child/restore", "status": 404},
+        {"as": "owner", "do": "DELETE folders/$parent"},
+        {"as": "owner", "do": "GET folders/$parent/trash", "status": 404},
+        {"as": "owner", "do": "POST folders/$parent/children/$child/restore", "status": 404},
+        {"as": "owner", "do": "POST folders/$parent/restore"},
+        {"as": "owner", "do": "GET folders/$parent/trash", "list": ["Child"]},
+        {"as": "owner", "do": "POST folders/$parent/children/$child/restore", "data": {"id": "$child", "parentId": "$parent", "deletedAt": null}}
+      ]
+    },
+    {
+      "name": "a list of deleted rows holds the caller's, the last deleted first, in pages and as a stream",
+      "steps": [
+        {"as": "paul", "do": "POST folders", "body": {"name": "P1"}, "save": {"p1": "id"}},
+        {"as": "paul", "do": "POST folders", "body": {"name": "P2"}, "save": {"p2": "id"}},
+        {"as": "paul", "do": "POST folders", "body": {"name": "P3"}, "save": {"p3": "id"}},
+        {"as": "paul", "do": "POST folders", "body": {"name": "P4"}, "save": {"p4": "id"}},
+        {"as": "paul", "do": "POST folders", "body": {"name": "P5"}, "save": {"p5": "id"}},
+        {"as": "paul", "do": "DELETE folders/$p2", "wait": 20},
+        {"as": "paul", "do": "DELETE folders/$p5", "wait": 20},
+        {"as": "paul", "do": "DELETE folders/$p1", "wait": 20},
+        {"as": "paul", "do": "DELETE folders/$p3", "wait": 20},
+        {"as": "paul", "do": "GET trash/folders", "list": ["P3", "P1"], "save": {"next": "next"}},
+        {"as": "paul", "do": "GET trash/folders?cursor=$next", "list": ["P5", "P2"]},
+        {"as": "paul", "do": "GET trash/folders?limit=3", "list": ["P3", "P1", "P5"]},
+        {"as": "paul", "do": "GET trash/folders/export-deleted-folders", "lines": ["P3", "P1", "P5", "P2"]},
+        {"as": "paul", "do": "GET folders", "list": ["P4"]},
+        {"as": "admin", "do": "GET trash/folders", "list": []},
+        {"as": "paul", "do": "POST folders/$p1/restore"},
+        {"as": "paul", "do": "GET trash/folders?cursor=$next", "status": 400},
+        {"as": "paul", "do": "GET trash/folders?limit=3", "list": ["P3", "P5", "P2"]}
+      ]
+    },
+    {
+      "name": "a list of deleted rows sorts as the request asks",
+      "steps": [
+        {"as": "owner", "do": "POST folders", "body": {"name": "Sorted"}, "save": {"sorted": "id"}},
+        {"as": "owner", "do": "POST folders", "body": {"name": "b", "parentId": "$sorted"}, "save": {"b": "id"}},
+        {"as": "owner", "do": "POST folders", "body": {"name": "a", "parentId": "$sorted"}, "save": {"a": "id"}},
+        {"as": "owner", "do": "POST folders", "body": {"name": "c", "parentId": "$sorted"}, "save": {"c": "id"}},
+        {"as": "owner", "do": "DELETE folders/$b"},
+        {"as": "owner", "do": "DELETE folders/$c"},
+        {"as": "owner", "do": "DELETE folders/$a"},
+        {"as": "owner", "do": "GET folders/$sorted/trash", "list": ["a", "b", "c"]},
+        {"as": "owner", "do": "GET folders/$sorted/trash?sort=-name", "list": ["c", "b", "a"]},
+        {"as": "owner", "do": "GET folders/$sorted/trash?sort=-name&limit=1", "list": ["c"], "save": {"next": "next"}},
+        {"as": "owner", "do": "GET folders/$sorted/trash?sort=-name&limit=1&cursor=$next", "list": ["b"]}
+      ]
+    },
+    {
+      "name": "a row rule holds a restore and a list of deleted rows to the caller's own",
+      "steps": [
+        {"as": "paul", "do": "POST memos", "body": {"text": "Paul's"}, "save": {"memo": "id"}},
+        {"as": "guest", "do": "POST memos", "body": {"text": "Guest's"}, "save": {"theirs": "id"}},
+        {"as": "paul", "do": "DELETE memos/$memo", "wait": 20},
+        {"as": "guest", "do": "DELETE memos/$theirs", "wait": 20},
+        {"as": "paul", "do": "GET trash/memos", "field": "text", "list": ["Paul's"]},
+        {"as": "admin", "do": "GET trash/memos", "field": "text", "list": ["Guest's", "Paul's"]},
+        {"as": "guest", "do": "POST memos/$memo/restore", "status": 404, "problem": {"detail": "Memo not found"}},
+        {"as": "paul", "do": "POST memos/$memo/restore", "data": {"id": "$memo", "text": "Paul's", "deletedAt": null}},
+        {"as": "admin", "do": "POST memos/$theirs/restore", "data": {"text": "Guest's"}},
+        {"as": "admin", "do": "GET trash/memos", "list": []}
+      ]
+    },
+    {
+      "name": "a batch restores each row it may",
+      "steps": [
+        {"as": "owner", "do": "POST folders", "body": {"name": "B1"}, "save": {"b1": "id"}},
+        {"as": "owner", "do": "POST folders", "body": {"name": "B2"}, "save": {"b2": "id"}},
+        {"as": "owner", "do": "POST folders", "body": {"name": "B3"}, "save": {"b3": "id"}},
+        {"as": "owner", "do": "DELETE folders/$b1"},
+        {"as": "owner", "do": "DELETE folders/$b3"},
+        {"as": "owner", "do": "POST folders/batch-restore-folder", "body": {"ids": ["$b1", "$b2", "$b3"]}, "status": 404},
+        {"as": "owner", "do": "GET folders/$b1", "status": 404},
+        {"as": "owner", "do": "POST folders/batch-restore-folder", "body": {"ids": ["$b1", "$b2", "$b3"], "onError": "continue"}, "data": {"results": [{"id": "$b1", "ok": true, "value": {"name": "B1", "deletedAt": null}}, {"id": "$b2", "ok": false, "problem": {"status": 404}}, {"id": "$b3", "ok": true}]}},
+        {"as": "owner", "do": "GET folders/$b3", "data": {"name": "B3"}}
+      ]
+    }
+  ]
+}

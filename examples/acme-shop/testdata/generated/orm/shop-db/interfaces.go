@@ -397,6 +397,7 @@ type ReviewRepositoryInterface interface {
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
 	DeleteMany(ctx context.Context, filter *ReviewFilter) (int, error)
 	HardDeleteOne(ctx context.Context, id types.IdentityUUID) error
+	Restore(ctx context.Context, id types.IdentityUUID, patch *ReviewUpdate) (*types.Review, error)
 }
 
 // ReadOnlyRoleRepositoryInterface is the reads of RoleRepositoryInterface (D150).
@@ -2368,6 +2369,10 @@ func (r *NoOpReviewRepository) DeleteMany(_ context.Context, _ *ReviewFilter) (i
 
 func (r *NoOpReviewRepository) HardDeleteOne(_ context.Context, _ types.IdentityUUID) error {
 	return nil
+}
+
+func (r *NoOpReviewRepository) Restore(_ context.Context, _ types.IdentityUUID, _ *ReviewUpdate) (*types.Review, error) {
+	return nil, ErrNotFound
 }
 
 func (db *NoOpDatabase) GetRoleRepository() RoleRepositoryInterface {
