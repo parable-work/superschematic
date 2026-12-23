@@ -1,0 +1,25 @@
+// Command calls calls the SDK of fixture-pt-servers-api (#1360).
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	sdk "example.com/schemas/sdk/go/fixture-pt-servers-api"
+	types "example.com/schemas/types/go/fixture-pt-servers-api"
+)
+
+func main() {
+	client, err := sdk.New(sdk.SDKConfig{BaseURL: os.Getenv("BATCH_OP_URL")})
+	if err != nil {
+		panic(err)
+	}
+	for _, parent := range []types.InputField[string]{{}, {Set: false}, {Set: true, Null: true}, {Set: true, Value: "p1"}} {
+		moved, err := client.PageNamespace.Tree.MoveTo(context.Background(), "018f0000-0000-7000-8000-000000000001", types.PageTreeMoveToInput{Parent: parent})
+		if err != nil {
+			panic(err)
+		}
+		fmt.Println(moved.Position)
+	}
+}

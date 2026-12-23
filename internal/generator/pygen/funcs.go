@@ -89,10 +89,10 @@ func customTemplateFuncs(output *ModuleOutput) template.FuncMap {
 			}
 			return false
 		},
-		"keptNullJSONFields": keptNullJSONFields,
-		"anyKeptNullJSONFields": func(types []codegen.TypeInfo) bool {
+		"keptNullFields": output.keptNullFields,
+		"anyKeptNullFields": func(types []codegen.TypeInfo) bool {
 			for _, typeInfo := range types {
-				if len(keptNullJSONFields(typeInfo)) > 0 {
+				if len(output.keptNullFields(typeInfo)) > 0 {
 					return true
 				}
 			}
@@ -370,15 +370,17 @@ func isAnyJSONRoot(field codegen.FieldInfo) bool {
 		field.RichText == nil && !field.IsArray && !field.IsMap
 }
 
-// keptNullJSONFields returns the optional direct Generic.JSON fields of a
-// type, in field order. Null is a value there, apart from absent: the model
+// keptNullFields returns the optional fields of a type whose null is a value,
+// apart from absent, in field order: its direct Generic.JSON fields, and the
+// parameters of a behavior operation that take null, such as the parent of
+// Tree's moveTo, whose null is the top (#1360). The model
 // records a field set to None in model_fields_set, and its serializer
 // writes it as JSON null even in a dump that leaves out None (the SDK's
 // exclude_none), while an unset one stays out.
-func keptNullJSONFields(typeInfo codegen.TypeInfo) []codegen.FieldInfo {
+func (o *ModuleOutput) keptNullFields(typeInfo codegen.TypeInfo) []codegen.FieldInfo {
 	var fields []codegen.FieldInfo
 	for _, field := range typeInfo.Fields {
-		if !field.Required && !field.IsRelation && isAnyJSONRoot(field) {
+		if !field.Required && !field.IsRelation && (isAnyJSONRoot(field) || o.behaviorNulls[typeInfo.Name][field.Name]) {
 			fields = append(fields, field)
 		}
 	}
