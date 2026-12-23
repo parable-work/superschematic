@@ -394,10 +394,12 @@ type Declaration struct {
 	Fields      []DeclaredField `json:"fields,omitempty"`
 	// Tables are the sub-tables the behavior keeps per row, ArmsDeadlines
 	// whether it arms deadlines, and HearsChanges whether it hears the
-	// writes of its row, whoever makes them (D103).
+	// writes of its row, whoever makes them (D103). Purges names the
+	// deadlines it arms that purge a soft-deleted row (#1360).
 	Tables        []DeclaredTable     `json:"tables,omitempty"`
 	ArmsDeadlines bool                `json:"armsDeadlines,omitempty"`
 	HearsChanges  bool                `json:"hearsChanges,omitempty"`
+	Purges        []string            `json:"purges,omitempty"`
 	Operations    []DeclaredOperation `json:"operations,omitempty"`
 	// Events are the events the behavior emits about a row (D104), which
 	// its table's event queue carries to the API's behavior worker.

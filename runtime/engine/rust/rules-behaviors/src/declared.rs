@@ -6,7 +6,8 @@
 //! computes at a read (a field with no `type`, which no column holds, or a
 //! `volatile` one), its sub-tables (`tables`: each one's name, key and
 //! fields), whether it arms deadlines (`armsDeadlines`) and whether it hears
-//! its row's writes (`hearsChanges`), its operations and whether each
+//! its row's writes (`hearsChanges`), the deadlines that purge a deleted row
+//! (`purges`, #1360), its operations and whether each
 //! writes, the kinds of the events it emits about a row (`events`, D104),
 //! its veto codes, whether a create gives it parameters (a
 //! createParamsSchema), whether a caller presents it a precondition (a
@@ -87,6 +88,12 @@ pub(crate) fn declaration_of(file: &Value) -> Declaration {
     // And hears its row's writes only when its file says so.
     if file.get("hearsChanges") == Some(&Value::Bool(true)) {
         declaration = declaration.hears_changes();
+    }
+    // The deadlines that purge a soft-deleted row (#1360), which the
+    // registry takes only of a file that arms deadlines.
+    let purges = file.get("purges").and_then(Value::as_array);
+    for name in purges.into_iter().flatten().filter_map(Value::as_str) {
+        declaration = declaration.purges(name);
     }
     declaration = add_operations(declaration, &file);
     // The signals it declares, each with who sends it (D77's primitive 2);
@@ -261,6 +268,11 @@ mod tests {
                 .hears_changes()
         );
         assert!(!declaration(r#"{"name": "Tally", "hearsChanges": 1}"#).hears_changes);
+        // And one names the deadlines that purge a deleted row (#1360).
+        assert_eq!(
+            declaration(r#"{"name": "Tally", "armsDeadlines": true, "purges": ["purge"]}"#),
+            Declaration::new("Tally").purges("purge")
+        );
     }
 
     #[test]

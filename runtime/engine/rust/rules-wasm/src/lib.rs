@@ -54,7 +54,8 @@
 //!   field, the sub-tables (`tables`: each one's name, key and typed
 //!   fields), whether it arms deadlines (`armsDeadlines`) and whether it
 //!   hears its row's writes (`hearsChanges`) among them, which a host's
-//!   tables, deadline queue and change queue are made from.
+//!   tables, deadline queue and change queue are made from, and the
+//!   deadlines that purge a soft-deleted row (`purges`, #1360).
 //! - `check`: `{"specs": [TypeSpec], "caller"?: Caller, "now"?: number}`, to
 //!   the define check of each spec, in order: a JSON array whose entry is
 //!   null for a spec the core takes and the [`Refusal`] for one it refuses.

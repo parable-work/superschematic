@@ -678,6 +678,40 @@ func TestFinalizeHoldsARustCrateToOnePath(t *testing.T) {
 	}
 }
 
+// A behavior names the deadlines that purge its soft-deleted row (#1360):
+// identifiers, each once, on one that arms deadlines and whose rules are no
+// declarative ones.
+func TestPtCoreRegisterBehaviorHoldsThePurges(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		members map[string]any
+		want    string
+	}{
+		{"taken", map[string]any{"armsDeadlines": true, "purges": []any{"purge"}}, ""},
+		{"arms none", map[string]any{"purges": []any{"purge"}}, `registry: behavior acme.Trash purges by a deadline (purge) and arms none: set "armsDeadlines": true`},
+		{"declarative", map[string]any{"armsDeadlines": true, "purges": []any{"purge"}, "rules": map[string]any{}}, "its rules are declarative"},
+		{"no identifier", map[string]any{"armsDeadlines": true, "purges": []any{"a b"}}, `purges deadline "a b", which is not an identifier`},
+		{"twice", map[string]any{"armsDeadlines": true, "purges": []any{"purge", "purge"}}, `purges deadline "purge" twice`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := New(naming.Default())
+			err := reg.RegisterBehavior(BehaviorSpec{Extension: "acme", Declaration: declaration("acme.Trash", tc.members)})
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if b, _ := reg.Behavior("acme.Trash"); len(b.Purges) != 1 || b.Purges[0] != "purge" {
+					t.Errorf("purges = %q", b.Purges)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %v, want one that says %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // An operation's params schema sets "additionalProperties": false, the
 // engine's rule (D16): an operation's parameters are exactly the ones it
 // declares, so no alias of one reaches the handler without its guards

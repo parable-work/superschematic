@@ -26,7 +26,7 @@
 //
 //   - the class's JSDoc is its description, and the options of
 //     @declaresBehavior its name, requires, conflicts, armsDeadlines,
-//     hearsChanges, vetoes (an enum, each member a code and its JSDoc its
+//     hearsChanges, purges, vetoes (an enum, each member a code and its JSDoc its
 //     description), the contracts it asks, and the Rust crate whose hooks
 //     run it on the core (crate) or, for a behavior no Rust implements, its
 //     rules in the declarative vocabulary the core interprets (rules,
@@ -82,6 +82,8 @@ export interface DeclaresBehaviorOptions {
   readonly armsDeadlines?: true;
   /** The behavior hears its row's writes, so a table that composes it has a change queue. */
   readonly hearsChanges?: true;
+  /** The names of the deadlines it arms that purge a soft-deleted row, the only ones a deleted row keeps; it sets armsDeadlines too, and names a crate. */
+  readonly purges?: readonly string[];
   /** An enum of the codes its refusals carry, each member's JSDoc its description. */
   readonly vetoes?: object;
   /** Additional query contracts implemented by a Rust class, keyed by "<extension>.<Name>". */
