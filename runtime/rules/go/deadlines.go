@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -14,7 +15,8 @@ import (
 // Table.Deadlines names the queue's table and columns. A change set's arm
 // deletes the messages of its row, use and name, ready, claimed or dead,
 // and inserts one due at its time; a clear deletes them; a row's delete
-// deletes every message of the row. So one message per row, use and name
+// deletes every message of the row but those its own change set arms, the
+// deadline that purges a soft-deleted row (#1360). So one message per row, use and name
 // is live, a claim on an old arming loses its message to the command that
 // moved it, and a dead arming the newer one supersedes goes with it, so an
 // operator's retry of the queue's dead messages never meets a live one of
@@ -119,7 +121,7 @@ func RunDeadline(ctx context.Context, host Host, typeName string, deadline Deadl
 	if err != nil {
 		return nil, err
 	}
-	gone, err := deadlineGone(ctx, host.Store, table, command.Action)
+	gone, err := deadlineGone(ctx, host, table, command.Action)
 	if err != nil {
 		return nil, err
 	}
@@ -176,17 +178,31 @@ func releaseVetoed(ctx context.Context, host Host, typeName string, refusal *Ref
 
 // deadlineGone reports whether a deadline command's row or use is gone:
 // the layout lists no such use of the table, or the table holds no live
-// row of the key. A not_found the core gave while both are there is of
-// something a rule reached, which the run refuses rather than spends.
-func deadlineGone(ctx context.Context, store Store, table *Table, action Action) (bool, error) {
-	if useOf(table, action.UseID) == nil {
+// row of the key, nor, for a deadline that purges (#1360), a soft-deleted
+// one. A not_found the core gave while both are there is of something a rule
+// reached, which the run refuses rather than spends.
+func deadlineGone(ctx context.Context, host Host, table *Table, action Action) (bool, error) {
+	use := useOf(table, action.UseID)
+	if use == nil {
 		return true, nil
 	}
-	row, err := readRow(ctx, store, table, action.Key)
+	request := ReadRequest{Kind: ReadKindRow, Type: table.Type, Key: action.Key}
+	row, err := readRow(ctx, host, table, request)
+	if err != nil || row != nil {
+		return false, err
+	}
+	declarations, err := host.core().Declarations()
 	if err != nil {
 		return false, err
 	}
-	return row == nil, nil
+	for _, declaration := range declarations {
+		if declaration.Name == use.Behavior && slices.Contains(declaration.Purges, action.Name) {
+			request.Deleted = true
+			row, err = readRow(ctx, host, table, request)
+			return row == nil, err
+		}
+	}
+	return true, nil
 }
 
 // claimSpend is the statement that completes a claimed message of the
@@ -268,6 +284,11 @@ func matchesPayload(stored any, expected json.RawMessage) bool {
 	if isNull(expected) {
 		return isNull(actual)
 	}
+	return sameValue(actual, expected)
+}
+
+// sameValue reports whether two JSON texts hold one value.
+func sameValue(actual, expected json.RawMessage) bool {
 	decode := func(raw json.RawMessage, into *any) bool {
 		reader := json.NewDecoder(bytes.NewReader(raw))
 		reader.UseNumber()
