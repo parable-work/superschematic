@@ -170,3 +170,50 @@ func ptRoutesWrite(t *testing.T, dir string, files map[string]string) {
 		}
 	}
 }
+
+// TestPtRoutesToolsAndSpec: a restore's tool says it destroys nothing, bare,
+// with a body and in a batch, where a delete's says it does; and the spec
+// answers a restore of a row whose level the caller lacks with 403, as it
+// does the other writes (#1360).
+func TestPtRoutesToolsAndSpec(t *testing.T) {
+	outputRoot := batchOpBuild(t, ptRoutesDB, ptRoutesAPI, "postgres", "GO", "")
+	read := func(path string) string {
+		t.Helper()
+		content, err := os.ReadFile(filepath.Join(APIDir(outputRoot, ptRoutesAPI), path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(content)
+	}
+	tools := strings.Split(read("mcp.go"), `"name": "`)
+	for name, destroys := range map[string]bool{
+		"restore_folder": false, "place_folder": false, "restore_child": false, "batch_restore_folder": false,
+		"delete_folder": true, "update_folder": true,
+	} {
+		found := false
+		for _, tool := range tools {
+			if strings.HasPrefix(tool, name+`"`) && strings.Contains(tool, `"destructiveHint": `) {
+				found = true
+				if want := fmt.Sprintf(`"destructiveHint": %t`, destroys); !strings.Contains(tool, want) {
+					t.Errorf("the tool %s lacks %s", name, want)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("no tool %s", name)
+		}
+	}
+	var spec struct {
+		Paths map[string]map[string]struct {
+			Responses map[string]struct{ Description string }
+		}
+	}
+	if err := json.Unmarshal([]byte(read("openapi.json")), &spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/folders/{id}/restore", "/api/folders/{id}/place/restore", "/api/folders/{parentId}/children/{id}/restore"} {
+		if refused := spec.Paths[path]["post"].Responses["403"].Description; !strings.Contains(refused, "(edit)") {
+			t.Errorf("POST %s documents its 403 as %q, want the level it needs", path, refused)
+		}
+	}
+}
