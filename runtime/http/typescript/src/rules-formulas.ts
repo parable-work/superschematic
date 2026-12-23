@@ -73,16 +73,16 @@ export function hasFormulaSources(table: RulesTable): boolean {
 
 /**
  * The rows a command's change set wrote that hold a stale formula field,
- * each once: a create or an update whose row's Formulas use holds
+ * each once: a create, an update or a restore whose row's Formulas use holds
  * hasStale true once it is applied, of a type one of whose formulas gives
- * its source. An update's change set names the owned fields it sets
- * alone, so a row that was stale before and is stale still is known by
+ * its source. An update's change set, and a restore's, name the owned
+ * fields they set alone, so a row that was stale before and is stale still is known by
  * the read the core made of it (reads).
  */
 export function staleFormulaRows(layout: RulesLayout, command: { readonly type: string; readonly key: string | null }, changes: CoreChangeSet, reads: readonly CoreAnswered[]): { type: string; key: string }[] {
   const rows = new Map<string, { type: string; key: string }>();
   for (const write of changes.rows ?? []) {
-    if (write.kind !== 'create' && write.kind !== 'update') continue;
+    if (write.kind !== 'create' && write.kind !== 'update' && write.kind !== 'restore') continue;
     const table = layout.types[write.type];
     const use = table === undefined ? undefined : formulasConfig(table);
     if (use === undefined || !use.sources) continue;
@@ -90,7 +90,7 @@ export function staleFormulaRows(layout: RulesLayout, command: { readonly type: 
     if (key === null) continue;
     const id = JSON.stringify([write.type, key]);
     const set = write.owned?.[use.id]?.['hasStale'];
-    const stale = set !== undefined ? set === true : write.kind === 'update' && rowRead(reads, write.type, key)?.owned?.[use.id]?.['hasStale'] === true;
+    const stale = set !== undefined ? set === true : write.kind !== 'create' && rowRead(reads, write.type, key)?.owned?.[use.id]?.['hasStale'] === true;
     if (stale) rows.set(id, { type: write.type, key });
     else rows.delete(id);
   }
@@ -209,9 +209,14 @@ function formulasConfig(table: RulesTable): { readonly id: string; readonly perm
 }
 
 // The row the core read of a type's key, as the adapter answered it.
-function rowRead(reads: readonly CoreAnswered[], type: string, key: string): CoreRow | null | undefined {
-  for (const read of reads) {
-    if (read.request.kind === 'row' && read.request.type === type && read.request.key === key && 'row' in read.answer) return read.answer.row;
+function rowRead(reads: readonly CoreAnswered[], type: string, key: string): CoreRow | undefined {
+  for (const { request, answer } of reads) {
+    if (request.kind === 'row' && request.type === type && request.key === key && 'row' in answer && answer.row !== null) return answer.row;
+    // A row a restore brings back beside the command's own was read by a walk (#1360).
+    if (request.kind === 'below' && request.type === type && 'linked' in answer) {
+      const found = answer.linked.rows.find(row => row.key === key);
+      if (found !== undefined) return found.row;
+    }
   }
   return undefined;
 }
