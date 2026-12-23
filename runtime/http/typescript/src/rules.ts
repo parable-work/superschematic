@@ -183,6 +183,8 @@ export interface CoreFieldSpec {
   readonly relation?: CoreRelationSpec;
   /** The field's JSON Schema, which the layout gives for a field Derived derives: the output a deriver asks for (D73). */
   readonly schema?: unknown;
+  /** Whether a copy of a row leaves the field out (Tree's copy, #1360). */
+  readonly uncopied?: boolean;
 }
 
 /** A to-one relation an own field holds the key of: superschematic_rules::RelationSpec. */

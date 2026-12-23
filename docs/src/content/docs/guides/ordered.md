@@ -89,6 +89,13 @@ A create puts its row at the end of its group. An update that changes
 what `within` holds moves the row to the end of the group it joins. A
 delete leaves the other rows' positions as they were.
 
+On a table with `deletedAt`, a restored row keeps its position. When a
+live row has taken it since, the restored row goes directly after that
+one. A row restored into another group goes to its end.
+
+On a table that composes [Tree](/superschematic/guides/tree/) with
+`order`, `moveTo` changes the group and the place in it at once.
+
 ## Arrange a whole group
 
 `arrange` is the table's operation. It takes every row of one group, in

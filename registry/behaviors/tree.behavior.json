@@ -1,0 +1,314 @@
+{
+  "name": "Tree",
+  "description": "A table's rows as a tree, by a to-one relation of the table to itself: pages under pages, folders in folders. No write puts a row under itself or under a row below it, and a live row's parent is live. A delete takes the rows below along, a restore brings back what its delete took, and with trash a deleted row is deleted for good after some days, from the bottom up. moveTo changes a row's parent and its place in one write; ancestors and subtree read the rows above and below; copy makes new rows of a row and of those below it.",
+  "configSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "label": {
+        "description": "An own text field that ancestors and subtree answer beside each row's id.",
+        "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+        "type": "string"
+      },
+      "maxDepth": {
+        "description": "How many levels the tree may have, the top one counted; 64 when absent.",
+        "maximum": 256,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "maxRows": {
+        "description": "The most rows one delete may take along and one copy may make, and how many one purge deletes at a time; 1000 when absent.",
+        "maximum": 5000,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "order": {
+        "description": "The table's Ordered field, whose within is the parent: the order of the rows under one parent. moveTo and copy take a place in it.",
+        "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+        "type": "string"
+      },
+      "parent": {
+        "description": "The to-one relation of the table to itself that holds a row's parent. A row whose parent holds none is at the top. It stays while the table has rows.",
+        "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+        "type": "string"
+      },
+      "trash": {
+        "additionalProperties": false,
+        "description": "Deletes a row in the trash for good, with every deleted row below it, this long after its delete. The table keeps deleted rows (deletedAt). A deleted row stays until it is restored when absent.",
+        "properties": {
+          "purgeAfterDays": {
+            "description": "How many days a deleted row stays in the trash.",
+            "maximum": 3650,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "purgeAfterDays"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "parent"
+    ],
+    "type": "object"
+  },
+  "fields": [
+    {
+      "name": "deletedWith",
+      "description": "On a deleted row, the key of the row whose delete took it along. Absent on a live row and on one deleted by itself.",
+      "type": "string"
+    }
+  ],
+  "armsDeadlines": true,
+  "purges": [
+    "purge"
+  ],
+  "operations": [
+    {
+      "name": "moveTo",
+      "description": "Moves the row under another parent, or to the top, and to a place among the rows there. With neither before nor after a row that changes its parent goes to the end, and one that does not stays where it is.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "description": "The row to move after, of the new parent. It needs the config's order.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "before": {
+            "description": "The row to move before, of the new parent. It needs the config's order.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "parent": {
+            "description": "The new parent, null for the top.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "parent"
+        ],
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "description": "The row's parent and position.",
+        "properties": {
+          "parent": {
+            "description": "The row's parent, null at the top.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "position": {
+            "description": "The row's position under it, with the config's order.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "parent"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    },
+    {
+      "name": "ancestors",
+      "description": "The rows above the row, from the top down: a breadcrumb.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "description": "The rows the caller may read.",
+        "properties": {
+          "ancestors": {
+            "description": "The rows above the row, from the top down, those the caller may read. Nothing says that one was left out.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "description": "The row's id.",
+                  "type": "string"
+                },
+                "label": {
+                  "description": "What the config's label holds, when it holds something.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "ancestors"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "subtree",
+      "description": "The rows below the row, a page at a time.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "description": "The next of the page before, to read on from it.",
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "depth": {
+            "description": "How many levels down to read; every level when absent.",
+            "maximum": 256,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "limit": {
+            "description": "The most rows to answer; 100 when absent.",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "description": "The rows the caller may read, the nearest first.",
+        "properties": {
+          "next": {
+            "description": "What to give as after for the next page; absent on the last one.",
+            "type": "string"
+          },
+          "rows": {
+            "description": "The rows below the row the caller may read, the nearest first.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "depth": {
+                  "description": "How many levels below the row it is, 1 for a child.",
+                  "type": "integer"
+                },
+                "id": {
+                  "description": "The row's id.",
+                  "type": "string"
+                },
+                "label": {
+                  "description": "What the config's label holds, when it holds something.",
+                  "type": "string"
+                },
+                "parent": {
+                  "description": "Its parent; absent when the caller may not read that row.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "depth"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "copy",
+      "description": "Makes a new row of the row, and with deep of every row below it the caller may read, through the table's own create. The key, the audit and audience fields, unique fields and what the behaviors keep are not copied. In a RichText value a link, a mention or a card that named a row of the copied part names its copy, and comment marks are left out.",
+      "paramsSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "description": "The row to put the copy after, of its parent. It needs the config's order.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "before": {
+            "description": "The row to put the copy before, of its parent. It needs the config's order.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "deep": {
+            "description": "Copies the rows below too, those the caller may read.",
+            "type": "boolean"
+          },
+          "parent": {
+            "description": "The copy's parent, null for the top; the row's own when absent.",
+            "maxLength": 256,
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "resultSchema": {
+        "additionalProperties": false,
+        "description": "The copy's id and how many rows were made.",
+        "properties": {
+          "copied": {
+            "description": "How many rows were made, the copy itself among them.",
+            "type": "integer"
+          },
+          "id": {
+            "description": "The copy's id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "copied"
+        ],
+        "type": "object"
+      },
+      "writes": true
+    }
+  ],
+  "vetoes": [
+    {
+      "code": "cycle",
+      "description": "A move under the row itself or under a row below it."
+    },
+    {
+      "code": "too_deep",
+      "description": "A create, a move, a restore or a copy that would put a row below maxDepth."
+    },
+    {
+      "code": "out_of_reach",
+      "description": "A move or a copy to a parent the caller may read and not edit, or a delete of a row with rows below it the caller may not edit, which it does not name."
+    },
+    {
+      "code": "too_many",
+      "description": "A delete or a copy of more than maxRows rows."
+    },
+    {
+      "code": "parent_deleted",
+      "description": "A create, a move or a restore under a row that is deleted."
+    }
+  ]
+}

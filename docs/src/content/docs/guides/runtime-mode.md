@@ -175,6 +175,8 @@ for every type the database already holds (#1320):
 [Formulas](/superschematic/guides/formulas/) allows any change.
 [Ordered](/superschematic/guides/ordered/#change-the-config) joins and
 leaves a table with rows, and keeps `within` while the table has rows.
+[Tree](/superschematic/guides/tree/#change-the-config) does the same with
+`parent`.
 A [declarative behavior](/superschematic/reference/declarative-behaviors/#a-config-change)
 says its rule in `configChange`.
 

@@ -374,6 +374,10 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 				if behavior.ValidateConfig(ref.Config) == nil {
 					checkBlueprintConfig(schema, td, ref, r)
 				}
+			case treeBehavior:
+				if behavior.ValidateConfig(ref.Config) == nil {
+					checkTreeConfig(schema, td, ref, r)
+				}
 			case commentsBehavior:
 				if behavior.ValidateConfig(ref.Config) == nil {
 					checkCommentsConfig(td, ref, r)

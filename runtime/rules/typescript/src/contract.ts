@@ -34,6 +34,8 @@ export interface FieldSpec {
   readonly relation?: RelationSpec;
   /** The field's JSON Schema, which a host gives for a field a behavior hands a model: the output a deriver asks for a field Derived derives (D73). */
   readonly schema?: unknown;
+  /** Whether a copy of a row leaves the field out (Tree's copy, #1360). */
+  readonly uncopied?: boolean;
 }
 
 /** A to-one relation an own field holds the key of (superschematic_rules::RelationSpec): the relation field's name and the type it points at. */

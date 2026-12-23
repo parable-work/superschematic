@@ -93,7 +93,11 @@ follows from a write of the row to the uses of the target type that listen
 to it (a change command, below). A field a behavior hands a model carries
 its JSON Schema (`schema`, `FieldSpec::with_schema`): the layout gives each
 field a Derived use derives its own, the output a deriver asks for, which
-Derived hashes and holds a value to (D73).
+Derived hashes and holds a value to (D73). A field a copy of a row leaves
+out says so (`uncopied`, `FieldSpec::uncopied`, #1360), which the layout
+sets on a table that composes Tree: a field a write stamps, one of the
+audience's, a unique one, one a Formulas use computes, one encrypted at
+rest.
 
 An operation's handler writes its row's own fields with `Cx::update`, a
 merge patch held to an update's validation and to every use's guard, or
@@ -741,6 +745,9 @@ and the hooks it needs, each with a default:
   again. It runs after the row's guards and may lock, read and arm. `set` on
   a purge, `patch` on anything but a restore, `stays` on anything but a
   purge, and the row itself among the rows are defects. Nothing by default.
+  Two reads serve it and the hooks after it: `View::taken_along()`, true of
+  a row a use had the command take, and `View::wrote(field)`, whether the
+  command wrote an owned field of the use, at the value it held too.
 - `after_change(cx, change)`: after a create, an update, a delete, a restore
   (`Change::Restore`, with the own fields as they were), a purge
   (`Change::Purge`, whose hook writes nothing on the row, as a delete's), a

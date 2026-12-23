@@ -24,7 +24,15 @@
 //! With `within`, an own field or a to-one relation of the table, the rows
 //! are ordered within each of its values: a sheet's rows among themselves.
 //! The rows whose field holds none are a group too. A row whose `within`
-//! moves goes to the end of the group it joins.
+//! moves goes to the end of the group it joins, unless a move placed it
+//! there in the same command (Tree's moveTo, #1360).
+//!
+//! A row restored after a soft delete (#1360) keeps its position, which
+//! nothing gave another row while it was away, since a placement goes past
+//! the ends its group ever gave or between two rows it holds. `arrange` and
+//! a move between two rows may have given it since, and then the row takes
+//! the key just after the row that holds it. Restored into another group, it
+//! goes to that group's end.
 //!
 //! The operations of a row: `moveBefore` and `moveAfter` another row of its
 //! group, `moveToStart` and `moveToEnd`. A move beside a row that would
@@ -113,6 +121,10 @@ pub struct OrderedConfig {
     /// The own field that holds it: the relation's key field for a
     /// relation.
     pub within_field: Option<String>,
+    /// Whether the table's Tree has its rows under the same relation: a row
+    /// its restore takes along comes back with the row its group is under,
+    /// so the group holds no live row its position could meet (#1360).
+    pub under_tree: bool,
 }
 
 impl OrderedConfig {
@@ -129,9 +141,19 @@ impl OrderedConfig {
             Some(named) => Some(within_field(target, named)?),
             None => None,
         };
+        let under_tree = within.is_some()
+            && target.uses().iter().any(|entry| {
+                entry.behavior == crate::tree::NAME
+                    && entry
+                        .config_or_empty()
+                        .get("parent")
+                        .and_then(Value::as_str)
+                        == within.as_deref()
+            });
         Ok(OrderedConfig {
             within,
             within_field,
+            under_tree,
         })
     }
 }
@@ -270,27 +292,77 @@ impl Behavior for Ordered {
         }
     }
 
-    // A row whose within moved joins another group, at its end.
+    // A row whose within moved joins another group, at its end, unless a
+    // move of the same command placed it there. A restored row keeps its
+    // place where it can.
     fn after_change(&self, cx: &Cx<'_, OrderedConfig>, change: &Change<'_>) -> Hook<()> {
-        let Some(field) = &cx.config().within_field else {
-            return Ok(());
-        };
+        let restored = matches!(change, Change::Restore { .. });
         let before = match change {
-            Change::Update { before, .. } => before,
+            Change::Update { before, .. } | Change::Restore { before } => before,
             Change::Operation {
                 before: Some(before),
                 ..
             } => before,
             _ => return Ok(()),
         };
-        let held = |value: Option<&Value>| value.filter(|value| !value.is_null()).cloned();
-        if held(before.get(field)) == held(cx.own_field(field).as_ref()) {
+        let group = Group::of(cx.config(), &cx.own());
+        if Group::of(cx.config(), before).scope == group.scope {
+            return if restored {
+                settle_back(cx, &group)
+            } else {
+                Ok(())
+            };
+        }
+        // A row the command creates holds a position from its create, in the
+        // group it was made in.
+        if !restored && cx.version().is_some() && cx.wrote(POSITION) {
             return Ok(());
         }
-        let group = Group::of(cx.config(), &cx.own());
         let position = to_end(cx, &group)?;
         cx.set(POSITION, position.as_str())
     }
+}
+
+// Whether the row's group is not the one the host has it in: the command
+// moved its within, so the position it holds is of the group it left, and
+// says nothing of its place in this one.
+fn joined_in_this_run(cx: &Cx<'_, OrderedConfig>, group: &Group) -> Hook<bool> {
+    if cx.config().within_field.is_none() || cx.version().is_none() {
+        return Ok(false);
+    }
+    let held = cx.read_row(cx.type_name(), cx.key().unwrap_or_default())?;
+    Ok(held.is_some_and(|row| Group::of(cx.config(), &row.own).scope != group.scope))
+}
+
+// settle_back keeps a restored row at its position in the group it was in,
+// unless a live row took the position while it was away: then it takes the
+// key just after that row. The group's ends widen to hold it, which arrange
+// may have drawn in.
+fn settle_back(cx: &Cx<'_, OrderedConfig>, group: &Group) -> Hook<()> {
+    let Some(held) = position_of(cx) else {
+        return Ok(());
+    };
+    if cx.config().under_tree && cx.taken_along() {
+        return Ok(());
+    }
+    let own_key = cx.key().unwrap_or_default();
+    // The key that follows a position directly is the position and a 0, so
+    // the nearest row before that one holds the position or a lower one.
+    let next = format!("{held}0");
+    let found = neighbor_of(cx, group, &next, Side::Before, own_key);
+    let ends = ends(cx, group);
+    let (found, (first, last)) = (found?, ends?);
+    if found.as_deref() == Some(held.as_str()) {
+        let after = neighbor_of(cx, group, &held, Side::After, own_key)?;
+        let position = between(cx, Some(&held), after.as_deref())?;
+        note(cx, group, &[position.as_str()], false)?;
+        return cx.set(POSITION, position.as_str());
+    }
+    let inside = first.is_some_and(|first| first <= held) && last.is_some_and(|last| held <= last);
+    if inside {
+        return Ok(());
+    }
+    note(cx, group, &[held.as_str()], false)
 }
 
 // A group of rows ordered among themselves: its key in the ends, and what
@@ -481,7 +553,7 @@ fn to_an_end(cx: &Cx<'_, OrderedConfig>, side: Side) -> Hook<Value> {
     let (first, last) = ends(cx, &group)?;
     let held = position_of(cx);
     let end = if side == Side::Before { &first } else { &last };
-    if held.is_some() && held == *end {
+    if held.is_some() && held == *end && !joined_in_this_run(cx, &group)? {
         cx.unchanged()?;
         return Ok(json!({ "position": held }));
     }
@@ -539,14 +611,13 @@ fn beside(cx: &Cx<'_, OrderedConfig>, params: &Value, side: Side) -> Hook<Value>
         Side::Before => (neighbor, Some(beside)),
         Side::After => (Some(beside), neighbor),
     };
-    let held = position_of(cx);
-    if let Some(held) = &held {
-        let above = low.is_none_or(|low| low < held.as_str());
-        let below = high.is_none_or(|high| held.as_str() < high);
-        if above && below {
-            cx.unchanged()?;
-            return Ok(json!({ "position": held }));
-        }
+    let held = position_of(cx).filter(|held| {
+        low.is_none_or(|low| low < held.as_str()) && high.is_none_or(|high| held.as_str() < high)
+    });
+    let joined = joined_in_this_run(cx, &group)?;
+    if let (Some(held), false) = (&held, joined) {
+        cx.unchanged()?;
+        return Ok(json!({ "position": held }));
     }
     let position = between(cx, low, high)?;
     note(cx, &group, &[position.as_str()], false)?;

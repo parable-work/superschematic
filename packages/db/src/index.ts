@@ -179,6 +179,8 @@ export type {
   Timers,
   TimersDeadlineOn,
   TimersOn,
+  Tree,
+  TreeOn,
   Waitlist,
   WaitlistOn,
   Workflow,

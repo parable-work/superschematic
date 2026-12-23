@@ -192,6 +192,21 @@ impl<'r, C> View<'r, C> {
         self.run.rows.borrow()[self.frame.row].version
     }
 
+    /// Whether the command wrote one of the use's owned fields of the row, by
+    /// its declared name, at the value it held too (#1360): what an
+    /// after-change hook tells a value an operation of the command gave from
+    /// one the row came with.
+    pub fn wrote(&self, field: &str) -> bool {
+        self.run.wrote(self.frame.row, self.use_id(), field)
+    }
+
+    /// Whether a use had the command take the row along (#1360): in the
+    /// guards and the after-change hooks of a delete, a restore or a purge,
+    /// true of every row but the command's own.
+    pub fn taken_along(&self) -> bool {
+        self.run.is_taken(self.frame.row)
+    }
+
     /// The host's answer to a request, or a stop that asks for it.
     pub fn read(&self, request: &ReadRequest) -> Hook<&'r Answer> {
         self.held_to_a_caller(request)?;
