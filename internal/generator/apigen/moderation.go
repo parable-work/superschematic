@@ -26,6 +26,12 @@ func (o *APIOutput) HasModerationEndpoints() bool {
 	return len(o.ModerationEndpoints) > 0 || o.HasModerationOperations()
 }
 
+// ModerationUsesPaging reports whether a moderation endpoint of the view is
+// paginated, the queue, so moderation.go imports paging.
+func (o *APIOutput) ModerationUsesPaging() bool {
+	return slices.ContainsFunc(o.ModerationEndpoints, func(ep EndpointInfo) bool { return ep.Page != nil })
+}
+
 // checkModeration refuses IR whose moderation operation markers were not filled
 // by the loader.
 func (o *APIOutput) checkModeration() error {

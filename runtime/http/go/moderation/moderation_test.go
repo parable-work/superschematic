@@ -84,12 +84,16 @@ func openModerationDB(t *testing.T) *sql.DB {
 		);
 		CREATE TABLE platform_escalation_queue (
 			id TEXT PRIMARY KEY,
-			payload TEXT NOT NULL,
-			status TEXT NOT NULL DEFAULT 'ready',
-			run_at TEXT NOT NULL,
-			attempts INTEGER NOT NULL DEFAULT 0,
-			max_attempts INTEGER NOT NULL DEFAULT 5,
-			created_at TEXT NOT NULL
+			report_ids TEXT NOT NULL,
+			scope_id TEXT NOT NULL DEFAULT '',
+			target_type TEXT NOT NULL,
+			target_id TEXT NOT NULL,
+			target_snapshot TEXT NOT NULL,
+			escalated_by TEXT NOT NULL,
+			reason TEXT NOT NULL,
+			internal_note TEXT,
+			state TEXT NOT NULL DEFAULT 'ready',
+			attempts INTEGER NOT NULL DEFAULT 0
 		);
 	`
 	if _, err := db.Exec(ddl); err != nil {
@@ -228,17 +232,19 @@ func TestModerationAuthSeamAndGuardrailsGo(t *testing.T) {
 	if escRes.EscalationID == "" || len(escRes.ResolvedReportIDs) != 1 || escRes.ResolvedReportIDs[0] != receipt.ReportID {
 		t.Fatalf("unexpected escalate result: %+v", escRes)
 	}
-	var payloadJSON string
-	if err := db.QueryRow(`SELECT payload FROM platform_escalation_queue WHERE id = ?`, escRes.EscalationID).Scan(&payloadJSON); err != nil {
+	var snapshotJSON, reportsJSON, state string
+	if err := db.QueryRow(`SELECT target_snapshot, report_ids, state FROM platform_escalation_queue WHERE id = ?`, escRes.EscalationID).Scan(&snapshotJSON, &reportsJSON, &state); err != nil {
 		t.Fatalf("escalation not persisted: %v", err)
 	}
-	var escPayload map[string]any
-	if err := json.Unmarshal([]byte(payloadJSON), &escPayload); err != nil {
+	var snap map[string]any
+	if err := json.Unmarshal([]byte(snapshotJSON), &snap); err != nil {
 		t.Fatal(err)
 	}
-	snap, _ := escPayload["targetSnapshot"].(map[string]any)
 	if snap["body"] != "bad text" {
-		t.Fatalf("targetSnapshot = %v, want body='bad text'", snap)
+		t.Fatalf("target_snapshot = %v, want body='bad text'", snap)
+	}
+	if want := `["` + receipt.ReportID + `"]`; reportsJSON != want || state != "ready" {
+		t.Fatalf("the escalation holds %s, %s, want %s, ready", reportsJSON, state, want)
 	}
 
 	// 4. Timeout user-bad (60s) -> reads 200, writes 403 account_timed_out until expiry; agent actingFor inherits!
