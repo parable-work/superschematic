@@ -447,6 +447,8 @@ export {
   tableRead,
   tableRemove,
   tableRemoveCheck,
+  tableRestore,
+  tableRestoreCheck,
   tableUpdate,
   tableUpdateCheck,
   tableUpsert,

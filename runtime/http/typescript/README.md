@@ -69,8 +69,8 @@ Its entry points:
   read them (`runtime/http/testdata/filter_parity.json`). A field or an
   operator the spec does not name, and a value its type refuses, are a 400
   at `filter[field]`.
-  `tableRead`, `tableList`, `tableCreate`, `tableUpdate` and `tableDelete`
-  (`src/table-routes.ts`) are the handlers of a generated router's table
+  `tableRead`, `tableList`, `tableCreate`, `tableUpdate`, `tableDelete` and
+  `tableRestore` (`src/table-routes.ts`) are the handlers of a generated router's table
   operations (D106), the routes of an API's operations marked
   `@tableOperation`, which have no implementation method. Each takes the
   repositories (`RouterOptions.orm`), the operation's `TableOperation`
@@ -85,8 +85,11 @@ Its entry points:
   create sets the body's members and each parent; an update the members
   the body sets, null clearing a column that may be null, and writes
   nothing for a body that sets none; a delete goes through `deleteOne`
-  and answers the view as it was. A response holds the view's members
-  alone. An error is mapped once the transaction has rolled back, with
+  and answers the view as it was; a restore finds the deleted row, 404
+  for a live one, and brings it back through `restore`, with the members
+  its body sets when it takes one, and a list whose operation says
+  `deleted` pages through the deleted rows, the last deleted first
+  (#1360). A response holds the view's members alone. An error is mapped once the transaction has rolled back, with
   none of a statement's or the driver's words: no live row is 404
   `not_found`, a unique key another row holds (23505) and a delete of a
   row another still references (23503) 409 `conflict`, a
