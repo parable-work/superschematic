@@ -12,10 +12,6 @@ import (
 // along with their parent reads. Each walk is one recursive statement, the
 // TypeScript adapter's word for word, on both dialects.
 
-// callerFilter returns the conditions that keep a read of a type to rows
-// the context's caller may read, or may write, as Host.ReadFilter does.
-type callerFilter = func(ctx context.Context, typeName string, args *[]any, offset int) ([]string, error)
-
 // callerConditions are the conditions that keep a read of the core's to the
 // rows the host's caller may read, or with Write may write (#1360), their
 // values appended to values; none for a read the core makes for itself, and
