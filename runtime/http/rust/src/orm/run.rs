@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 #[cfg(feature = "sqlite")]
 use std::pin::pin;
+use std::sync::Arc;
 #[cfg(feature = "sqlite")]
 use std::task::{Context, Poll, Waker};
 
@@ -1897,10 +1898,20 @@ impl<C: Client> Runner<'_, C> {
         let command = self
             .plan
             .core_operation(member, operation, key, params, options)?;
-        self.client
+        let created = Arc::clone(&command.created);
+        let result = self
+            .client
             .core_operation(command)
             .await
-            .map_err(|err| self.core_miss(err, key))
+            .map_err(|err| self.core_miss(err, key))?;
+        // A row the operation made (Tree's copy, #1360) is one the caller's
+        // grants reach, as a row create_one makes is.
+        let created = std::mem::take(&mut *created.lock().unwrap_or_else(|held| held.into_inner()));
+        for key in created {
+            let row = Values::from_iter([(self.table.key.clone(), Value::String(key))]);
+            self.require_created_reach(&row).await?;
+        }
+        Ok(result)
     }
 
     /// Reseals under the current field key every envelope another key

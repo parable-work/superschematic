@@ -100,6 +100,7 @@ pub mod sqlite;
 mod tests;
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
 
@@ -134,6 +135,16 @@ pub struct ExecuteOptions {
     /// the change set's own fields, in the map's order. `None`: the change
     /// set's own fields, converted by the layout.
     pub own_columns: Option<Map<String, Value>>,
+    /// The columns a create of a row of the command's type other than its
+    /// own binds beside the change set's own fields, by column, as the store
+    /// binds them: the `createdBy` and `updatedBy` a server stamps, on the
+    /// rows an operation makes (Tree's copy, #1360). Empty for none.
+    pub created_columns: Map<String, Value>,
+    /// Given, takes the keys, in their wire form, of the rows of the
+    /// command's type other than its own that the command made, once they
+    /// are applied: a server holds them to what its caller may create
+    /// (D156, #1360).
+    pub created: Option<Arc<Mutex<Vec<String>>>>,
     /// The columns an update of the command's own row sets to the
     /// database's clock, after its own columns: the `updatedAt` a server
     /// stamps, which then comes from the clock its insert's default read,

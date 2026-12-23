@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -5253,6 +5254,13 @@ impl<'a> Plan<'a> {
                 Some(self.bind(&Value::String(user), updated_by, "updatedBy")?),
             ));
         }
+        let mut created_columns = columns.clone();
+        if let (Some(created_by), Some(user)) = (table.audit("createdBy"), self.user()) {
+            created_columns.push((
+                created_by.unquoted().to_owned(),
+                Some(self.bind(&Value::String(user), created_by, "createdBy")?),
+            ));
+        }
         Ok(CoreOperation {
             table,
             key: self.wire_key(key)?,
@@ -5263,6 +5271,8 @@ impl<'a> Plan<'a> {
                 params => params.clone(),
             },
             columns,
+            created_columns,
+            created: Arc::default(),
             now: self.now_columns(),
             preconditions: options.preconditions.as_ref(),
             caller: self.session.caller(),

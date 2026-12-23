@@ -592,6 +592,11 @@ pub struct Operation {
     /// whoever its caller is: what runs it holds the caller to the row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<String>,
+    /// `read` for an operation that writes and asks only to read its row
+    /// (Tree's copy, Comments' markRead, #1360), on a table with no levels,
+    /// where `writes` would say that it asks to write it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<String>,
 }
 
 impl Operation {
@@ -603,6 +608,7 @@ impl Operation {
             table: false,
             answers_row: None,
             level: None,
+            asks: None,
         }
     }
 
@@ -614,6 +620,7 @@ impl Operation {
             table: true,
             answers_row: None,
             level: None,
+            asks: None,
         }
     }
 
