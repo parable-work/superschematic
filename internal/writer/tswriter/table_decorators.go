@@ -18,6 +18,8 @@ func init() {
 	symbolPackages["erasureRoot"] = "@superschematic/db"
 	symbolPackages["erasure"] = "@superschematic/db"
 	symbolPackages["erasureOperations"] = "@superschematic/api"
+	symbolPackages["imports"] = "@superschematic/db"
+	symbolPackages["importer"] = "@superschematic/api"
 	symbolPackages["classificationPolicy"] = "@superschematic/db"
 	symbolPackages["classification"] = "@superschematic/db"
 	symbolPackages["mcpTasks"] = "@superschematic/db"

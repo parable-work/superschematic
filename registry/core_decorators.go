@@ -207,6 +207,7 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	// (core_agents.go, D158).
 	specs = append(specs, agentDecorators()...)
 	specs = append(specs, mcpExtensionDecorators()...)
+	specs = append(specs, importsDecorator())
 
 	// Information-flow control classification policies and table labels
 	// (core_ifc.go, #924).
@@ -432,6 +433,9 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	specs = append(specs, erasureOperationsDecorator())
 	// Moderation report, queue and act routes (#931), on a class with no members.
 	specs = append(specs, moderationOperationsDecorator())
+	// A declared importer (#820), on a class with no members
+	// (core_importer.go), which takes the same clause.
+	specs = append(specs, importerDecorator())
 	flag(TargetOperationSet, "auth", []string{pkgAPI}, func(n Node) { n.OperationSet.Auth = true })
 	specs = append(specs, DecoratorSpec{
 		Name: "publicRoute", Packages: []string{pkgAPI}, Target: TargetOperationSet,

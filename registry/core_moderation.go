@@ -67,6 +67,8 @@ func applyModerationOperations(args []any, set *ir.OperationSet) error {
 		return fmt.Errorf("@moderationOperations contradicts @userAdministration on the same class: a class takes one of them")
 	case set.ErasureOperations != nil:
 		return fmt.Errorf("@moderationOperations contradicts @erasureOperations on the same class: a class takes one of them")
+	case set.Importer != nil:
+		return fmt.Errorf("@moderationOperations contradicts @importer on the same class: a class takes one of them")
 	}
 	if len(args) != 1 && len(args) != 2 {
 		return fmt.Errorf("@moderationOperations takes the reportable table implementing Moderation, imported from the API's database, and optional options: @moderationOperations(Post)")

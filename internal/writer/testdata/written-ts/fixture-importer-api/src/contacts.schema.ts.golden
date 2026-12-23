@@ -1,0 +1,157 @@
+import { Contact, ContactKind, ImportWork, Label, Member, Team } from "@schemas/fixture-importer-db";
+import { Authenticated, HttpMethod, SortBy, auth, docs as apiDocs, importer, mcp, paginated, requirePermission, rest, tableOperation, worker } from "@superschematic/api";
+import { Nullable, Validate, source } from "@superschematic/schema";
+import { Identity, Temporal } from "superscalar";
+
+// A contact as its readers see it.
+@source(Contact)
+export abstract class ContactView {
+  id: Identity.UUID;
+
+  handle: string;
+
+  name: string;
+
+  note: Nullable<string>;
+
+  score: number;
+
+  vip: boolean;
+
+  kind: Nullable<ContactKind>;
+
+  birthday: Nullable<Temporal.DateTime>;
+
+  tags: Nullable<string[]>;
+
+  teamId: Nullable<Identity.UUID>;
+
+  status: string;
+
+  createdBy: Identity.UUID;
+}
+
+// What a caller sets to make a contact, and whom it shares it with.
+@source(Contact)
+export abstract class CreateContactInput {
+  handle: Validate<string, { minLength: 1, maxLength: 40 }>;
+
+  name: Validate<string, { minLength: 1, maxLength: 80 }>;
+
+  note: Nullable<string>;
+
+  audience: Nullable<string>;
+
+  audienceEveryone: Nullable<string>;
+
+  audienceNamed: Nullable<Identity.UUID[]>;
+
+  audienceEdit: Nullable<Identity.UUID[]>;
+}
+
+// What a caller sets to make a team.
+@source(Team)
+export abstract class CreateTeamInput {
+  name: string;
+}
+
+// A label as its readers see it.
+@source(Label)
+export abstract class LabelView {
+  code: Identity.Slug;
+
+  title: string;
+}
+
+// A member as its readers see it.
+@source(Member)
+export abstract class MemberView {
+  id: Identity.UUID;
+
+  teamId: Identity.UUID;
+
+  externalId: string;
+
+  title: string;
+
+  createdBy: Identity.UUID;
+}
+
+// A team.
+@source(Team)
+export abstract class TeamView {
+  id: Identity.UUID;
+
+  name: string;
+}
+
+export class Directory extends Authenticated {
+  // A new team.
+  @apiDocs({ title: "Create team", description: "A new team.", capability: "directory.create-team", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "create_team", invocationPolicy: "auto" })
+  @rest(HttpMethod.POST, "teams")
+  @tableOperation()
+  createTeam(input: CreateTeamInput): TeamView {
+    throw new Error("schema declaration only");
+  }
+
+  // The contacts its caller may read, by handle, and every one of them as a
+  // stream, which an import takes back.
+  @apiDocs({ title: "List contacts", description: "The contacts its caller may read, by handle, and every one of them as a stream, which an import takes back.", capability: "directory.list-contacts", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "list_contacts", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "contacts")
+  @tableOperation({ export: true })
+  @paginated({ defaultLimit: 50, maxLimit: 100, defaultSort: "handle" })
+  listContacts(sort: SortBy<ContactView, ["handle"]>): ContactView[] {
+    throw new Error("schema declaration only");
+  }
+
+  // A new contact.
+  @apiDocs({ title: "Create contact", description: "A new contact.", capability: "directory.create-contact", lifecycle: "active", visibility: "public" })
+  @mcp({ handle: "create_contact", invocationPolicy: "auto" })
+  @rest(HttpMethod.POST, "contacts")
+  @requirePermission(["contacts.write"])
+  @tableOperation()
+  createContact(input: CreateContactInput): ContactView {
+    throw new Error("schema declaration only");
+  }
+
+  // Every member.
+  @apiDocs({ title: "List members", description: "Every member.", capability: "directory.list-members", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "list_members", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "members")
+  @tableOperation()
+  @paginated({ defaultLimit: 50, maxLimit: 100, defaultSort: "externalId" })
+  listMembers(sort: SortBy<MemberView, ["externalId"]>): MemberView[] {
+    throw new Error("schema declaration only");
+  }
+
+  // One label.
+  @apiDocs({ title: "Get label", description: "One label.", capability: "directory.get-label", lifecycle: "active", visibility: "public", replayMode: "read_only" })
+  @mcp({ handle: "get_label", invocationPolicy: "auto" })
+  @rest(HttpMethod.GET, "labels/{code}")
+  @tableOperation()
+  getLabel(code: Identity.Slug): LabelView {
+    throw new Error("schema declaration only");
+  }
+}
+
+// Contacts from a file. The limits are small, for a test to meet them.
+@importer<Contact>({ key: "handle", fields: ["handle", "name", "note", "score", "vip", "kind", "birthday", "tags", "about", "teamId", "status"], path: "contact-imports", bucket: "fixture-importer-files", maxBytes: 200000, maxLines: 1000, maxLineBytes: 2000, readPermission: "imports.read" })
+@requirePermission(["contacts.write"])
+export abstract class ContactImports {}
+
+// Members from a file, each found by its team and its number there. A line
+// changes only a member its importer made.
+@importer<Member>({ key: ["teamId", "externalId"], fields: ["teamId", "externalId", "title"], path: "member-imports", bucket: "fixture-importer-files", by: ["createdBy"], overridePermission: "members.admin" })
+@auth
+export abstract class MemberImports {}
+
+// Labels from a file, by the code that is their key.
+@importer<Label>({ key: "code", fields: ["code", "title"], path: "label-imports", bucket: "fixture-importer-files", retention: "3600s" })
+@auth
+export abstract class LabelImports {}
+
+// Settles the lines of every import.
+@worker({ queue: ImportWork, concurrency: 2 })
+export abstract class RunImports {}
