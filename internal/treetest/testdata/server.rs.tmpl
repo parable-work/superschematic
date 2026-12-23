@@ -1,0 +1,173 @@
+//! The generated Rust API {{ .API }} as a server treetest drives (#1360).
+//! It serves /_sql, which runs raw SQL on the database's own connection,
+//! and /_start, after which it serves the API and runs its behavior
+//! workers. It prints the port it listens on.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+{{- if .SQLite }}
+use api::runtime::orm::sqlite::{rusqlite, Database};
+use api::runtime::worker::{self, drain::DrainOptions};
+{{- else }}
+use api::runtime::orm::postgres::{deadpool_postgres, tokio_postgres};
+use api::runtime::postgres::Pool;
+use api::runtime::worker::{self, Options};
+{{- end }}
+use api::runtime::{bearer_token, ApiError, Authenticator, Principal, Shutdown};
+{{- if .Tenants }}
+use api::runtime::tenancy::{TenantError, TenantHostLookup};
+{{- end }}
+use api::{build_router, Handlers, Implementations};
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use serde_json::Value;
+use tokio::sync::{Mutex, OnceCell};
+use tower::ServiceExt;
+
+type Failure = Box<dyn std::error::Error + Send + Sync>;
+
+fn env(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| panic!("{name} is required"))
+}
+
+/// Reads a request's caller from its Authorization header, a user as
+/// `<subject>~<permissions>`.
+struct Callers;
+
+#[async_trait]
+impl Authenticator for Callers {
+    async fn authenticate(&self, request: &http::request::Parts) -> Result<Option<Principal>, ApiError> {
+        Ok(bearer_token(&request.headers).map(|token| {
+            let (who, held) = token.split_once('~').unwrap_or((token, ""));
+            Principal::new(who, held.split(',').filter(|permission| !permission.is_empty()))
+        }))
+    }
+}
+{{- if .Tenants }}
+
+/// The tenants TENANTS lists, each as `<host>=<id>`.
+struct Hosts(String);
+
+#[async_trait]
+impl TenantHostLookup for Hosts {
+    async fn resolve_host(&self, host: &str) -> Result<Option<String>, TenantError> {
+        let mut tenants = self.0.split(',').filter_map(|entry| entry.split_once('='));
+        Ok(tenants.find(|(name, _)| *name == host).map(|(_, id)| id.to_owned()))
+    }
+}
+{{- end }}
+
+async fn start() -> Result<Router, Failure> {
+    let handlers = Handlers { authenticator: Arc::new(Callers) };
+{{- if .Tenants }}
+    let tenancy = api::router::tenancy_config().with_host_lookup(Arc::new(Hosts(env("TENANTS"))));
+{{- end }}
+{{- if .SQLite }}
+    let database = Arc::new(Database::open(env("SQLITE_FILE"))?);
+{{- range .Workers }}
+    {
+        let queues = Arc::new(api::behaviors::{{ snake . }}_worker()?);
+        let connections = vec![worker::drain::open(database.path())?];
+        let options = DrainOptions { poll: Duration::from_millis(50), ..DrainOptions::default() };
+        let wake = Some(Arc::clone(database.wake()));
+        tokio::spawn(async move { worker::run_drain(queues, connections, wake, options, Shutdown::new()).await.unwrap() });
+    }
+{{- end }}
+    Ok(build_router(Implementations::new(handlers, database{{ if .Tenants }}, tenancy{{ end }})))
+{{- else }}
+    let config: tokio_postgres::Config = env("APP_DSN").parse()?;
+    let manager = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    let pool = Pool::builder(manager).max_size(6).build()?;
+{{- range .Workers }}
+    {
+        let queue = api::behaviors::{{ snake . }}_deadlines(&pool)?;
+        let pool = pool.clone();
+        let handler = move |claimed| {
+            let pool = pool.clone();
+            async move { api::behaviors::run_{{ snake . }}_deadline(&pool, claimed).await }
+        };
+        let options = Options { concurrency: 2, idle: Duration::from_millis(50), ..Options::default() };
+        tokio::spawn(async move { worker::run_worker(queue, handler, options, Shutdown::new()).await.unwrap() });
+    }
+{{- end }}
+    Ok(build_router(Implementations::new(handlers, pool{{ if .Tenants }}, tenancy{{ end }})))
+{{- end }}
+}
+
+{{- if .SQLite }}
+
+type Admin = rusqlite::Connection;
+
+async fn connect() -> Result<Admin, Failure> {
+    let connection = Admin::open(env("SQLITE_FILE"))?;
+    connection.busy_timeout(Duration::from_secs(10))?;
+    connection.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON")?;
+    Ok(connection)
+}
+
+fn run_sql(admin: &Admin, sql: &str, read: bool) -> Result<Vec<String>, Failure> {
+    if !read {
+        admin.execute_batch(sql)?;
+        return Ok(Vec::new());
+    }
+    let mut statement = admin.prepare(sql)?;
+    let rows = statement.query_map([], |row| row.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+{{- else }}
+
+type Admin = tokio_postgres::Client;
+
+async fn connect() -> Result<Admin, Failure> {
+    let (client, connection) = tokio_postgres::connect(&env("ADMIN_DSN"), tokio_postgres::NoTls).await?;
+    tokio::spawn(connection);
+    Ok(client)
+}
+
+async fn run_sql(admin: &Admin, sql: &str, _read: bool) -> Result<Vec<String>, Failure> {
+    let answered = admin.simple_query(sql).await?;
+    let rows = answered.iter().filter_map(|message| match message {
+        tokio_postgres::SimpleQueryMessage::Row(row) => Some(row.get(0).unwrap_or_default().to_owned()),
+        _ => None,
+    });
+    Ok(rows.collect())
+}
+{{- end }}
+
+fn answered<T: IntoResponse>(result: Result<T, Failure>) -> Response {
+    match result {
+        Ok(value) => value.into_response(),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{err:?}")).into_response(),
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt().with_writer(std::io::stderr).init();
+    let admin = Arc::new(Mutex::new(connect().await.expect("the database's own connection")));
+    let app = Arc::new(OnceCell::<Router>::new());
+    let started = Arc::clone(&app);
+    let router = Router::new()
+        .route(
+            "/_sql",
+            post(move |Json(asked): Json<Value>| async move {
+                let sql = asked["sql"].as_str().unwrap_or_default();
+                answered(run_sql(&*admin.lock().await, sql, asked["read"] == true){{ if not .SQLite }}.await{{ end }}.map(Json))
+            }),
+        )
+        .route(
+            "/_start",
+            post(move || async move { answered(started.get_or_try_init(start).await.map(|_| Json(Value::Null))) }),
+        )
+        .fallback(move |request: Request<Body>| async move {
+            app.get().expect("the server is started").clone().oneshot(request).await
+        });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    println!("port {}", listener.local_addr().unwrap().port());
+    axum::serve(listener, router).await.unwrap();
+}
