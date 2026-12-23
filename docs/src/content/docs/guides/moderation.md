@@ -131,6 +131,10 @@ side effects that never roll back or block enforcement on failure:
   sanitized reason only, never `internalNote`; and
   `moderation.reportResolved` with outcome only).
 
+The author's id reaches `permissionsOf`, the notifier and the revocation
+signal as the row holds it. An `Identity.UUID` author's is hyphenated:
+convert it to base62 before you compare it with a subject.
+
 ## Identity-seam enforcement
 
 When a database declares `@moderation('restrictions')`, generated
@@ -141,6 +145,9 @@ authenticator at the identity seam:
 - Checks active, unrevoked, unexpired restrictions for both
   `principal.subject` and `principal.actingFor` (so an agent run acting
   for a restricted user inherits the restriction).
+- A row holds an `Identity.UUID` author hyphenated, and a caller's subject
+  is the same UUID in base62. A restriction stored in either form holds
+  the caller.
 - **`ban`**: rejects REST, behavior operations, and `/api/mcp` with
   `403 account_banned` (`{ reason, expiresAt: null }`), keeping logout and
   status paths accessible.

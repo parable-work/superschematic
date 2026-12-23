@@ -13,13 +13,13 @@ use serde_json::{json, Map, Value};
 use superschematic_http_runtime::mcp::{DirectMount, EndpointOptions};
 use superschematic_http_runtime::memorystore::InProcessMemoryStore;
 use superschematic_http_runtime::moderation::sqlite::{
-    SqliteModerationService, SqliteServiceOptions,
+    SqliteModerationService, SqliteServiceOptions, SqliteTableRestrictions,
 };
 use superschematic_http_runtime::moderation::{
     apply_tombstone, subscribe_ban_revocations, ActInput, AuthenticatorOptions, BanRevocationEvent,
     ModerationAuthenticator, ModerationNotifier, ModerationTombstone, QueueQuery, ReportInput,
-    TargetConfig, CODE_ACCOUNT_BANNED, CODE_ACCOUNT_TIMED_OUT, CODE_CANNOT_RESTRICT_PEER_OR_OWNER,
-    CODE_DUPLICATE_REPORT,
+    RestrictionReader, TargetConfig, CODE_ACCOUNT_BANNED, CODE_ACCOUNT_TIMED_OUT,
+    CODE_CANNOT_RESTRICT_PEER_OR_OWNER, CODE_DUPLICATE_REPORT,
 };
 use superschematic_http_runtime::{
     check_service_and_auth, error_bytes_response, ActingFor, ApiError, Authenticator,
@@ -666,4 +666,201 @@ async fn moderation_auth_seam_guardrails_mcp_and_tombstones() {
     );
     assert_eq!(mod_view["body"], json!("bad text"));
     assert_eq!(mod_view["moderationRemovedBy"], json!("mod-1"));
+}
+
+/// A user's id as a database holds it, and in base62, as a principal's
+/// subject holds an `Identity.UUID`.
+const AUTHOR: &str = "0f8b6c4e-1b2a-4c3d-9e8f-123456789abc";
+const AUTHOR_SUBJECT: &str = "TKbHsHDO6x9RCjbs5c2u4";
+
+/// Authenticates every request as its principal.
+struct As(Principal);
+
+#[async_trait]
+impl Authenticator for As {
+    async fn authenticate(&self, _request: &Parts) -> Result<Option<Principal>, ApiError> {
+        Ok(Some(self.0.clone()))
+    }
+}
+
+/// The code a write by `principal` is refused with, through `reader`.
+async fn refusal(
+    reader: &Arc<dyn RestrictionReader>,
+    principal: Principal,
+    now: SystemTime,
+) -> Option<String> {
+    let auth = ModerationAuthenticator::new(
+        Arc::clone(reader),
+        Arc::new(As(principal)),
+        AuthenticatorOptions {
+            clock: Some(Arc::new(move || now)),
+            ..AuthenticatorOptions::default()
+        },
+    );
+    let (parts, ()) = Request::builder()
+        .method(Method::POST)
+        .uri("/api/posts")
+        .body(())
+        .unwrap()
+        .into_parts();
+    auth.authenticate(&parts).await.err().map(|err| err.code)
+}
+
+/// A database holds a UUID author hyphenated, and a caller's subject is that
+/// UUID in base62: a ban or a timeout made through `act` holds the caller
+/// all the same, whichever form a restriction was stored in.
+#[tokio::test]
+async fn restrictions_hold_an_author_whose_field_is_a_uuid() {
+    let now = UNIX_EPOCH + Duration::from_secs(1_780_315_200); // 2026-06-01T12:00:00Z
+    let conn = open_moderation_db();
+    let target = TargetConfig {
+        table: "Post".to_owned(),
+        sql_table: "post".to_owned(),
+        key_column: "id".to_owned(),
+        reasons: vec!["spam".to_owned()],
+        moderator_permission: "moderation.act".to_owned(),
+        escalate_permission: None,
+        owner_permission: None,
+        tombstone_field: "body".to_owned(),
+        author_field: "createdBy".to_owned(),
+        author_column: "created_by".to_owned(),
+    };
+    let svc = SqliteModerationService::new(SqliteServiceOptions {
+        connection: Arc::clone(&conn),
+        reports_table: "moderation_report".to_owned(),
+        restrictions_table: "moderation_restriction".to_owned(),
+        audit_table: "moderation_decision".to_owned(),
+        escalations_table: None,
+        targets: BTreeMap::from([("Post".to_owned(), target)]),
+        // The row as its table holds it.
+        read_target: Some(Arc::new(|_: &Principal, _: &str, _: &str| {
+            Box::pin(async {
+                Ok(Some(Map::from_iter([(
+                    "created_by".to_owned(),
+                    json!(AUTHOR),
+                )])))
+            })
+        })),
+        permissions_of: None,
+        memory_store: None,
+        notifier: None,
+        clock: Some(Arc::new(move || now)),
+        on_best_effort_err: None,
+    });
+    let input = |action: &str| ActInput {
+        scope_id: String::new(),
+        target_type: "Post".to_owned(),
+        target_id: "post-1".to_owned(),
+        action: action.to_owned(),
+        sanitized_reason: "Spam".to_owned(),
+        internal_note: None,
+        duration_seconds: Some(60),
+        report_ids: vec![],
+    };
+
+    // The generated servers' reader, over a file with the same table.
+    let dir = std::env::temp_dir().join(format!("moderation-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("moderation.db");
+    let copy = Connection::open(&file).unwrap();
+    copy.execute_batch(
+        "CREATE TABLE moderation_restriction (id TEXT, scope_id TEXT, principal_id TEXT, kind TEXT, \
+         sanitized_reason TEXT, internal_note TEXT, issued_by TEXT, starts_at TEXT, expires_at TEXT, revoked_at TEXT);",
+    )
+    .unwrap();
+    let database = superschematic_http_runtime::orm::sqlite::Database::open(&file).unwrap();
+    let tables = superschematic_http_runtime::orm::sqlite::Tables::new(Arc::new(database), || {
+        unreachable!("the reader names no table of the definition")
+    });
+    let readers: [Arc<dyn RestrictionReader>; 2] = [
+        svc.reader(),
+        Arc::new(SqliteTableRestrictions::new(
+            tables,
+            "moderation_restriction",
+        )),
+    ];
+    let copy_restrictions = || {
+        copy.execute("DELETE FROM moderation_restriction", [])
+            .unwrap();
+        let from = conn.lock().unwrap();
+        let mut rows = from
+            .prepare(
+                "SELECT id, principal_id, kind, starts_at, expires_at FROM moderation_restriction",
+            )
+            .unwrap();
+        let rows = rows
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .unwrap();
+        for row in rows {
+            copy.execute(
+                "INSERT INTO moderation_restriction (id, scope_id, principal_id, kind, sanitized_reason, starts_at, expires_at) \
+                 VALUES (?1, '', ?2, ?3, 'Spam', ?4, ?5)",
+                row.unwrap(),
+            )
+            .unwrap();
+        }
+    };
+
+    let moderator = Principal::new("mod-1", ["moderation.act"]);
+    for (stored, code) in [
+        ("timeout", CODE_ACCOUNT_TIMED_OUT),
+        ("ban", CODE_ACCOUNT_BANNED),
+        // Not by act: written by the subject's own form.
+        (AUTHOR_SUBJECT, CODE_ACCOUNT_BANNED),
+    ] {
+        let clear = "DELETE FROM moderation_restriction";
+        conn.lock().unwrap().execute(clear, []).unwrap();
+        if stored == AUTHOR_SUBJECT {
+            conn.lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO moderation_restriction (id, principal_id, kind, sanitized_reason, issued_by, starts_at) \
+                     VALUES ('r-1', ?1, 'ban', 'Before', 'mod-1', '2026-05-01T00:00:00.000Z')",
+                    [stored],
+                )
+                .unwrap();
+        } else {
+            svc.act(&moderator, input(stored)).await.unwrap();
+        }
+        copy_restrictions();
+        for (i, reader) in readers.iter().enumerate() {
+            for subject in [AUTHOR_SUBJECT, AUTHOR] {
+                let user = Principal::new(subject, ["posts.write"]);
+                assert_eq!(
+                    refusal(reader, user, now).await.as_deref(),
+                    Some(code),
+                    "{stored}: reader {i}: the author {subject}"
+                );
+                let agent = Principal::new("agent-1", ["posts.write"])
+                    .of_kind(PrincipalKind::Agent)
+                    .acting_for(ActingFor {
+                        kind: Some(PrincipalKind::User),
+                        subject: subject.to_owned(),
+                    });
+                assert_eq!(
+                    refusal(reader, agent, now).await.as_deref(),
+                    Some(code),
+                    "{stored}: reader {i}: an agent for the author {subject}"
+                );
+            }
+            let other = Principal::new("1JwchoUsfFfo9IGmolouwH", ["posts.write"]);
+            assert_eq!(refusal(reader, other, now).await, None, "{stored}: {i}");
+        }
+    }
+
+    // A moderator cannot restrict themselves, whose subject is base62.
+    let own = Principal::new(AUTHOR_SUBJECT, ["moderation.act"]);
+    let err = svc.act(&own, input("ban")).await.expect_err("a self-ban");
+    assert_eq!(err.code, CODE_CANNOT_RESTRICT_PEER_OR_OWNER);
+
+    drop(copy);
+    let _ = std::fs::remove_dir_all(&dir);
 }
