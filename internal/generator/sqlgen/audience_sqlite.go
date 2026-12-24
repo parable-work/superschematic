@@ -43,6 +43,11 @@ import (
 //     no change, which the update's trigger resolves, and whose own
 //     cascade then fires, as it does for a write of the row.
 //
+// A table with public: true or links (#1360) resolves as its Postgres
+// function does. With links a row's resolved columns are its parent's and its
+// own lists', so the cascade of a table that inherits from itself works each
+// row's out on the way down, in one UPDATE ... FROM the tree.
+//
 // The resolved audience is a JSON array of UUIDs in TEXT, as SQLite holds a
 // UUID[] column (sqlmigrate's sqliteType), which a read compares the caller
 // with through json_each. Each trigger reads the row it resolves as the
@@ -63,6 +68,8 @@ type sqliteAudience struct {
 	// read, on a table whose @audience lists some (#1324).
 	everyone string
 	levels   []AudienceLevel
+	// public and links are the table's (#1360).
+	public, links bool
 }
 
 func (t AudienceTrigger) sqlite(quote func(string) string) sqliteAudience {
@@ -79,10 +86,9 @@ func (t AudienceTrigger) sqlite(quote func(string) string) sqliteAudience {
 		tenantCol:          quote(ir.TenantIDColumn),
 		tenantScoped:       t.TenantScoped,
 		parentTenantScoped: t.ParentTenantScoped,
-		values:             []string{ir.AudienceEveryone, ir.AudiencePrivate, ir.AudienceNamed},
-	}
-	if t.Parent != "" {
-		a.values = append(a.values, ir.AudienceInherit)
+		values:             t.values(),
+		public:             t.Public,
+		links:              t.Links,
 	}
 	a.everyone = q(t.Everyone)
 	for _, level := range t.Levels {
@@ -100,13 +106,49 @@ func (a sqliteAudience) own(row string) string {
 // one, in order: audienceNamed's, and on a table with levels (#1324) each
 // later list's.
 func (a sqliteAudience) namedOf(row string, i int) string {
+	return a.namedAfter("", row, i)
+}
+
+// membersOf is every signed-in caller, the owner and the ids row names at
+// the i-th level or a later one (#1360).
+func (a sqliteAudience) membersOf(row string, i int) string {
+	return a.namedAfter("SELECT "+sqlutil.QuoteLiteral(ir.MembersPrincipal)+" AS value UNION ALL ", row, i)
+}
+
+// lists are the columns of the principals a row names at each level, read's
+// first.
+func (a sqliteAudience) lists() []string {
 	lists := []string{a.named}
 	for _, level := range a.levels {
 		lists = append(lists, level.Named)
 	}
+	return lists
+}
+
+// inheritedWith is parent, the resolved column of row's parent, and the ids
+// row names at the i-th level or a later one (#1360): NULL for a parent's
+// NULL, since everyone holds it already. Each is there once, in order, so
+// rows that inherit from one another settle.
+func (a sqliteAudience) inheritedWith(parent, row string, i int) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "(SELECT json_group_array(audience_member.value) FROM (SELECT %s.%s AS value WHERE %s.%s IS NOT NULL", row, a.owner, row, a.owner)
-	for _, list := range lists[i:] {
+	fmt.Fprintf(&b, "CASE WHEN %s IS NOT NULL THEN (SELECT json_group_array(audience_member.value) FROM (SELECT value FROM json_each(%s)", parent, parent)
+	for _, list := range a.lists()[i:] {
+		fmt.Fprintf(&b, " UNION SELECT value FROM json_each(COALESCE(%s.%s, '[]')) WHERE value IS NOT NULL", row, list)
+	}
+	b.WriteString(" ORDER BY value) AS audience_member) END")
+	return b.String()
+}
+
+// invalidMembers is whether NEW names ir.MembersPrincipal in a list or as
+// its owner (#1360).
+func (a sqliteAudience) invalidMembers() string {
+	return fmt.Sprintf("EXISTS (SELECT 1 FROM json_each(%s) WHERE lower(value) = %s)", a.namedOf("NEW", 0), sqlutil.QuoteLiteral(ir.MembersPrincipal))
+}
+
+func (a sqliteAudience) namedAfter(first, row string, i int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "(SELECT json_group_array(audience_member.value) FROM (%sSELECT %s.%s AS value WHERE %s.%s IS NOT NULL", first, row, a.owner, row, a.owner)
+	for _, list := range a.lists()[i:] {
 		fmt.Fprintf(&b, " UNION ALL SELECT value FROM json_each(COALESCE(%s.%s, '[]')) WHERE value IS NOT NULL", row, list)
 	}
 	b.WriteString(") AS audience_member)")
@@ -127,10 +169,22 @@ func (a sqliteAudience) levelNames() []string {
 // hold it or a later one.
 func (a sqliteAudience) resolvedLevel(row string, i int) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "CASE WHEN %s.%s = 'everyone' AND %s.%s IN (%s) THEN NULL WHEN %s.%s IN ('everyone', 'named') THEN %s",
-		row, a.audience, row, a.everyone, literals(a.levelNames()[i+1:]), row, a.audience, a.namedOf(row, i+1))
+	if a.public {
+		fmt.Fprintf(&b, "CASE WHEN %s.%s IN ('everyone', 'public') AND %s.%s IN (%s) THEN %s WHEN %s.%s IN ('everyone', 'public', 'named') THEN %s",
+			row, a.audience, row, a.everyone, literals(a.levelNames()[i+1:]), a.membersOf(row, i+1), row, a.audience, a.namedOf(row, i+1))
+	} else {
+		fmt.Fprintf(&b, "CASE WHEN %s.%s = 'everyone' AND %s.%s IN (%s) THEN NULL WHEN %s.%s IN ('everyone', 'named') THEN %s",
+			row, a.audience, row, a.everyone, literals(a.levelNames()[i+1:]), row, a.audience, a.namedOf(row, i+1))
+	}
 	if a.parent != "" {
-		fmt.Fprintf(&b, " WHEN %s.%s = 'inherit' AND %s THEN %s", row, a.audience, a.hasParent(row), a.parentColumnOf(row, a.levels[i].Effective))
+		inherited := a.parentColumnOf(row, a.levels[i].Effective)
+		if a.links {
+			inherited = a.inheritedWith(inherited, row, i+1)
+		}
+		fmt.Fprintf(&b, " WHEN %s.%s = 'inherit' AND %s THEN %s", row, a.audience, a.hasParent(row), inherited)
+	}
+	if a.links {
+		fmt.Fprintf(&b, " WHEN %s.%s = 'inherit' THEN %s", row, a.audience, a.namedOf(row, i+1))
 	}
 	fmt.Fprintf(&b, " ELSE %s END", a.own(row))
 	return b.String()
@@ -166,13 +220,22 @@ func (a sqliteAudience) hasParent(row string) string {
 	return fmt.Sprintf("%s.%s IS NOT NULL AND EXISTS (SELECT 1 FROM %s AS audience_parent WHERE %s)", row, a.parentColumn, a.parent, where)
 }
 
-// resolved is row's effective audience: NULL for everyone, else a JSON
-// array of the ids it is visible to.
+// resolved is row's effective audience: NULL for everyone, or for a public
+// row alone on a table that has them (#1360), else a JSON array of the ids
+// it is visible to.
 func (a sqliteAudience) resolved(row string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "CASE %s.%s WHEN 'everyone' THEN NULL WHEN 'private' THEN %s WHEN 'named' THEN %s", row, a.audience, a.own(row), a.namedOf(row, 0))
+	everyone := "NULL"
+	if a.public {
+		everyone = a.membersOf(row, 0) + " WHEN 'public' THEN NULL"
+	}
+	fmt.Fprintf(&b, "CASE %s.%s WHEN 'everyone' THEN %s WHEN 'private' THEN %s WHEN 'named' THEN %s", row, a.audience, everyone, a.own(row), a.namedOf(row, 0))
 	if a.parent != "" {
-		fmt.Fprintf(&b, " ELSE CASE WHEN %s THEN %s ELSE %s END END", a.hasParent(row), a.parentColumnOf(row, a.effective), a.own(row))
+		inherited, alone := a.parentColumnOf(row, a.effective), a.own(row)
+		if a.links {
+			inherited, alone = a.inheritedWith(inherited, row, 0), a.namedOf(row, 0)
+		}
+		fmt.Fprintf(&b, " ELSE CASE WHEN %s THEN %s ELSE %s END END", a.hasParent(row), inherited, alone)
 	} else {
 		fmt.Fprintf(&b, " ELSE %s END", a.own(row))
 	}
@@ -235,6 +298,10 @@ func (t AudienceTrigger) SQLiteTriggers(quote func(string) string) []SQLiteTrigg
 		refusals += fmt.Sprintf("  SELECT RAISE(ABORT, %s) WHERE %s;\n",
 			sqlutil.QuoteLiteral(fmt.Sprintf("%s.%s is none of %s", t.Table, sqlutil.Unquote(t.Everyone), strings.Join(a.levelNames(), ", "))), invalid)
 		stale += fmt.Sprintf("  OR %s\n", invalid)
+	}
+	if a.public || a.links {
+		refusals += fmt.Sprintf("  SELECT RAISE(ABORT, %s) WHERE %s;\n", sqlutil.QuoteLiteral(t.membersRefused()), a.invalidMembers())
+		stale += fmt.Sprintf("  OR %s\n", a.invalidMembers())
 	}
 	stale += fmt.Sprintf("  OR NEW.%s IS NOT %s\n", a.effective, a.resolved("NEW"))
 	for i, level := range a.levels {
@@ -315,16 +382,35 @@ func (c AudienceCascade) SQLiteTrigger(triggers []AudienceTrigger, quote func(st
 			tenantJoin = fmt.Sprintf(" AND audience_root.%s = NEW.%s", p.tenantCol, p.tenantCol)
 			tenantChild = fmt.Sprintf(" AND audience_child.%s = NEW.%s", p.tenantCol, p.tenantCol)
 		}
-		tree := fmt.Sprintf("WITH RECURSIVE audience_tree(k, g) AS (SELECT audience_child.%s, CASE WHEN %s > %s THEN audience_root.%s ELSE audience_child.%s END FROM %s AS audience_child JOIN %s AS audience_root ON audience_root.%s = NEW.%s%s WHERE audience_child.%s = NEW.%s%s AND audience_child.%s = 'inherit' UNION SELECT audience_child.%s, CASE WHEN %s > %s THEN audience_tree.g ELSE audience_child.%s END FROM %s AS audience_child JOIN audience_tree ON audience_child.%s = audience_tree.k WHERE audience_child.%s = 'inherit'%s)",
-			p.key, agentRank("audience_root."+p.effectiveAgents), agentRank("audience_child."+p.agents), p.effectiveAgents, p.agents, p.table, p.table, p.key, p.key, tenantJoin, self.parentColumn, p.key, tenantChild, p.audience,
-			p.key, agentRank("audience_tree.g"), agentRank("audience_child."+p.agents), p.agents, p.table, self.parentColumn, p.audience, tenantChild)
-		fmt.Fprintf(&b, "  UPDATE %s SET ", p.table)
-		for _, column := range p.effectives() {
-			fmt.Fprintf(&b, "%s = (SELECT audience_root.%s FROM %s AS audience_root WHERE audience_root.%s = NEW.%s),\n    ", column, column, p.table, p.key, p.key)
+		// treeOf is the tree with columns beside each row's key and agent
+		// access, whose values under the root and below are given.
+		treeOf := func(columns, fromRoot, fromTree string) string {
+			return fmt.Sprintf("WITH RECURSIVE audience_tree(k, g%s) AS (SELECT audience_child.%s, CASE WHEN %s > %s THEN audience_root.%s ELSE audience_child.%s END%s FROM %s AS audience_child JOIN %s AS audience_root ON audience_root.%s = NEW.%s%s WHERE audience_child.%s = NEW.%s%s AND audience_child.%s = 'inherit' UNION SELECT audience_child.%s, CASE WHEN %s > %s THEN audience_tree.g ELSE audience_child.%s END%s FROM %s AS audience_child JOIN audience_tree ON audience_child.%s = audience_tree.k WHERE audience_child.%s = 'inherit'%s)",
+				columns, p.key, agentRank("audience_root."+p.effectiveAgents), agentRank("audience_child."+p.agents), p.effectiveAgents, p.agents, fromRoot, p.table, p.table, p.key, p.key, tenantJoin, self.parentColumn, p.key, tenantChild, p.audience,
+				p.key, agentRank("audience_tree.g"), agentRank("audience_child."+p.agents), p.agents, fromTree, p.table, self.parentColumn, p.audience, tenantChild)
 		}
-		fmt.Fprintf(&b, "%s = (%s SELECT g FROM audience_tree WHERE audience_tree.k = %s.%s ORDER BY %s DESC LIMIT 1)\n    WHERE %s.%s IN (%s SELECT k FROM audience_tree);\n",
-			p.effectiveAgents, tree, p.table, p.key, agentRank("g"),
-			p.table, p.key, tree)
+		tree := treeOf("", "", "")
+		if p.links {
+			// Each row's own lists join its parent's on the way down (#1360).
+			var columns, fromRoot, fromTree, set strings.Builder
+			for i, column := range p.effectives() {
+				name := fmt.Sprintf("e%d", i)
+				fmt.Fprintf(&columns, ", %s", name)
+				fmt.Fprintf(&fromRoot, ", %s", p.inheritedWith("audience_root."+column, "audience_child", i))
+				fmt.Fprintf(&fromTree, ", %s", p.inheritedWith("audience_tree."+name, "audience_child", i))
+				fmt.Fprintf(&set, "%s = audience_below.%s, ", column, name)
+			}
+			fmt.Fprintf(&b, "  UPDATE %s SET %s%s = audience_below.g\n    FROM (%s SELECT * FROM audience_tree) AS audience_below WHERE %s.%s = audience_below.k;\n",
+				p.table, set.String(), p.effectiveAgents, treeOf(columns.String(), fromRoot.String(), fromTree.String()), p.table, p.key)
+		} else {
+			fmt.Fprintf(&b, "  UPDATE %s SET ", p.table)
+			for _, column := range p.effectives() {
+				fmt.Fprintf(&b, "%s = (SELECT audience_root.%s FROM %s AS audience_root WHERE audience_root.%s = NEW.%s),\n    ", column, column, p.table, p.key, p.key)
+			}
+			fmt.Fprintf(&b, "%s = (%s SELECT g FROM audience_tree WHERE audience_tree.k = %s.%s ORDER BY %s DESC LIMIT 1)\n    WHERE %s.%s IN (%s SELECT k FROM audience_tree);\n",
+				p.effectiveAgents, tree, p.table, p.key, agentRank("g"),
+				p.table, p.key, tree)
+		}
 		below = func(fk string) string {
 			return fmt.Sprintf("(%s = NEW.%s OR %s IN (%s SELECT k FROM audience_tree))", fk, p.key, fk, tree)
 		}

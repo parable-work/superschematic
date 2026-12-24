@@ -1,0 +1,463 @@
+package sqlmigrate
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
+)
+
+// plBuildRow is one row of the truth table: a folder, or a document in one.
+type plBuildRow struct {
+	table, id, parent, audience, everyone, owner string
+	// lists are the principals the row names at read, comment and edit.
+	lists [3][]string
+}
+
+var plBuildLevels = []string{"read", "comment", "edit"}
+
+// plBuildCaller is a kind of caller: the ids of its audience, and whether a
+// null of a table without public rows is for it.
+type plBuildCaller struct {
+	kind string
+	ids  []string
+	// signedIn is a caller who is no guest, no link alone and not nobody;
+	// nobody is a request with no caller.
+	signedIn, nobody bool
+}
+
+// plBuildWorld is the reference: what the rows' audiences say in the words
+// of the contract (#1360), worked out with no resolved column.
+type plBuildWorld struct {
+	public, links bool
+	rows          map[string]*plBuildRow
+	order         []string
+}
+
+// may is whether caller holds the level-th level of the row id.
+func (w *plBuildWorld) may(caller plBuildCaller, id string, level int) bool {
+	r := w.rows[id]
+	if !w.public && w.everyones(id, level) {
+		return caller.signedIn || caller.nobody
+	}
+	owns := slices.Contains(caller.ids, r.owner)
+	listed := false
+	for _, list := range r.lists[level:] {
+		for _, principal := range list {
+			listed = listed || slices.Contains(caller.ids, principal)
+		}
+	}
+	open := level <= slices.Index(plBuildLevels, r.everyone)
+	switch r.audience {
+	case "public":
+		return level == 0 || open && caller.signedIn || owns || listed
+	case "everyone":
+		return open && caller.signedIn || owns || listed
+	case "private":
+		return owns
+	case "named":
+		return owns || listed
+	}
+	if w.rows[r.parent] == nil {
+		return owns || w.links && listed
+	}
+	return w.may(caller, r.parent, level) || w.links && listed
+}
+
+// everyones is whether a row of a table without public rows is everyone's
+// at a level. Such a row keeps no list, so a guest or a link it names is
+// not told from any other, and reads it no more than they do; whoever
+// signs in, or asks with no caller, does.
+func (w *plBuildWorld) everyones(id string, level int) bool {
+	r := w.rows[id]
+	if r == nil {
+		return false
+	}
+	return r.audience == "everyone" && level <= slices.Index(plBuildLevels, r.everyone) ||
+		r.audience == "inherit" && w.everyones(r.parent, level)
+}
+
+// reads is what a read's one condition makes of a resolved column:
+// the caller is in the list, or the column is null and stands for them.
+func (w *plBuildWorld) reads(caller plBuildCaller, resolved string) bool {
+	if resolved == "NULL" {
+		return w.public || caller.signedIn || caller.nobody
+	}
+	ids := caller.ids
+	if caller.signedIn && w.public {
+		ids = append(slices.Clone(ids), ir.MembersPrincipal)
+	}
+	return slices.ContainsFunc(strings.Split(resolved, ","), func(id string) bool { return slices.Contains(ids, id) })
+}
+
+func (w *plBuildWorld) add(r *plBuildRow) {
+	w.rows[r.id] = r
+	w.order = append(w.order, r.id)
+}
+
+// callers are every kind of caller of the row id: its owner, each principal
+// it and those it inherits from name at each level, a signed-in stranger, a
+// guest, a guest and a link a list names, a link alone and nobody.
+func (w *plBuildWorld) callers(id string) []plBuildCaller {
+	callers := []plBuildCaller{
+		{kind: "a signed-in stranger", ids: []string{plBuildID("a", 1)}, signedIn: true},
+		{kind: "a guest", ids: []string{plBuildID("a", 2)}},
+		{kind: "a link alone", ids: []string{plBuildID("a", 3)}},
+		{kind: "nobody", nobody: true},
+	}
+	for at := w.rows[id]; at != nil; at = w.rows[at.parent] {
+		callers = append(callers, plBuildCaller{kind: "the owner of " + at.id, ids: []string{at.owner}, signedIn: true})
+		for i, list := range at.lists {
+			for _, principal := range list {
+				callers = append(callers,
+					plBuildCaller{kind: "whom " + at.id + " names at " + plBuildLevels[i], ids: []string{principal}, signedIn: true},
+					plBuildCaller{kind: "a guest or a link " + at.id + " names at " + plBuildLevels[i], ids: []string{principal}})
+			}
+		}
+	}
+	return callers
+}
+
+func plBuildID(kind string, n int) string {
+	return fmt.Sprintf("%s0000000-0000-4000-8000-%012d", kind, n)
+}
+
+// plBuildTable is every audience a row can have: each value, at each level
+// everyone may hold, at the top and below each of the others, in a folder
+// and in a document, and two levels further down.
+func plBuildTable(public, links bool) *plBuildWorld {
+	w := &plBuildWorld{public: public, links: links, rows: map[string]*plBuildRow{}}
+	values := []string{"everyone", "private", "named", "inherit"}
+	if public {
+		values = append(values, "public")
+	}
+	n := 0
+	row := func(table, parent, audience, everyone string) string {
+		n++
+		r := &plBuildRow{table: table, id: plBuildID("1", n), parent: parent, audience: audience, everyone: everyone, owner: plBuildID("2", n)}
+		for i := range r.lists {
+			r.lists[i] = []string{plBuildID(fmt.Sprint(3+i), n)}
+		}
+		w.add(r)
+		return r.id
+	}
+	var tops []string
+	for _, audience := range values {
+		for _, everyone := range plBuildLevels {
+			tops = append(tops, row("folder", "", audience, everyone))
+		}
+	}
+	for _, top := range tops {
+		for _, audience := range values {
+			row("document", top, audience, "comment")
+			below := row("folder", top, audience, "edit")
+			if audience == "inherit" {
+				row("document", row("folder", below, "inherit", "read"), "inherit", "read")
+			}
+		}
+	}
+	return w
+}
+
+func plBuildList(dialect Dialect, ids []string) string {
+	if dialect == SQLite {
+		if len(ids) == 0 {
+			return "'[]'"
+		}
+		return `'["` + strings.Join(ids, `","`) + `"]'`
+	}
+	return "'{" + strings.Join(ids, ",") + "}'"
+}
+
+func plBuildText(value string) string {
+	if value == "" {
+		return "NULL"
+	}
+	return "'" + value + "'"
+}
+
+func (r *plBuildRow) columns(dialect Dialect) map[string]string {
+	parent := map[string]string{"folder": "parent_id", "document": "folder_id"}[r.table]
+	return map[string]string{
+		parent: plBuildText(r.parent), "audience": plBuildText(r.audience), "audience_everyone": plBuildText(r.everyone), "created_by": plBuildText(r.owner),
+		"audience_named": plBuildList(dialect, r.lists[0]), "audience_comment": plBuildList(dialect, r.lists[1]), "audience_edit": plBuildList(dialect, r.lists[2]),
+	}
+}
+
+func (r *plBuildRow) insert(dialect Dialect) string {
+	names, values := []string{"id"}, []string{plBuildText(r.id)}
+	if r.table == "folder" {
+		names, values = append(names, "name"), append(values, "'f'")
+	} else {
+		names, values = append(names, "title"), append(values, "'d'")
+	}
+	columns := r.columns(dialect)
+	for _, name := range plBuildSorted(columns) {
+		names, values = append(names, name), append(values, columns[name])
+	}
+	return fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s);\n", r.table, strings.Join(names, ", "), strings.Join(values, ", "))
+}
+
+func (r *plBuildRow) update(dialect Dialect) string {
+	columns := r.columns(dialect)
+	var set []string
+	for _, name := range plBuildSorted(columns) {
+		set = append(set, name+" = "+columns[name])
+	}
+	return fmt.Sprintf("UPDATE %s SET %s WHERE id = %s;\n", r.table, strings.Join(set, ", "), plBuildText(r.id))
+}
+
+func plBuildSorted(columns map[string]string) []string {
+	names := make([]string, 0, len(columns))
+	for name := range columns {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// plBuildResolved reads every row's resolved columns: its id, and for each
+// level the ids that hold it, or NULL.
+func plBuildResolved(dialect Dialect) string {
+	list := func(column string) string {
+		if dialect == SQLite {
+			return fmt.Sprintf("CASE WHEN %s IS NULL THEN 'NULL' ELSE COALESCE((SELECT group_concat(value, ',') FROM json_each(%s)), '') END", column, column)
+		}
+		return fmt.Sprintf("CASE WHEN %s IS NULL THEN 'NULL' ELSE array_to_string(%s, ',') END", column, column)
+	}
+	var selects []string
+	for _, table := range []string{"folder", "document"} {
+		selects = append(selects, fmt.Sprintf("SELECT id, %s, %s, %s FROM %s", list("effective_audience"), list("effective_comment"), list("effective_edit"), table))
+	}
+	return strings.Join(selects, " UNION ALL ") + ";"
+}
+
+// check holds the resolved columns answer to the reference, for every row,
+// level and kind of caller.
+func (w *plBuildWorld) check(t *testing.T, when, answer string) {
+	t.Helper()
+	resolved := map[string][]string{}
+	for _, line := range strings.Split(answer, "\n") {
+		if parts := strings.Split(line, "|"); len(parts) == 4 {
+			resolved[parts[0]] = parts[1:]
+		} else {
+			t.Fatalf("%s: %s", when, line)
+		}
+	}
+	checked, wrong := 0, 0
+	for _, id := range w.order {
+		row := resolved[id]
+		if row == nil {
+			t.Fatalf("%s: no row %s", when, id)
+		}
+		for level, name := range plBuildLevels {
+			if row[level] == "NULL" && w.public && level > 0 {
+				t.Errorf("%s: %s of %s is null, which only read of a public row is", when, name, id)
+			}
+			for _, caller := range w.callers(id) {
+				checked++
+				if got, want := w.reads(caller, row[level]), w.may(caller, id, level); got != want {
+					if wrong++; wrong <= 10 {
+						r := w.rows[id]
+						t.Errorf("%s: %s may %s the %s %s (%s, everyone %s, in %s): %v, want %v; resolved %s", when, caller.kind, name, r.table, id, r.audience, r.everyone, r.parent, got, want, row[level])
+					}
+				}
+			}
+		}
+	}
+	if wrong > 10 {
+		t.Errorf("%s: %d more", when, wrong-10)
+	}
+	if checked < 1000 {
+		t.Errorf("%s: %d cases checked", when, checked)
+	}
+}
+
+// plBuildLevelsModel is fixture-audience-levels-db with public and links on
+// or off for its folders and documents.
+func plBuildLevelsModel(t *testing.T, dialect Dialect, public, links bool) *Model {
+	t.Helper()
+	schema, err := loader.LoadService("../loader/tsreader/testdata/services/fixture-audience-levels-db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Folder", "Document"} {
+		audience := *schema.Types[name].Audience
+		audience.Public = public
+		if links {
+			audience.Links = "ShareLink"
+		}
+		schema.Types[name].Audience = &audience
+	}
+	model, err := BuildModel(schema, sqlgen.Options{SchemaName: schema.Name}, dialect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return model
+}
+
+// TestPlBuildAudienceTruthTable holds the resolved audience of every value,
+// level and parent, with public rows and links on and off, to what the
+// contract says each kind of caller may do (#1360), on both dialects: as
+// the rows are inserted, after the ones at the top change under those that
+// inherit from them, and after rows move, lose a parent and lose their
+// lists.
+func TestPlBuildAudienceTruthTable(t *testing.T) {
+	for _, dialect := range []Dialect{SQLite, Postgres} {
+		for _, public := range []bool{false, true} {
+			for _, links := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/public=%v/links=%v", dialect, public, links), func(t *testing.T) {
+					create, err := CreateSQL(plBuildLevelsModel(t, dialect, public, links))
+					if err != nil {
+						t.Fatal(err)
+					}
+					w := plBuildTable(public, links)
+					resolved := plBuildResolved(dialect)
+					var seed strings.Builder
+					for _, id := range w.order {
+						seed.WriteString(w.rows[id].insert(dialect))
+					}
+					scripts := []string{seed.String() + resolved}
+
+					// Each change is made in the reference and in the script,
+					// and the whole table judged after it.
+					var worlds []*plBuildWorld
+					var whens []string
+					change := func(when string, edit func(next *plBuildWorld) (sql string)) {
+						last := w
+						if len(worlds) > 0 {
+							last = worlds[len(worlds)-1]
+						}
+						next := last.clone()
+						scripts = append(scripts, edit(next)+resolved)
+						worlds, whens = append(worlds, next), append(whens, when)
+					}
+					var tops []string
+					for _, id := range w.order {
+						if w.rows[id].parent == "" {
+							tops = append(tops, id)
+						}
+					}
+					// Every top row takes the audience of the next one.
+					for turn := range 3 {
+						change(fmt.Sprintf("the tops change, %d", turn+1), func(next *plBuildWorld) string {
+							var sql strings.Builder
+							was := next.clone()
+							for i, id := range tops {
+								from := was.rows[tops[(i+4*turn+5)%len(tops)]]
+								r := next.rows[id]
+								r.audience, r.everyone = from.audience, from.everyone
+								r.lists[1] = append(slices.Clone(r.lists[1]), plBuildID("6", turn*100+i+1))
+								sql.WriteString(r.update(dialect))
+							}
+							return sql.String()
+						})
+					}
+					change("rows move under another top", func(next *plBuildWorld) string {
+						var sql strings.Builder
+						for i, id := range next.order {
+							if r := next.rows[id]; slices.Contains(tops, r.parent) {
+								r.parent = tops[(slices.Index(tops, r.parent)+1+i%3)%len(tops)]
+								sql.WriteString(r.update(dialect))
+							}
+						}
+						return sql.String()
+					})
+					change("lists are emptied", func(next *plBuildWorld) string {
+						var sql strings.Builder
+						for i, id := range next.order {
+							if r := next.rows[id]; i%2 == 0 {
+								r.lists = [3][]string{}
+								sql.WriteString(r.update(dialect))
+							}
+						}
+						return sql.String()
+					})
+					change("parents are deleted", func(next *plBuildWorld) string {
+						var sql strings.Builder
+						for i, id := range tops {
+							if i%2 == 0 {
+								continue
+							}
+							fmt.Fprintf(&sql, "DELETE FROM folder WHERE id = '%s';\n", id)
+							delete(next.rows, id)
+							next.order = slices.DeleteFunc(next.order, func(other string) bool { return other == id })
+							for _, r := range next.rows {
+								if r.parent == id {
+									r.parent = ""
+								}
+							}
+						}
+						return sql.String()
+					})
+					answers := plBuildScripts(t, dialect, create, scripts)
+					w.check(t, "inserted", answers[0])
+					for i, world := range worlds {
+						world.check(t, whens[i], answers[i+1])
+					}
+				})
+			}
+		}
+	}
+}
+
+func (w *plBuildWorld) clone() *plBuildWorld {
+	next := &plBuildWorld{public: w.public, links: w.links, rows: map[string]*plBuildRow{}, order: slices.Clone(w.order)}
+	for id, r := range w.rows {
+		copied := *r
+		next.rows[id] = &copied
+	}
+	return next
+}
+
+// TestPlBuildAudienceRefusals: a table with public rows or links takes the
+// reserved principal in no list and as no owner, in an insert or an update,
+// and one without public rows takes no row that says it is public.
+func TestPlBuildAudienceRefusals(t *testing.T) {
+	for _, dialect := range []Dialect{SQLite, Postgres} {
+		for _, public := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/public=%v", dialect, public), func(t *testing.T) {
+				create, err := CreateSQL(plBuildLevelsModel(t, dialect, public, true))
+				if err != nil {
+					t.Fatal(err)
+				}
+				row := func(n int) *plBuildRow {
+					return &plBuildRow{table: "folder", id: plBuildID("1", n), audience: "private", everyone: "read", owner: plBuildID("2", n)}
+				}
+				good := row(1)
+				scripts := []string{good.insert(dialect) + "SELECT count(*) FROM folder;"}
+				wants := []string{"1"}
+				refused := func(sql, want string) { scripts, wants = append(scripts, sql), append(wants, want) }
+				members := "names " + ir.MembersPrincipal + " in a list or as its owner"
+				for level := range plBuildLevels {
+					bad := row(10 + level)
+					bad.lists[level] = []string{plBuildID("3", 1), ir.MembersPrincipal}
+					refused(bad.insert(dialect), members)
+					bad.id = good.id
+					refused(bad.update(dialect), members)
+				}
+				owned := row(20)
+				owned.owner = ir.MembersPrincipal
+				refused(owned.insert(dialect), members)
+				upper := row(21)
+				upper.lists[0] = []string{strings.ToUpper(ir.MembersPrincipal)}
+				refused(upper.insert(dialect), members)
+				if !public {
+					open := row(22)
+					open.audience = "public"
+					refused(open.insert(dialect), "folder.audience is none of everyone, private, named, inherit")
+				}
+				refused("SELECT count(*) FROM folder;", "1")
+				for i, answer := range plBuildScripts(t, dialect, create, scripts) {
+					if ok := strings.Contains(answer, wants[i]) && strings.HasPrefix(answer, "ERROR") == (len(wants[i]) > 1); !ok {
+						t.Errorf("script %d answered %q, want %q\n%s", i+1, answer, wants[i], scripts[i])
+					}
+				}
+			})
+		}
+	}
+}
