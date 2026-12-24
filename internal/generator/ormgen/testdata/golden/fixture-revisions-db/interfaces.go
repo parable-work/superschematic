@@ -318,6 +318,16 @@ func (noOpNoteRevisionsOperations) GetRevision(_ context.Context, _ types.Identi
 	return none, ErrNotFound
 }
 
+func (noOpNoteRevisionsOperations) NameRevision(_ context.Context, _ types.IdentityUUID, _ NoteRevisionsNameRevisionParams) (*NoteRevisionsNameRevisionResult, error) {
+	var none *NoteRevisionsNameRevisionResult
+	return none, ErrNotFound
+}
+
+func (noOpNoteRevisionsOperations) RestoreRevision(_ context.Context, _ types.IdentityUUID, _ NoteRevisionsRestoreRevisionParams) (*NoteRevisionsRestoreRevisionResult, error) {
+	var none *NoteRevisionsRestoreRevisionResult
+	return none, ErrNotFound
+}
+
 func (noOpNoteRevisionsOperations) Propose(_ context.Context, _ types.IdentityUUID, _ NoteRevisionsProposeParams) (*NoteRevisionsProposeResult, error) {
 	var none *NoteRevisionsProposeResult
 	return none, ErrNotFound
@@ -437,6 +447,16 @@ func (noOpPolicyRevisionsOperations) ListRevisions(_ context.Context, _ types.Id
 
 func (noOpPolicyRevisionsOperations) GetRevision(_ context.Context, _ types.IdentityUUID, _ PolicyRevisionsGetRevisionParams) (*PolicyRevisionsGetRevisionResult, error) {
 	var none *PolicyRevisionsGetRevisionResult
+	return none, ErrNotFound
+}
+
+func (noOpPolicyRevisionsOperations) NameRevision(_ context.Context, _ types.IdentityUUID, _ PolicyRevisionsNameRevisionParams) (*PolicyRevisionsNameRevisionResult, error) {
+	var none *PolicyRevisionsNameRevisionResult
+	return none, ErrNotFound
+}
+
+func (noOpPolicyRevisionsOperations) RestoreRevision(_ context.Context, _ types.IdentityUUID, _ PolicyRevisionsRestoreRevisionParams) (*PolicyRevisionsRestoreRevisionResult, error) {
+	var none *PolicyRevisionsRestoreRevisionResult
 	return none, ErrNotFound
 }
 
