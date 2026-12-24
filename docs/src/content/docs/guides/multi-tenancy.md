@@ -372,9 +372,11 @@ SQLite has no Row Level Security, so there the predicates are all that keeps
 one tenant's rows from another. On a SQLite file the Rust runtime's own
 statements name the tenant themselves, with the same answers: a caller's
 teams, restrictions and grants, the access log's entry, and the calendar's
-routes, MCP tool and occurrences. `SqliteModerationService` runs a report, the
-queue and a decision in the tenant `TenantLayer` or `scope_tenant` set, and
-answers 403 with none; it tells a tenant's table by its `tenant_id` column.
+routes, MCP tool and occurrences. The search route, its MCP tool and the list
+of active grants run in that tenant too, and refuse a request with none.
+`SqliteModerationService` runs a report, the queue and a decision in the
+tenant `TenantLayer` or `scope_tenant` set, and answers 403 with none; it
+tells a tenant's table by its `tenant_id` column.
 `PostgresModerationService` does the same on Postgres, where its statements
 name the tenant beside the policies.
 

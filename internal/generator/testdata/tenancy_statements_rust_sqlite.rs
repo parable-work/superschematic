@@ -3,7 +3,8 @@
 //! over tenant-requests-db, each of whose tables is a Workspace's: what it
 //! reads while it authenticates a request (teams, #735, restrictions, #931,
 //! and grants, D156), the access log it records the call in, and what the
-//! calendar's routes and MCP tool serve (D152). SQLite has no row-level
+//! calendar's routes and MCP tool (D152), the search route and its MCP tool
+//! (D155) and the active grants' route (#735) serve. SQLite has no row-level
 //! security, so a statement that names no tenant answers one tenant's rows
 //! to another. tenancy_statements_rust.rs holds the same on Postgres.
 
@@ -15,6 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::body::Body;
 use axum::Router;
 use http_body_util::BodyExt;
+use runtime::access::routes::{AccessGrantsOperation, AccessGrantsQuery};
 use runtime::access::sqlite::{access_log_of, issue_grant, GrantAuthenticator};
 use runtime::access::teams::sqlite::SqliteTeams;
 use runtime::access::{EndsWhen, IssueGrant, Logged, TeamAuthenticator};
@@ -23,6 +25,8 @@ use runtime::moderation::sqlite::{SqliteRestrictions, SqliteTableRestrictions};
 use runtime::moderation::{AuthenticatorOptions, ModerationAuthenticator, RestrictionReader};
 use runtime::orm::calendar::sqlite::{calendar_routes, CalendarRoutes, CalendarTool};
 use runtime::orm::calendar::{iso, CalendarOptions};
+use runtime::orm::search_tables::sqlite::{index_search, search_routes, SearchRoutes, SearchTool};
+use runtime::orm::search_tables::{SearchIndexing, SearchOptions};
 use runtime::orm::sqlite::{rusqlite, Database, Repositories, Tables};
 use runtime::orm::Values;
 use runtime::tenancy::{scope_tenant, tenant_layer, TenantContext, TenantResolutionConfig};
@@ -253,13 +257,20 @@ async fn a_call_is_recorded_in_its_tenant() {
     assert_eq!(rows, [(ALPHA.to_owned(), "getMeeting".to_owned())]);
 }
 
+/// The routes as alpha.test and beta.test serve them, each its tenant's; any
+/// other host reaches them with no tenant.
+fn by_host(routes: Router) -> Router {
+    let hosts = HashMap::from([("alpha.test".to_owned(), ALPHA.to_owned()), ("beta.test".to_owned(), BETA.to_owned())]);
+    routes.layer(tenant_layer(TenantResolutionConfig::host(Arc::new(hosts)).with_fail_closed_on_unknown_host(false)))
+}
+
 /// The calendar's window: the 45 days from now.
 fn window() -> (i64, i64) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
     (now, now + 45 * 86_400_000)
 }
 
-/// An answer of the calendar's routes to a call `who` makes of `host`: its
+/// An answer of a router's routes to a call `who` makes of `host`: its
 /// status and its text.
 async fn call(router: &Router, host: &str, method: &str, path: &str, who: Option<&str>, body: Option<Value>) -> (u16, String) {
     let mut request = http::Request::builder().method(method).uri(path).header(http::header::HOST, host);
@@ -278,10 +289,7 @@ async fn the_calendars_routes_are_the_tenants() {
     case("the calendar's routes on SQLite serve the request's tenant, and a feed in its own tenant alone");
     let file = File::open();
     file.calendar();
-    let hosts = HashMap::from([("alpha.test".to_owned(), ALPHA.to_owned()), ("beta.test".to_owned(), BETA.to_owned())]);
-    // A host of no tenant reaches the routes with none.
-    let tenants = TenantResolutionConfig::host(Arc::new(hosts)).with_fail_closed_on_unknown_host(false);
-    let router = calendar_routes(CalendarRoutes::new(file.tables.clone(), Arc::new(Callers))).layer(tenant_layer(tenants));
+    let router = by_host(calendar_routes(CalendarRoutes::new(file.tables.clone(), Arc::new(Callers))));
     let (from, to) = window();
     let read = format!("/api/calendar?from={from}&to={to}");
     for (host, own, other) in [("alpha.test", "Alpha's review", "Beta's review"), ("beta.test", "Beta's review", "Alpha's review")] {
@@ -339,4 +347,113 @@ async fn the_calendars_tool_is_the_tenants() {
     if let Ok(CallOutcome::Result(calendar)) = tool.call(&ada, &arguments).await {
         assert_eq!(calendar["entries"], json!([]));
     }
+}
+
+/// What a search route's answer or a tool's result holds: each hit's title,
+/// and how many there are.
+fn hits(found: &Value) -> (Vec<&str>, u64) {
+    let titles = found["items"].as_array().unwrap().iter().map(|item| item["title"].as_str().unwrap()).collect();
+    (titles, found["total"].as_u64().unwrap())
+}
+
+#[tokio::test]
+async fn a_search_is_the_tenants() {
+    case("the search route and its MCP tool on SQLite find the request's tenant's rows alone");
+    let file = File::open();
+    let options = SearchOptions::default();
+    for (tenant, title) in [(ALPHA, "Alpha's review"), (BETA, "Beta's review")] {
+        let key = file.create(tenant, "Memo", json!({ "title": title, "owner": ADA }));
+        let message = SearchIndexing { source_table: "Memo".to_owned(), source_key: key };
+        file.tables.database().write(|connection| index_search(connection, types::orm::sqlite_definition()?, &message, &options)).unwrap();
+    }
+    let routes = || SearchRoutes::new(file.tables.clone(), Arc::new(Callers));
+    let tool = SearchTool { tables: file.tables.clone(), options: options.clone() };
+    let ada = Principal::new(ADA, Vec::<String>::new());
+    let arguments = json!({ "q": "review" }).as_object().unwrap().clone();
+    let path = "/api/search?q=review";
+    for (host, tenant, title) in [("alpha.test", ALPHA, "Alpha's review"), ("beta.test", BETA, "Beta's review")] {
+        let within = TenantContext::for_test(tenant, None);
+        // The tenant on the request, or the task's, for one made in process
+        // that carries none.
+        let router = by_host(search_routes(routes()));
+        let on_task = search_routes(routes());
+        for (status, text) in [
+            call(&router, host, "GET", path, Some(ADA), None).await,
+            scope_tenant(within.clone(), call(&on_task, "other.test", "GET", path, Some(ADA), None)).await,
+        ] {
+            assert_eq!(status, 200, "{text}");
+            assert_eq!(hits(&serde_json::from_str::<Value>(&text).unwrap()["data"]), (vec![title], 1));
+        }
+        let outcome = scope_tenant(within, tool.call(&ada, &arguments)).await.unwrap();
+        let CallOutcome::Result(found) = outcome else { panic!("the tool refused its arguments") };
+        assert_eq!(hits(&found), (vec![title], 1));
+    }
+    // With no tenant, no tenant's: the search is refused.
+    let (status, text) = call(&by_host(search_routes(routes())), "other.test", "GET", path, Some(ADA), None).await;
+    assert_eq!(status, 403, "{text}");
+    assert!(tool.call(&ada, &arguments).await.is_err());
+}
+
+#[tokio::test]
+async fn the_active_grants_are_the_tenants() {
+    case("the active grants' route on SQLite lists the request's tenant's grants alone");
+    let file = File::open();
+    file.create(ALPHA, "Role", json!({ "name": "viewer", "permissions": ["memos.read"] }));
+    // Ada's memo in alpha, Ben's in beta, and the party's grant of each,
+    // which ends with its target's state, read by the list.
+    let shared = |tenant: &str, owner: &str| {
+        let memo = file.create(tenant, "Memo", json!({ "title": "Review", "owner": owner }));
+        let input = IssueGrant {
+            holder: PARTY.to_owned(),
+            holder_kind: PrincipalKind::Party,
+            role: "viewer".to_owned(),
+            target_type: "Memo".to_owned(),
+            target_id: memo.clone(),
+            starts_at: None,
+            ends_at: None,
+            ends_when: Some(EndsWhen { field: "title".to_owned(), state: "Closed".to_owned() }),
+        };
+        let issued = file.write(tenant, |r| issue_grant(r, &input));
+        (memo, issued.grant["id"].as_str().unwrap().to_owned())
+    };
+    let (alpha, on_alpha) = shared(ALPHA, ADA);
+    let (beta, on_beta) = shared(BETA, BEN);
+
+    let route = AccessGrantsOperation::new("access.admin", &[("Memo", "owner")]);
+    let query = |holder: Option<&str>, table: Option<&str>, key: Option<&str>| {
+        AccessGrantsQuery::new(holder.as_ref(), table.as_ref(), key.as_ref()).unwrap()
+    };
+    let every = || query(None, None, None);
+    let of_target = |key: &str| query(None, Some("Memo"), Some(key));
+    let of_party = || query(Some(PARTY), None, None);
+    let listed = async |tenant: Option<&str>, principal: Principal, query: AccessGrantsQuery| -> Result<Vec<String>, u16> {
+        let read = file.tables.active_grants_route(route, Some(principal), query);
+        let answer = match tenant {
+            Some(tenant) => scope_tenant(TenantContext::for_test(tenant, None), read).await,
+            None => read.await,
+        };
+        answer
+            .map(|grants| grants.as_array().unwrap().iter().map(|grant| grant["id"].as_str().unwrap().to_owned()).collect())
+            .map_err(|err| err.status.as_u16())
+    };
+    let administrator = || Principal::new(ADA, ["access.admin"]);
+    let user = |who: &str| Principal::new(who, Vec::<String>::new());
+    let party = || Principal::new(PARTY, Vec::<String>::new()).of_kind(PrincipalKind::Party);
+    for (tenant, elsewhere, own, target, other, owner) in [(ALPHA, BETA, &on_alpha, &alpha, &beta, ADA), (BETA, ALPHA, &on_beta, &beta, &alpha, BEN)] {
+        let own = Ok(vec![own.clone()]);
+        assert_eq!(listed(Some(tenant), administrator(), every()).await, own);
+        assert_eq!(listed(Some(tenant), administrator(), of_target(other)).await, Ok(Vec::new()));
+        assert_eq!(listed(Some(tenant), party(), of_party()).await, own);
+        // A row's owner lists its grants, in the row's tenant alone.
+        assert_eq!(listed(Some(tenant), user(owner), of_target(target)).await, own);
+        assert_eq!(listed(Some(elsewhere), user(owner), of_target(target)).await, Err(403));
+        // Tables scoped to a tenant list its grants, with no task's.
+        let scoped = file.tables.in_tenant(TenantContext::for_test(tenant, None));
+        let grants = scoped.active_grants_route(route, Some(administrator()), every()).await.unwrap();
+        assert_eq!(grants.as_array().unwrap().len(), 1);
+    }
+    // With no tenant, no tenant's: the list is refused.
+    assert_eq!(listed(None, administrator(), every()).await, Err(403));
+    assert_eq!(listed(None, party(), of_party()).await, Err(403));
+    assert_eq!(listed(None, user(ADA), of_target(&alpha)).await, Err(403));
 }
