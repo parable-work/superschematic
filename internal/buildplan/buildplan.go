@@ -34,6 +34,9 @@ type reference struct {
 	// name is the service named.
 	name string
 
+	// importAlias is non-empty when the reference points into [imports.<alias>].
+	importAlias string
+
 	// field is the config key that names it: dependencies, authDb, calls,
 	// buckets, memoryStores or rateLimitStore.
 	field string
@@ -50,28 +53,28 @@ type reference struct {
 func (s Service) references() []reference {
 	refs := make([]reference, 0, len(s.Config.Dependencies))
 	for _, dep := range s.Config.Dependencies {
-		refs = append(refs, reference{name: dep.Name, field: "dependencies", kind: dep.Kind})
+		refs = append(refs, reference{name: dep.Name, importAlias: dep.Import, field: "dependencies", kind: dep.Kind})
 	}
 	if s.Config.AuthDB != "" {
 		refs = append(refs, reference{name: s.Config.AuthDB, field: "authDb", kind: s.Config.AuthDBKind})
 	}
 	for _, call := range s.Config.Calls {
-		refs = append(refs, reference{name: call.Name, field: "calls", kind: call.Kind})
+		refs = append(refs, reference{name: call.Name, importAlias: call.Import, field: "calls", kind: call.Kind})
 	}
 	// A Bucket service builds nothing, so the reference orders no build
 	// step (buildDependencyNames); it checks the handle's kind and keeps
 	// the bucket in the closure `build --with-deps` builds (D54).
 	for _, bucket := range s.Config.Buckets {
-		refs = append(refs, reference{name: bucket.Name, field: "buckets", kind: bucket.Kind})
+		refs = append(refs, reference{name: bucket.Name, importAlias: bucket.Import, field: "buckets", kind: bucket.Kind})
 	}
 	// A MemoryStore service builds its definitions, which the API's
 	// implementation imports, so each orders a build step, as a
 	// dependency does (D75).
 	for _, store := range s.Config.MemoryStores {
-		refs = append(refs, reference{name: store.Name, field: "memoryStores", kind: store.Kind})
+		refs = append(refs, reference{name: store.Name, importAlias: store.Import, field: "memoryStores", kind: store.Kind})
 	}
 	if store := s.Config.RateLimitStore; store != nil {
-		refs = append(refs, reference{name: store.Name, field: "rateLimitStore", kind: store.Kind})
+		refs = append(refs, reference{name: store.Name, importAlias: store.Import, field: "rateLimitStore", kind: store.Kind})
 	}
 	return refs
 }
@@ -398,7 +401,11 @@ func Closure(services []Service, root string) ([]Service, error) {
 	for len(pending) > 0 {
 		name := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
-		for _, dep := range byName[name].dependencyNames() {
+		for _, ref := range byName[name].references() {
+			if ref.importAlias != "" {
+				continue
+			}
+			dep := ref.name
 			if reachable[dep] {
 				continue
 			}

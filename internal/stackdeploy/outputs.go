@@ -34,6 +34,23 @@ type RunOutputs struct {
 	// Resources are the outputs by node ID and output name. A secret
 	// output is never written.
 	Resources map[string]map[string]any `json:"resources"`
+
+	// Exports holds stable, consumer-facing stack exports (such as each
+	// deployed API's internal and public addresses) for cross-stack
+	// consumption and offline inspection.
+	Exports *StackExports `json:"exports,omitempty"`
+}
+
+// StackExports holds stable cross-stack exports indexed by service name.
+type StackExports struct {
+	Services map[string]ServiceExport `json:"services,omitempty"`
+}
+
+// ServiceExport describes the exported endpoints of one API service deployed
+// by this stack.
+type ServiceExport struct {
+	Address       string `json:"address,omitempty"`
+	PublicAddress string `json:"publicAddress,omitempty"`
 }
 
 // NewOutputs returns the outputs file of one run of env.
@@ -41,13 +58,60 @@ func NewOutputs(env *ir.ResolvedEnvironment, parameters map[string]string, resou
 	if resources == nil {
 		resources = map[string]map[string]any{}
 	}
-	return &RunOutputs{
+	out := &RunOutputs{
 		Version:     OutputsVersion,
 		Stack:       env.Stack,
 		Environment: env.Environment,
 		Parameters:  parameters,
 		Resources:   resources,
 	}
+	svcExports := map[string]ServiceExport{}
+	for _, d := range env.Deployables {
+		if d.Kind != ir.DeployableServer {
+			continue
+		}
+		addr := evalExportValue(d.Address, parameters, resources)
+		pub := evalExportValue(d.PublicAddress, parameters, resources)
+		if addr == "" && pub == "" {
+			continue
+		}
+		for _, ref := range d.Services {
+			svcExports[ref.Name] = ServiceExport{
+				Address:       addr,
+				PublicAddress: pub,
+			}
+		}
+	}
+	if len(svcExports) > 0 {
+		out.Exports = &StackExports{Services: svcExports}
+	}
+	return out
+}
+
+func evalExportValue(v any, params map[string]string, resources map[string]map[string]any) string {
+	switch val := v.(type) {
+	case string:
+		return val
+	case ir.Parameter:
+		return params[string(val)]
+	case ir.Output:
+		if node, ok := resources[val.Resource]; ok {
+			if s, ok := node[val.Name].(string); ok {
+				return s
+			}
+		}
+	case ir.Concat:
+		var out string
+		for _, part := range val {
+			s := evalExportValue(part, params, resources)
+			if s == "" {
+				return ""
+			}
+			out += s
+		}
+		return out
+	}
+	return ""
 }
 
 // Marshal encodes an outputs file: indented, with sorted keys, so a change

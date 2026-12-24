@@ -349,10 +349,10 @@ func (w *walker) recordHandles(spec registry.DecoratorSpec, args []any) {
 	for _, arg := range args {
 		visitHandles(arg, "", func(at string, handle serviceHandle) {
 			if !underIdentityPath(spec.Identities, at) {
-				w.schema.AddReference(ir.ServiceRef{Name: handle.name, Kind: ir.SchemaKind(handle.kind)})
+				w.schema.AddReference(ir.ServiceRef{Name: handle.name, Kind: ir.SchemaKind(handle.kind), Import: handle.importAlias})
 				return
 			}
-			if handle.sentinel != "" && handle.name != w.schema.Name && !slices.Contains(w.schema.IdentitySentinels, handle.sentinel) {
+			if handle.sentinel != "" && (handle.importAlias != "" || handle.name != w.schema.Name) && !slices.Contains(w.schema.IdentitySentinels, handle.sentinel) {
 				w.schema.IdentitySentinels = append(w.schema.IdentitySentinels, handle.sentinel)
 			}
 		})

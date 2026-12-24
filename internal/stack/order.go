@@ -47,7 +47,7 @@ func (r *resolver) order(out *ir.ResolvedEnvironment) {
 			return s
 		}
 		s := slot{phase: res.Phase}
-		if res.Inherited {
+		if res.Inherited || res.ExternalStack != "" {
 			s = slot{phase: ir.PhaseInfrastructure}
 			slots[res.ID] = s
 			return s
@@ -101,7 +101,7 @@ func (r *resolver) order(out *ir.ResolvedEnvironment) {
 	}
 
 	for _, res := range graph.Resources {
-		if !res.Inherited {
+		if !res.Inherited && res.ExternalStack == "" {
 			res.Phase = slots[res.ID].phase
 		}
 	}
@@ -116,7 +116,7 @@ func (r *resolver) order(out *ir.ResolvedEnvironment) {
 	}
 	byPhase := map[slot][]string{}
 	for _, res := range graph.Resources {
-		if res.Inherited {
+		if res.Inherited || res.ExternalStack != "" {
 			continue
 		}
 		s := slots[res.ID]
@@ -176,7 +176,11 @@ func (r *resolver) order(out *ir.ResolvedEnvironment) {
 func (r *resolver) orderRollout() {
 	callees := map[string][]string{}
 	for _, id := range slices.Sorted(maps.Keys(r.edges)) {
-		if e := r.edges[id].res; (e.Kind == ir.EdgeHTTP || e.Kind == ir.EdgeSite) && e.From != e.To {
+		edgeObj := r.edges[id]
+		if edgeObj.to == nil {
+			continue
+		}
+		if e := edgeObj.res; (e.Kind == ir.EdgeHTTP || e.Kind == ir.EdgeSite) && e.From != e.To {
 			callees[e.From] = append(callees[e.From], e.To)
 		}
 	}

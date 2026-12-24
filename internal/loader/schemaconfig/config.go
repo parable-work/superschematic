@@ -47,6 +47,10 @@ type ServiceDependency struct {
 
 	// Kind is the dependency's schema kind.
 	Kind ir.SchemaKind `json:"kind" yaml:"kind"`
+
+	// Import is the optional import alias from [imports.<alias>] in
+	// superschematic.toml for a service owned by another repository.
+	Import string `json:"import,omitempty" yaml:"import,omitempty"`
 }
 
 // TenancyConfig configures row-level multi-tenancy for a DB or API service
@@ -523,7 +527,7 @@ func (c *SchemaConfig) NewSchema() *ir.Schema {
 	schema.Buckets = serviceRefs(c.Buckets)
 	schema.MemoryStores = serviceRefs(c.UsedMemoryStores())
 	if c.RateLimitStore != nil {
-		schema.RateLimitStore = &ir.ServiceRef{Name: c.RateLimitStore.Name, Kind: c.RateLimitStore.Kind}
+		schema.RateLimitStore = &ir.ServiceRef{Name: c.RateLimitStore.Name, Kind: c.RateLimitStore.Kind, Import: c.RateLimitStore.Import}
 	}
 	schema.ClientVersions = c.ClientVersions
 	if c.Tenancy != nil {
@@ -550,7 +554,7 @@ func serviceRefs(deps []ServiceDependency) []ir.ServiceRef {
 	}
 	refs := make([]ir.ServiceRef, len(deps))
 	for i, dep := range deps {
-		refs[i] = ir.ServiceRef{Name: dep.Name, Kind: dep.Kind}
+		refs[i] = ir.ServiceRef{Name: dep.Name, Kind: dep.Kind, Import: dep.Import}
 	}
 	return refs
 }

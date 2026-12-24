@@ -18,7 +18,7 @@ import (
 // (deploymentAddress), or none for an app the environment turns off,
 // which has no Service.
 func appAddress(ctx registry.PlatformContext) any {
-	if app := ctx.Deployable.App; app == nil || !app.Enabled {
+	if app := ctx.Deployable.App; app == nil || !app.Enabled || !app.IsHTTP() {
 		return nil
 	}
 	return deploymentAddress(ctx)
@@ -49,6 +49,19 @@ func lowerApp(ctx registry.PlatformContext) (registry.Lowered, error) {
 	}
 	if !d.App.Enabled {
 		return registry.Lowered{}, nil
+	}
+	if !d.App.IsHTTP() {
+		out, p, err := lowerPod(ctx, nil)
+		if err != nil {
+			return registry.Lowered{}, err
+		}
+		replicas := any(defaultReplicas)
+		if n, ok := d.Settings["replicas"]; ok {
+			replicas = n
+		}
+		out.Resources = append(out.Resources, deploymentNode(ctx.Environment, valuesOf(ctx.Environment), d, replicas, p))
+		out.Resources = append(out.Resources, ingressPolicy(ctx.Environment, valuesOf(ctx.Environment), d, false))
+		return out, nil
 	}
 	return lowerServing(ctx, "app", func(container map[string]any) {
 		if path := d.App.Readiness; path != "" {

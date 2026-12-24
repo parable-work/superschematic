@@ -29,6 +29,17 @@ type App struct {
 	// the app is ready once its port accepts a connection, since its
 	// program owns every route and the entrypoint serves none of its own.
 	Readiness string `json:"readiness,omitempty" yaml:"readiness,omitempty"`
+
+	// HTTP reports whether this app serves HTTP traffic (default true when nil).
+	// Set to false for non-HTTP companion controllers/daemons (such as a fleet
+	// controller) that run as a Deployment with no Service or probes.
+	HTTP *bool `json:"http,omitempty" yaml:"http,omitempty"`
+}
+
+// IsHTTP reports whether the app serves HTTP traffic (defaults to true when
+// HTTP is nil).
+func (a *App) IsHTTP() bool {
+	return a == nil || a.HTTP == nil || *a.HTTP
 }
 
 // App returns the app named name, or nil.

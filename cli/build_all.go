@@ -126,10 +126,19 @@ func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootA
 
 	// Resolved before any schema loads: the loader and generators take it as
 	// an option; schemadeps (EmitFromDist, below) reads the active value.
-	activeNaming, reg, err := a.openNaming(flags.namingPath, filepath.Join(servicesRoot, ".."))
+	var discoveredDirs []string
+	if entries, readErr := os.ReadDir(servicesRoot); readErr == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				discoveredDirs = append(discoveredDirs, filepath.Join(servicesRoot, e.Name()))
+			}
+		}
+	}
+	activeNaming, reg, resolvedImports, err := a.openNamingForServices(cmd.Context(), flags.namingPath, filepath.Join(servicesRoot, ".."), discoveredDirs)
 	if err != nil {
 		return err
 	}
+	importCatalog := newImportedCatalog(resolvedImports)
 	depsCopy := activeNaming.DepsCopyPath(repoRoot)
 	if flags.depsCopy != "" {
 		if depsCopy, err = filepath.Abs(flags.depsCopy); err != nil {
@@ -254,6 +263,16 @@ func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootA
 			}
 		}
 	}
+	var importedServices []buildplan.Service
+	if importCatalog != nil {
+		importedServices, err = importCatalog.buildReferencedClients(
+			services, outputRoot, repoRoot, schemasRoot, activeNaming, reg, flags.skipFormat, cmd.OutOrStdout(),
+		)
+		if err != nil {
+			return err
+		}
+	}
+	allServicesForDist := append(append([]buildplan.Service(nil), services...), importedServices...)
 	schemaCache := newSharedSchemaCache()
 	// finish runs once every service's output is in place, whether this run
 	// built it, restored it from the cache or found it up to date. The graph
@@ -264,10 +283,10 @@ func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootA
 		if flags.profile {
 			profileTotals.print(cmd.OutOrStdout())
 		}
-		if err := writeTypeScriptWorkspaceRoot(outputRoot, schemasRoot, services, activeNaming); err != nil {
+		if err := writeTypeScriptWorkspaceRoot(outputRoot, schemasRoot, allServicesForDist, activeNaming); err != nil {
 			return err
 		}
-		if err := emitSchemaDeps(cmd, outputRoot, depsCopy, services, reg.PackageDirs()); err != nil {
+		if err := emitSchemaDeps(cmd, outputRoot, depsCopy, allServicesForDist, reg.PackageDirs()); err != nil {
 			return err
 		}
 		hookContext := registry.BuildAllContext{
@@ -329,6 +348,7 @@ func runBuildAll(cmd *cobra.Command, a *app, flags *buildAllFlags, servicesRootA
 		hashes:         hashes,
 		scaffoldRoot:   scaffoldRoot,
 		loaded:         newLoadedServices(),
+		imports:        importCatalog,
 	}
 	// The build orders outputs: each API's server builds after the SDKs
 	// of the APIs it calls (docs/stack-model.md, section 3.3).
@@ -621,6 +641,9 @@ type buildAllTaskContext struct {
 	// loaded hands each split service's base stage result to its server
 	// stage.
 	loaded *loadedServices
+
+	// imports resolves cross-repo imported services from [imports.<alias>].
+	imports *importedCatalog
 }
 
 // loadedServices holds what each split service's base stage loaded until
@@ -806,23 +829,25 @@ func executeBuildAllStep(cmd *cobra.Command, task buildAllTask, stage buildplan.
 		LoadDependency: func(name string) (*ir.Schema, error) {
 			return loadBuildAllDependency(name, ctx, prof)
 		},
-		DependencyConfig: func(name string) (*schemaconfig.SchemaConfig, bool) {
+		DependencyConfig: ctx.imports.wrapDependencyConfig(func(name string) (*schemaconfig.SchemaConfig, bool) {
 			dep, ok := ctx.serviceByName[name]
 			return dep.Config, ok
-		},
-		LoadDependencyConfig: func(name string) (*schemaconfig.SchemaConfig, error) {
+		}),
+		LoadDependencyConfig: ctx.imports.wrapLoadDependencyConfig(func(name string) (*schemaconfig.SchemaConfig, error) {
 			dep, ok := ctx.serviceByName[name]
 			if !ok {
 				return nil, fmt.Errorf("schema service %s not found", name)
 			}
 			return dep.Config, nil
-		},
-		Log:         cmd.OutOrStdout(),
-		Profile:     prof,
-		SkipFormat:  ctx.skipFormat,
-		Naming:      ctx.naming,
-		Registry:    ctx.registry,
-		APILanguage: task.apiLanguage,
+		}),
+		DependencyFieldNames: ctx.imports.fieldNamesFunc(),
+		DependencyArtifacts:  ctx.imports.artifactsFunc(),
+		Log:                  cmd.OutOrStdout(),
+		Profile:              prof,
+		SkipFormat:           ctx.skipFormat,
+		Naming:               ctx.naming,
+		Registry:             ctx.registry,
+		APILanguage:          task.apiLanguage,
 
 		Stage:               generatorStage,
 		Loaded:              loaded,
@@ -893,6 +918,16 @@ func loadBuildAllDependency(name string, ctx buildAllTaskContext, prof *profile.
 	}
 	service, ok := ctx.serviceByName[name]
 	if !ok {
+		if ctx.imports != nil {
+			_, svc, err := ctx.imports.lookup(name)
+			if err != nil {
+				return nil, err
+			}
+			if svc != nil {
+				ctx.schemaCache.set(name, svc.Schema)
+				return svc.Schema, nil
+			}
+		}
 		return nil, fmt.Errorf("schema service %s not found", name)
 	}
 	loadOpts := append([]loader.Option(nil), ctx.loadOpts...)

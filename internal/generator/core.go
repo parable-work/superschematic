@@ -259,9 +259,14 @@ func RegisterCore(reg *registry.Registry) error {
 			// its Dockerfile at server/<stack>/<server>, and the scaffold of
 			// each served API's implementation that is missing
 			// (docs/stack-model.md, sections 8.1, 8.2 and 8.5).
-			Name:  serverGenerator,
-			Kinds: []string{string(ir.SchemaKindStack)},
+			Name:         serverGenerator,
+			Kinds:        []string{string(ir.SchemaKindStack)},
+			OutputKey:    "server",
+			OutputSchema: json.RawMessage(`{"type":"object","properties":{"enabled":{"type":"boolean"}},"additionalProperties":false}`),
 			Dirs: func(c registry.GenerateContext) []string {
+				if c.Outputs != nil && c.Outputs.Server != nil && !c.Outputs.Server.Enabled {
+					return nil
+				}
 				return []string{servergen.StackDir(c.Options.OutputRoot, c.Config.Name)}
 			},
 			Generate: func(c registry.GenerateContext) error {

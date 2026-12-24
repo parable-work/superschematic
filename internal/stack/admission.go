@@ -41,6 +41,12 @@ func (r *resolver) checkCalls() {
 		}
 		for _, call := range d.res.Calls {
 			api := r.services[call.Name]
+			if api == nil {
+				continue
+			}
+			if _, ext := r.externalServices[call.Name]; ext && len(api.Operations) == 0 {
+				continue
+			}
 			if slices.ContainsFunc(api.Operations, func(op Operation) bool { return admits(op, serves, forwards) }) {
 				continue
 			}

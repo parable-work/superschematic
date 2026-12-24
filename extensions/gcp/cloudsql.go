@@ -46,6 +46,13 @@ func instanceAddress(ctx registry.PlatformContext) any {
 // tables cannot be dropped, so the node abandons the user when it goes,
 // with its instance. A member of a parameterized environment inherits it
 // with the instance.
+// LowerCloudSQL lowers a Cloud SQL Postgres deployable to its instance,
+// databases, and migrator user. Extensions composing GCP's Cloud SQL platform
+// (such as extensions/gke) delegate to it for stack-managed instances.
+func LowerCloudSQL(ctx registry.PlatformContext) (registry.Lowered, error) {
+	return lowerDatabase(ctx)
+}
+
 func lowerDatabase(ctx registry.PlatformContext) (registry.Lowered, error) {
 	d := ctx.Deployable
 	env := ctx.Environment

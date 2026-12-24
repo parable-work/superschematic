@@ -397,10 +397,14 @@ func lowerWorkload(ctx registry.PlatformContext) (registry.Lowered, workload, er
 	}
 
 	_, short := workloadName(env, d)
+	img := imageRepository(v, env.Stack, d.Name)
+	if d.Prebuilt != nil && d.Prebuilt.Image != "" {
+		img = d.Prebuilt.Image
+	}
 	w := workload{
 		labels: nameLabels(d, short),
 		container: map[string]any{
-			"image": imageRepository(v, env.Stack, d.Name),
+			"image": img,
 			"resources": map[string]any{"limits": map[string]any{
 				"cpu":    settingString(d.Settings, "cpu", defaultCPU),
 				"memory": settingString(d.Settings, "memory", defaultMemory),
@@ -409,6 +413,20 @@ func lowerWorkload(ctx registry.PlatformContext) (registry.Lowered, workload, er
 		template: map[string]any{
 			"serviceAccount": ir.Output{Resource: account, Name: "email"},
 		},
+	}
+	if d.Prebuilt != nil && len(d.Prebuilt.Command) > 0 {
+		cmds := make([]any, len(d.Prebuilt.Command))
+		for i, c := range d.Prebuilt.Command {
+			cmds[i] = c
+		}
+		w.container["commands"] = cmds
+	}
+	if d.Prebuilt != nil && len(d.Prebuilt.Args) > 0 {
+		args := make([]any, len(d.Prebuilt.Args))
+		for i, a := range d.Prebuilt.Args {
+			args[i] = a
+		}
+		w.container["args"] = args
 	}
 	if len(envs) > 0 {
 		w.container["envs"] = envs

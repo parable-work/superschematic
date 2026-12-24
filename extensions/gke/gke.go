@@ -1,0 +1,439 @@
+// Package gke is the Google Kubernetes Engine (GKE) target of the stack model.
+// It composes Kubernetes workloads (Deployments, CronJobs, Services,
+// NetworkPolicies, HPAs, PDBs, scoped RBAC, and GKE Gateway API HTTPRoutes +
+// HealthCheckPolicies) with GCP Workload Identity, Cloud SQL (via Cloud SQL
+// Auth Proxy sidecar or Private IP), Cloud Storage, and Memorystore for Valkey.
+//
+// Like extensions/gcp and extensions/kubernetes, every platform and connector
+// is a pure function emitting resource graph nodes checked offline against
+// pinned Pulumi schemas, so both Pulumi today and a future GitOps/ArgoCD
+// renderer consume the exact same environment.json.
+package gke
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/parable-work/superschematic/extensions/gcp"
+	"github.com/parable-work/superschematic/extensions/kubernetes"
+	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
+)
+
+const (
+	Name        = "gke"
+	Target      = "gke"
+	Provider    = gcp.Provider
+	Provisioner = "pulumi"
+
+	// Platforms registered by gke. CloudSQL supports adopting existing shared
+	// instances or delegating to extensions/gcp. Other stateful platforms
+	// (Storage, Memorystore, Site) are reused directly from extensions/gcp.
+	Deployment = "gke.deployment"
+	App        = "gke.app"
+	Worker     = "gke.worker"
+	CronJob    = "gke.cronjob"
+	Deriver    = "gke.deriver"
+	CloudSQL   = "gke.cloudsql"
+
+	// Policy rule names.
+	PolicyPublicOnlyIfExposed = "gke-public-only-if-exposed"
+	PolicyNoWildcardRBAC      = "gke-no-wildcard-rbac"
+	PolicyProductionHA        = "gke-production-databases-highly-available"
+)
+
+// Additional Kubernetes / GKE resource types beyond extensions/kubernetes.
+const (
+	TypeHPA                = "kubernetes:autoscaling/v2:HorizontalPodAutoscaler"
+	TypePDB                = "kubernetes:policy/v1:PodDisruptionBudget"
+	TypeRole               = "kubernetes:rbac.authorization.k8s.io/v1:Role"
+	TypeRoleBinding        = "kubernetes:rbac.authorization.k8s.io/v1:RoleBinding"
+	TypeClusterRole        = "kubernetes:rbac.authorization.k8s.io/v1:ClusterRole"
+	TypeClusterRoleBinding = "kubernetes:rbac.authorization.k8s.io/v1:ClusterRoleBinding"
+	TypeHTTPRoute          = "kubernetes:gateway.networking.k8s.io/v1:HTTPRoute"
+	TypeHealthCheckPolicy  = "kubernetes:networking.gke.io/v1:HealthCheckPolicy"
+	TypeBackendPolicy      = "kubernetes:networking.gke.io/v1:GCPBackendPolicy"
+)
+
+const targetValues = `{
+  "type": "object",
+  "required": ["project", "region", "cluster", "namespace"],
+  "properties": {
+    "project": {"type": "string", "pattern": "^[a-z][a-z0-9-]{4,28}[a-z0-9]$"},
+    "region": {"type": "string", "minLength": 1},
+    "cluster": {"type": "string", "minLength": 1},
+    "namespace": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"},
+    "imageRepository": {"type": "string", "minLength": 1},
+    "serviceAccountIssuer": {"type": "string", "pattern": "^https://[^\\s,]+$"},
+    "jwksUrl": {"type": "string", "pattern": "^https://[^\\s,]+$"},
+    "clusterDomain": {"type": "string", "minLength": 1},
+    "production": {"type": "boolean"},
+    "mirrorImages": {"type": "boolean"},
+    "cloudSqlMode": {"enum": ["proxy", "private-ip"]},
+    "cloudSqlProxyImage": {"type": "string", "minLength": 1},
+    "gateway": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "namespace": {"type": "string", "minLength": 1},
+        "gatewayClassName": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}`
+
+const rbacRuleSchema = `{
+  "type": "object",
+  "required": ["apiGroups", "resources", "verbs"],
+  "properties": {
+    "apiGroups": {"type": "array", "items": {"type": "string"}},
+    "resources": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+    "verbs": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+  },
+  "additionalProperties": false
+}`
+
+const tolerationSchema = `{
+  "type": "object",
+  "properties": {
+    "key": {"type": "string"},
+    "operator": {"enum": ["Exists", "Equal"]},
+    "value": {"type": "string"},
+    "effect": {"enum": ["NoSchedule", "PreferNoSchedule", "NoExecute"]}
+  },
+  "additionalProperties": false
+}`
+
+const existingEnvRefSchema = `{
+  "type": "object",
+  "required": ["env", "name", "key"],
+  "properties": {
+    "env": {"type": "string", "minLength": 1},
+    "name": {"type": "string", "minLength": 1},
+    "key": {"type": "string", "minLength": 1},
+    "optional": {"type": "boolean"}
+  },
+  "additionalProperties": false
+}`
+
+const cloudSqlConnSchema = `{
+  "type": "object",
+  "required": ["instance"],
+  "properties": {
+    "instance": {"type": "string", "minLength": 1},
+    "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+  },
+  "additionalProperties": false
+}`
+
+const extraPortSchema = `{
+  "type": "object",
+  "required": ["name", "containerPort"],
+  "properties": {
+    "name": {"type": "string", "minLength": 1},
+    "containerPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "servicePort": {"type": "integer", "minimum": 1, "maximum": 65535}
+  },
+  "additionalProperties": false
+}`
+
+const emptyDirVolumeSchema = `{
+  "type": "object",
+  "required": ["name", "mountPath"],
+  "properties": {
+    "name": {"type": "string", "minLength": 1},
+    "mountPath": {"type": "string", "minLength": 1},
+    "sizeLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"}
+  },
+  "additionalProperties": false
+}`
+
+const deploymentSettings = `{
+  "type": "object",
+  "properties": {
+    "replicas": {"type": "integer", "minimum": 1, "maximum": 1000},
+    "minReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
+    "maxReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
+    "targetCPUUtilizationPercentage": {"type": "integer", "minimum": 10, "maximum": 100},
+    "minAvailable": {"oneOf": [{"type": "integer", "minimum": 1}, {"type": "string", "pattern": "^[0-9]+%$"}]},
+    "maxUnavailable": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string", "pattern": "^[0-9]+%$"}]},
+    "cpu": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
+    "cpuLimit": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
+    "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "memoryLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "ephemeralStorage": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "ephemeralStorageLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "extraPorts": {"type": "array", "items": ` + extraPortSchema + `},
+    "hostname": {"type": "string", "minLength": 1},
+    "pathPrefixes": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
+    "securityPolicy": {"type": "string", "minLength": 1},
+    "runtimeClassName": {"type": "string", "minLength": 1},
+    "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+    "tolerations": {"type": "array", "items": ` + tolerationSchema + `},
+    "readOnlyRootFilesystem": {"type": "boolean"},
+    "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
+    "existingGsaEmail": {"type": "string", "minLength": 1},
+    "existingWorkloadIdentity": {"type": "boolean"},
+    "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podNameEnv": {"type": "string", "minLength": 1},
+    "emptyDirVolumes": {"type": "array", "items": ` + emptyDirVolumeSchema + `},
+    "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
+    "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
+    "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},
+    "rbac": {"type": "array", "items": ` + rbacRuleSchema + `},
+    "clusterRbac": {"type": "array", "items": ` + rbacRuleSchema + `}
+  },
+  "additionalProperties": false
+}`
+
+const backgroundSettings = `{
+  "type": "object",
+  "properties": {
+    "cpu": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
+    "cpuLimit": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
+    "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "memoryLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "ephemeralStorage": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "ephemeralStorageLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
+    "runtimeClassName": {"type": "string", "minLength": 1},
+    "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+    "tolerations": {"type": "array", "items": ` + tolerationSchema + `},
+    "readOnlyRootFilesystem": {"type": "boolean"},
+    "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
+    "existingGsaEmail": {"type": "string", "minLength": 1},
+    "existingWorkloadIdentity": {"type": "boolean"},
+    "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podNameEnv": {"type": "string", "minLength": 1},
+    "emptyDirVolumes": {"type": "array", "items": ` + emptyDirVolumeSchema + `},
+    "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
+    "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
+    "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},
+    "rbac": {"type": "array", "items": ` + rbacRuleSchema + `},
+    "clusterRbac": {"type": "array", "items": ` + rbacRuleSchema + `}
+  },
+  "additionalProperties": false
+}`
+
+// Extension registers the GKE target, platforms, connectors, schemas, and policies.
+// Distributions linking gke should also link gcp (for Cloud SQL, GCS, Memorystore,
+// Site, and Cloud DNS) and pulumi.
+type Extension struct {
+	// GCP optionally supplies custom cloud/migration/job seams for gke deploys.
+	GCP gcp.Extension
+}
+
+func (Extension) Name() string { return Name }
+
+func (e Extension) Register(r *registry.Registry) error {
+	langs := []string{registry.APILanguageGo, registry.APILanguageTypeScript, registry.APILanguageRust}
+	platforms := []registry.PlatformSpec{
+		{
+			Name:            Deployment,
+			Extension:       Name,
+			Provider:        Provider,
+			Kind:            ir.DeployableServer,
+			Languages:       langs,
+			Settings:        json.RawMessage(deploymentSettings),
+			NameOf:          workloadResourceName,
+			AddressOf:       serviceAddress,
+			PublicAddressOf: publicAddress,
+			Lower:           lowerDeployment,
+		},
+		{
+			Name:            App,
+			Extension:       Name,
+			Provider:        Provider,
+			Kind:            ir.DeployableApp,
+			Languages:       langs,
+			Settings:        json.RawMessage(deploymentSettings),
+			NameOf:          workloadResourceName,
+			AddressOf:       appAddress,
+			PublicAddressOf: appPublicAddress,
+			Lower:           lowerApp,
+		},
+		{
+			Name:      Worker,
+			Extension: Name,
+			Provider:  Provider,
+			Kind:      ir.DeployableWorker,
+			Languages: langs,
+			Settings:  json.RawMessage(backgroundSettings),
+			NameOf:    workloadResourceName,
+			AddressOf: func(registry.PlatformContext) any { return nil },
+			Lower:     lowerWorker,
+		},
+		{
+			Name:      CronJob,
+			Extension: Name,
+			Provider:  Provider,
+			Kind:      ir.DeployableJob,
+			Languages: langs,
+			Settings:  json.RawMessage(backgroundSettings),
+			NameOf:    workloadResourceName,
+			AddressOf: func(registry.PlatformContext) any { return nil },
+			Lower:     lowerCronJob,
+		},
+		{
+			Name:      Deriver,
+			Extension: Name,
+			Provider:  Provider,
+			Kind:      ir.DeployableDeriver,
+			Languages: langs,
+			Settings:  json.RawMessage(backgroundSettings),
+			NameOf:    workloadResourceName,
+			AddressOf: func(registry.PlatformContext) any { return nil },
+			Lower:     lowerDeriver,
+		},
+		{
+			Name:      CloudSQL,
+			Extension: Name,
+			Provider:  Provider,
+			Kind:      ir.DeployableDatabase,
+			Dialects:  []string{registry.SQLDialectPostgres},
+			Settings:  json.RawMessage(cloudSQLSettings),
+			NameOf:    cloudSQLName,
+			AddressOf: cloudSQLAddress,
+			Lower:     lowerCloudSQL,
+		},
+	}
+	for _, spec := range platforms {
+		if err := r.RegisterPlatform(spec); err != nil {
+			return err
+		}
+	}
+
+	computePlatforms := []string{Deployment, App, Worker, CronJob, Deriver}
+	for _, from := range computePlatforms {
+		short := strings.TrimPrefix(from, "gke.")
+		for _, conn := range []registry.ConnectorSpec{
+			{Name: fmt.Sprintf("gke.%s-deployment", short), Extension: Name, Edge: ir.EdgeHTTP, From: from, To: Deployment, Connect: connectHTTP},
+			{Name: fmt.Sprintf("gke.%s-cloudsql", short), Extension: Name, Edge: ir.EdgeSQL, From: from, To: CloudSQL, Connect: connectSQL},
+			{Name: fmt.Sprintf("gke.%s-storage", short), Extension: Name, Edge: ir.EdgeBucket, From: from, To: gcp.Storage, Connect: connectStorage},
+			{Name: fmt.Sprintf("gke.%s-memorystore", short), Extension: Name, Edge: ir.EdgeMemoryStore, From: from, To: gcp.Memorystore, Connect: connectMemoryStore},
+		} {
+			if err := r.RegisterConnector(conn); err != nil {
+				return err
+			}
+		}
+	}
+	if err := r.RegisterConnector(registry.ConnectorSpec{
+		Name:      "gke.site-deployment",
+		Extension: Name,
+		Edge:      ir.EdgeSite,
+		From:      gcp.Site,
+		To:        Deployment,
+		Connect:   connectSite,
+	}); err != nil {
+		return err
+	}
+
+	types, err := resourceTypeSchemas()
+	if err != nil {
+		return err
+	}
+
+	return r.RegisterTarget(registry.TargetSpec{
+		Name:      Target,
+		Extension: Name,
+		Platforms: map[ir.DeployableKind]string{
+			ir.DeployableServer:      Deployment,
+			ir.DeployableApp:         App,
+			ir.DeployableWorker:      Worker,
+			ir.DeployableJob:         CronJob,
+			ir.DeployableDeriver:     Deriver,
+			ir.DeployableDatabase:    CloudSQL,
+			ir.DeployableBucket:      gcp.Storage,
+			ir.DeployableMemoryStore: gcp.Memorystore,
+			ir.DeployableSite:        gcp.Site,
+		},
+		Values:        json.RawMessage(targetValues),
+		DNS:           gcp.CloudDNS,
+		Provisioner:   Provisioner,
+		ResourceTypes: types,
+		Policies: []registry.PolicyRule{
+			{Name: PolicyPublicOnlyIfExposed, Check: checkPublicOnlyIfExposed},
+			{Name: PolicyNoWildcardRBAC, Check: checkNoWildcardRBAC},
+			{Name: PolicyProductionHA, Check: checkProductionHA},
+		},
+	})
+}
+
+type gatewayConfig struct {
+	name             string
+	namespace        string
+	gatewayClassName string
+}
+
+type values struct {
+	project              string
+	region               string
+	cluster              string
+	namespace            string
+	imageRepository      string
+	serviceAccountIssuer string
+	jwksURL              string
+	clusterDomain        string
+	production           bool
+	mirrorImages         bool
+	cloudSqlMode         string
+	cloudSqlProxyImage   string
+	gateway              *gatewayConfig
+}
+
+func valuesOf(env registry.StackEnvironment) values {
+	str := func(k string) string {
+		s, _ := env.Values[k].(string)
+		return s
+	}
+	v := values{
+		project:              str("project"),
+		region:               str("region"),
+		cluster:              str("cluster"),
+		namespace:            str("namespace"),
+		imageRepository:      str("imageRepository"),
+		serviceAccountIssuer: str("serviceAccountIssuer"),
+		jwksURL:              str("jwksUrl"),
+		clusterDomain:        str("clusterDomain"),
+		cloudSqlMode:         str("cloudSqlMode"),
+		cloudSqlProxyImage:   str("cloudSqlProxyImage"),
+	}
+	v.production, _ = env.Values["production"].(bool)
+	v.mirrorImages, _ = env.Values["mirrorImages"].(bool)
+	if v.imageRepository == "" && v.region != "" && v.project != "" {
+		v.imageRepository = fmt.Sprintf("%s-docker.pkg.dev/%s/%s", v.region, v.project, kebab(env.Stack))
+	}
+	if v.serviceAccountIssuer == "" && v.project != "" && v.region != "" && v.cluster != "" {
+		v.serviceAccountIssuer = fmt.Sprintf("https://container.googleapis.com/v1/projects/%s/locations/%s/clusters/%s", v.project, v.region, v.cluster)
+	}
+	if v.jwksURL == "" {
+		v.jwksURL = kubernetes.DefaultJWKSURL
+	}
+	if v.clusterDomain == "" {
+		v.clusterDomain = "cluster.local"
+	}
+	if v.cloudSqlMode == "" {
+		v.cloudSqlMode = "proxy"
+	}
+	if v.cloudSqlProxyImage == "" {
+		v.cloudSqlProxyImage = "gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14.3"
+	}
+	if gw, ok := env.Values["gateway"].(map[string]any); ok {
+		g := &gatewayConfig{}
+		g.name, _ = gw["name"].(string)
+		g.namespace, _ = gw["namespace"].(string)
+		g.gatewayClassName, _ = gw["gatewayClassName"].(string)
+		if g.name != "" {
+			v.gateway = g
+		}
+	}
+	return v
+}
