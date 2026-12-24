@@ -636,7 +636,9 @@ impl SearchRoutes {
 /// The search route on a SQLite file (D155, #615), the Postgres
 /// `search_routes`' path and answers: `GET {base}?q&tables&scope&limit&offset`,
 /// the caller's search as `{ data: SearchResult }`; 401 with no caller,
-/// 400 for a request it cannot read, 405 for another method.
+/// 400 for a request it cannot read, 405 for another method. A tenant's
+/// tables are searched in the tenant the request resolved (#923), and 403
+/// with none.
 #[cfg(feature = "server")]
 pub fn search_routes(routes: SearchRoutes) -> Router {
     let base = routes
@@ -668,7 +670,7 @@ async fn answer(routes: Arc<SearchRoutes>, request: Request) -> Result<Response,
         return Err(ApiError::unauthorized("Authentication required"));
     };
     let request = request_of(&parts)?;
-    let tenant = crate::tenancy::tenant_from_parts(&parts).cloned();
+    let tenant = crate::tenancy::tenant_of(&parts.extensions);
     let database = Arc::clone(routes.tables.database());
     let result = database
         .read_async(move |connection| -> Result<SearchResult, ApiError> {
@@ -690,7 +692,9 @@ async fn answer(routes: Arc<SearchRoutes>, request: Request) -> Result<Response,
 /// Search as a tool of a generated router's MCP endpoint on a SQLite file
 /// (#617, #725), the Postgres `SearchTool`'s: [`search_mcp_tool`], each
 /// call run as the endpoint's caller over the file's repositories on a
-/// reading connection ([`call_search_tool`]).
+/// reading connection ([`call_search_tool`]), in the task's tenant (#923),
+/// which the tenant layer sets for the endpoint's request; a tenant's
+/// tables are not searched with none.
 ///
 /// [`search_mcp_tool`]: super::search_mcp_tool
 #[derive(Clone)]
@@ -715,9 +719,13 @@ impl crate::mcp::EndpointTool for SearchTool {
         let (tables, options) = (self.tables.clone(), self.options.clone());
         let (principal, arguments) = (principal.clone(), arguments.clone());
         let database = Arc::clone(tables.database());
+        let tenant = crate::tenancy::current_tenant();
         let searched = database
             .read_async(move |connection| -> Result<SearchResult, Error> {
-                let repositories = Repositories::new(connection, tables.definition()?)?;
+                let mut repositories = Repositories::new(connection, tables.definition()?)?;
+                if let Some(tenant) = tenant {
+                    repositories = repositories.with_tenant(tenant);
+                }
                 call_search_tool(&repositories, Some(&principal), &arguments, &options)
             })
             .await;

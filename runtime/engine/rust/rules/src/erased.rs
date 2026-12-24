@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use crate::behavior::{
-    Along, AlongOf, Behavior, Change, ConfigError, ConfigTarget, ContractQuery, Declaration,
-    GuardRequest, Heard, Hook, Listen, ValidationRequest,
+    Along, AlongOf, Behavior, Change, Concerned, ConfigError, ConfigTarget, ContractQuery,
+    Declaration, GuardRequest, Heard, Hook, Listen, ValidationRequest, Written,
 };
 use crate::context::{ConfigCx, Cx, View};
 use crate::namespace::NamespaceCx;
@@ -94,6 +94,13 @@ pub(crate) trait Erased: Send + Sync {
     fn along(&self, scope: Scope<'_>, what: AlongOf) -> Hook<Along>;
     fn after_change(&self, scope: Scope<'_>, change: &Change<'_>) -> Hook<()>;
     fn listens(&self, config: &(dyn Any + Send + Sync)) -> Option<Vec<Listen>>;
+    fn hears(&self, type_name: &str, config: &(dyn Any + Send + Sync)) -> Option<Vec<String>>;
+    fn concerns(
+        &self,
+        scope: Scope<'_>,
+        written: &Written<'_>,
+        after: Option<&str>,
+    ) -> Hook<Concerned>;
     fn heard(&self, scope: Scope<'_>, heard: &Heard<'_>) -> Hook<()>;
     fn read_view(&self, scope: Scope<'_>) -> Hook<Map<String, Value>>;
     fn check_signal(
@@ -299,6 +306,20 @@ impl<B: Behavior> Erased for Typed<B> {
     fn listens(&self, config: &(dyn Any + Send + Sync)) -> Option<Vec<Listen>> {
         let config = config.downcast_ref::<B::Config>()?;
         Some(self.0.listens(config))
+    }
+
+    fn hears(&self, type_name: &str, config: &(dyn Any + Send + Sync)) -> Option<Vec<String>> {
+        let config = config.downcast_ref::<B::Config>()?;
+        Some(self.0.hears(type_name, config))
+    }
+
+    fn concerns(
+        &self,
+        scope: Scope<'_>,
+        written: &Written<'_>,
+        after: Option<&str>,
+    ) -> Hook<Concerned> {
+        self.0.concerns(&self.view(scope)?, written, after)
     }
 
     fn heard(&self, scope: Scope<'_>, heard: &Heard<'_>) -> Hook<()> {

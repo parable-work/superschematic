@@ -1,6 +1,7 @@
 /*
-Standard OIDC / OAuth 2.1 ES256 JWT verifier and encrypted-cookie
-BFF auth routes for Hono.
+Standard OIDC / OAuth 2.1 JWT verifier (ES256 and RS256), encrypted-cookie
+BFF auth routes for Hono, and the routes that sign a person in at an issuer
+and start a session of the project's own identity service.
 
 Pure WebCrypto (zero node: or bun: imports) so the same module runs on
 Bun, Node.js 22+, and Cloudflare Workers.
@@ -20,11 +21,23 @@ const TEXT_DECODER = new TextDecoder();
 const DEFAULT_LEEWAY_SECONDS = 60;
 const JWKS_MIN_INTERVAL_MS = 60_000;
 const JWKS_MAX_AGE_MS = 60 * 60_000;
+/** A discovery document older than this is fetched again, at most once a minute while the fetch fails. */
+const DISCOVERY_MAX_AGE_MS = 60 * 60_000;
+/** A discovery document older than this is used no longer, whatever the fetch answers. */
+const DISCOVERY_STALE_LIMIT_MS = 24 * 60 * 60_000;
+const DISCOVERY_MIN_INTERVAL_MS = 60_000;
+const TOKEN_TIMEOUT_MS = 10_000;
+/** The RSA moduli accepted, in bits: RFC 7518's floor, and the ceiling the Rust runtime's library verifies with. */
+const MIN_RSA_BITS = 2048;
+const MAX_RSA_BITS = 8192;
 const TX_COOKIE_TTL_SECONDS = 600;
 const SESSION_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 const COOKIE_VERSION = 'v1';
 
 export const DEFAULT_OIDC_SCOPES = ['openid', 'profile', 'email'] as const;
+/** The algorithms a token may be signed with: there is no `none` and no HMAC. */
+export type OidcAlgorithm = 'ES256' | 'RS256';
+export const DEFAULT_OIDC_ALGORITHMS: readonly OidcAlgorithm[] = ['ES256'];
 export const DEFAULT_SESSION_COOKIE_NAME = 'oidc_session';
 export const DEFAULT_AUTH_ROUTE_PREFIX = '/auth';
 
@@ -38,8 +51,25 @@ export interface OidcConfig {
   readonly clientSecret?: string;
   /** Registered callback URL for BFF `/login` and `/callback`. */
   readonly redirectUri?: string;
-  /** Explicit JWKS URL override. Defaults to `<issuerUrl>/jwks`. */
+  /** Explicit JWKS URL override. Defaults to the discovery document's with `discovery`, else to `<issuerUrl>/jwks`. */
   readonly jwksUrl?: string;
+  /**
+   * The algorithms accepted on access and ID tokens, `ES256` and `RS256`.
+   * Defaults to `['ES256']`. A token verifies only with a key of its
+   * algorithm's type.
+   */
+  readonly algorithms?: readonly string[];
+  /**
+   * Reads the issuer's endpoints from
+   * `<issuerUrl>/.well-known/openid-configuration` in place of the fixed
+   * paths under `issuerUrl`. Defaults to false.
+   */
+  readonly discovery?: boolean;
+  /**
+   * Other values of `iss` the issuer documents for its own tokens, taken as
+   * `issuerUrl`. `googleOidc` sets it; no other issuer is known to need it.
+   */
+  readonly issuerAliases?: readonly string[];
   /** Optional PEM CA bundle trusted when fetching JWKS or calling token endpoints. */
   readonly caPem?: string;
   /** OAuth scopes requested during login. Defaults to `['openid', 'profile', 'email']`. */
@@ -62,7 +92,16 @@ export interface OidcConfig {
   readonly defaultReturnTo?: string;
 }
 
-/** Verified claims decoded from an OIDC ES256 JWT. */
+/** The issuer's endpoints: the discovery document's, or the fixed paths under the issuer URL. */
+export interface OidcEndpoints {
+  readonly authorizationEndpoint: string;
+  readonly tokenEndpoint: string;
+  /** Absent when the discovery document names none; logout then revokes nothing. */
+  readonly revocationEndpoint?: string;
+  readonly jwksUri: string;
+}
+
+/** Verified claims decoded from an OIDC JWT. */
 export interface OidcTokenClaims {
   readonly sub: string;
   readonly iss: string;
@@ -98,16 +137,18 @@ interface LoginTransaction {
   readonly nonce: string;
   readonly returnTo: string;
   readonly expiresAt: number;
+  /** The issuer a createOidcSignInRoutes login was sent to. */
+  readonly issuer?: string;
 }
 
 export interface OidcRuntimeDeps {
   /** Clock in milliseconds (for tests). Defaults to `Date.now`. */
   readonly now?: () => number;
-  /** Custom JWKS fetcher (for tests or custom TLS). Defaults to `fetchKeySet`. */
+  /** Custom fetcher of the JWKS and of the discovery document (for tests or custom TLS). Defaults to `fetchKeySet`. */
   readonly fetchKeys?: (url: string, ca?: string) => Promise<unknown>;
   /** Custom `fetch` implementation for `/token` and `/revoke` calls. Defaults to global `fetch`. */
   readonly fetch?: typeof globalThis.fetch;
-  /** Static ES256 public JWKs for unit tests (skips remote JWKS fetch when provided). */
+  /** Static public JWKs for unit tests (skips remote JWKS fetch when provided). */
   readonly staticKeys?: readonly PublicJwk[];
 }
 
@@ -174,34 +215,170 @@ function unpadded(value: string | undefined): string | undefined {
   return value ? value.replace(/=+$/u, '') : undefined;
 }
 
-async function importEs256PublicKey(jwk: PublicJwk): Promise<CryptoKey | null> {
-  if (jwk.kty !== 'EC' || jwk.crv !== 'P-256' || typeof jwk.x !== 'string' || typeof jwk.y !== 'string') {
-    return null;
+/** Each algorithm's WebCrypto parameters, and the members of the one type of key it verifies with. */
+const ALGORITHMS: Record<
+  OidcAlgorithm,
+  {
+    readonly material: (jwk: PublicJwk) => JsonWebKey | null;
+    readonly importAs: RsaHashedImportParams | EcKeyImportParams;
+    readonly verifyAs: Algorithm | EcdsaParams;
   }
-  if ('d' in jwk && jwk.d !== undefined) return null;
-  if (jwk.use !== undefined && jwk.use !== 'sig') return null;
-  if (jwk.alg !== undefined && jwk.alg !== 'ES256') return null;
+> = {
+  ES256: {
+    material: jwk =>
+      jwk.kty === 'EC' && jwk.crv === 'P-256' && typeof jwk.x === 'string' && typeof jwk.y === 'string'
+        ? { kty: 'EC', crv: 'P-256', x: unpadded(jwk.x), y: unpadded(jwk.y) }
+        : null,
+    importAs: { name: 'ECDSA', namedCurve: 'P-256' },
+    verifyAs: { name: 'ECDSA', hash: 'SHA-256' },
+  },
+  RS256: {
+    material: jwk => {
+      if (jwk.kty !== 'RSA' || typeof jwk.n !== 'string' || typeof jwk.e !== 'string') return null;
+      const bits = modulusBits(unpadded(jwk.n) ?? '');
+      return bits >= MIN_RSA_BITS && bits <= MAX_RSA_BITS ? { kty: 'RSA', n: unpadded(jwk.n), e: unpadded(jwk.e) } : null;
+    },
+    importAs: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    verifyAs: { name: 'RSASSA-PKCS1-v1_5' },
+  },
+};
+
+function isAlgorithm(value: unknown): value is OidcAlgorithm {
+  return typeof value === 'string' && Object.hasOwn(ALGORITHMS, value);
+}
+
+/** An RSA modulus's size in bits, its leading zeros not counted; 0 for one that is not base64url. */
+function modulusBits(n: string): number {
+  const bytes = base64UrlDecode(n);
+  const first = bytes?.findIndex(byte => byte !== 0) ?? -1;
+  if (!bytes || first < 0) return 0;
+  return (bytes.length - first) * 8 - (Math.clz32(bytes[first]!) - 24);
+}
+
+function checkAlgorithms(names: readonly string[]): readonly OidcAlgorithm[] {
+  if (names.length === 0) throw new Error('oidc: algorithms must name at least one algorithm');
+  return names.map(name => {
+    if (!isAlgorithm(name)) throw new Error(`oidc: algorithm ${JSON.stringify(name)} is not supported (ES256, RS256)`);
+    return name;
+  });
+}
+
+/** Where a key set holds the key a token names: a kid under the one algorithm the key verifies. */
+function keyId(algorithm: OidcAlgorithm, kid: string): string {
+  return `${algorithm} ${kid}`;
+}
+
+/**
+ * The key set's usable keys, by keyId. A key is the algorithm's its type
+ * verifies, so a token's alg reaches no key of another type. A key of an
+ * algorithm that is not accepted, one whose own `alg` or `use` says
+ * otherwise, and one with a private member are left out.
+ */
+async function importKeySet(jwks: readonly PublicJwk[], algorithms: readonly OidcAlgorithm[]): Promise<Map<string, CryptoKey>> {
+  const map = new Map<string, CryptoKey>();
+  for (const jwk of jwks) {
+    if (typeof jwk !== 'object' || jwk === null || typeof jwk.kid !== 'string' || !jwk.kid) continue;
+    if ('d' in jwk && jwk.d !== undefined) continue;
+    if (jwk.use !== undefined && jwk.use !== 'sig') continue;
+    for (const algorithm of algorithms) {
+      if (jwk.alg !== undefined && jwk.alg !== algorithm) continue;
+      const { material, importAs } = ALGORITHMS[algorithm];
+      const members = material(jwk);
+      if (!members) continue;
+      try {
+        map.set(keyId(algorithm, jwk.kid), await crypto.subtle.importKey('jwk', members, importAs, false, ['verify']));
+      } catch {
+        // Not a key WebCrypto can use.
+      }
+    }
+  }
+  return map;
+}
+
+/** Whether url is http to this machine, the one plain http an issuer or a redirect URI may use where https is asked for. */
+function isLoopbackHttp(url: URL): boolean {
+  return url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+}
+
+function parseUrl(value: unknown): URL | null {
+  if (typeof value !== 'string') return null;
   try {
-    return await crypto.subtle.importKey(
-      'jwk',
-      { kty: 'EC', crv: 'P-256', x: unpadded(jwk.x), y: unpadded(jwk.y) },
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      false,
-      ['verify']
-    );
+    return new URL(value);
   } catch {
     return null;
   }
 }
 
-async function importKeySet(jwks: readonly PublicJwk[]): Promise<Map<string, CryptoKey>> {
-  const map = new Map<string, CryptoKey>();
-  for (const jwk of jwks) {
-    if (typeof jwk.kid !== 'string' || !jwk.kid) continue;
-    const key = await importEs256PublicKey(jwk);
-    if (key) map.set(jwk.kid, key);
+/** Throws unless value, the option called name, is an https URL, or http on a loopback host. */
+function requireSecureUrl(value: string, name: string): URL {
+  const url = parseUrl(value);
+  if (!url || (url.protocol !== 'https:' && !isLoopbackHttp(url))) {
+    throw new Error(`oidc: ${name} must be an https URL, or http on localhost, 127.0.0.1 or [::1]`);
   }
-  return map;
+  return url;
+}
+
+/** Reads a discovery document fetched for issuer, throwing on one that is not that issuer's or names an endpoint it may not. */
+function endpointsOf(issuer: string, document: unknown): OidcEndpoints {
+  if (typeof document !== 'object' || document === null) throw new Error('the discovery document is not an object');
+  const doc = document as Record<string, unknown>;
+  if (doc.issuer !== issuer) throw new Error('the discovery document is of another issuer');
+  const httpAllowed = isLoopbackHttp(new URL(issuer));
+  const endpoint = (name: string): string => {
+    const url = parseUrl(doc[name]);
+    if (!url || (url.protocol !== 'https:' && !(httpAllowed && url.protocol === 'http:')) || url.username || url.password || url.hash) {
+      throw new Error(`the discovery document's ${name} is not an https URL`);
+    }
+    return url.href;
+  };
+  return {
+    authorizationEndpoint: endpoint('authorization_endpoint'),
+    tokenEndpoint: endpoint('token_endpoint'),
+    jwksUri: endpoint('jwks_uri'),
+    ...(doc.revocation_endpoint === undefined ? {} : { revocationEndpoint: endpoint('revocation_endpoint') }),
+  };
+}
+
+/**
+ * The issuer's discovery document, fetched when first asked for and again
+ * an hour later. Callers at once share one fetch. While a fetch fails, the
+ * document already read serves for a day; with none, the caller gets a 503.
+ */
+class OidcDiscovery {
+  private cached: { readonly endpoints: OidcEndpoints; readonly fetchedAt: number } | null = null;
+  private attemptedAt = 0;
+  private pending: Promise<void> | null = null;
+
+  constructor(
+    private readonly issuer: string,
+    private readonly fetchDocument: (url: string) => Promise<unknown>,
+    private readonly now: () => number
+  ) {}
+
+  async endpoints(): Promise<OidcEndpoints> {
+    const now = this.now();
+    const age = this.cached ? now - this.cached.fetchedAt : Infinity;
+    if (age >= DISCOVERY_MAX_AGE_MS && (age >= DISCOVERY_STALE_LIMIT_MS || now - this.attemptedAt >= DISCOVERY_MIN_INTERVAL_MS)) {
+      this.pending ??= this.refresh(now).finally(() => {
+        this.pending = null;
+      });
+      await this.pending;
+    }
+    if (!this.cached || now - this.cached.fetchedAt >= DISCOVERY_STALE_LIMIT_MS) {
+      throw serviceUnavailable('OIDC discovery document unavailable');
+    }
+    return this.cached.endpoints;
+  }
+
+  private async refresh(now: number): Promise<void> {
+    this.attemptedAt = now;
+    try {
+      const document = await this.fetchDocument(`${this.issuer}/.well-known/openid-configuration`);
+      this.cached = { endpoints: endpointsOf(this.issuer, document), fetchedAt: now };
+    } catch {
+      // The document already read, if any, still serves.
+    }
+  }
 }
 
 function stringClaim(claims: Record<string, unknown>, key: string): string | undefined {
@@ -277,13 +454,15 @@ export class OidcSessionCipher {
 }
 
 /**
- * Verifies ES256 access tokens (`typ: at+jwt`) and ID tokens (`typ: JWT`)
- * against the issuer's cached JWKS.
+ * Verifies access tokens (`typ: at+jwt`) and ID tokens (`typ: JWT`), signed
+ * with one of the configured algorithms, against the issuer's cached JWKS.
  */
 export class OidcTokenVerifier {
   readonly issuerUrl: string;
+  /** The JWKS URL configured, or the fixed one; empty when the discovery document gives it. */
   readonly jwksUrl: string;
   readonly clientId: string;
+  readonly algorithms: readonly OidcAlgorithm[];
   readonly leewaySeconds: number;
   readonly allowedWorkspaces: readonly string[];
   readonly includeRolesInPermissions: boolean;
@@ -293,6 +472,8 @@ export class OidcTokenVerifier {
   private readonly fetchKeys: (url: string, ca?: string) => Promise<unknown>;
   private readonly staticKeysPromise: Promise<Map<string, CryptoKey>> | null;
   private readonly cache: JwksCacheEntry = { keys: null, fetchedAt: 0, attemptedAt: 0 };
+  private readonly issuers: ReadonlySet<string>;
+  private readonly discovery: OidcDiscovery | null;
 
   constructor(options: OidcVerifierOptions) {
     const issuer = trimTrailingSlashes(options.issuerUrl?.trim() ?? '');
@@ -300,8 +481,10 @@ export class OidcTokenVerifier {
     const clientId = options.clientId?.trim() ?? '';
     if (!clientId) throw new Error('oidc: clientId is required');
     this.issuerUrl = issuer;
-    this.jwksUrl = options.jwksUrl?.trim() || `${issuer}/jwks`;
+    this.issuers = new Set([issuer, ...(options.issuerAliases ?? [])]);
+    this.jwksUrl = options.jwksUrl?.trim() || (options.discovery ? '' : `${issuer}/jwks`);
     this.clientId = clientId;
+    this.algorithms = checkAlgorithms(options.algorithms ?? DEFAULT_OIDC_ALGORITHMS);
     this.leewaySeconds = options.leewaySeconds ?? DEFAULT_LEEWAY_SECONDS;
     this.allowedWorkspaces = options.allowedWorkspaces ?? [];
     this.includeRolesInPermissions = options.includeRolesInPermissions ?? true;
@@ -309,7 +492,23 @@ export class OidcTokenVerifier {
     this.caPem = options.caPem;
     this.now = options.now ?? (() => Date.now());
     this.fetchKeys = options.fetchKeys ?? ((url, ca) => fetchKeySet(url, undefined, ca));
-    this.staticKeysPromise = options.staticKeys ? importKeySet(options.staticKeys) : null;
+    this.staticKeysPromise = options.staticKeys ? importKeySet(options.staticKeys, this.algorithms) : null;
+    if (options.discovery) requireSecureUrl(issuer, 'the issuerUrl of a discovery document');
+    this.discovery = options.discovery ? new OidcDiscovery(issuer, url => this.fetchKeys(url, this.caPem), this.now) : null;
+  }
+
+  /** The issuer's endpoints. With `discovery` it throws a 503 while the document cannot be read. */
+  async endpoints(): Promise<OidcEndpoints> {
+    if (this.discovery) {
+      const found = await this.discovery.endpoints();
+      return this.jwksUrl ? { ...found, jwksUri: this.jwksUrl } : found;
+    }
+    return {
+      authorizationEndpoint: `${this.issuerUrl}/authorize`,
+      tokenEndpoint: `${this.issuerUrl}/token`,
+      revocationEndpoint: `${this.issuerUrl}/revoke`,
+      jwksUri: this.jwksUrl,
+    };
   }
 
   async verifyAccessToken(token: string): Promise<OidcTokenClaims> {
@@ -320,6 +519,23 @@ export class OidcTokenVerifier {
     const claims = await this.verifyToken(token, ['JWT', 'jwt', '']);
     if (expectedNonce && claims.nonce !== expectedNonce) {
       throw unauthorized('ID token nonce mismatch');
+    }
+    return claims;
+  }
+
+  /**
+   * Verifies the ID token a person signs in with, when it is the only token
+   * read: what verifyIdToken checks, with the nonce and `iat` required, and
+   * `azp` this client when the token has one or has several audiences
+   * (OpenID Connect Core, section 3.1.3.7).
+   */
+  async verifySignInToken(token: string, expectedNonce: string): Promise<OidcTokenClaims> {
+    const claims = await this.verifyToken(token, ['JWT', 'jwt', '']);
+    if (!expectedNonce || claims.nonce !== expectedNonce) throw unauthorized('ID token nonce mismatch');
+    if (claims.iat === undefined) throw unauthorized('JWT missing iat');
+    const azp = claims.raw.azp;
+    if (azp === undefined ? claims.aud.length > 1 : azp !== this.clientId) {
+      throw unauthorized('Invalid JWT authorized party');
     }
     return claims;
   }
@@ -341,22 +557,22 @@ export class OidcTokenVerifier {
     };
   }
 
-  private async resolveKey(kid: string): Promise<CryptoKey | null> {
+  private async resolveKey(id: string): Promise<CryptoKey | null> {
     if (this.staticKeysPromise) {
       const keys = await this.staticKeysPromise;
-      return keys.get(kid) ?? null;
+      return keys.get(id) ?? null;
     }
     const now = this.now();
     const stale = !this.cache.keys || now - this.cache.fetchedAt >= JWKS_MAX_AGE_MS;
-    const missing = !stale && !this.cache.keys!.has(kid);
+    const missing = !stale && !this.cache.keys!.has(id);
     const canRefetch = !this.cache.attemptedAt || now - this.cache.attemptedAt >= JWKS_MIN_INTERVAL_MS;
 
     if (stale || (missing && canRefetch)) {
       this.cache.attemptedAt = now;
       try {
-        const doc = await this.fetchKeys(this.jwksUrl, this.caPem);
+        const doc = await this.fetchKeys(this.jwksUrl || (await this.endpoints()).jwksUri, this.caPem);
         if (doc && typeof doc === 'object' && Array.isArray((doc as { keys?: unknown }).keys)) {
-          this.cache.keys = await importKeySet((doc as { keys: PublicJwk[] }).keys);
+          this.cache.keys = await importKeySet((doc as { keys: PublicJwk[] }).keys, this.algorithms);
           this.cache.fetchedAt = now;
         }
       } catch {
@@ -368,7 +584,7 @@ export class OidcTokenVerifier {
     if (!this.cache.keys) {
       throw serviceUnavailable('OIDC key set unavailable');
     }
-    return this.cache.keys.get(kid) ?? null;
+    return this.cache.keys.get(id) ?? null;
   }
 
   private async verifyToken(token: string, acceptedTypes: readonly string[]): Promise<OidcTokenClaims> {
@@ -378,11 +594,15 @@ export class OidcTokenVerifier {
     const header = parseJsonObject(headSeg);
     const payload = parseJsonObject(bodySeg);
     const signature = base64UrlDecode(sigSeg);
-    if (!header || !payload || !signature || signature.length !== 64) {
+    if (!header || !payload || !signature) {
       throw unauthorized('Malformed JWT');
     }
-    if (header.alg !== 'ES256') {
+    const alg = header.alg;
+    if (!isAlgorithm(alg) || !this.algorithms.includes(alg)) {
       throw unauthorized('Unsupported JWT algorithm');
+    }
+    if (alg === 'ES256' && signature.length !== 64) {
+      throw unauthorized('Malformed JWT');
     }
     const typ = typeof header.typ === 'string' ? header.typ : '';
     if (!acceptedTypes.includes(typ)) {
@@ -391,16 +611,16 @@ export class OidcTokenVerifier {
     const kid = typeof header.kid === 'string' ? header.kid : '';
     if (!kid) throw unauthorized('JWT missing key ID');
 
-    const key = await this.resolveKey(kid);
+    const key = await this.resolveKey(keyId(alg, kid));
     if (!key) throw unauthorized('Unknown JWT signing key');
 
     const signingInput = TEXT_ENCODER.encode(`${headSeg}.${bodySeg}`);
     const sigBuf = new Uint8Array(signature);
-    const valid = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, sigBuf, signingInput);
+    const valid = await crypto.subtle.verify(ALGORITHMS[alg].verifyAs, key, sigBuf, signingInput);
     if (!valid) throw unauthorized('Invalid JWT signature');
 
     const iss = stringClaim(payload, 'iss');
-    if (iss !== this.issuerUrl) throw unauthorized('Invalid JWT issuer');
+    if (iss === undefined || !this.issuers.has(iss)) throw unauthorized('Invalid JWT issuer');
 
     const aud = audienceList(payload);
     if (!aud.includes(this.clientId)) throw unauthorized('Invalid JWT audience');
@@ -437,7 +657,7 @@ export class OidcTokenVerifier {
     const scopeStr = stringClaim(payload, 'scope') ?? '';
     return {
       sub,
-      iss,
+      iss: this.issuerUrl,
       aud,
       exp,
       iat,
@@ -635,10 +855,10 @@ function isLocalhostHttp(uri: string | undefined): boolean {
   return uri.startsWith('http://localhost') || uri.startsWith('http://127.0.0.1');
 }
 
-/** Validates that a post-login redirect path stays on this origin. */
+/** A post-login redirect path on this origin: one leading slash, and no backslash or control character. */
 export function sanitizeReturnTo(raw: string | undefined, fallback = '/'): string {
   if (!raw) return fallback;
-  if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return fallback;
+  if (!raw.startsWith('/') || raw.startsWith('//') || /[\\\u0000-\u001f\u007f]/u.test(raw)) return fallback;
   return raw;
 }
 
@@ -656,9 +876,14 @@ function buildBasicAuth(clientId: string, clientSecret: string): string {
   return `Basic ${btoa(raw)}`;
 }
 
+/** Appends query to an endpoint, which may have a query of its own (RFC 6749, section 3.1). */
+function withQuery(endpoint: string, params: URLSearchParams): string {
+  return `${endpoint}${endpoint.includes('?') ? '&' : '?'}${params.toString()}`;
+}
+
 async function exchangeToken(
   fetchImpl: typeof globalThis.fetch,
-  issuerUrl: string,
+  tokenEndpoint: string,
   clientId: string,
   clientSecret: string | undefined,
   form: URLSearchParams
@@ -672,7 +897,7 @@ async function exchangeToken(
   } else {
     form.set('client_id', clientId);
   }
-  const resp = await fetchImpl(`${issuerUrl}/token`, {
+  const resp = await fetchImpl(tokenEndpoint, {
     method: 'POST',
     headers,
     body: form.toString(),
@@ -701,7 +926,7 @@ function userProfileFromClaims(claims: OidcTokenClaims) {
 /**
  * Mounts Hono BFF OIDC authentication routes:
  * - `GET /login` (PKCE S256 + state + nonce in encrypted tx cookie -> 302 to `/authorize`)
- * - `GET /callback` (verifies state, exchanges code, validates ES256 access_token & id_token nonce, sets encrypted session cookie)
+ * - `GET /callback` (verifies state, exchanges code, validates access_token & id_token nonce, sets encrypted session cookie)
  * - `POST /refresh` (rotates refresh_token and updates encrypted session cookie)
  * - `POST /logout` (revokes refresh_token best-effort and clears session cookie)
  * - `GET /me` (returns current user profile from verified session or Bearer token; auto-refreshes expired cookie)
@@ -767,7 +992,21 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
     return c.json({ authenticated: true, user: { ...(user ? { id: user.id } : {}), ...userProfileFromClaims(claims) } });
   }
 
+  /** The issuer's endpoints, or null while its discovery document cannot be read, which the route answers 503. */
+  async function endpoints(): Promise<OidcEndpoints | null> {
+    try {
+      return await verifier.endpoints();
+    } catch {
+      return null;
+    }
+  }
+
+  const unavailable = (c: Context) =>
+    c.json({ error: 'service_unavailable', error_description: 'The identity provider is unavailable' }, 503);
+
   app.get('/login', async c => {
+    const issuer = await endpoints();
+    if (!issuer) return unavailable(c);
     const state = randomBase64Url(24);
     const verifierCode = randomBase64Url(32);
     const nonce = randomBase64Url(24);
@@ -800,7 +1039,7 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
       state,
       nonce,
     });
-    return c.redirect(`${verifier.issuerUrl}/authorize?${params.toString()}`, 302);
+    return c.redirect(withQuery(issuer.authorizationEndpoint, params), 302);
   });
 
   app.get('/callback', async c => {
@@ -822,6 +1061,8 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
     if (!tx || tx.state !== state || Math.floor(now() / 1000) > tx.expiresAt) {
       return c.json({ error: 'invalid_state', error_description: 'Invalid or expired authorization state' }, 400);
     }
+    const issuer = await endpoints();
+    if (!issuer) return unavailable(c);
 
     let session: OidcSession;
     let accessClaims: OidcTokenClaims;
@@ -833,7 +1074,7 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
         redirect_uri: redirectUri,
         code_verifier: tx.verifier,
       });
-      const tok = await exchangeToken(fetchImpl, verifier.issuerUrl, verifier.clientId, options.clientSecret, form);
+      const tok = await exchangeToken(fetchImpl, issuer.tokenEndpoint, verifier.clientId, options.clientSecret, form);
       accessClaims = await verifier.verifyAccessToken(tok.access_token!);
       if (tok.id_token) {
         idClaims = await verifier.verifyIdToken(tok.id_token, tx.nonce);
@@ -865,6 +1106,8 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
       clearSessionCookie(c);
       return c.json({ error: 'unauthenticated' }, 401);
     }
+    const issuer = await endpoints();
+    if (!issuer) return unavailable(c);
     let claims: OidcTokenClaims;
     let next: OidcSession;
     try {
@@ -872,7 +1115,7 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
         grant_type: 'refresh_token',
         refresh_token: session.refreshToken,
       });
-      const tok = await exchangeToken(fetchImpl, verifier.issuerUrl, verifier.clientId, options.clientSecret, form);
+      const tok = await exchangeToken(fetchImpl, issuer.tokenEndpoint, verifier.clientId, options.clientSecret, form);
       claims = await verifier.verifyAccessToken(tok.access_token!);
       next = {
         accessToken: tok.access_token!,
@@ -893,7 +1136,8 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
     clearSessionCookie(c);
     if (rawCookie) {
       const session = await cipher.open<OidcSession>(rawCookie);
-      if (session?.refreshToken) {
+      const revocationEndpoint = session?.refreshToken ? (await endpoints())?.revocationEndpoint : undefined;
+      if (session?.refreshToken && revocationEndpoint) {
         const form = new URLSearchParams({
           token: session.refreshToken,
           token_type_hint: 'refresh_token',
@@ -904,7 +1148,7 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
         } else {
           form.set('client_id', verifier.clientId);
         }
-        await fetchImpl(`${verifier.issuerUrl}/revoke`, {
+        await fetchImpl(revocationEndpoint, {
           method: 'POST',
           headers,
           body: form.toString(),
@@ -942,12 +1186,14 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
         clearSessionCookie(c);
         return c.json({ authenticated: false }, 401);
       }
+      const issuer = await endpoints();
+      if (!issuer) return unavailable(c);
       try {
         const form = new URLSearchParams({
           grant_type: 'refresh_token',
           refresh_token: session.refreshToken,
         });
-        const tok = await exchangeToken(fetchImpl, verifier.issuerUrl, verifier.clientId, options.clientSecret, form);
+        const tok = await exchangeToken(fetchImpl, issuer.tokenEndpoint, verifier.clientId, options.clientSecret, form);
         claims = await verifier.verifyAccessToken(tok.access_token!);
         const next: OidcSession = {
           accessToken: tok.access_token!,
@@ -963,6 +1209,215 @@ export function createOidcAuthRoutes(options: OidcAuthRoutesOptions): Hono {
       }
     }
     return profile(c, claims, 'cookie', idToken);
+  });
+
+  return app;
+}
+
+/** The claims of a verified ID token whose address the issuer verified. */
+export interface OidcSignInClaims extends OidcTokenClaims {
+  readonly email: string;
+}
+
+/**
+ * What the sign-in routes need of the project's identity service. An
+ * IdentityService over the built-in user model is one.
+ */
+export interface OidcSessionService {
+  /** Starts a session for the user, and refuses one who is unknown, disabled or waiting for approval with a 401, 403 or 404 HttpProblem. */
+  issueSession(userId: string, transport?: 'bearer' | 'cookie'): Promise<{ readonly token: string }>;
+  /** The Set-Cookie value of the service's session cookie. */
+  sessionCookie(token: string): string;
+  /** The id of the user whose login it is, which the default resolveUser asks for. */
+  userOfLogin?(login: string): Promise<string | undefined>;
+}
+
+export interface OidcSignInRoutesOptions extends OidcVerifierOptions {
+  /** The identity service the sessions are of. */
+  readonly identity: OidcSessionService;
+  /**
+   * The domains whose people may sign in. For Google the token's `hd` claim
+   * must be one, since the domain of an address does not say that its
+   * organization manages the account; for another issuer, the domain of the
+   * address must be. Left out, any account the issuer signs in goes on to
+   * resolveUser.
+   */
+  readonly allowedDomains?: readonly string[];
+  /**
+   * The id of the user the claims are about, or null to refuse them. It may
+   * create the user. By default it is the user whose login is the token's
+   * address, and nobody is created. Google needs it or allowedDomains.
+   */
+  readonly resolveUser?: (claims: OidcSignInClaims) => Promise<string | null | undefined> | string | null | undefined;
+}
+
+export const GOOGLE_ISSUER_URL = 'https://accounts.google.com';
+
+export interface GoogleOidcOptions {
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly redirectUri: string;
+  /** The Google Workspace domains whose people may sign in. */
+  readonly allowedDomains?: readonly string[];
+}
+
+/** Google as createOidcSignInRoutes' issuer. Google writes its `iss` with the scheme or without. */
+export function googleOidc(options: GoogleOidcOptions): OidcConfig & Pick<OidcSignInRoutesOptions, 'allowedDomains'> {
+  return {
+    issuerUrl: GOOGLE_ISSUER_URL,
+    issuerAliases: ['accounts.google.com'],
+    discovery: true,
+    algorithms: ['RS256'],
+    scopes: ['openid', 'email', 'profile'],
+    clientId: options.clientId,
+    clientSecret: options.clientSecret,
+    redirectUri: options.redirectUri,
+    ...(options.allowedDomains === undefined ? {} : { allowedDomains: options.allowedDomains }),
+  };
+}
+
+function checkDomains(domains: readonly string[] | undefined): ReadonlySet<string> | null {
+  if (domains === undefined) return null;
+  if (domains.length === 0) throw new Error('oidc: allowedDomains must name a domain, or be left out');
+  return new Set(
+    domains.map(domain => {
+      const name = domain.trim().toLowerCase();
+      if (!/^[^\s@.]+(?:\.[^\s@.]+)+$/u.test(name)) throw new Error(`oidc: allowedDomains has ${JSON.stringify(domain)}, which is no domain`);
+      return name;
+    })
+  );
+}
+
+/**
+ * Mounts the Hono routes that sign a person in at an issuer and start a
+ * session of the project's own identity service, for a project that keeps
+ * the default auth provider:
+ * - `GET /login` (PKCE S256, state and nonce in the encrypted transaction
+ *   cookie, then a 302 to the issuer)
+ * - `GET /callback` (checks the state, exchanges the code, verifies the ID
+ *   token, finds the user, sets the service's session cookie, then a 302 to
+ *   the login's `return_to`)
+ *
+ * The issuer's access token is neither read nor kept.
+ */
+export function createOidcSignInRoutes(options: OidcSignInRoutesOptions): Hono {
+  if (!options.sessionSecret) throw new Error('oidc: sessionSecret is required for the sign-in routes');
+  if (!options.redirectUri) throw new Error('oidc: redirectUri is required for the sign-in routes');
+  const verifier = new OidcTokenVerifier(options);
+  requireSecureUrl(verifier.issuerUrl, 'the issuerUrl of the sign-in routes');
+  const secureRedirect = requireSecureUrl(options.redirectUri, 'the redirectUri of the sign-in routes').protocol === 'https:';
+  const domains = checkDomains(options.allowedDomains);
+  const google = new URL(verifier.issuerUrl).hostname === new URL(GOOGLE_ISSUER_URL).hostname;
+  if (google && !domains && !options.resolveUser) {
+    throw new Error('oidc: anyone can have a Google account, so the sign-in routes need allowedDomains or resolveUser');
+  }
+  const { identity, redirectUri } = options;
+  const resolveUser = options.resolveUser ?? (({ email }: OidcSignInClaims) => identity.userOfLogin!(email));
+  if (!options.resolveUser && !identity.userOfLogin) throw new Error('oidc: the sign-in routes need resolveUser, or an identity service with userOfLogin');
+
+  const cipher = new OidcSessionCipher(options.sessionSecret);
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const now = options.now ?? (() => Date.now());
+  const scopes = options.scopes?.length ? options.scopes : DEFAULT_OIDC_SCOPES;
+  const txCookieName = `${options.sessionCookieName ?? DEFAULT_SESSION_COOKIE_NAME}_tx`;
+  const cookieSecure = options.cookieSecure ?? secureRedirect;
+  const defaultReturnTo = options.defaultReturnTo ?? '/';
+
+  const refuse = (c: Context, status: 400 | 401 | 403 | 503, error: string, description: string) =>
+    c.json({ error, error_description: description }, status);
+  const denied = (c: Context, description: string) => refuse(c, 403, 'access_denied', description);
+  const unavailable = (c: Context) => refuse(c, 503, 'service_unavailable', 'The identity provider is unavailable');
+
+  /** Why the claims' account may not sign in, whoever its user is, or null. */
+  function refusal(claims: OidcTokenClaims): string | null {
+    if (claims.email === undefined || !/^[^\s@]+@[^\s@]+$/u.test(claims.email)) return 'The account has no email address';
+    // The boolean alone, as externalCallerOf reads it.
+    if (claims.raw.email_verified !== true) return 'The email address of the account is not verified';
+    if (!domains) return null;
+    const domain = google ? stringClaim(claims.raw, 'hd') : claims.email.slice(claims.email.lastIndexOf('@') + 1);
+    return domain !== undefined && domains.has(domain.toLowerCase()) ? null : 'The domain of the account is not allowed';
+  }
+
+  const app = new Hono();
+
+  app.get('/login', async c => {
+    c.header('cache-control', 'no-store');
+    let issuer: OidcEndpoints;
+    try {
+      issuer = await verifier.endpoints();
+    } catch {
+      return unavailable(c);
+    }
+    const tx: LoginTransaction = {
+      state: randomBase64Url(24),
+      verifier: randomBase64Url(32),
+      nonce: randomBase64Url(24),
+      returnTo: sanitizeReturnTo(c.req.query('return_to') ?? c.req.query('returnTo'), defaultReturnTo),
+      expiresAt: Math.floor(now() / 1000) + TX_COOKIE_TTL_SECONDS,
+      issuer: verifier.issuerUrl,
+    };
+    setCookie(c, txCookieName, await cipher.seal(tx), {
+      httpOnly: true,
+      secure: cookieSecure,
+      sameSite: 'Lax',
+      path: '/',
+      maxAge: TX_COOKIE_TTL_SECONDS,
+    });
+    const params = new URLSearchParams({
+      response_type: 'code',
+      client_id: verifier.clientId,
+      redirect_uri: redirectUri,
+      scope: scopes.join(' '),
+      code_challenge: await pkceChallengeS256(tx.verifier),
+      code_challenge_method: 'S256',
+      state: tx.state,
+      nonce: tx.nonce,
+    });
+    return c.redirect(withQuery(issuer.authorizationEndpoint, params), 302);
+  });
+
+  app.get('/callback', async c => {
+    c.header('cache-control', 'no-store');
+    const rawTx = getCookie(c, txCookieName);
+    deleteCookie(c, txCookieName, { path: '/', secure: cookieSecure });
+    const state = c.req.query('state');
+    if (!state || !rawTx) return refuse(c, 400, 'invalid_request', 'Missing authorization state');
+    const tx = await cipher.open<LoginTransaction>(rawTx);
+    if (!tx || tx.state !== state || tx.issuer !== verifier.issuerUrl || Math.floor(now() / 1000) > tx.expiresAt) {
+      return refuse(c, 400, 'invalid_state', 'Invalid or expired authorization state');
+    }
+    if (c.req.query('error') !== undefined) return refuse(c, 400, 'authorization_failed', 'The identity provider did not sign the account in');
+    const code = c.req.query('code');
+    if (!code) return refuse(c, 400, 'invalid_request', 'Missing authorization code');
+
+    let claims: OidcTokenClaims;
+    try {
+      const { tokenEndpoint } = await verifier.endpoints();
+      const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, code_verifier: tx.verifier });
+      const send = ((url: string, init?: RequestInit) =>
+        fetchImpl(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS) })) as typeof globalThis.fetch;
+      const { id_token: idToken } = await exchangeToken(send, tokenEndpoint, verifier.clientId, options.clientSecret, form);
+      if (typeof idToken !== 'string') throw unauthorized('The token endpoint answered no ID token');
+      claims = await verifier.verifySignInToken(idToken, tx.nonce);
+    } catch (error) {
+      if (error instanceof HttpProblem && error.status === 503) return unavailable(c);
+      if (error instanceof HttpProblem && error.status === 403) return denied(c, error.message);
+      return refuse(c, 401, 'authentication_failed', "The identity provider's answer did not verify");
+    }
+
+    const reason = refusal(claims);
+    if (reason !== null) return denied(c, reason);
+    let session: { readonly token: string };
+    try {
+      const userId = await resolveUser(claims as OidcSignInClaims);
+      if (!userId) return denied(c, 'The account may not sign in here');
+      session = await identity.issueSession(userId, 'cookie');
+    } catch (error) {
+      if (error instanceof HttpProblem && [401, 403, 404].includes(error.status)) return denied(c, 'The account may not sign in here');
+      throw error;
+    }
+    c.header('set-cookie', identity.sessionCookie(session.token), { append: true });
+    return c.redirect(sanitizeReturnTo(tx.returnTo, defaultReturnTo), 302);
   });
 
   return app;

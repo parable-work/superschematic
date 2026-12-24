@@ -202,6 +202,7 @@ describe('oidc', () => {
     expect(sanitizeReturnTo('https://evil.example/phish')).toBe('/');
     expect(sanitizeReturnTo('//evil.example/phish')).toBe('/');
     expect(sanitizeReturnTo('/\\evil.example')).toBe('/');
+    for (const raw of ['/a\tb', '/a\nb', '/a\rb', '/a\u007fb']) expect(sanitizeReturnTo(raw, '/home')).toBe('/home');
   });
 
   it('runs complete Hono BFF flow: login -> callback -> me -> cookie auth -> refresh -> logout', async () => {

@@ -442,7 +442,7 @@ fn http_route_and_respond_preserve_namespace() {
         panic!("expected Routed::Handle");
     };
     assert_eq!(namespace, "acme.prod-1");
-    assert!(matches!(request, Request::Describe { ref type_name } if type_name == "Task"));
+    assert!(matches!(*request, Request::Describe { ref type_name } if type_name == "Task"));
     let response = respond(
         &answer,
         Ok(json!({"type": "Task", "version": 2, "document": {"name": "Task"}})),

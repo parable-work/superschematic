@@ -95,7 +95,7 @@ const owned = { status: { status: 'draft' } } as const;
 const useSpec = { behavior: 'Workflow', config: { states: ['draft', 'paid'] }, anchor: { field: 'status' } } as const satisfies Full<CoreUseSpec>;
 const relationSpec = { name: 'project', type: 'Project' } as const satisfies Full<CoreRelationSpec>;
 const fieldSpec = { name: 'projectId', type: 'uuid', dateTime: true, relation: relationSpec, schema: { type: 'string' }, uncopied: true, owner: true } as const satisfies Full<CoreFieldSpec>;
-const typeSpec = { name: 'Order', uses: [useSpec], fields: [fieldSpec], validatedBy: ['Change'] } as const satisfies Full<CoreTypeSpec>;
+const typeSpec = { name: 'Order', uses: [useSpec], fields: [fieldSpec], validatedBy: ['Change'], heardBy: ['Order'] } as const satisfies Full<CoreTypeSpec>;
 const caller = {
   subject: 'alice',
   permissions: ['orders.ship'],
@@ -110,7 +110,7 @@ const caller = {
   exactPermissions: true,
 } as const satisfies Full<CoreCaller>;
 const rowImage = { own: { title: 'Desk' }, owned } as const satisfies Full<CoreRowImage>;
-const rowChange = { write: 'update', at: 1000, before: rowImage, after: rowImage } as const satisfies Full<CoreRowChange>;
+const rowChange = { write: 'update', at: 1000, before: rowImage, after: rowImage, resume: { type: 0, use: 1, after: '[0,"k"]' } } as const satisfies Full<CoreRowChange>;
 const tableRef = { useId: 'Approvals', table: 'signOffs' } as const satisfies Full<CoreTableRef>;
 const cursor = { depth: 2, key: 'p7' } as const satisfies Full<CoreCursor>;
 const deadlineRef = { useId: 'Tree', name: 'purge' } as const satisfies Full<CoreDeadlineRef>;

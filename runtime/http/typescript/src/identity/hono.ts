@@ -107,6 +107,8 @@ export interface IdentityOperation {
    * has only when IdentityServiceOptions.emailConfirmation turns it on.
    */
   readonly emailConfirmation?: boolean;
+  /** True for an operation that takes a password and does nothing without one, which a service without passwords does not serve (IdentityServiceOptions.passwords). */
+  readonly password?: boolean;
   readonly method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   readonly path: string;
   readonly rule: IdentityRule;
@@ -169,14 +171,14 @@ export const EMAIL_CONFIRMATION_RATE_LIMIT = LOGIN_RATE_LIMIT;
  * set's API key operations after its others, with its rule and rate limit.
  */
 export const identityOperations: readonly IdentityOperation[] = [
-  { name: 'login', administration: false, method: 'POST', path: 'login', rule: 'public', rateLimitPerMinute: LOGIN_RATE_LIMIT },
+  { name: 'login', administration: false, password: true, method: 'POST', path: 'login', rule: 'public', rateLimitPerMinute: LOGIN_RATE_LIMIT },
   { name: 'logout', administration: false, method: 'POST', path: 'logout', rule: 'caller' },
   { name: 'me', administration: false, method: 'GET', path: 'me', rule: 'caller' },
   { name: 'capabilities', administration: false, method: 'GET', path: 'capabilities', rule: 'caller' },
-  { name: 'changePassword', administration: false, method: 'POST', path: 'password', rule: 'caller', rateLimitPerMinute: CHANGE_PASSWORD_RATE_LIMIT },
+  { name: 'changePassword', administration: false, password: true, method: 'POST', path: 'password', rule: 'caller', rateLimitPerMinute: CHANGE_PASSWORD_RATE_LIMIT },
   { name: 'listSessions', administration: false, method: 'GET', path: 'sessions', rule: 'caller' },
   { name: 'revokeSession', administration: false, method: 'DELETE', path: 'sessions/{id}', rule: 'caller' },
-  { name: 'register', administration: false, method: 'POST', path: 'register', rule: 'public', rateLimitPerMinute: REGISTER_RATE_LIMIT },
+  { name: 'register', administration: false, password: true, method: 'POST', path: 'register', rule: 'public', rateLimitPerMinute: REGISTER_RATE_LIMIT },
   { name: 'createApiKey', administration: false, apiKeys: true, method: 'POST', path: 'keys', rule: 'caller', rateLimitPerMinute: CREATE_API_KEY_RATE_LIMIT },
   { name: 'listApiKeys', administration: false, apiKeys: true, method: 'GET', path: 'keys', rule: 'caller' },
   { name: 'rotateApiKey', administration: false, apiKeys: true, method: 'POST', path: 'keys/{id}/rotate', rule: 'caller', rateLimitPerMinute: ROTATE_API_KEY_RATE_LIMIT },
@@ -187,7 +189,7 @@ export const identityOperations: readonly IdentityOperation[] = [
   { name: 'disableUser', administration: true, method: 'POST', path: 'users/{id}/disable', rule: PERMISSION_USERS_WRITE },
   { name: 'enableUser', administration: true, method: 'POST', path: 'users/{id}/enable', rule: PERMISSION_USERS_WRITE },
   { name: 'approveUser', administration: true, method: 'POST', path: 'users/{id}/approve', rule: PERMISSION_USERS_WRITE },
-  { name: 'setUserPassword', administration: true, method: 'PUT', path: 'users/{id}/password', rule: PERMISSION_USERS_WRITE },
+  { name: 'setUserPassword', administration: true, password: true, method: 'PUT', path: 'users/{id}/password', rule: PERMISSION_USERS_WRITE },
   { name: 'listRoles', administration: true, method: 'GET', path: 'roles', rule: PERMISSION_ROLES_READ },
   { name: 'createRole', administration: true, method: 'POST', path: 'roles', rule: PERMISSION_ROLES_WRITE },
   { name: 'updateRole', administration: true, method: 'PUT', path: 'roles/{id}', rule: PERMISSION_ROLES_WRITE },
@@ -254,6 +256,8 @@ const LOGIN_FIELDS = { login: 'string', password: 'string', session: 'string' } 
 const REGISTER_FIELDS = { login: 'string', name: 'string', password: 'string', session: 'string' } as const;
 const CHANGE_PASSWORD_FIELDS = { current: 'string', password: 'string' } as const;
 const CREATE_USER_FIELDS = { login: 'string', name: 'string', password: 'string' } as const;
+/** createUser's on a service without passwords, whose CreateUserInput has none. */
+const CREATE_USER_WITHOUT_PASSWORD_FIELDS = { login: 'string', name: 'string' } as const;
 const SET_PASSWORD_FIELDS = { password: 'string' } as const;
 const ROLE_FIELDS = { name: 'string', permissions: 'strings' } as const;
 const CREATE_API_KEY_FIELDS = {
@@ -372,9 +376,15 @@ function failure(error: unknown, requestId: string): Response {
  * The handler of the operation named op, or undefined for a name the
  * contract does not have. An API key operation has its handler whether
  * the service turns the operations on or not; identityRoutes is what
- * leaves it out.
+ * leaves it out. A service without passwords has no handler of an operation
+ * that takes one.
  */
 export function identityHandler<E extends Env = Env>(service: IdentityService, op: string): IdentityHandler<E> | undefined {
+  if (!service.passwords && identityOperations.some(o => o.name === op && o.password)) return undefined;
+  return limitedHandlerOf<E>(service, op);
+}
+
+function limitedHandlerOf<E extends Env = Env>(service: IdentityService, op: string): IdentityHandler<E> | undefined {
   const handler = handlerOf<E>(service, op);
   if (!handler) return undefined;
   // The route's limit follows the config's rateLimits (#1039), whichever
@@ -515,13 +525,15 @@ function handlerOf<E extends Env = Env>(service: IdentityService, op: string): I
           await decodeBody<ConfirmEmailInput>(c.req.raw, CONFIRM_EMAIL_FIELDS);
         }
       );
-    case 'createUser':
+    case 'createUser': {
+      const fields = service.passwords ? CREATE_USER_FIELDS : CREATE_USER_WITHOUT_PASSWORD_FIELDS;
       return withCheck(
-        authed(async (c, requestId, p) => ok(await service.createUser(p, await decodeBody<CreateUserInput>(c.req.raw, CREATE_USER_FIELDS)), requestId)),
+        authed(async (c, requestId, p) => ok(await service.createUser(p, await decodeBody<CreateUserInput>(c.req.raw, fields)), requestId)),
         async c => {
-          await decodeBody<CreateUserInput>(c.req.raw, CREATE_USER_FIELDS);
+          await decodeBody<CreateUserInput>(c.req.raw, fields);
         }
       );
+    }
     case 'listUsers':
       return withCheck(
         authed(async (c, requestId, p) => ok(await service.listUsers(p, pendingParam(c)), requestId)),
@@ -774,9 +786,9 @@ function oauthOf(service: IdentityService): OAuthServer {
   return service.oauth;
 }
 
-/** Every operation's handler, by name. */
+/** Every operation's handler, by name. On a service without passwords, those of the operations that take one answer 403 forbidden. */
 export function identityHandlers<E extends Env = Env>(service: IdentityService): Record<IdentityOperationName, IdentityHandler<E>> {
-  return Object.fromEntries(identityOperations.map(op => [op.name, identityHandler<E>(service, op.name)!])) as Record<
+  return Object.fromEntries(identityOperations.map(op => [op.name, limitedHandlerOf<E>(service, op.name)!])) as Record<
     IdentityOperationName,
     IdentityHandler<E>
   >;
@@ -804,13 +816,15 @@ export interface IdentityRouteEntry<E extends Env = Env> {
  * changePassword under noLogin, with register only under register, and
  * the administration routes. A set has its API key routes (D114) only when
  * the service turns them on for it (IdentityServiceOptions.apiKeys and
- * apiKeyAdministration). Paths start with "/"; the caller adds its
- * server's own prefix.
+ * apiKeyAdministration), and none that takes a password when the service
+ * has none (IdentityServiceOptions.passwords). Paths start with "/"; the
+ * caller adds its server's own prefix.
  */
 export function identityRoutes<E extends Env = Env>(service: IdentityService, options: IdentityRoutesOptions): IdentityRouteEntry<E>[] {
   const { sessions, administration } = options;
   const out: IdentityRouteEntry<E>[] = [];
   for (const op of identityOperations) {
+    if (op.password && !service.passwords) continue;
     let base: string;
     if (op.administration) {
       if (!administration) continue;

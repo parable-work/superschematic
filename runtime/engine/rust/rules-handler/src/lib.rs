@@ -67,6 +67,7 @@ mod describe;
 pub mod document;
 pub mod events;
 pub mod filter;
+mod formulas_rows;
 mod handler;
 pub mod http;
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
@@ -74,6 +75,7 @@ pub mod jit;
 mod memory;
 mod publish;
 mod serve;
+mod settle;
 pub mod signals;
 pub mod store;
 pub mod tools;
@@ -94,9 +96,10 @@ pub use handler::{
 pub use jit::{CompiledFilterKernel, CompiledModel, JitCache};
 pub use memory::MemoryStore;
 pub use serve::{
-    run_due, serve, serve_publishing, Published, Ran as RanDue, MAX_ATTEMPTS, MAX_READ_ROUNDS,
-    MAX_RUNS,
+    run_due, serve, serve_publishing, Published, Ran as RanDue, CHANGES_IN_TURN, MAX_ATTEMPTS,
+    MAX_READ_ROUNDS, MAX_RUNS,
 };
+pub use settle::{recalculate_page, Recalculated, RECALCULATE_PAGE};
 pub use signals::HostSignal;
 pub use store::{
     Armed, Draft, DueDeadline, Fresh, HeldSubRow, QueuedChange, QueuedEvent, Reading, Store,

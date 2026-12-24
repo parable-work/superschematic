@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/codeaudit"
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/goutil"
 	"github.com/parable-work/superschematic/internal/generator/naming"
@@ -24,6 +26,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
+	"github.com/parable-work/superschematic/internal/loader/tsreader"
 	"github.com/parable-work/superschematic/internal/stack"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -1688,7 +1691,66 @@ func (r run) planTypeScript(stackName string, s *ir.ResolvedDeployable, cloudSQL
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	if server.Docker != nil {
+		dirs := make([]string, 0, len(in.APIs)+1)
+		for _, api := range in.APIs {
+			dirs = append(dirs, api.Implementation.Dir)
+		}
+		if app != nil {
+			dirs = append(dirs, app.Implementation.Dir)
+		}
+		why, err := escapedImport(dirs, in.RepositoryRoot, server.Docker.Include)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		if why != "" {
+			server.Docker, server.NoDocker = nil, why
+		}
+	}
 	return server, scaffolds, first, workspaceProviders, nil
+}
+
+// escapedImport says which file of the hand-written packages at dirs imports
+// one the image does not hold, or "" when none does: the image takes each
+// package whole and nothing beside it, so such an import resolves in the
+// checkout and fails in the image.
+func escapedImport(dirs []string, repositoryRoot string, include []string) (string, error) {
+	held := make([]string, 0, len(include))
+	for _, path := range include {
+		if !strings.Contains(path, "*") {
+			held = append(held, filepath.Join(repositoryRoot, filepath.FromSlash(path)))
+		}
+	}
+	for _, dir := range dirs {
+		paths, err := codeaudit.Sources(dir)
+		if err != nil {
+			return "", err
+		}
+		for _, path := range paths {
+			text, err := os.ReadFile(path)
+			if err != nil {
+				return "", err
+			}
+			// Only a module with a specifier that starts above its own
+			// directory can leave the package.
+			if !bytes.Contains(text, []byte("../")) {
+				continue
+			}
+			scan, err := tsreader.ScanModule(path, string(text))
+			if err != nil {
+				// The bundle reports what does not parse.
+				continue
+			}
+			if escapes := codeaudit.Escapes(path, scan, dir, held); len(escapes) > 0 {
+				file, err := filepath.Rel(repositoryRoot, path)
+				if err != nil {
+					file = path
+				}
+				return fmt.Sprintf("%s:%d imports %s, which lies outside the implementation's package, and the image holds that package, the generated packages and what its dependencies install; move the code into the package, or publish it as a package it depends on", filepath.ToSlash(file), escapes[0].Line, escapes[0].Specifier), nil
+			}
+		}
+	}
+	return "", nil
 }
 
 // planRustServer plans the entrypoint of the Rust server s of the stack

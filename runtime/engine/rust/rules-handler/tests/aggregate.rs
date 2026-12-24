@@ -661,7 +661,7 @@ fn it_reads_as_its_caller_and_the_route_and_the_tool_make_it() {
         limit,
         filter,
         ..
-    } = request
+    } = *request
     else {
         panic!("an aggregate");
     };

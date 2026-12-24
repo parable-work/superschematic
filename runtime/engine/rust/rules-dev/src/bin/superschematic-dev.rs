@@ -16,6 +16,10 @@
 //! the server is whoever they say, so it listens on 127.0.0.1 unless told
 //! otherwise.
 //!
+//! Built with the `formulas` feature, it runs the sources of Formulas'
+//! fields (#1314), and so does the runtime database `move` publishes to;
+//! built without it, both refuse a type that gives one.
+//!
 //! `move` publishes a store's schemas to runtime mode (D117), a runtime
 //! database's first publish, and with `--rows` replays its rows there as
 //! creates, each with its own fields and its id, listing the ones refused
@@ -104,8 +108,20 @@ fn args() -> Result<Args, String> {
     Ok(args)
 }
 
+/// The evaluator of formulas' sources (#1314), whose engine starts with the
+/// first type that gives one.
+#[cfg(feature = "formulas")]
+fn evaluator() -> Result<Arc<dyn superschematic_rules::formulas::FormulaRunner>, String> {
+    use superschematic_rules_dev::formulas::{Evaluator, Options};
+    Evaluator::deferred(Options::default())
+        .map(|evaluator| Arc::new(evaluator) as _)
+        .map_err(|error| format!("the formula evaluator: {error}"))
+}
+
 async fn run<S: Store + Send + 'static>(dev: Dev<S>, args: Args) -> Result<(), String> {
     let dev = dev.with_policy(args.policy);
+    #[cfg(feature = "formulas")]
+    let dev = dev.with_formulas(evaluator()?);
     let dev = if args.jit {
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         {
@@ -290,6 +306,10 @@ fn run_move(args: MoveArgs) -> Result<serde_json::Value, String> {
     } else {
         Runtime::open(&args.to).map_err(refused)?
     };
+    #[cfg(feature = "formulas")]
+    {
+        runtime = runtime.with_formulas(evaluator()?);
+    }
     if args.jit {
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         {

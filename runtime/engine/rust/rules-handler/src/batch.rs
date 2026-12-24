@@ -1,6 +1,6 @@
 //! A batch (#1317): several writes of rows as one act, all of them or
 //! none. A paste of cells, a fill-down and an undo of either are one act to
-//! a person, and each is a list of creates, updates, deletes, restores and
+//! a person, and each is a list of creates, updates, upserts, deletes, restores and
 //! operations of rows, of one type or several.
 //!
 //! Each item is the request it would be alone, run as that request: its own
@@ -67,7 +67,7 @@ impl Handler<'_> {
             if !writes_rows(item) {
                 return refused(named(
                     Refusal::invalid_argument(
-                        "a batch's item is a create, an update, a delete, a restore or an operation of a row",
+                        "a batch's item is a create, an update, an upsert, a delete, a restore or an operation of a row",
                     ),
                     offset + at,
                     item,
@@ -143,6 +143,7 @@ impl Handler<'_> {
 /// |------|---------|
 /// | `create` | `data`, the row's own fields; `id`, its key, when `data` names none; `behaviors`, each use's create parameters by its id |
 /// | `update` | `id`; `patch`, a merge patch of the row's own fields |
+/// | `upsert` | `key`, the fields of one unique key; `data`, the row's other fields; `behaviors`, for a row it creates |
 /// | `delete` | `id` |
 /// | `restore` | `id`; `patch`, own fields the restored row takes (#1360) |
 /// | `operation` | `id`; `operation`, by its name alone or as `<use>.<operation>`; `params` |
@@ -153,7 +154,7 @@ impl Handler<'_> {
 pub fn request_of(items: &Value) -> Result<Request, Refusal> {
     let Value::Array(given) = items else {
         return Err(Refusal::invalid_argument(
-            "batch: items is a list of creates, updates, deletes, restores and operations",
+            "batch: items is a list of creates, updates, upserts, deletes, restores and operations",
         ));
     };
     if given.len() > MAX_BATCH_ITEMS {
@@ -218,6 +219,7 @@ fn item_of(item: &Value) -> Result<Request, String> {
             "expectedVersion",
             "preconditions",
         ],
+        "upsert" => &["kind", "type", "key", "data", "behaviors"],
         "delete" => &["kind", "type", "id", "expectedVersion", "preconditions"],
         "operation" => &[
             "kind",
@@ -231,12 +233,17 @@ fn item_of(item: &Value) -> Result<Request, String> {
         ],
         other => {
             return Err(format!(
-                "kind is create, update, delete, restore or operation, not {other}"
+                "kind is create, update, upsert, delete, restore or operation, not {other}"
             ))
         }
     };
     if let Some(unknown) = item.keys().find(|key| !allowed.contains(&key.as_str())) {
-        return Err(format!("a {kind} has no \"{unknown}\""));
+        let a = if matches!(kind.as_str(), "update" | "upsert" | "operation") {
+            "an"
+        } else {
+            "a"
+        };
+        return Err(format!("{a} {kind} has no \"{unknown}\""));
     }
     let type_name = text("type")?;
     Ok(match kind.as_str() {
@@ -265,6 +272,17 @@ fn item_of(item: &Value) -> Result<Request, String> {
                 patch: object("patch")?,
                 preconditions: object("preconditions")?,
                 expected_version: expected_version()?,
+            }
+        }
+        "upsert" => {
+            if member("key").is_none() {
+                return Err("key is required".to_owned());
+            }
+            Request::Upsert {
+                type_name,
+                key: object("key")?,
+                data: object("data")?,
+                params: object("behaviors")?,
             }
         }
         "delete" => Request::Delete {
@@ -307,6 +325,7 @@ fn writes_rows(request: &Request) -> bool {
         request,
         Request::Create { .. }
             | Request::Update { .. }
+            | Request::Upsert { .. }
             | Request::Delete { .. }
             | Request::Restore { .. }
             | Request::Operation { .. }
@@ -350,6 +369,7 @@ fn described(item: &Request) -> String {
     match item {
         Request::Create { type_name, .. } => format!("create {type_name}"),
         Request::Update { type_name, id, .. } => format!("update {type_name} {id}"),
+        Request::Upsert { type_name, .. } => format!("upsert {type_name}"),
         Request::Delete { type_name, id, .. } => format!("delete {type_name} {id}"),
         Request::Restore { type_name, id, .. } => format!("restore {type_name} {id}"),
         Request::Operation {

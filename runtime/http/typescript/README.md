@@ -352,12 +352,15 @@ Its entry points:
   (#1084). Each opens a pool per `withHyperdrive` scope and ends it when
   the scope settles, so no socket crosses requests.
 - `@superschematic/http-runtime/oidc`, the `oidc` auth provider's runtime
-  (#1195): `OidcTokenVerifier`, which verifies ES256 access and ID tokens
-  against the issuer's JWKS; `createOidcAuthenticator`, an `Authenticator`
+  (#1195): `OidcTokenVerifier`, which verifies ES256 and RS256 access and
+  ID tokens against the issuer's JWKS, with the issuer's endpoints fixed or
+  from its discovery document; `createOidcAuthenticator`, an `Authenticator`
   over a Bearer token or the encrypted session cookie;
   `createOidcAuthRoutes`, the `/login`, `/callback`, `/refresh`, `/logout`
   and `/me` routes as a Hono app; `OidcSessionCipher`, AES-256-GCM over
-  WebCrypto; `extractOidcAccessToken`; and `createOidcSignIn`, which an
+  WebCrypto; `extractOidcAccessToken`; `createOidcSignInRoutes`, `/login`
+  and `/callback` that start a session of the project's own identity
+  service, with `googleOidc` for Google; and `createOidcSignIn`, which an
   identity service takes as `signIn` to keep the issuer's users in the
   project's `User` table, and with `directory` to let the issuer's
   directory alone create them, by `mountScimRoutes` and `syncDirectory` of
@@ -750,6 +753,13 @@ runtime's `identity` package, held to the same parity vectors
   `Authenticator`: the principal's subject is the user's id, its
   permissions the roles', and its claims carry the session id, login,
   name, transport and roles.
+- `issueSession(userId, transport)` starts the session `login` does, for
+  server code that has verified who the person is itself, and
+  `userOfLogin(login)` finds the user. `issueSession` has no caller, so
+  no route may pass it an id a request chose. `passwords: false` builds a
+  service that checks and stores no password: `login`, `register`,
+  `changePassword`, `setUserPassword` and `resetPassword` are 403, and
+  `identityRoutes` leaves their routes out.
 - An API key (D114) is `key_` and 43 characters of base64url, which a
   request carries as its bearer token wherever a session token goes, never
   in the cookie. It authenticates as its user whenever the store has the

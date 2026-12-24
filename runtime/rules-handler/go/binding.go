@@ -155,7 +155,10 @@ type Layout struct {
 	MaxAttempts   int              `json:"maxAttempts"`
 	MaxReadRounds int              `json:"maxReadRounds"`
 	MaxRuns       int              `json:"maxRuns"`
-	Heartbeat     json.RawMessage  `json:"heartbeat"`
+	// ChangesInTurn is how many changes a run of the queues takes before it
+	// looks at the deadlines due.
+	ChangesInTurn int             `json:"changesInTurn"`
+	Heartbeat     json.RawMessage `json:"heartbeat"`
 }
 
 // layouts holds the default namespace's layout, read once and again after

@@ -1,0 +1,23 @@
+# The naming file: every command reads it from the schemas root (this
+# directory). A key left out keeps the core default; the docs site's naming
+# reference lists every key.
+
+# Coordinates of the generated packages: @desk/<service>-types,
+# @desk/<service>-sdk and so on, and the services' own, @desk/<service>.
+go_module_root = "example.com/support-desk"
+npm_scope = "@desk"
+
+# Where the runtime modules live, relative to the parent of the schemas
+# root, so the project compiles against a superschematic checkout before
+# anything is published. Once the modules are published, remove this table.
+[paths]
+scalar_go = "../../third_party/superscalar/go"
+scalar_typescript = "../../third_party/superscalar/bindings/typescript"
+schema_ir = "../../ir"
+schema_runtime_go = "../../runtime/schema/go"
+http_runtime_go = "../../runtime/http/go"
+http_runtime_typescript = "../../runtime/http/typescript"
+# The behaviors' core, which runs Ticket's Workflow.
+rules_go = "../../runtime/rules/go"
+rules_typescript = "../../runtime/rules/typescript"
+build_context = "../.."

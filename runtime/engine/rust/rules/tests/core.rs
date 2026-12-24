@@ -4008,6 +4008,7 @@ fn update_of(before: Value, after: Value) -> RowChange {
         at: NOW,
         before: Some(image(before, json!({}))),
         after: Some(image(after, json!({}))),
+        resume: None,
     }
 }
 
@@ -4079,6 +4080,7 @@ fn a_gone_row_writes_gone_and_runs_no_use_of_it() {
         at: NOW,
         before: Some(image(json!({"title": "c1"}), json!({}))),
         after: None,
+        resume: None,
     };
     let changes =
         changed(hearing_core().drive(&child_spec(json!({})), &change("c1", delete), &mut memory));
@@ -4176,6 +4178,7 @@ fn a_listener_hears_a_gone_row_through_the_key_it_held() {
         at: NOW,
         before: Some(image(json!({"parentId": "p1"}), json!({}))),
         after: None,
+        resume: None,
     };
     let changes =
         changed(hearing_core().drive(&child_spec(json!({})), &change("c1", delete), &mut memory));

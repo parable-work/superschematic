@@ -93,6 +93,7 @@ mod command;
 mod context;
 mod core;
 mod erased;
+pub mod formulas;
 mod namespace;
 mod patch;
 mod permissions;
@@ -102,9 +103,9 @@ mod run;
 mod spec;
 
 pub use behavior::{
-    Along, AlongOf, AlongRow, Behavior, Change, ConfigError, ConfigTarget, ContractQuery,
-    Declaration, GuardRequest, Heard, Hook, Listen, OperationDecl, SignalAccess, SignalDecl, Stop,
-    TableDecl, ValidationRequest,
+    Along, AlongOf, AlongRow, Behavior, Change, Concerned, ConfigError, ConfigTarget,
+    ContractQuery, Declaration, GuardRequest, Heard, Hook, Listen, OperationDecl, SignalAccess,
+    SignalDecl, Stop, TableDecl, ValidationRequest, Written, CONCERNED_PAGE,
 };
 pub use changes::{
     ChangeSet, DeadlineChange, DeadlineRef, DecisionReceiptRecord, OutboxEvent, RowChange,

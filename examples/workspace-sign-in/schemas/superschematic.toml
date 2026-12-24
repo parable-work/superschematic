@@ -1,0 +1,17 @@
+# The naming file: every command reads it from the schemas root (this
+# directory). A key left out keeps the core default; the docs site's naming
+# reference lists every key.
+go_module_root = "example.com/workspace-sign-in"
+npm_scope = "@people"
+
+# Where the runtime modules live, relative to the parent of the schemas
+# root, so the project compiles against a superschematic checkout before
+# anything is published. Once the modules are published, remove this table.
+[paths]
+scalar_go = "../../third_party/superscalar/go"
+scalar_typescript = "../../third_party/superscalar/bindings/typescript"
+schema_ir = "../../ir"
+schema_runtime_go = "../../runtime/schema/go"
+http_runtime_go = "../../runtime/http/go"
+http_runtime_typescript = "../../runtime/http/typescript"
+build_context = "../.."

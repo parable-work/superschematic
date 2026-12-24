@@ -412,7 +412,13 @@ func executeWithSpend(ctx context.Context, host Host, typeName string, command C
 		if err != nil {
 			return nil, err
 		}
-		statements, err := statementsOf(ctx, host, typeName, run, changes, opts, *spend)
+		// A change another command goes on with keeps its message, which
+		// goes back behind the ones that wait (#1315).
+		spent := *spend
+		if resume := resumeOf(changes.Result); change && claim != nil && resume != nil {
+			spent = claimRest(host.Store.Dialect(), table.Changes, claim, resume)
+		}
+		statements, err := statementsOf(ctx, host, typeName, run, changes, opts, spent)
 		if err != nil {
 			return nil, busyOr(err, typeName, run, attempt)
 		}

@@ -20,22 +20,77 @@ needs no CORS and no trusted origin. One build of the site serves every
 environment: the site reads each API's address from a config the
 environment serves beside its files.
 
+[Build a React site](/superschematic/guides/react-sites/) puts Vite, React
+and shadcn/ui on one.
+
 The design is section 8.10 of
 [docs/stack-model.md](https://github.com/parable-work/superschematic/blob/main/docs/stack-model.md),
 and D55, D82 and D91 in the [decision log](https://github.com/parable-work/superschematic/blob/e8e685a5149a8897001153fb6cca1100ac90d0c0/docs/DECISIONS.md) record the decisions.
 
 ## What is built
 
-| Built | Not built yet |
+Every target takes these:
+
+- the `Site` kind, its config and its sentinel; the typed browser config,
+  with a client of each API's SDK; and the scaffold, which reads an API
+  with a `@subscribable` operation through its live client;
+- the `site` deployable and edge, `publicAddress` on platforms, the CORS
+  field, and CORS in the Go, TypeScript and Rust runtimes;
+- the deploy: a build after a frozen install, the files' digest, a
+  publish through the target's `Sites` seam, the digest pinned and
+  recorded, and `--site` to serve earlier files.
+
+What each target adds is below. "Held by" is what fails when it breaks:
+golden environments and tests, which run on one machine and deploy
+nothing. "Run on the real cloud" is a deploy to the provider that this
+repository records. A target built and held by tests may still meet a
+cloud that behaves otherwise.
+
+### A site
+
+| Target | Built | Held by | Run on the real cloud |
+| --- | --- | --- | --- |
+| `local` (`stack dev`) | Yes: each site built once and served with its config and its fallback, or its dev server behind a proxy, hot reload included | a golden environment, and tests that serve a built site and a dev server | needs none |
+| `gcp` | Yes: a bucket per site, a backend bucket with Cloud CDN behind a load balancer, the URL map's switch to each build and its fallback, and a year's caching for files whose names hold a hex hash of their content | golden environments, each resource checked against the provider's pinned schema; a deploy against fakes | No run recorded |
+| `cloudflare` | Yes, but for a year's caching of hashed names: a Worker per site serving the build as static assets, the config and the fallback from a script the extension embeds, and the build's files kept in R2 by their digest | golden environments; the site's script under the pinned workerd; a deploy against fakes | No run recorded |
+| `workerd` | Yes: one site per environment, in the bundle with its APIs | a stack served by a real workerd process | needs none |
+| `embedded` | Yes: one site per environment, its build compiled into the binary ([Build one binary](/superschematic/guides/stacks/#build-one-binary)) | `examples/embedded-notes`, built and run in a test | needs none |
+| `kubernetes` | No: it places no site, so place the site on another target's platform | | |
+
+### A site and its APIs on one origin (`origins`)
+
+| Target | Built | Held by | Run on the real cloud |
+| --- | --- | --- | --- |
+| `local` (`stack dev`) | Yes: a proxy in front of a dev server or a build | tests that call an API, stream and open a WebSocket through the proxy | needs none |
+| `gcp` | Yes: the load balancer sends each API's path to its Cloud Run service, or to an API on another provider through an internet network endpoint group | a golden environment; a stand-in load balancer that follows the URL map, with a cookie sign-in through it | No run recorded |
+| `cloudflare` | Yes, for APIs on Cloudflare: the site's Worker forwards each through a service binding | a golden environment; the site's Worker and an API's under the pinned workerd | No run recorded |
+| `cloudflare`, in front of an API on gcp | In part: it resolves, and no environment deploys it | a test of the resolved graph | No |
+| `workerd` | No `origins`: a site and its APIs share the bundle's one address without it | | |
+| `embedded` | Yes: the binary serves both | `examples/embedded-notes`, built and run in a test | needs none |
+
+The run a maintainer makes on Google Cloud or Cloudflare is
+`examples/deploy-smoke`: a site and its API on one origin, deployed,
+checked through the site's address and destroyed. Its workflow,
+`deploy-smoke.yml`, starts by hand only. Until its result is recorded,
+try a site on a project of your own before you rely on either cloud.
+
+## Site or `@app`?
+
+A front end is a `Site` when a build can write it as files, and an
+[`@app`](/superschematic/guides/stacks/#apps) when a program must answer
+its requests.
+
+| Use a `Site`, with `origins` when it calls your APIs | Use an `@app` |
 | --- | --- |
-| the `Site` kind, its config and its sentinel; the typed browser config, with a client of each API's SDK, and the scaffold, which reads an API with a `@subscribable` operation through its live client | |
-| the `site` deployable and edge, `publicAddress` on platforms, the CORS field and the Go, TypeScript and Rust runtimes' CORS | |
-| `stack dev`: each site built once and served with its config and its fallback, or its dev server run behind a proxy that serves the site and its APIs on one origin, hot reload and all | |
-| the deploy: a build after a frozen install, the files' digest, a publish through the target's `Sites` seam, the digest pinned and recorded, `--site` to serve earlier files | |
-| the gcp target: a bucket per site, a backend bucket with Cloud CDN behind a load balancer, the URL map's switch to each build and its fallback, and a year's caching for files whose names hold a hex hash of their content | a run against Google Cloud |
-| the cloudflare target: a Worker per site serving the build as static assets, the config and the fallback from a script the extension embeds, and the build's files kept in R2 by their digest | a run against Cloudflare; a year's caching for hashed names |
-| one origin for a site and its APIs (`origins`): `stack dev`'s proxy in front of a dev server or a build, gcp's load balancer routing each API to its Cloud Run service, or to an API on another provider through an internet network endpoint group, and the site's Worker forwarding each API through a service binding | a run against either cloud; a site on Cloudflare in front of an API on gcp, which resolves but no environment deploys |
-| the embedded target: the site's build compiled into the binary, on one origin with its APIs ([Build one binary](/superschematic/guides/stacks/#build-one-binary)) | |
+| a static front end or a single-page application, whose routes the browser reads | the program renders pages per request, as Topcoat's views do |
+| its APIs should answer on the site's own address, so a cookie session needs no CORS | the program owns its routes, and serves pages, forms and webhooks as it chooses |
+| you want no proxy or web server of your own: the target forwards each API's path | it needs a database connection, secrets or clients on the server |
+
+A `Site` with `origins` replaces the small proxy server an application
+often runs to put its front end and its API on one host. It runs no code
+of yours on the server, and its files are the same in every environment.
+An `@app` is a program of yours: an instance answers each request, and it
+starts, scales and fails as a server does. A stack can deploy both.
 
 ## Declare a site
 
@@ -437,6 +492,9 @@ the pages a Topcoat app has over them:
   (`session="bearer"` answers the token instead), and says why a sign-in
   fails: a wrong login or password, an account that waits for approval,
   or too many tries.
+  With `@userSessions({ passwords: false })` neither renders: the project
+  signs people in
+  [itself](/superschematic/guides/users-and-sessions/#sign-people-in-yourself).
 - `SignOut`, a button that ends the session.
 - `Account`: the caller's name, login, roles and permissions; a password
   change, which signs them out of every other session; their sessions,

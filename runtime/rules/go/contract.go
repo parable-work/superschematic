@@ -75,6 +75,9 @@ type TypeSpec struct {
 	Uses        []UseSpec   `json:"uses,omitempty"`
 	Fields      []FieldSpec `json:"fields,omitempty"`
 	ValidatedBy []string    `json:"validatedBy,omitempty"`
+	// HeardBy are the types whose behaviors hear a write of this type's rows
+	// on the rows of their own it concerns.
+	HeardBy []string `json:"heardBy,omitempty"`
 }
 
 // FieldSpec is one own field of a type: superschematic_rules::FieldSpec.
@@ -261,6 +264,23 @@ type RowChange struct {
 	At     int64     `json:"at"`
 	Before *RowImage `json:"before,omitempty"`
 	After  *RowImage `json:"after,omitempty"`
+	// Resume is where a command that ran the write before left off, as its
+	// result gave it ({"resume": ...}, resumeOf): a write that concerns more
+	// rows than one command judges is run again with it, until a result
+	// gives none. Absent for the first command.
+	Resume json.RawMessage `json:"resume,omitempty"`
+}
+
+// resumeOf is where a change command's result says it left off, nil for one
+// that ran the write whole.
+func resumeOf(result json.RawMessage) json.RawMessage {
+	var left struct {
+		Resume json.RawMessage `json:"resume"`
+	}
+	if json.Unmarshal(result, &left) != nil || isNull(left.Resume) {
+		return nil
+	}
+	return left.Resume
 }
 
 // RowImage is a row's fields as a write found or left them, by the core's

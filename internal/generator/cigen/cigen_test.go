@@ -339,8 +339,11 @@ func TestGoldenWorkflow(t *testing.T) {
 	if s := check.step(workflowCheck); s == nil || s.WorkingDirectory != "" {
 		t.Errorf("check checks the workflow with %+v", s)
 	}
-	if i, j := check.index("Build the services"), check.index(workflowCheck); i < 0 || j != i+1 {
-		t.Errorf("check checks the workflow at step %d, want %d, after Build the services", j, i+1)
+	if i, j := check.index("Check the schemas, warnings included"), check.index(workflowCheck); i < 0 || j != i+1 {
+		t.Errorf("check checks the workflow at step %d, want %d, after the schemas' warnings", j, i+1)
+	}
+	if s := check.step("Check the schemas, warnings included"); s == nil || s.Run != "superschematic check --strict schemas/services" || check.index("Build the services") != check.index("Check the schemas, warnings included")-1 {
+		t.Errorf("check checks the warnings with %+v", s)
 	}
 	for _, id := range w.order[1:] {
 		if w.jobs[id].step(workflowCheck) != nil {
@@ -690,7 +693,7 @@ func TestGoJobsAndWorkersInCheck(t *testing.T) {
 		names = append(names, s.Name)
 	}
 	want := []string{
-		"Check out", "Install superschematic " + version, "Install the static archives", "Set up Go", "Build the services",
+		"Check out", "Install superschematic " + version, "Install the static archives", "Set up Go", "Build the services", "Check the schemas, warnings included",
 		"Check the workflow .github/workflows/storefront-stack.yml",
 		"Compile job shop-orders-ship-orders", "Compile worker shop-orders-fulfil-orders",
 	}
@@ -782,7 +785,7 @@ func TestTypeScriptServersInCheck(t *testing.T) {
 	install := "Install the TypeScript workspace from schemas/dist/bun.lock"
 	want := []string{
 		"Check out", "Install superschematic " + version, "Install the static archives", "Set up Go", "Set up Bun",
-		"Build the services", "Check the workflow .github/workflows/storefront-stack.yml", "Compile server Orders", install,
+		"Build the services", "Check the schemas, warnings included", "Check the workflow .github/workflows/storefront-stack.yml", "Compile server Orders", install,
 		"Type-check server pricing", "Type-check server storefront",
 		"Type-check job shop-pricing-refresh-quotes", "Type-check worker shop-storefront-remind-shoppers",
 		"Type-check the implementation of shop-pricing", "Type-check the implementation of shop-storefront",
@@ -1001,7 +1004,7 @@ func TestSitesInTheWorkflow(t *testing.T) {
 		return out
 	}
 	if got, want := names("check"), []string{"Check out", "Install superschematic " + version, "Set up Bun", "Set up Node.js",
-		"Install the schemas root's packages", "Build the services", "Check the workflow .github/workflows/web-stack.yml", install, "Build site shop-web"}; !slices.Equal(got, want) {
+		"Install the schemas root's packages", "Build the services", "Check the schemas, warnings included", "Check the workflow .github/workflows/web-stack.yml", install, "Build site shop-web"}; !slices.Equal(got, want) {
 		t.Errorf("check's steps:\n%q\nwant:\n%q", got, want)
 	}
 	if s := w.jobs["check"].step("Build site shop-web"); s.WorkingDirectory != "apps/web/shop-web" || s.Run != "bun run bundle" {

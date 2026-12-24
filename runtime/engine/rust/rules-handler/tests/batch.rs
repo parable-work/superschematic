@@ -72,6 +72,15 @@ fn update(type_name: &str, id: &str, patch: Value, expected_version: Option<i64>
     }
 }
 
+fn upsert(type_name: &str, key: Value, data: Value) -> Request {
+    Request::Upsert {
+        type_name: type_name.into(),
+        key: object(key),
+        data: object(data),
+        params: Map::new(),
+    }
+}
+
 fn delete(type_name: &str, id: &str) -> Request {
     Request::Delete {
         type_name: type_name.into(),
@@ -449,7 +458,7 @@ fn a_batch_is_bounded_and_holds_writes_of_rows_alone() {
         );
         assert_eq!(
             refused.message,
-            format!("batch item 1 ({kind}): a batch's item is a create, an update, a delete, a restore or an operation of a row")
+            format!("batch item 1 ({kind}): a batch's item is a create, an update, an upsert, a delete, a restore or an operation of a row")
         );
     }
     assert!(titles(&mut host, "Task").is_empty());
@@ -567,7 +576,7 @@ fn the_route_reads_a_batchs_items_as_the_requests_they_are() {
     };
     assert_eq!(namespace, "east");
     assert_eq!(
-        request,
+        *request,
         batch(vec![
             Request::Create {
                 type_name: "Task".into(),
@@ -598,11 +607,11 @@ fn the_route_reads_a_batchs_items_as_the_requests_they_are() {
         ),
         (
             json!({"items": {}}),
-            "batch: items is a list of creates, updates, deletes, restores and operations",
+            "batch: items is a list of creates, updates, upserts, deletes, restores and operations",
         ),
         (
             json!({"items": [{"kind": "list", "type": "Task"}]}),
-            "batch item 0: kind is create, update, delete, restore or operation, not list",
+            "batch item 0: kind is create, update, upsert, delete, restore or operation, not list",
         ),
         (
             json!({"items": [{"kind": "delete", "type": "Task", "id": "t1"}, {"kind": "update", "type": "Task", "id": "t1"}]}),
@@ -623,4 +632,166 @@ fn the_route_reads_a_batchs_items_as_the_requests_they_are() {
         assert_eq!(answer.status, 400, "{body}");
         assert_eq!(answer.json()["detail"], detail, "{body}");
     }
+}
+
+/// An upsert (#1315) updates the row that holds a unique key's values and
+/// creates one that does when there is none, in a batch or alone.
+#[test]
+fn an_upsert_updates_the_row_that_holds_its_key_or_creates_it() {
+    let mut host = Host::new();
+    host.publish(task_doc());
+    host.create(
+        "Task",
+        json!({"id": "t0", "title": "Old", "reference": "R-0", "estimate": 3}),
+    )
+    .expect("a task");
+
+    let answer = host.ok(&batch(vec![
+        // Held: a merge patch of the row's other fields.
+        upsert("Task", json!({"reference": "R-0"}), json!({"title": "New"})),
+        // Held by none: a row with the key's values and the data.
+        upsert("Task", json!({"reference": "R-1"}), json!({"title": "One"})),
+        // Held by the row the item before it made.
+        upsert("Task", json!({"reference": "R-1"}), json!({"estimate": 5})),
+        // By the type's own key.
+        upsert("Task", json!({"id": "t9"}), json!({"title": "Nine"})),
+    ]));
+    let rows = results(&answer);
+    assert_eq!(
+        (
+            &rows[0]["id"],
+            &rows[0]["title"],
+            &rows[0]["estimate"],
+            &rows[0]["_version"]
+        ),
+        (&json!("t0"), &json!("New"), &json!(3), &json!(2))
+    );
+    assert_eq!(
+        (&rows[1]["reference"], &rows[1]["title"]),
+        (&json!("R-1"), &json!("One"))
+    );
+    assert_eq!(rows[2]["id"], rows[1]["id"]);
+    assert_eq!(
+        (&rows[2]["title"], &rows[2]["estimate"]),
+        (&json!("One"), &json!(5))
+    );
+    assert_eq!(rows[3]["id"], "t9");
+    assert_eq!(titles(&mut host, "Task").len(), 3);
+
+    // Alone, and as a body's item is read.
+    let alone = upsert("Task", json!({"id": "t9"}), json!({"estimate": 1}));
+    assert_eq!(host.ok(&alone)["title"], "Nine");
+    let read = |item: Value| {
+        tools::request_of(&json!({"kind": "batch"}), &object(json!({"items": [item]})))
+    };
+    assert_eq!(
+        read(
+            json!({"kind": "upsert", "type": "Task", "key": {"id": "t9"}, "data": {"estimate": 1}})
+        )
+        .expect("an upsert"),
+        batch(vec![alone])
+    );
+    for (item, says) in [
+        (
+            json!({"kind": "upsert", "type": "Task", "data": {}}),
+            "key is required",
+        ),
+        (
+            json!({"kind": "upsert", "type": "Task", "key": {"id": "t9"}, "expectedVersion": 1}),
+            "an upsert has no \"expectedVersion\"",
+        ),
+    ] {
+        let refused = read(item).expect_err("it is no upsert");
+        assert_eq!(refused.message, format!("batch item 0: {says}"));
+    }
+
+    // Each is held to what its create and its update are held to, and
+    // names the fields of one unique key, which its data leaves alone.
+    for (item, code, says) in [
+        (
+            upsert("Task", json!({"reference": "R-7"}), json!({})),
+            Code::InvalidInstance,
+            "title is required",
+        ),
+        (
+            upsert("Task", json!({"title": "New"}), json!({})),
+            Code::InvalidArgument,
+            "a key names the fields of one unique key",
+        ),
+        (
+            upsert(
+                "Task",
+                json!({"reference": "R-0"}),
+                json!({"reference": "R-2"}),
+            ),
+            Code::InvalidArgument,
+            "reference is given by the key",
+        ),
+    ] {
+        let refused = host.refused(&batch(vec![
+            upsert("Task", json!({"reference": "R-0"}), json!({"title": "No"})),
+            item,
+        ]));
+        assert_eq!((refused.code, item_of(&refused)), (code, Some(1)));
+        assert!(refused.message.contains(says), "{}", refused.message);
+        assert!(refused.message.starts_with("batch item 1 (upsert Task)"));
+    }
+    assert_eq!(host.get("Task", "t0").expect("t0")["title"], "New");
+
+    // As a store that applies one unit a request runs it, one that reads
+    // what an item before it writes is refused.
+    let moved = whole(
+        &mut host,
+        &batch(vec![
+            upsert("Task", json!({"reference": "R-5"}), json!({"title": "a"})),
+            upsert("Task", json!({"reference": "R-5"}), json!({"title": "b"})),
+        ]),
+    )
+    .expect_err("it reads what the first wrote");
+    assert_eq!(
+        (moved.code, item_of(&moved)),
+        (Code::InvalidArgument, Some(1))
+    );
+}
+
+/// An upsert asks the policy both to read the type, since it finds its row
+/// as a lookup does, and to write it.
+#[test]
+fn an_upsert_asks_to_read_and_to_write() {
+    let core = superschematic_rules_behaviors::core();
+    let declarations = Declarations::ported();
+    let mut store = MemoryStore::new();
+    let policy = Policy::from_json(&json!({"rules": [
+        {"action": ["define", "publish"], "require": "schemas"},
+        {"action": "read", "require": "{schema}.read"},
+        {"action": "write", "require": "{schema}.write"}
+    ]}))
+    .expect("the policy reads");
+    let handler = Handler::new(&core, &declarations).with_policy(&policy);
+    let mut n = 0u128;
+    let mut ask = |permissions: &[&str], request: &Request| {
+        n += 1;
+        let caller = Caller::new("someone", permissions.iter().copied());
+        let id = n << 64 | 0x4000 << 64;
+        let context = Context::new(caller, 1_000_000, format!("r{n}"), id);
+        serve(&handler, &mut store, request, &context)
+    };
+    let document = task_doc();
+    ask(&["schemas"], &Request::Define { document }).expect("defined");
+    let publish = Request::Publish {
+        type_name: "Task".into(),
+        discard: false,
+        renames: Vec::new(),
+    };
+    ask(&["schemas"], &publish).expect("published");
+    let one = batch(vec![upsert(
+        "Task",
+        json!({"reference": "R-0"}),
+        json!({"title": "One"}),
+    )]);
+    for held in [&["Task.write"][..], &["Task.read"][..]] {
+        let refused = ask(held, &one).expect_err("it holds one of the two");
+        assert_eq!(refused.code, Code::Forbidden, "{held:?}");
+    }
+    ask(&["Task.read", "Task.write"], &one).expect("it holds both");
 }

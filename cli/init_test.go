@@ -90,6 +90,7 @@ func TestInitWritesASchemasRoot(t *testing.T) {
 	assert.Equal(t, filepath.ToSlash(filepath.Join(fromRepo, "runtime/rules/typescript")), names.Paths.RulesTypeScript)
 	assert.Equal(t, filepath.ToSlash(filepath.Join(fromRepo, "runtime/engine/rust/rules-adapter")), names.Paths.RulesAdapterRust)
 	assert.Equal(t, filepath.ToSlash(filepath.Join(fromRepo, "runtime/engine/rust/rules-behaviors")), names.Paths.RulesBehaviorsRust)
+	assert.Equal(t, filepath.ToSlash(filepath.Join(fromRepo, "runtime/engine/rust/formulas")), names.Paths.FormulasRust)
 	// The version graph's runtime in each language (D19), which a schema
 	// that declares a graph needs whenever the project adds one: unset, a
 	// generated package names the published one (#1032).

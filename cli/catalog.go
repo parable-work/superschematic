@@ -14,6 +14,7 @@ import (
 // catalogFlags holds one catalog command's flag values.
 type catalogFlags struct {
 	namingPath string
+	language   string
 }
 
 // newCatalogCmd prints a Markdown reference of what the binary knows, for
@@ -25,7 +26,7 @@ func newCatalogCmd(a *app) *cobra.Command {
 	flags := &catalogFlags{}
 	cmd := &cobra.Command{
 		Use:   "catalog " + strings.Join(agentcatalog.Names(), "|"),
-		Short: "Print a Markdown reference of the scalars, decorators, behaviors or capabilities this binary knows",
+		Short: "Print a Markdown reference of the scalars, decorators, behaviors, capabilities or runtime helpers this binary knows",
 		Long: `catalog prints a Markdown reference written from what this binary links,
 its extensions included:
 
@@ -37,6 +38,9 @@ its extensions included:
                 fields and operations it adds to a type
   capabilities  each thing a backend needs, the declaration that gives it,
                 what the build generates and what is left to write
+  runtime       what a handler calls, in the --language of its server: whom a
+                statement runs as, reads and writes, and the answers, each with
+                its signature and what not to write in its place
 
 A coding agent reads these in place of documentation that could disagree
 with the binary it runs.`,
@@ -46,11 +50,15 @@ with the binary it runs.`,
 			return runCatalog(cmd, a, flags, args[0])
 		},
 	}
+	cmd.Flags().StringVar(&flags.language, "language", "", "with runtime, the server's language: "+strings.Join(agentcatalog.RuntimeLanguages(), ", ")+" (default "+agentcatalog.RuntimeLanguages()[0]+")")
 	addNamingFlag(cmd, &flags.namingPath, "(default: built-in names), for a binary whose extensions read it")
 	return cmd
 }
 
 func runCatalog(cmd *cobra.Command, a *app, flags *catalogFlags, name string) error {
+	if flags.language != "" && name != agentcatalog.Runtime {
+		return fmt.Errorf("catalog %s is the same for every language: --language goes with catalog %s", name, agentcatalog.Runtime)
+	}
 	reg, err := a.flagRegistry(flags.namingPath)
 	if err != nil {
 		return err
@@ -58,6 +66,7 @@ func runCatalog(cmd *cobra.Command, a *app, flags *catalogFlags, name string) er
 	out, err := agentcatalog.Render(name, reg, agentcatalog.Sources{
 		Packages:      packages.Sources,
 		CapabilityMap: docs.CapabilityMap,
+		Language:      flags.language,
 	})
 	if err != nil {
 		return fmt.Errorf("catalog: %w", err)

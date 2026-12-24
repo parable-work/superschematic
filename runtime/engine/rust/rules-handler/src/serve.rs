@@ -11,7 +11,8 @@ use serde_json::Value;
 use superschematic_rules::{Caller, Code, Refusal};
 
 use crate::handler::{Context, Done, Handler, HandlerStep, Request};
-use crate::store::{Fresh, Store, StoreAnswer, StoreAnswers, StoreRead};
+use crate::settle::{answered, settled};
+use crate::store::{Fresh, Store, StoreAnswer, StoreAnswers, StoreRead, Unit};
 
 /// How many times a request whose rows moved runs before it is refused as
 /// busy (D103's bound).
@@ -25,12 +26,10 @@ pub const MAX_READ_ROUNDS: usize = 256;
 /// the runs queue among them.
 pub const MAX_RUNS: usize = 1024;
 
-/// How many changes [`run_due`] runs from one read of the queue. What a run
-/// queues comes after everything the queue held, so the order is the one a
-/// read before each would give; a delete of a thousand rows queues a
-/// thousand changes (#1360), and reading them all before each is what a
-/// drain of them would spend its time on.
-const QUEUE_PAGE: usize = 64;
+/// How many changes one call of [`run_due`] runs before it looks at the
+/// deadlines due, so a change that queues the next one, a running total
+/// that settles down its rows (#1315), holds up no deadline.
+pub const CHANGES_IN_TURN: usize = 100;
 
 /// Runs one request to its response over a store, in a transaction of its
 /// own: committed when its unit applies (a refused request's unit, a
@@ -70,12 +69,12 @@ pub fn serve_publishing<S: Store>(
     for _ in 0..MAX_ATTEMPTS {
         store.begin()?;
         match attempt_whole(handler, store, request, context) {
-            Ok(Tried::Applied(response, signals, wrote)) => {
+            Ok(Tried::Applied(Applied { response, unit })) => {
                 store.commit()?;
                 return Ok(Published {
                     response,
-                    signals,
-                    wrote,
+                    wrote: !unit.is_empty(),
+                    signals: unit.signals,
                 });
             }
             Ok(Tried::Moved) => store.rollback()?,
@@ -104,15 +103,16 @@ pub fn serve_publishing<S: Store>(
     ))
 }
 
+// What a request whose unit applied came to: its response and the unit.
+pub(crate) struct Applied {
+    pub response: Result<Value, Refusal>,
+    pub unit: Unit,
+}
+
 // What one run of a request in the store's transaction came to.
-enum Tried {
-    /// Its unit applied: its response, the signals the unit sent and
-    /// whether it wrote.
-    Applied(
-        Result<Value, Refusal>,
-        Vec<crate::signals::HostSignal>,
-        bool,
-    ),
+pub(crate) enum Tried {
+    /// Its unit applied.
+    Applied(Applied),
     /// A fence did not hold.
     Moved,
     /// A refusal that takes back what the transaction wrote so far.
@@ -123,56 +123,84 @@ enum Tried {
 // (#1317) runs an item at a time, each a batch of one that says where it
 // stands, its unit applied before the next item reads, so an item reads
 // what the ones before it wrote; the first item refused undoes them all.
+// The formulas the request left stale settle after it, a batch's once and
+// after its last item (#1314), and a create or an update of a row that had
+// one answers with the row as the settle left it.
 fn attempt_whole<S: Store>(
     handler: &Handler<'_>,
     store: &mut S,
     request: &Request,
     context: &Context,
 ) -> Result<Tried, Refusal> {
-    let Request::Batch {
-        items,
-        offset: 0,
-        total: None,
-    } = request
-    else {
-        return attempt(handler, store, request, context);
+    let settling = handler.settling();
+    let items = match request {
+        Request::Batch {
+            items,
+            offset: 0,
+            total: None,
+        } if items.len() > 1 || (items.len() == 1 && settling.is_some()) => items,
+        _ => {
+            let mut applied = match attempt(handler, store, request, context)? {
+                Tried::Applied(applied) => applied,
+                other => return Ok(other),
+            };
+            if let (Some(settling), Ok(response)) = (settling, &mut applied.response) {
+                let row = answered(request, &applied.unit);
+                let answers = vec![(row, response)];
+                if !settled(
+                    handler,
+                    settling,
+                    store,
+                    &mut applied.unit,
+                    answers,
+                    context,
+                )? {
+                    return Ok(Tried::Moved);
+                }
+            }
+            return Ok(Tried::Applied(applied));
+        }
     };
-    if items.len() < 2 {
-        return attempt(handler, store, request, context);
-    }
     let mut results = Vec::with_capacity(items.len());
-    let mut signals = Vec::new();
-    let mut wrote = false;
+    let mut rows = Vec::with_capacity(items.len());
+    let mut unit = Unit::default();
     for (offset, item) in items.iter().enumerate() {
         let one = Request::Batch {
             items: vec![item.clone()],
             offset,
             total: Some(items.len()),
         };
-        match attempt(handler, store, &one, context)? {
-            Tried::Applied(Ok(mut response), sent, written) => {
+        let applied = match attempt(handler, store, &one, context)? {
+            Tried::Applied(applied) => applied,
+            other => return Ok(other),
+        };
+        match applied.response {
+            Ok(mut response) => {
                 if let Some(Value::Array(result)) = response.get_mut("results").map(Value::take) {
                     results.extend(result);
                 }
-                signals.extend(sent);
-                wrote |= written;
             }
-            Tried::Applied(Err(refusal), ..) | Tried::Undone(refusal) => {
-                return Ok(Tried::Undone(refusal))
-            }
-            Tried::Moved => return Ok(Tried::Moved),
+            Err(refusal) => return Ok(Tried::Undone(refusal)),
+        }
+        rows.push(answered(item, &applied.unit));
+        unit.writes.extend(applied.unit.writes);
+        unit.signals.extend(applied.unit.signals);
+    }
+    if let Some(settling) = settling {
+        let answers = rows.into_iter().zip(&mut results).collect();
+        if !settled(handler, settling, store, &mut unit, answers, context)? {
+            return Ok(Tried::Moved);
         }
     }
-    Ok(Tried::Applied(
-        Ok(serde_json::json!({"results": results})),
-        signals,
-        wrote,
-    ))
+    Ok(Tried::Applied(Applied {
+        response: Ok(serde_json::json!({"results": results})),
+        unit,
+    }))
 }
 
 // attempt runs a request once in the store's transaction: applied when its
 // unit applied, moved when a fence did not hold.
-fn attempt<S: Store>(
+pub(crate) fn attempt<S: Store>(
     handler: &Handler<'_>,
     store: &mut S,
     request: &Request,
@@ -188,12 +216,11 @@ fn attempt<S: Store>(
                 }
             }
             HandlerStep::Done(Done { mut response, unit }) => {
-                let wrote = !unit.is_empty();
-                if !wrote || store.apply(&unit)? {
+                if unit.is_empty() || store.apply(&unit)? {
                     if let Ok(response) = &mut response {
                         refresh(store, &unit.fresh, response)?;
                     }
-                    return Ok(Tried::Applied(response, unit.signals, wrote));
+                    return Ok(Tried::Applied(Applied { response, unit }));
                 }
                 return Ok(Tried::Moved);
             }
@@ -261,8 +288,9 @@ fn served<S: Store>(
     }
 }
 
-/// Runs what the change queue holds, first in first out, then the deadlines
-/// due at `now`, earliest first, then the changes those queued, and on,
+/// Runs what the change queue holds, first in first out and at most
+/// [`CHANGES_IN_TURN`] at a time, then the deadlines due at `now`, earliest
+/// first, then the changes still there and the ones those queued, and on,
 /// until neither holds any or [`MAX_RUNS`] have run: each a request of its
 /// own as `caller`, at `now`, with a request id and a UUID from `fresh`.
 pub fn run_due<S: Store>(
@@ -286,26 +314,30 @@ pub fn run_due<S: Store>(
     };
     loop {
         let mut progressed = false;
-        loop {
+        // The queue as it is now, in turn: a change it does not hold yet is
+        // behind the ones it holds, and is read once they have run.
+        let mut turn = CHANGES_IN_TURN;
+        while turn > 0 {
             let queued = store.queued()?;
             if queued.is_empty() {
                 break;
             }
-            for first in queued.into_iter().take(QUEUE_PAGE) {
+            for change in queued.into_iter().take(turn) {
                 if ran.len() >= MAX_RUNS {
                     return Ok(ran);
                 }
+                turn -= 1;
                 let request = Request::Change {
-                    type_name: first.type_name,
-                    id: first.id,
-                    change: first.change,
-                    seq: Some(first.seq),
+                    type_name: change.type_name,
+                    id: change.id,
+                    change: change.change,
+                    seq: Some(change.seq),
                 };
                 let one = served(handler, store, request, &context(fresh));
                 let refused = one.outcome.is_err();
                 ran.push(one);
                 progressed = true;
-                // Another runner may have taken what is left of the page.
+                // Another runner may have taken the rest of what was read.
                 if refused {
                     break;
                 }

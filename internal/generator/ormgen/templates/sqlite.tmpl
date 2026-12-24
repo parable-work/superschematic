@@ -361,6 +361,13 @@ func (db *SQLiteDatabase) tenantCtx(ctx context.Context) context.Context {
 	}
 	return ctx
 }
+
+// WithinTenant is Database.WithinTenant on SQLite, which has no row-level
+// security: it runs fn on the database, in no transaction, with ctx in the
+// tenant, which each statement of fn names itself (#923).
+func (db *SQLiteDatabase) WithinTenant(ctx context.Context, fn func(ctx context.Context, db *sql.DB) error) error {
+	return fn(db.tenantCtx(ctx), db.db)
+}
 {{- end }}
 
 // Ping checks that the file is open.

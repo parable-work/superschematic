@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -31,6 +33,7 @@ type initFlags struct {
 	superschematic string
 	template       string
 	language       string
+	agents         bool
 }
 
 func newInitCmd(a *app) *cobra.Command {
@@ -66,6 +69,11 @@ services/ (#648):
 With a scenario template, --language picks the API server's language
 (go, typescript or rust; default go).
 
+With --agents, init also writes what a coding agent reads first, in the
+directory that holds the schemas root: AGENTS.md, and the Claude Code skill
+.claude/skills/superschematic/SKILL.md. Each points at the skills of the
+checkout the project builds against, and at the catalog commands.
+
 Nothing of superschematic is published yet, so the schema files compile
 against a checkout: --superschematic names it, and without the flag init
 takes the checkout that holds the schemas root, if one does. The paths
@@ -81,6 +89,7 @@ Without a directory, init writes ./schemas.
 Examples:
   superschematic init --superschematic ~/src/superschematic
   superschematic init ./schemas --go-module-root example.com/acme --npm-scope @acme
+  superschematic init --agents --superschematic ~/src/superschematic
   superschematic init --template api-auth --superschematic ~/src/superschematic
   superschematic init --template full-stack --language typescript --superschematic ~/src/superschematic`,
 		Args: cobra.MaximumNArgs(1),
@@ -97,6 +106,7 @@ Examples:
 	cmd.Flags().StringVar(&flags.superschematic, "superschematic", "", "the superschematic checkout the schema files and the generated packages build against (default: the checkout that holds the schemas root)")
 	cmd.Flags().StringVar(&flags.template, "template", "", "starter scenario template to write under services/: "+strings.Join(initTemplateNames(), ", ")+" (default empty)")
 	cmd.Flags().StringVar(&flags.language, "language", "", "the API server's language for scenario templates: go, typescript or rust (default go)")
+	cmd.Flags().BoolVar(&flags.agents, "agents", false, "also write "+initAgentsFile+" and a Claude Code skill beside the schemas root, which point a coding agent at the checkout's skills and the catalog commands")
 	return cmd
 }
 
@@ -189,6 +199,21 @@ func runInit(cmd *cobra.Command, flags *initFlags, schemasRoot string) error {
 			}
 		}
 	}
+	var agentFiles map[string][]byte
+	if flags.agents {
+		if agentFiles, err = initAgentFiles(values, repoRoot, schemasRoot); err != nil {
+			return err
+		}
+	}
+	agentPaths := slices.Sorted(maps.Keys(agentFiles))
+	for _, name := range agentPaths {
+		path := filepath.Join(repoRoot, filepath.FromSlash(name))
+		if _, err := os.Lstat(path); err == nil {
+			exist = append(exist, displayPath(path))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	if len(exist) > 0 {
 		return fmt.Errorf("init writes no file that exists, and %s %s; move %s aside or write the schemas root elsewhere",
 			joinNames(exist), pluralVerb(len(exist), "exists", "exist"), pluralVerb(len(exist), "it", "them"))
@@ -216,6 +241,16 @@ func runInit(cmd *cobra.Command, flags *initFlags, schemasRoot string) error {
 		}
 	}
 
+	for _, name := range agentPaths {
+		path := filepath.Join(repoRoot, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := writeNewFile(path, agentFiles[name]); err != nil {
+			return err
+		}
+	}
+
 	out := cmd.OutOrStdout()
 	var b strings.Builder
 	if len(services) == 0 {
@@ -230,6 +265,12 @@ func runInit(cmd *cobra.Command, flags *initFlags, schemasRoot string) error {
 		}
 		for _, svc := range services {
 			fmt.Fprintf(&b, "  %s/%s/\n", initServicesDir, svc.Name)
+		}
+	}
+	if len(agentPaths) > 0 {
+		b.WriteString("\nWrote for a coding agent:\n")
+		for _, name := range agentPaths {
+			fmt.Fprintf(&b, "  %s\n", displayPath(filepath.Join(repoRoot, filepath.FromSlash(name))))
 		}
 	}
 	fmt.Fprintf(&b, "\nGo modules under %s, npm packages under %s; the schema files compile against %s.\n",
@@ -446,6 +487,7 @@ var initPathKeys = []struct{ key, dir string }{
 	{"formulas_typescript", "runtime/formulas/typescript"},
 	{"rules_adapter_rust", "runtime/engine/rust/rules-adapter"},
 	{"rules_behaviors_rust", "runtime/engine/rust/rules-behaviors"},
+	{"formulas_rust", "runtime/engine/rust/formulas"},
 	{"migrate_rust", "runtime/migrate/rust"},
 }
 

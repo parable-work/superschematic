@@ -28,7 +28,8 @@ use super::errors::{
     api_key_not_held, cross_origin, field_refusal, forbidden, internal, invalid_credentials,
     invalid_permissions, no_api_keys, no_role_proposals, not_covered, not_held, oauth_session_only,
     pending_approval, proposal_not_pending, session_only, store_error, store_failure,
-    unauthenticated, FieldErrors, CODE_UNAUTHORIZED,
+    unauthenticated, FieldErrors, CODE_UNAUTHORIZED, DISABLED_MESSAGE, EXTERNAL_SESSIONS_MESSAGE,
+    NO_PASSWORDS_MESSAGE,
 };
 use super::external::{ExternalSignIn, ExternalUsers};
 use super::json;
@@ -100,6 +101,8 @@ pub struct Service {
     routes: Vec<Route>,
     params: Argon2Params,
     dummy: String,
+    /// Whether the service takes passwords ([`Service::without_passwords`]).
+    passwords: bool,
     registration: Registration,
     api_keys: bool,
     api_key_administration: bool,
@@ -468,12 +471,30 @@ pub struct ChangePasswordInput {
     pub password: String,
 }
 
-/// `createUser`'s input.
+/// `createUser`'s input. `password` is required, and refused by a service
+/// without passwords ([`Service::without_passwords`]), which reads a body of
+/// `login` and `name` alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CreateUserInput {
     pub login: String,
     pub name: String,
     pub password: String,
+}
+
+/// `createUser`'s body on a service without passwords.
+pub(crate) struct NewUserInput {
+    pub(crate) login: String,
+    pub(crate) name: String,
+}
+
+impl Input for NewUserInput {
+    fn from_json(value: &Value) -> Result<Self, String> {
+        let [login, name] = input_members(value, ["login", "name"])?;
+        Ok(NewUserInput {
+            login: string_member(login, "login")?,
+            name: string_member(name, "name")?,
+        })
+    }
 }
 
 /// `setUserPassword`'s input.
@@ -985,6 +1006,7 @@ impl Service {
             routes: Vec::new(),
             params,
             dummy,
+            passwords: true,
             registration: Registration::default(),
             api_keys: false,
             api_key_administration: false,
@@ -999,6 +1021,35 @@ impl Service {
             external_users: None,
             directory: None,
         })
+    }
+
+    /// The service without passwords, as the API's `@userSessions({
+    /// passwords: false })` declares it: it checks no password and stores
+    /// none, for a server that verifies who a person is itself and starts
+    /// their session with [`Service::issue_session`]. `login`, `register`,
+    /// `changePassword`, `setUserPassword` and [`Service::reset_password`]
+    /// refuse with 403 `forbidden` whatever a user's credential holds,
+    /// `createUser` makes a user with no password, and [`Service::routes`]
+    /// leaves their routes out.
+    #[must_use]
+    pub fn without_passwords(mut self) -> Service {
+        self.passwords = false;
+        self
+    }
+
+    /// Whether the service takes passwords
+    /// ([`Service::without_passwords`]).
+    pub fn passwords(&self) -> bool {
+        self.passwords
+    }
+
+    /// Refuses with 403 `forbidden` on a service that takes no passwords
+    /// ([`Service::without_passwords`]).
+    pub fn require_passwords(&self) -> Result<(), ApiError> {
+        if self.passwords {
+            return Ok(());
+        }
+        Err(forbidden(NO_PASSWORDS_MESSAGE))
     }
 
     /// The service with how `register` admits users (D81). It refuses a
@@ -1088,6 +1139,29 @@ impl Service {
     /// `@userSessions({ oauth })` declares it.
     pub fn with_oauth(mut self, options: OAuthOptions) -> Result<Service, ConfigError> {
         self.oauth = Some(OAuthServer::new(options)?);
+        Ok(self)
+    }
+
+    /// The path on the API's own origin that signs a person in, as
+    /// `@userSessions({ passwords: false, oauth: { signInPath } })` declares
+    /// it. The runtime's consent page sends a browser with no session there
+    /// with `?return_to=<path>`, the consent page's own path on this origin.
+    /// It follows [`Service::with_oauth`] and [`Service::without_passwords`],
+    /// and refuses a value that is no path on this origin.
+    pub fn with_oauth_sign_in_path(
+        mut self,
+        path: impl Into<String>,
+    ) -> Result<Service, ConfigError> {
+        if self.passwords {
+            return Err(ConfigError(
+                "oauth: signInPath needs without_passwords, without which the consent page has a sign-in form of its own"
+                    .to_owned(),
+            ));
+        }
+        let Some(oauth) = self.oauth.take() else {
+            return Err(ConfigError("oauth: signInPath needs with_oauth".to_owned()));
+        };
+        self.oauth = Some(oauth.with_sign_in_path(path.into())?);
         Ok(self)
     }
 
@@ -1345,6 +1419,7 @@ impl Service {
     /// verifies and who waits for approval is 403 `pending_approval`
     /// (D81). A hash at another cost is written again at the config's.
     pub async fn login(&self, input: &LoginInput) -> Result<IssuedSession, ApiError> {
+        self.require_passwords()?;
         let mut errors = FieldErrors::default();
         let transport = transport_of(&input.session, &mut errors);
         check_login_field(&mut errors, &input.login);
@@ -1388,6 +1463,58 @@ impl Service {
             .await
             .map_err(store_failure)?;
         self.issue(&record.user, transport).await
+    }
+
+    /// Starts a session for the user with the id `user_id`, as `login` does
+    /// once the password verifies: it is for server code that has verified
+    /// who the person is itself, at an identity provider for one. It reads
+    /// and writes no password and ends no other session, and writes the
+    /// login's channel identity as a login does (#815). A cookie session's
+    /// token goes into the `Set-Cookie` value [`Config::session_cookie`]
+    /// answers.
+    ///
+    /// It has no caller to authorize, so no route may reach it with a user
+    /// id the request chose. An unknown user is 404 `not_found`, a disabled
+    /// one 403 `forbidden`, and one who waits for approval 403
+    /// `pending_approval` (D81). A service whose auth provider signs its
+    /// users in ([`Service::with_external_sign_in`]) accepts no session of
+    /// its own, so it refuses with 403 `forbidden`.
+    pub async fn issue_session(
+        &self,
+        user_id: &str,
+        transport: Transport,
+    ) -> Result<IssuedSession, ApiError> {
+        if self.sign_in.is_some() {
+            return Err(forbidden(EXTERNAL_SESSIONS_MESSAGE));
+        }
+        // As `login` does, without the roles, which a tenant's request
+        // reads.
+        let user = self
+            .store
+            .find_credential(user_id)
+            .await
+            .map_err(|err| store_error(err, "User"))?
+            .user;
+        if user.disabled {
+            return Err(forbidden(DISABLED_MESSAGE));
+        }
+        if user.pending {
+            return Err(pending_approval());
+        }
+        self.login_identity(&user.id).await.map_err(store_failure)?;
+        self.issue(&user, transport).await
+    }
+
+    /// The id of the user whose login is `login`, and `None` for a login of
+    /// no user, one the login scalar refuses included. It has no caller to
+    /// authorize: it is for server code that has verified the login itself,
+    /// such as a sign-in callback about to call [`Service::issue_session`].
+    pub async fn user_of_login(&self, login: &str) -> Result<Option<String>, ApiError> {
+        match self.store.find_login(login).await {
+            Ok(record) => Ok(Some(record.user.id)),
+            Err(StoreError::NotFound | StoreError::InvalidLogin { .. }) => Ok(None),
+            Err(err) => Err(store_failure(err)),
+        }
     }
 
     /// The user's live email identity for their login, written with the
@@ -1512,6 +1639,7 @@ impl Service {
     /// waits for an administrator and no session starts, unless they are
     /// the first administrator (D81). A taken login is 409 `conflict`.
     pub async fn register(&self, input: &RegisterInput) -> Result<Registered, ApiError> {
+        self.require_passwords()?;
         let mut errors = FieldErrors::default();
         let transport = transport_of(&input.session, &mut errors);
         check_login_field(&mut errors, &input.login);
@@ -1537,6 +1665,8 @@ impl Service {
         self.issue(&user, transport).await.map(Registered::Signed)
     }
 
+    /// Creates a user with `password`'s hash, or with none on a service
+    /// without passwords.
     async fn create(
         &self,
         login: &str,
@@ -1544,7 +1674,11 @@ impl Service {
         password: &str,
         grants: NewUserGrants,
     ) -> Result<User, ApiError> {
-        let hash = self.hash(password).await?;
+        let hash = if self.passwords {
+            self.hash(password).await?
+        } else {
+            String::new()
+        };
         let created = self
             .store
             .create_user_with(
@@ -2113,6 +2247,7 @@ impl Service {
         caller: &IdentityPrincipal,
         input: &ChangePasswordInput,
     ) -> Result<(), ApiError> {
+        self.require_passwords()?;
         require_session(caller)?;
         let mut errors = FieldErrors::default();
         check_password_field(&mut errors, "current", &input.current);
@@ -2147,9 +2282,11 @@ impl Service {
 
     /// Sets a user's password with no session and no current password:
     /// what a password reset runs once its code checked (D81, D153), and
-    /// which ends every session of the user. The TypeScript service's
+    /// which ends every session of the user. A service without passwords
+    /// refuses with 403 `forbidden`. The TypeScript service's
     /// `resetPassword`.
     pub async fn reset_password(&self, user_id: &str, password: &str) -> Result<(), ApiError> {
+        self.require_passwords()?;
         let mut errors = FieldErrors::default();
         check_password_field(&mut errors, "password", password);
         errors.check()?;
@@ -2176,7 +2313,8 @@ impl Service {
         Ok(())
     }
 
-    /// Creates a user with a password (`users.write`).
+    /// Creates a user with a password (`users.write`), or with none on a
+    /// service without passwords, which refuses one.
     pub async fn create_user(
         &self,
         caller: &IdentityPrincipal,
@@ -2185,7 +2323,11 @@ impl Service {
         self.require(caller, PERMISSION_USERS_WRITE)?;
         let mut errors = FieldErrors::default();
         check_login_field(&mut errors, &input.login);
-        check_password_field(&mut errors, "password", &input.password);
+        if self.passwords {
+            check_password_field(&mut errors, "password", &input.password);
+        } else if !input.password.is_empty() {
+            errors.add("password", "unknown", NO_PASSWORDS_MESSAGE);
+        }
         errors.check()?;
         self.create(
             &input.login,
@@ -2304,6 +2446,7 @@ impl Service {
         id: &str,
         input: &SetPasswordInput,
     ) -> Result<(), ApiError> {
+        self.require_passwords()?;
         self.require(caller, PERMISSION_USERS_WRITE)?;
         let mut errors = FieldErrors::default();
         check_password_field(&mut errors, "password", &input.password);

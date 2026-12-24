@@ -64,6 +64,7 @@ mod db;
 pub mod http;
 pub mod hub;
 mod query;
+mod recalculate;
 mod record;
 mod replay;
 pub mod runner;
@@ -79,6 +80,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use superschematic_rules::formulas::FormulaRunner;
 use superschematic_rules::{Caller, Code, Core, Refusal};
 use superschematic_rules_adapter::Layout;
 use superschematic_rules_handler::access::{is_valid_namespace, DEFAULT_NAMESPACE};
@@ -90,6 +92,7 @@ use superschematic_rules_handler::{
 use crate::conn::{run_binary, Conn, SqliteConn};
 use crate::db::Db;
 pub use crate::http::Served;
+use crate::recalculate::Recalculations;
 pub use crate::record::{type_document, Record, RECORD_TABLE};
 pub use crate::replay::{development_documents, preview_replay};
 pub use crate::runner::{
@@ -98,6 +101,10 @@ pub use crate::runner::{
 };
 pub use crate::store::RuntimeStore;
 pub use crate::values::Dialect;
+/// QuickJS in a WebAssembly sandbox, whose Evaluator is a FormulaRunner
+/// ([`Runtime::with_formulas`]).
+#[cfg(feature = "formulas")]
+pub use superschematic_formulas as formulas;
 pub use superschematic_rules_handler::access::Policy as AccessPolicy;
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 pub use superschematic_rules_handler::JitCache;
@@ -236,6 +243,9 @@ pub struct Runtime {
     runner: Caller,
     drain: Drain,
     policy: Policy,
+    formulas: Option<Arc<dyn FormulaRunner>>,
+    /// The types a publish left to compute again, each namespace's in turn.
+    recalculations: Recalculations,
     hub: hub::SharedHub,
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
     jit: Option<Arc<JitCache>>,
@@ -297,6 +307,8 @@ impl Runtime {
             runner: superschematic_rules_handler::access::system_caller(),
             drain: Drain::default(),
             policy: Policy::default(),
+            formulas: None,
+            recalculations: Recalculations::default(),
             hub: hub::SharedHub::default(),
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
             jit: None,
@@ -360,6 +372,7 @@ impl Runtime {
     fn mount_conn(&mut self, namespace: String, conn: Conn) -> Result<(), Refusal> {
         let mut store = RuntimeStore::new(conn, self.core.clone(), self.declarations.clone())?;
         store.set_namespace(&namespace);
+        store.evaluates = self.formulas.is_some();
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         if let Some(jit) = &self.jit {
             store.attach_jit(Arc::clone(jit));
@@ -668,11 +681,15 @@ impl Runtime {
     }
 
     /// Runs the change queue and the deadlines due in `namespace` by the
-    /// host's clock, as its runner.
+    /// host's clock, as its runner, after a page of the rows a publish left
+    /// to compute again, on a host with a formula evaluator (#1314).
     pub fn run_due_in(&mut self, namespace: &str) -> Result<Vec<RanDue>, Refusal> {
+        self.recalculate_pass(namespace);
         let core = self.core.clone();
         let declarations = self.declarations.clone();
         let policy = self.policy.clone();
+        let formulas = self.formulas.clone();
+        let runner = self.runner.clone();
         let handler = {
             let h = Handler::new(&core, &declarations)
                 .with_policy(&policy)
@@ -682,7 +699,10 @@ impl Runtime {
                 Some(jit) => h.with_jit_cache(jit.clone()),
                 None => h,
             };
-            h
+            match &formulas {
+                Some(formulas) => h.with_formulas(&**formulas, &runner),
+                None => h,
+            }
         };
         let mut fresh = || {
             (
@@ -691,7 +711,6 @@ impl Runtime {
             )
         };
         let now = (self.clock)();
-        let runner = self.runner.clone();
         let Some(store) = self.store_for_mut(namespace, false)? else {
             return Ok(Vec::new());
         };
@@ -1063,6 +1082,7 @@ impl Runtime {
         let binaries = self.binaries.clone();
         let core = self.core.clone();
         let declarations = self.declarations.clone();
+        let formulas = self.formulas.clone();
         let store = if namespace == self.primary_namespace {
             &mut self.store
         } else {
@@ -1105,7 +1125,11 @@ impl Runtime {
         };
         // The handler must serve every table over the plan's layout before
         // the plan runs.
-        record::serve(&record, &core, &declarations)?;
+        let sources = match &formulas {
+            Some(formulas) => record::Sources::Checked(&**formulas),
+            None => record::Sources::Refused,
+        };
+        record::serve(&record, &core, &declarations, sources)?;
         // A plan with no step from the model the database is at migrates
         // nothing (#1320): what changed is what a behavior is configured
         // with, a formula's function or its revision say. A server that
@@ -1143,6 +1167,10 @@ impl Runtime {
             }
         }
         store.serve_record(&record)?;
+        if formulas.is_some() {
+            self.recalculations
+                .published(namespace, &checked.summary, &record.documents);
+        }
         let mut answer = checked.summary;
         if let Value::Object(members) = &mut answer {
             members.insert("applied".into(), Value::Bool(true));

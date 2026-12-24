@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"path"
@@ -471,6 +472,118 @@ func BehaviorReads(name string, config json.RawMessage) []string {
 type BehaviorListen struct {
 	Type string // the table whose writes are heard: Task
 	Link string // its to-one relation to the listening table: project
+}
+
+// BehaviorHears are the tables whose writes a use of the behavior name on
+// the table named table hears on the rows of its own they concern, which no
+// relation leads to (superschematic_rules::Behavior::hears): the tables of a
+// Formulas' lookups (#1315), and the table itself when the config reads the
+// row before, each once, the table itself first and then in the config's
+// order. None for a behavior that is not registered, or a config that does
+// not read. Per-behavior code, as RowOrders is.
+func (r *Registry) BehaviorHears(table, name string, config json.RawMessage) []string {
+	if _, ok := r.Behavior(name); !ok || name != "Formulas" || len(config) == 0 {
+		return nil
+	}
+	var parsed struct {
+		Lookups json.RawMessage   `json:"lookups"`
+		Before  map[string]string `json:"before"`
+	}
+	if json.Unmarshal(config, &parsed) != nil {
+		return nil
+	}
+	var out []string
+	if len(parsed.Before) > 0 {
+		out = append(out, table)
+	}
+	var lookups map[string]struct {
+		Schema string `json:"schema"`
+	}
+	if len(parsed.Lookups) == 0 || json.Unmarshal(parsed.Lookups, &lookups) != nil {
+		return out
+	}
+	for _, lookup := range orderedMembers(parsed.Lookups) {
+		if schema := lookups[lookup].Schema; schema != "" && !slices.Contains(out, schema) {
+			out = append(out, schema)
+		}
+	}
+	return out
+}
+
+// orderedMembers are the names of a JSON object's members, in the order it
+// writes them.
+func orderedMembers(object json.RawMessage) []string {
+	dec := json.NewDecoder(bytes.NewReader(object))
+	if _, err := dec.Token(); err != nil {
+		return nil
+	}
+	var out []string
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return out
+		}
+		if name, ok := key.(string); ok {
+			out = append(out, name)
+		}
+		var skipped json.RawMessage
+		if dec.Decode(&skipped) != nil {
+			return out
+		}
+	}
+	return out
+}
+
+// RowOrders are the Ordered fields of a table in whose order a use of the
+// behavior name reads the row before (#1315), by name, sorted: those of a
+// Formulas' before. The build keeps an index of each on the group and the
+// position, so a read of the row before passes no row of another group.
+func RowOrders(name string, config json.RawMessage) []string {
+	var parsed struct {
+		Before map[string]string `json:"before"`
+	}
+	if name != "Formulas" || len(config) == 0 || json.Unmarshal(config, &parsed) != nil {
+		return nil
+	}
+	var out []string
+	for _, field := range parsed.Before {
+		if !slices.Contains(out, field) {
+			out = append(out, field)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// LookupKeys are, for each lookup of a use of the behavior name, the
+// table's own fields it takes the other table's key from (#1315), sorted:
+// those of a Formulas' lookups, each set of fields once. The build keeps an
+// index of each, by which a write of the row looked up finds the rows that
+// hold its key.
+func LookupKeys(name string, config json.RawMessage) [][]string {
+	var parsed struct {
+		Lookups map[string]struct {
+			Key map[string]string `json:"key"`
+		} `json:"lookups"`
+	}
+	if name != "Formulas" || len(config) == 0 || json.Unmarshal(config, &parsed) != nil {
+		return nil
+	}
+	var out [][]string
+	for _, lookup := range parsed.Lookups {
+		var keys []string
+		for _, field := range lookup.Key {
+			if !slices.Contains(keys, field) {
+				keys = append(keys, field)
+			}
+		}
+		slices.Sort(keys)
+		if len(keys) > 0 && !slices.ContainsFunc(out, func(kept []string) bool { return slices.Equal(kept, keys) }) {
+			out = append(out, keys)
+		}
+	}
+	slices.SortFunc(out, slices.Compare)
+	return out
 }
 
 // BehaviorListens are the tables a use of the behavior name with config

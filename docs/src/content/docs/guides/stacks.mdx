@@ -484,6 +484,7 @@ declare module "@superschematic/stack" {
         projectNumber?: string;
         region: string;
         production?: boolean;
+        resourceNames?: "stack" | "environment";
         telemetry?: {
           endpoint?: string;
           sampleRatio?: number;
@@ -581,7 +582,7 @@ TypeScript twin.
 | Key | What it sets |
 | --- | --- |
 | `target` | the target that places every deployable no setting places elsewhere: `local`, or `gcp`, `cloudflare`, `kubernetes`, `workerd` or `embedded` in the installed binary |
-| `<target>` | the target's values, under the target's name: `gcp: { project, projectNumber, region, production, telemetry }`, `cloudflare: { accountId, workersSubdomain, secretsStoreId, telemetry, drainerTick }`, `kubernetes: { namespace, imageRepository, serviceAccountIssuer, jwksUrl, clusterDomain }`, `workerd: { mode, isolateMode, experimentalCluster, port, compatibilityDate, cluster, telemetry, kubernetes }`, `embedded: { port }`, or `local: { runtime, postgresImage, postgresPort, storageImage, storagePort, storageCorsHeaders, memoryStoreImage, memoryStorePort }` |
+| `<target>` | the target's values, under the target's name: `gcp: { project, projectNumber, region, production, resourceNames, telemetry }`, `cloudflare: { accountId, workersSubdomain, secretsStoreId, telemetry, drainerTick }`, `kubernetes: { namespace, imageRepository, serviceAccountIssuer, jwksUrl, clusterDomain }`, `workerd: { mode, isolateMode, experimentalCluster, port, compatibilityDate, cluster, telemetry, kubernetes }`, `embedded: { port }`, or `local: { runtime, postgresImage, postgresPort, storageImage, storagePort, storageCorsHeaders, memoryStoreImage, memoryStorePort }` |
 | `domain` | where exposed servers are reached; each gets the host `<server>.<domain>` |
 | `dns` | the DNS platform that holds the domain's records and its values, as its one key: `{ "gcp.clouddns": {...} }` or `{ cloudflare: {...} }`. Without it, the target's default |
 | `settings` | per deployable: `of` a handle, a Bucket's or a MemoryStore's among them, or an `@server` or `@database` class, platform settings as the other keys, `env`, and optionally `platform` to place it on another platform than the target's, another provider's among them ([Mix providers in one environment](#mix-providers-in-one-environment)). A job's element names the job beside its API's handle, `{ of: ShopOrders, job: "ShipOrders" }`, and takes `schedule`, `timeZone` and `enabled` too ([Jobs](#jobs)); a worker's names the worker, `{ of: ShopOrders, worker: "FulfilOrders" }`, and takes `instances`, `concurrency`, `enabled`, `mode` and `idle` ([Queues and workers](#queues-and-workers)); a deriver's names it beside its API's handle, `{ of: ShopCart, deriver: "TriageTickets" }`, and takes `enabled`, `instances`, `concurrency`, `models` and `dailyCostCapMicros` ([Derivers](#derivers)); an app's names it beside its API's handle, `{ of: ShopStock, app: "Backoffice" }`, and takes `enabled` ([Apps](#apps)); a memory store's takes `enabled`, and `enabled: false` runs the environment without it ([Memory stores](/superschematic/guides/memory-stores/#run-it-locally)). `runner: true` beside a DB's handle, which named an engine's runner, is refused: a table's deadlines and changes are its API's `@behaviorWorker`'s, which an element names as it names a worker (D103) |
@@ -1212,10 +1213,10 @@ CLI is on PATH
 ([Run the app in a stack](/superschematic/guides/topcoat/#run-the-app-in-a-stack)). On gcp it is a Cloud Run
 service, `gcp.cloudrunapp`, with its own account, its API's Cloud SQL
 and egress, a startup probe that GETs the readiness path, or, with
-none, connects to its port, and a TCP liveness probe on its port, so a
-readiness path that answers 503 while the database is down never
-restarts an instance; one not exposed is internal-only, and no one
-reaches it. cloudflare runs it in a container,
+none, connects to its port. It has no liveness probe: Cloud Run's are
+HTTP or gRPC, and a readiness path that answers 503 while the database
+is down is no reason to restart an instance. An app not exposed is
+internal-only, and no one reaches it. cloudflare runs it in a container,
 `cloudflare.container-app`, whose proxy waits for a GET of the readiness
 path to answer 200 before it forwards a request, or, with none, for
 `/healthz` to answer below 500. On kubernetes it is a Deployment behind a
@@ -2052,9 +2053,11 @@ one deployable to both gcp and cloudflare leaves it out of `images`.
 The gcp target is `extensions/gcp`, linked in the installed binary. Its
 values are `project` and `region`, which are required, `production`,
 `projectNumber`, the project's number, which `stack bootstrap` records
-and the [generated CI](#generated-ci) signs in with, and `telemetry`,
-which sends every server's, job's and worker's traces to Cloud Trace, or
-to a collector its `endpoint` names
+and the [generated CI](#generated-ci) signs in with, `resourceNames`,
+which lets two environments share a project
+([Two environments in one project](#two-environments-in-one-project)),
+and `telemetry`, which sends every server's, job's and worker's traces to
+Cloud Trace, or to a collector its `endpoint` names
 ([Traces](/superschematic/guides/traces/#on-google-cloud)). Only an
 account whose deployable exports to Cloud Trace holds the Cloud Trace
 agent role: the next deploy removes it from every other, so code of your
@@ -2069,7 +2072,7 @@ every environment with Cloud Run.
 | schedule | a Cloud Scheduler job, named as the job is, on the job's cron in its time zone, that runs the Cloud Run job through the Cloud Run Admin API as the job's own account, which may run that job and no other. A job whose schedule is off has none, and runs only on demand |
 | worker | a Cloud Run worker pool with its own service account, named after the worker (`shop-orders-fulfil-orders`), with its API's config, secrets and connections and `WORKER_CONCURRENCY`; no port and no URL, at the worker's `instances`, zero when it is off, or [scaled with its queue's depth](#scale-a-worker-with-its-queue) within `instances` to `maxInstances`. A `grace` of ten seconds or more is refused, since Cloud Run stops an instance ten seconds after SIGTERM |
 | worker in [drain mode](#drain-mode) | a Cloud Run job in the pool's place, named and configured as the pool would be, of one task with no retries, with `WORKER_MODE`, `WORKER_IDLE_SECONDS` and `WORKER_SLOTS`; a Cloud Scheduler job, named as the worker is, that runs it every `tick` as the worker's own account; and, for each deployable that may enqueue to its queue, `roles/run.invoker` on the job for that deployable's account, whose config holds the job's run method in `QUEUE_WAKES` |
-| app | a Cloud Run service with its own service account, named after the app (`shop-stock-backoffice`), with its API's config, secrets and connections, as a server; a startup probe that GETs its `readiness` path, or, with none, connects to its port, and a TCP liveness probe on its port. Internal only and reachable by no one unless exposed. When it is off, its account and grants alone, with no service and no image ([Apps](#apps)) |
+| app | a Cloud Run service with its own service account, named after the app (`shop-stock-backoffice`), with its API's config, secrets and connections, as a server; a startup probe that GETs its `readiness` path, or, with none, connects to its port, and no liveness probe. Internal only and reachable by no one unless exposed. When it is off, its account and grants alone, with no service and no image ([Apps](#apps)) |
 | database | a Cloud SQL for Postgres instance (Enterprise edition, IAM database authentication on, connections only through a Cloud SQL connector) and a database per hosted DB schema |
 | bucket | a Cloud Storage bucket `<project>-<stack>-<bucket>` in the region, with uniform bucket-level access and public access prevention enforced |
 | sql edge | `roles/cloudsql.client` and `roles/cloudsql.instanceUser` for the server's or job's account, held to the instance by an IAM condition, and an IAM database user, which the migration job gives read and write privileges on the DB service's tables. The derived value is the Cloud SQL connection, with no password, which a Rust server dials over the socket the service mounts at `/cloudsql` |
@@ -2158,6 +2161,59 @@ Every
 resource type is pinned at pulumi-gcp 9.37.1 in `extensions/gcp/schemas`,
 and resolution checks each node's properties against it.
 
+### Two environments in one project
+
+A resource is named after its deployable or the stack, not after its
+environment, so give each environment a project of its own. Two in one
+project would each make a Cloud Run service `shop-api` and a secret
+`Shop-PaymentsSecrets-STRIPE_KEY`, and only one of them can be deployed.
+The build, `check`, `stack plan` and `stack deploy` warn of such a pair.
+It is a warning, since a stack may declare both and deploy one.
+
+To keep both in one project, have an environment put its own name in the
+names of its resources:
+
+```ts
+@environment({
+  target: "gcp",
+  domain: "staging.acme.dev",
+  gcp: { project: "acme-shop", region: "us-east1", resourceNames: "environment" },
+})
+export abstract class Staging {}
+```
+
+The environment's name, in kebab case, goes after the deployable's or the
+stack's, and before a parameter:
+
+| Resource | `resourceNames: "stack"`, the default | `resourceNames: "environment"` |
+| --- | --- | --- |
+| Cloud Run service, its account, its load balancer's nodes | `shop-api` | `shop-api-staging` |
+| the same in the member `pr=123` of `Preview` | `shop-api-pr123` | `shop-api-preview-pr123` |
+| Cloud SQL instance and database | `shop-db`, `shop_db` | `shop-db-staging`, `shop_db_staging` |
+| bucket | `acme-shop-shop-shop-media` | `acme-shop-shop-shop-media-staging` |
+| network | `shop` | `shop-staging` |
+| secret | `Shop-PaymentsSecrets-STRIPE_KEY` | `Shop-staging-PaymentsSecrets-STRIPE_KEY` |
+
+A name over its limit shortens the deployable's part and keeps the
+environment's, a declared deployable's name among them. A host stays
+`<deployable>.<domain>`, so give each environment a `domain` of its own.
+What `stack bootstrap` makes is the project's and serves every
+environment in it: the state bucket, the image repository, the CI's
+accounts and the migration job. An environment that extends another
+inherits the setting, and a member of a parameterized environment reads
+its parent's instance, secrets and network under the parent's names.
+Environments that both [scale a worker](#scale-a-worker-with-its-queue)
+share one grant on the migration job, so destroying one takes it from the
+other: give those projects of their own.
+
+**Set it before the first deploy.** A resource with another name is
+another resource. On an environment that is already deployed, the next
+deploy makes new resources under the new names, an empty database
+instance, empty buckets and secrets with no values among them, and
+deletes the old ones, or fails on a database whose deletion protection is
+on and on a bucket that holds objects. Where one environment is deployed
+and one is not, set it on the one that is not; one of the two is enough.
+
 ### Scale a worker with its queue
 
 A Cloud Run worker pool runs the count of instances it is given, and
@@ -2245,10 +2301,20 @@ superschematic stack unlock Staging
 - **`secrets set`** asks for each secret that has no value and stores it
   in Secret Manager. On a fresh environment, deploy first: its
   infrastructure step creates each secret's storage, and the deploy then
-  asks for the missing values at a terminal.
+  asks for the missing values at a terminal. With no terminal, as in a
+  script or an agent's shell, name one secret and give its value with
+  `--from-stdin` or `--value-file <path>`, less one trailing newline:
+  `pass show stripe-key | superschematic stack secrets set Staging
+  PaymentsSecrets.STRIPE_KEY --from-stdin`. No argument takes a value,
+  which the shell's history would keep.
 - **`plan`** changes nothing: the provisioner's plan of every resource,
   each database's migration plan, the secrets with no value and the
-  servers and jobs with no image.
+  servers and jobs with no image. It also names what this checkout lacks
+  to build the images: one staged with `scripts/superscalar-dep.sh
+  --prebuilt` holds superscalar's bindings and not the sources an image
+  compiles, which `scripts/superscalar-dep.sh --checkout` adds. `build`,
+  `deploy` and `prepare` refuse such a checkout before they build or
+  change anything, unless `--image` gives each image.
 - **`build`** builds the image of each server and job whose build context
   changed, on Cloud Build, and prints each as a `--image` flag. It
   deploys nothing.
@@ -3344,7 +3410,9 @@ The workflow:
   which resolves every environment and checks its graph, fails when the
   installed workflow is not committed, or differs from the one
   `build-all` just wrote, naming the command that writes it again (#637),
-  and compiles
+  runs [`check --strict`](/superschematic/reference/cli/#check---strict),
+  which fails on a warning no `accepted-warnings.json` entry accepts, and
+  compiles
   each Go server's, job's and worker's entrypoint module with `go build
   -mod=mod`. It needs no credentials, and no Rust or superscalar checkout
   for a stack with no Rust server, job or worker. For a stack with one it

@@ -636,6 +636,7 @@ export interface IdentityOAuthConfig {
   consentPath?: string;
   grantMaxTtlSeconds?: number;
   refreshTokenTtlSeconds?: number;
+  signInPath?: string;
 }
 
 export interface IdentityTableNaming {
@@ -1574,6 +1575,7 @@ export interface UserSessionsConfig {
   emailConfirmation?: string;
   firstUser?: IdentityFirstUser;
   noLogin?: boolean;
+  noPasswords?: boolean;
   oauth?: IdentityOAuthConfig;
   path?: string;
   register?: boolean;

@@ -991,6 +991,7 @@ fn a_row_found_gone_keeps_the_deadlines_that_purge_it() {
             at: NOW,
             before: None,
             after: None,
+            resume: None,
         },
     });
     let changes = changed(core().drive(&plain(), &change, &mut trash()));

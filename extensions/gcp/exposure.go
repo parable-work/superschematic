@@ -97,7 +97,7 @@ func (lb loadBalancer) frontend(env registry.StackEnvironment, backends []*ir.Re
 		)
 		return nodes, nil
 	}
-	host := resname.Join(lb.d.ResourceName, ".", env.Domain)
+	host := resname.Join(hostName(env, lb.d), ".", env.Domain)
 	proxy := lb.node("https-proxy", TypeHTTPSProxy, "https", map[string]any{
 		"urlMap":         lb.out("url-map", "id"),
 		"certificateMap": resname.Join("//certificatemanager.googleapis.com/", lb.out("certificate-map", "id")),

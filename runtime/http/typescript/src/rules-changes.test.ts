@@ -101,7 +101,8 @@ const seen: Extract<CoreAction, { kind: 'change' }>[] = [];
  * Log, as a core: a create inserts the row with its entry first and arms
  * its deadline ping; a change records the action it was handed, writes
  * gone for a delete's, and otherwise reads the row, writes gone when it is
- * not there, refuses one whose name after the write is Refused, and sets
+ * not there, refuses one whose name after the write is Refused, leaves one
+ * whose name is Paged for a next command until one resumes, and sets
  * Log.state to the write's kind, fenced on the version it read; the
  * operation crew answers the rows of Crew whose shipId holds the row's key,
  * one linked read of the core's page.
@@ -134,6 +135,7 @@ const log: RulesCore = {
     if (action.change.after?.own?.name === 'Refused') {
       return { done: { refused: { code: 'invalid_instance', status: 422, class: 'InstanceValidationError', message: `${spec.name} ${action.key}: refused` } } };
     }
+    if (action.change.after?.own?.name === 'Paged' && action.change.resume === undefined) return changed({ result: { resume: { type: 0, use: 0, after: 'k100' } } });
     return changed({ rows: [{ kind: 'update', type: spec.name, key: action.key, expectedVersion: row.version, own: {}, owned: { Log: { state: action.change.write } } }] });
   },
 };
@@ -367,6 +369,25 @@ for (const dialect of dialects) {
       const run = await inTransaction(host => runChange(host, 'Ship', { key: id, write: 'update', at: now, after }, worker, { claim }));
       expect(run).toMatchObject({ ran: true, result: { key } });
       expect(await messages(id)).toEqual([]);
+    });
+
+    test('a change its command left some rows of goes back behind the queue, and the claim that takes it goes on from there (#1315)', async () => {
+      const { id } = await ship('Endurance');
+      const claim = await claimMessage(id, 'update', { name: 'Endurance' }, { name: 'Paged' });
+      const first = await inTransaction(host => runChange(host, 'Ship', { key: id, write: 'update', at: now, before: { name: 'Endurance' }, after: { name: 'Paged' } }, worker, { claim }));
+      expect(first).toMatchObject({ ran: true, result: { result: { resume: { after: 'k100' } } } });
+      expect(await messages(id)).toEqual([{ state: 'ready', attempts: 0, claim_token: null }]);
+      const [left] = await db.rows(`SELECT before, after FROM ship_change_queue WHERE row_key = ${p(1)}`, [id]);
+      await db.exec(`UPDATE ship_change_queue SET state = 'claimed', claim_token = ${p(1)} WHERE id = ${p(2)}`, [claim.token, claim.id]);
+      const last = await inTransaction(host => runChange(host, 'Ship', { key: id, write: 'update', at: now, before: left!.before, after: left!.after }, worker, { claim }));
+      expect(last.ran && last.result.result).toBeNull();
+      expect(seen.at(-1)!.change).toEqual({ write: 'update', at: expect.any(Number), before: { own: { name: 'Endurance' }, owned: {} }, after: { own: { name: 'Paged' }, owned: {} }, resume: { type: 0, use: 0, after: 'k100' } });
+      expect(await messages(id)).toEqual([]);
+      // Without a claim every command of it runs in the call.
+      const from = seen.length;
+      const whole = await inTransaction(host => runChange(host, 'Ship', { key: id, write: 'update', at: now, after: { name: 'Paged' } }, worker));
+      expect(whole.ran && whole.result.result).toBeNull();
+      expect(seen.slice(from).map(action => action.change.resume)).toEqual([undefined, { type: 0, use: 0, after: 'k100' }]);
     });
 
     test('a claim another worker took over is lost: its token spends nothing, and nothing is applied', async () => {

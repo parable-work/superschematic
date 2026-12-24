@@ -57,7 +57,7 @@ const TRANSCRIPTS: [(&str, usize); 48] = [
     ("core-schedules", 161),
     ("core-service-clock", 10),
     ("core-fulfillment", 22),
-    ("core-formulas", 80),
+    ("core-formulas", 216),
     ("core-ordered", 63),
     ("core-tree", 43),
     ("core-pool", 82),

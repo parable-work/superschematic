@@ -26,8 +26,12 @@ func (s *Service) UserOfLogin(ctx context.Context, login string) (string, bool, 
 }
 
 // ResetPassword sets the user's password, which a reset's code checked,
-// and revokes every session of theirs. The user's API keys live on.
+// and revokes every session of theirs. The user's API keys live on. A
+// service without passwords (WithoutPasswords) refuses with 403 forbidden.
 func (s *Service) ResetPassword(ctx context.Context, userID, password string) error {
+	if err := s.RequirePasswords(); err != nil {
+		return err
+	}
 	var f fieldErrors
 	checkPasswordField(&f, "password", password)
 	if err := f.err(); err != nil {

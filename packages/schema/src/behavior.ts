@@ -396,13 +396,17 @@ export interface FormulasConfig {
   readonly fields: Readonly<Record<string, FormulaField>>;
   /** The sets of rows that point at the instance, by the name a field's from reads them under, which no field of the type has: at most 16, each read by a field. */
   readonly sets?: Readonly<Record<string, FormulaSet>>;
+  /** The instances of other types found by a unique key, by the name a field's from reads their fields under ("price.unit"): at most 16, each read by a field (#1315). */
+  readonly lookups?: Readonly<Record<string, FormulaLookup>>;
+  /** The rows before this one, by the name a field's from reads their fields under ("previous.balance"): each the own field that carries Ordered, in whose order and group the row before is; at most 4 (#1315). */
+  readonly before?: Readonly<Record<string, string>>;
   /** The permission a host needs to read what is pending and to settle values. */
   readonly permission: string;
 }
 
 /** One formula field of a Formulas config. */
 export interface FormulaField {
-  /** What the function reads, 1 to 16: own top-level fields, other formula fields among them and never the field itself; paths of to-one relations to a field of the instance they reach ("customer.tier"); and sets the config declares, by name. */
+  /** What the function reads, 1 to 16: own top-level fields, other formula fields among them and never the field itself; paths of to-one relations to a field of the instance they reach ("customer.tier"); sets the config declares, by name; and fields of a lookup's instance or of the row before ("price.unit"). */
   readonly from: readonly string[];
   /** The name of the function that computes the value, which the host maps to code and the core only compares: at most 200 characters. A field names a function or gives its source, never both. */
   readonly function?: string;
@@ -420,8 +424,10 @@ export interface FormulaSet {
   readonly schema: string;
   /** Its to-one relation to this type. */
   readonly link: string;
-  /** What an instance holds to be in the set, by own field: 1 to 8, each a string, a number or a boolean the field equals, or the tests of the field, every one of which it passes (#1315). */
-  readonly where?: Readonly<Record<string, string | number | boolean | FormulaSetTests>>;
+  /** What an instance holds to be in the set (#1315). */
+  readonly where?: FormulaSetCondition;
+  /** Conditions of which an instance meets one, beside its where when it has one: 1 to 8 (#1315). */
+  readonly or?: readonly FormulaSetCondition[];
   /** The fold that gives the set one number: the count of its instances, or the sum, min or max of field. A set gives a fold or fields, never both. */
   readonly fold?: "count" | "sum" | "min" | "max";
   /** The number field sum, min and max read; count reads none. */
@@ -429,6 +435,17 @@ export interface FormulaSet {
   /** The own fields of each instance the function is handed, in key order: 1 to 16. */
   readonly fields?: readonly string[];
 }
+
+/** One lookup of a Formulas config (#1315): the one instance of another type whose unique key holds what fields of this instance hold. */
+export interface FormulaLookup {
+  /** The type the instance is of. */
+  readonly schema: string;
+  /** The fields of its key, or of one unique index of the type, each with the own field that holds its value, which is no formula field: 1 to 8. */
+  readonly key: Readonly<Record<string, string>>;
+}
+
+/** What an instance of a Formulas set holds, by own field or by a field of the instance one to-one relation of it reaches ("product.category"): 1 to 8, each a string, a number or a boolean the field equals, or the tests of the field, every one of which it passes. A date is tested against the text of a date, and a date-time against that of a date-time with its zone. */
+export type FormulaSetCondition = Readonly<Record<string, string | number | boolean | FormulaSetTests>>;
 
 /** The tests a Formulas set's where takes of a field (#1315), which are the ORM's filter's by the same names: one or more, every one of which an instance passes. */
 export interface FormulaSetTests {

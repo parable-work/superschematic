@@ -179,13 +179,15 @@ function settleRequest(row: { type: string; id: string }, basis: string, compute
   return { kind: 'operation', type: row.type, id: row.id, use: FORMULAS_USE, operation: 'settle', params: { basis, values: computed.values, errors: computed.errors } };
 }
 
-// rowOf is the row a create or an update answers with: the one of the
-// request's type its unit wrote. None for any other request.
-function rowOf(request: HandlerRequest, unit: Unit): { type: string; id: string } | undefined {
-  if (request.kind === 'update') return { type: request.type, id: request.id };
+// rowOf reads again the row a create, an update or an upsert answers with:
+// the row of the request's type its unit created, the row it names, or the
+// one that holds its key. None for any other request.
+function rowOf(request: HandlerRequest, unit: Unit): HandlerRequest | undefined {
+  if (request.kind === 'update') return { kind: 'get', type: request.type, id: request.id };
+  if (request.kind === 'upsert') return { kind: 'lookup', type: request.type, key: request.key };
   if (request.kind !== 'create') return undefined;
   const written = unit.writes.find(write => write.write === 'insert' && write.type === request.type);
-  return written === undefined || written.write !== 'insert' ? undefined : { type: written.type, id: written.id };
+  return written === undefined || written.write !== 'insert' ? undefined : { kind: 'get', type: written.type, id: written.id };
 }
 
 // settleFormulas settles, in the store's transaction, the sources of each
@@ -226,7 +228,7 @@ function settleFormulas(handler: HandlerModule, store: Store, attempt: Attempt, 
   }
   const answered = settled ? rowOf(request, attempt.unit) : undefined;
   if (answered === undefined) return attempt.outcome;
-  const again = run({ kind: 'get', type: answered.type, id: answered.id }, context, options.respond);
+  const again = run(answered, context, options.respond);
   if (again === MOVED) return MOVED;
   return again.outcome.ok ? again.outcome : attempt.outcome;
 }
@@ -261,7 +263,7 @@ async function settleFormulasAsync(handler: HandlerModule, store: AsyncStore, at
   }
   const answered = settled ? rowOf(request, attempt.unit) : undefined;
   if (answered === undefined) return attempt.outcome;
-  const again = await run({ kind: 'get', type: answered.type, id: answered.id }, context, options.respond);
+  const again = await run(answered, context, options.respond);
   if (again === MOVED) return MOVED;
   return again.outcome.ok ? again.outcome : attempt.outcome;
 }
@@ -294,11 +296,11 @@ function isUndone(tried: Outcome | typeof MOVED | Undone): tried is Undone {
 // attemptBatch runs a batch's items one at a time in the store's
 // transaction, each one's unit applied before the next reads, so an item
 // reads what the ones before it wrote. The formulas the items left stale
-// settle once, after the last, and a create or an update whose row had one
-// answers with the row as the settle left it.
+// settle once, after the last, and a create, an update or an upsert whose
+// row had one answers with the row as the settle left it.
 function attemptBatch(handler: HandlerModule, store: Store, batch: Batch, context: Context, options: ServeOptions, maxReadRounds: number, codec: Codec): Outcome | typeof MOVED | Undone {
   const results: unknown[] = [];
-  const rows: ({ type: string; id: string } | undefined)[] = [];
+  const rows: (HandlerRequest | undefined)[] = [];
   const unit: Unit = { writes: [] };
   for (const [offset, item] of batch.items.entries()) {
     const one = itemOf(batch, offset);
@@ -312,9 +314,8 @@ function attemptBatch(handler: HandlerModule, store: Store, batch: Batch, contex
   const whole: Attempt = { outcome: { ok: true, response: { results } }, unit };
   if (options.formulas === undefined || staleRows(unit).length === 0) return whole.outcome;
   if (settleFormulas(handler, store, whole, batch, context, options, maxReadRounds, codec) === MOVED) return MOVED;
-  for (const [index, row] of rows.entries()) {
-    if (row === undefined) continue;
-    const asked: HandlerRequest = { kind: 'get', type: row.type, id: row.id };
+  for (const [index, asked] of rows.entries()) {
+    if (asked === undefined) continue;
     const again = attemptOnce(handler, store, asked, headOf(asked, context, options, codec, undefined), maxReadRounds, codec);
     if (again === MOVED) return MOVED;
     if (again.outcome.ok) results[index] = again.outcome.response;
@@ -324,7 +325,7 @@ function attemptBatch(handler: HandlerModule, store: Store, batch: Batch, contex
 
 async function attemptBatchAsync(handler: HandlerModule, store: AsyncStore, batch: Batch, context: Context, options: ServeOptions, maxReadRounds: number, codec: Codec): Promise<Outcome | typeof MOVED | Undone> {
   const results: unknown[] = [];
-  const rows: ({ type: string; id: string } | undefined)[] = [];
+  const rows: (HandlerRequest | undefined)[] = [];
   const unit: Unit = { writes: [] };
   for (const [offset, item] of batch.items.entries()) {
     const one = itemOf(batch, offset);
@@ -338,9 +339,8 @@ async function attemptBatchAsync(handler: HandlerModule, store: AsyncStore, batc
   const whole: Attempt = { outcome: { ok: true, response: { results } }, unit };
   if (options.formulas === undefined || staleRows(unit).length === 0) return whole.outcome;
   if ((await settleFormulasAsync(handler, store, whole, batch, context, options, maxReadRounds, codec)) === MOVED) return MOVED;
-  for (const [index, row] of rows.entries()) {
-    if (row === undefined) continue;
-    const asked: HandlerRequest = { kind: 'get', type: row.type, id: row.id };
+  for (const [index, asked] of rows.entries()) {
+    if (asked === undefined) continue;
     const again = await attemptOnceAsync(handler, store, asked, headOf(asked, context, options, codec, undefined), maxReadRounds, codec);
     if (again === MOVED) return MOVED;
     if (again.outcome.ok) results[index] = again.outcome.response;
@@ -431,18 +431,20 @@ export interface Ran {
 export type Fresh = () => { request: string; id: string };
 
 /**
- * Runs what the change queue holds, first in first out, then the
- * deadlines due at now, earliest first, then the changes those queued, and
- * on, until neither holds any or the layout's maxRuns have run: each a
+ * Runs what the change queue holds, first in first out and at most the
+ * layout's changesInTurn at a time, then the deadlines due at now, earliest
+ * first, then the changes still there and the ones those queued, and on,
+ * until neither holds any or the layout's maxRuns have run: each a
  * request of its own as caller, at now.
  */
 export function runDue(handler: HandlerModule, store: Store, now: number, caller: Caller, fresh: Fresh, options: ServeOptions = {}): Ran[] {
-  const { maxRuns } = handler.layout();
+  const { maxRuns, changesInTurn } = handler.layout();
   const ran: Ran[] = [];
   const namespace = store.namespace?.() ?? 'default';
   const context = (): Context => ({ caller, now, namespace, ...fresh() });
   for (;;) {
     let progressed = false;
+    let changes = 0;
     for (;;) {
       const first = store.queued()[0];
       if (first === undefined) {
@@ -451,6 +453,10 @@ export function runDue(handler: HandlerModule, store: Store, now: number, caller
       if (ran.length >= maxRuns) {
         return ran;
       }
+      if (changes === changesInTurn) {
+        break;
+      }
+      changes += 1;
       const request: HandlerRequest = { kind: 'change', type: first.type, id: first.id, change: first.change, seq: first.seq };
       ran.push({ request, outcome: serve(handler, store, request, context(), options) });
       progressed = true;
@@ -553,7 +559,7 @@ async function attemptOnceAsync(
 
 /**
  * Runs what the change queue holds and the deadlines due at now over an
- * asynchronous store, until neither holds any or maxRuns have run.
+ * asynchronous store, as runDue does.
  */
 export async function runDueAsync(
   handler: HandlerModule,
@@ -563,12 +569,13 @@ export async function runDueAsync(
   fresh: Fresh,
   options: ServeOptions = {},
 ): Promise<Ran[]> {
-  const { maxRuns } = handler.layout();
+  const { maxRuns, changesInTurn } = handler.layout();
   const ran: Ran[] = [];
   const namespace = (await store.namespace?.()) ?? 'default';
   const context = (): Context => ({ caller, now, namespace, ...fresh() });
   for (;;) {
     let progressed = false;
+    let changes = 0;
     for (;;) {
       const queued = await store.queued();
       const first = queued[0];
@@ -578,6 +585,10 @@ export async function runDueAsync(
       if (ran.length >= maxRuns) {
         return ran;
       }
+      if (changes === changesInTurn) {
+        break;
+      }
+      changes += 1;
       const request: HandlerRequest = { kind: 'change', type: first.type, id: first.id, change: first.change, seq: first.seq };
       ran.push({ request, outcome: await serveAsync(handler, store, request, context(), options) });
       progressed = true;

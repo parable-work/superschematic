@@ -72,6 +72,7 @@ fn type_spec() -> TypeSpec {
         uses: vec![use_spec()],
         fields: vec![field_spec()],
         validated_by: vec!["Change".to_owned()],
+        heard_by: vec!["Order".to_owned()],
     }
 }
 
@@ -107,6 +108,7 @@ fn row_change() -> RowChange {
         at: 1000,
         before: Some(row_image()),
         after: Some(row_image()),
+        resume: Some(json!({"type": 0, "use": 1, "after": "[0,\"k\"]"})),
     }
 }
 

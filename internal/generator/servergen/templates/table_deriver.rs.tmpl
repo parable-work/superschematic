@@ -106,6 +106,7 @@ async fn main() -> ExitCode {
 /// SIGTERM or SIGINT. A second signal ends the process at once.
 async fn run() -> Result<(), Failure> {
     let shutdown = Shutdown::on_signals()?;
+{{- template "rs-formulas" . }}
 {{- template "rs-background-deps" . }}
 {{ rustLetChain "derivers" (printf "%s::create_derivers(%s)" $api.ImplAlias $api.Deps) "await" (printf "map_err(|err| format!(\"derivers of %s: {err}\"))?" $api.Service) }}
     let deriver = derivers.{{ .Deriver.Field }};

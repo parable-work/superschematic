@@ -6,8 +6,8 @@
     {
       "name": "superschematic",
       "source": "./agent",
-      "description": "Declare types, tables, routes, permissions, jobs, queues and stacks in superschematic schemas instead of writing SQL, validation, servers and clients by hand.",
-      "version": "0.7.0"
+      "description": "Declare types, tables, routes, permissions, jobs, queues and stacks in superschematic schemas instead of writing SQL, validation, servers and clients by hand, then write handlers and pages on what it generates.",
+      "version": "0.8.0"
     }
   ]
 }

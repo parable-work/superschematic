@@ -341,11 +341,14 @@ func ApplyTombstone(view map[string]any, removedAt, tombstoneReason string, call
 }
 
 // SQLRestrictionReader reads active moderation restrictions from a database/sql
-// connection (SQLite or Postgres).
+// connection (SQLite or Postgres). Where the table is a tenant's (#923), it
+// reads those of the context's tenant, and finds none with no tenant.
 type SQLRestrictionReader struct {
 	DB       *sql.DB
 	Table    string
 	Postgres bool
+
+	scopes scopes
 }
 
 type sqliteORM interface {
@@ -357,15 +360,38 @@ type pgxQuerier interface {
 }
 
 type pgxRestrictionReader struct {
-	db    pgxQuerier
-	table string
+	db     pgxQuerier
+	table  string
+	scopes scopes
 }
 
 func (r *pgxRestrictionReader) ActiveRestriction(ctx context.Context, subjects []string, scopeID string, now time.Time) (*ActiveRestriction, error) {
 	if r == nil || r.db == nil || len(subjects) == 0 {
 		return nil, nil
 	}
-	nowIso := now.UTC().Format(time.RFC3339Nano)
+	scoped, err := r.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !scoped {
+		return r.active(ctx, r.db, "", subjects, scopeID, now)
+	}
+	var active *ActiveRestriction
+	err = r.withinTenant(ctx, func(ctx context.Context, q pgxQuerier) error {
+		tenant := tenantOf(ctx)
+		if tenant == "" {
+			return nil
+		}
+		active, err = r.active(ctx, q, tenant, subjects, scopeID, now)
+		return err
+	})
+	return active, err
+}
+
+// active reads the active restriction on db, in tenant where the table is a
+// tenant's.
+func (r *pgxRestrictionReader) active(ctx context.Context, db pgxQuerier, tenant string, subjects []string, scopeID string, now time.Time) (*ActiveRestriction, error) {
+	args := []any{storedForms(subjects...), scopeID, now.UTC().Format(time.RFC3339Nano)}
 	q := fmt.Sprintf(
 		`SELECT id::text, scope_id, principal_id::text, kind::text, sanitized_reason, expires_at
 		 FROM %s
@@ -373,12 +399,12 @@ func (r *pgxRestrictionReader) ActiveRestriction(ctx context.Context, subjects [
 		   AND (scope_id = $2 OR scope_id = '')
 		   AND revoked_at IS NULL
 		   AND starts_at <= $3::timestamptz
-		   AND (expires_at IS NULL OR expires_at > $3::timestamptz)
+		   AND (expires_at IS NULL OR expires_at > $3::timestamptz)%s
 		 ORDER BY CASE WHEN kind::text = 'ban' THEN 0 ELSE 1 END, starts_at DESC
 		 LIMIT 1`,
-		quoteIdent(r.table),
+		quoteIdent(r.table), andTenant(true, tenant, &args),
 	)
-	rows, err := r.db.Query(ctx, q, storedForms(subjects...), scopeID, nowIso)
+	rows, err := db.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -400,10 +426,23 @@ func (r *pgxRestrictionReader) ActiveRestriction(ctx context.Context, subjects [
 
 // NewORMRestrictions returns a RestrictionReader over a generated Go ORM
 // database (*orm.Database on Postgres, *orm.SQLiteDatabase on SQLite) or *sql.DB.
+// Where the table is a tenant's (#923), it reads those of the context's
+// tenant, or the one the database is bound to, and finds none with no tenant.
 func NewORMRestrictions(db any, table string) RestrictionReader {
 	switch d := db.(type) {
 	case sqliteORM:
-		return &SQLRestrictionReader{DB: d.SQL(), Table: table, Postgres: false}
+		reader := &SQLRestrictionReader{DB: d.SQL(), Table: table, Postgres: false}
+		tenants, ok := db.(sqliteTenantORM)
+		if !ok {
+			return reader
+		}
+		return RestrictionReaderFunc(func(ctx context.Context, subjects []string, scopeID string, now time.Time) (active *ActiveRestriction, err error) {
+			err = tenants.WithinTenant(ctx, func(ctx context.Context, _ *sql.DB) error {
+				active, err = reader.ActiveRestriction(ctx, subjects, scopeID, now)
+				return err
+			})
+			return active, err
+		})
 	case *sql.DB:
 		return &SQLRestrictionReader{DB: d, Table: table, Postgres: false}
 	case pgxQuerier:
@@ -421,28 +460,42 @@ func (r *SQLRestrictionReader) ActiveRestriction(ctx context.Context, subjects [
 	if len(subjects) == 0 || r.DB == nil {
 		return nil, nil
 	}
+	var active *ActiveRestriction
+	err := within(ctx, r.DB, r.Postgres, func(q querier) error {
+		scoped, err := r.scopes.of(ctx, q, r.Postgres, r.Table)
+		if err != nil {
+			return err
+		}
+		tenant := ""
+		if scoped {
+			if tenant = tenantOf(ctx); tenant == "" {
+				return nil
+			}
+		}
+		active, err = r.active(ctx, q, tenant, subjects, scopeID, now)
+		return err
+	})
+	return active, err
+}
+
+// active reads the active restriction on q, in tenant where the table is a
+// tenant's.
+func (r *SQLRestrictionReader) active(ctx context.Context, q querier, tenant string, subjects []string, scopeID string, now time.Time) (*ActiveRestriction, error) {
 	principals := storedForms(subjects...)
 	placeholders := make([]string, len(principals))
-	args := make([]any, 0, len(principals)+1)
+	args := make([]any, 0, len(principals)+2)
 	for i, s := range principals {
-		if r.Postgres {
-			placeholders[i] = fmt.Sprintf("$%d", i+1)
-		} else {
-			placeholders[i] = "?"
-		}
+		placeholders[i] = mark(r.Postgres, i+1)
 		args = append(args, s)
 	}
-	scopePlaceholder := "?"
-	if r.Postgres {
-		scopePlaceholder = fmt.Sprintf("$%d", len(principals)+1)
-	}
 	args = append(args, scopeID)
+	scopePlaceholder := mark(r.Postgres, len(args))
 
 	query := fmt.Sprintf(
-		`SELECT id, scope_id, principal_id, kind, sanitized_reason, starts_at, expires_at, revoked_at FROM %s WHERE principal_id IN (%s) AND revoked_at IS NULL AND (scope_id = '' OR scope_id = %s)`,
-		quoteIdent(r.Table), strings.Join(placeholders, ", "), scopePlaceholder,
+		`SELECT id, scope_id, principal_id, kind, sanitized_reason, starts_at, expires_at, revoked_at FROM %s WHERE principal_id IN (%s) AND revoked_at IS NULL AND (scope_id = '' OR scope_id = %s)%s`,
+		quoteIdent(r.Table), strings.Join(placeholders, ", "), scopePlaceholder, andTenant(r.Postgres, tenant, &args),
 	)
-	rows, err := r.DB.QueryContext(ctx, query, args...)
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -548,13 +601,16 @@ type ServiceOptions struct {
 	OnBestEffortErr   func(phase string, err error)
 }
 
-// Service implements Report, Queue, and Act over SQLite or Postgres.
+// Service implements Report, Queue, and Act over SQLite or Postgres. Over a
+// tenant's tables (#923), which their tenant_id column tells, each reads and
+// writes the rows of the context's tenant, and is refused, 403, with none.
 type Service struct {
 	opts   ServiceOptions
 	reader *SQLRestrictionReader
 	// uuidKeys holds, by a target's SQL table, whether its key column is a
 	// UUID on Postgres, once a statement has asked.
 	uuidKeys sync.Map
+	scopes   scopes
 }
 
 // NewService creates a moderation Service.
@@ -576,10 +632,7 @@ func NewService(opts ServiceOptions) *Service {
 func (s *Service) Reader() RestrictionReader { return s.reader }
 
 func (s *Service) ph(i int) string {
-	if s.opts.Postgres {
-		return fmt.Sprintf("$%d", i)
-	}
-	return "?"
+	return mark(s.opts.Postgres, i)
 }
 
 // ReportInput is the input to Service.Report.
@@ -616,14 +669,39 @@ func (s *Service) Report(ctx context.Context, actor session.Caller, in ReportInp
 	if !validReason {
 		return nil, &ProblemError{Status: http.StatusBadRequest, Code: "bad_request", Message: fmt.Sprintf("Invalid moderation reason %q", in.Reason)}
 	}
-	row, err := s.readTarget(ctx, actor, in.TargetType, in.TargetID, true)
+	// The host reads before the service takes a connection, since it may read
+	// through the same pool.
+	var seen map[string]any
+	if s.opts.ReadTarget != nil {
+		var err error
+		if seen, err = s.opts.ReadTarget(ctx, actor, in.TargetType, in.TargetID); err != nil {
+			return nil, err
+		}
+	}
+	var receipt *ReportReceipt
+	err := within(ctx, s.opts.DB, s.opts.Postgres, func(q querier) error {
+		row := seen
+		if s.opts.ReadTarget == nil {
+			var err error
+			if row, err = s.readTarget(ctx, q, target, in.TargetID); err != nil {
+				return err
+			}
+		}
+		if row == nil {
+			return &ProblemError{Status: http.StatusNotFound, Code: "not_found", Message: fmt.Sprintf("%s %s not found", in.TargetType, in.TargetID)}
+		}
+		var err error
+		receipt, err = s.insertReport(ctx, q, actor, target, row, in)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	if row == nil {
-		return nil, &ProblemError{Status: http.StatusNotFound, Code: "not_found", Message: fmt.Sprintf("%s %s not found", in.TargetType, in.TargetID)}
-	}
+	return receipt, nil
+}
 
+// insertReport writes actor's report of the target whose row is row.
+func (s *Service) insertReport(ctx context.Context, q querier, actor session.Caller, target TargetConfig, row map[string]any, in ReportInput) (*ReportReceipt, error) {
 	var authorID sql.NullString
 	if raw := row[target.AuthorField]; raw != nil && fmt.Sprint(raw) != "" {
 		authorID = sql.NullString{String: fmt.Sprint(raw), Valid: true}
@@ -639,12 +717,11 @@ func (s *Service) Report(ctx context.Context, actor session.Caller, in ReportInp
 	}
 	reportID := uuid.NewString()
 	nowIso := s.opts.Now().UTC().Format(time.RFC3339Nano)
-	q := fmt.Sprintf(
-		`INSERT INTO %s (id, scope_id, target_type, target_id, target_author_id, reporter_id, reason, note, status, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)`,
-		quoteIdent(s.opts.ReportsTable),
-		s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7), s.ph(8), s.ph(9), s.ph(10),
-	)
-	if _, err := s.opts.DB.ExecContext(ctx, q, reportID, in.ScopeID, in.TargetType, in.TargetID, authorID, actor.Subject, in.Reason, note, "open", nowIso); err != nil {
+	if err := s.insert(ctx, q, s.opts.ReportsTable, []cell{
+		{"id", reportID}, {"scope_id", in.ScopeID}, {"target_type", in.TargetType}, {"target_id", in.TargetID},
+		{"target_author_id", authorID}, {"reporter_id", actor.Subject}, {"reason", in.Reason}, {"note", note},
+		{"status", "open"}, {"created_at", nowIso},
+	}); err != nil {
 		if isUniqueErr(err) {
 			return nil, &ProblemError{Status: http.StatusConflict, Code: CodeDuplicateReport, Message: "You already have an open report on this item"}
 		}
@@ -743,14 +820,31 @@ func (s *Service) queue(ctx context.Context, actorPerms []string, scopeID, targe
 		}
 	}
 
+	err = within(ctx, s.opts.DB, s.opts.Postgres, func(q querier) error {
+		items, more, err = s.readQueue(ctx, q, scopeID, targetType, offset, limit)
+		return err
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return items, more, nil
+}
+
+// readQueue is queue's reads, on q.
+func (s *Service) readQueue(ctx context.Context, q querier, scopeID, targetType string, offset, limit int) (items []QueueItem, more bool, err error) {
+	tenant, err := s.tenantOver(ctx, q, s.opts.ReportsTable)
+	if err != nil {
+		return nil, false, err
+	}
 	args := []any{scopeID, "open"}
 	where := fmt.Sprintf("scope_id = %s AND status = %s", s.ph(1), s.ph(2))
 	if targetType != "" {
 		args = append(args, targetType)
 		where += fmt.Sprintf(" AND target_type = %s", s.ph(len(args)))
 	}
-	q := fmt.Sprintf(`SELECT id, target_type, target_id, target_author_id, reporter_id, reason, note, created_at FROM %s WHERE %s ORDER BY created_at DESC, id DESC`, quoteIdent(s.opts.ReportsTable), where)
-	rows, err := s.opts.DB.QueryContext(ctx, q, args...)
+	where += andTenant(s.opts.Postgres, tenant, &args)
+	openQ := fmt.Sprintf(`SELECT id, target_type, target_id, target_author_id, reporter_id, reason, note, created_at FROM %s WHERE %s ORDER BY created_at DESC, id DESC`, quoteIdent(s.opts.ReportsTable), where)
+	rows, err := q.QueryContext(ctx, openQ, args...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -813,25 +907,45 @@ func (s *Service) queue(ctx context.Context, actorPerms []string, scopeID, targe
 		}
 		sort.Strings(g.item.Reasons)
 		if g.item.TargetAuthorID != "" {
-			var authors []string
-			var cntArgs []any
-			for i, form := range storedForms(g.item.TargetAuthorID) {
-				authors = append(authors, s.ph(i+1))
-				cntArgs = append(cntArgs, form)
-			}
-			cntArgs = append(cntArgs, scopeID)
-			cntQ := fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE principal_id IN (%s) AND (scope_id = '' OR scope_id = %s)`, quoteIdent(s.opts.RestrictionsTable), strings.Join(authors, ", "), s.ph(len(cntArgs)))
-			_ = s.opts.DB.QueryRowContext(ctx, cntQ, cntArgs...).Scan(&g.item.AuthorHistory.PriorRestrictionsCount)
-			if active, _ := s.reader.ActiveRestriction(ctx, []string{g.item.TargetAuthorID}, scopeID, now); active != nil {
-				g.item.AuthorHistory.ActiveRestrictionKind = active.Kind
-				if active.ExpiresAt != nil {
-					g.item.AuthorHistory.ActiveRestrictionExpiresAt = active.ExpiresAt.UTC().Format(time.RFC3339Nano)
-				}
+			if g.item.AuthorHistory, err = s.authorHistory(ctx, q, g.item.TargetAuthorID, scopeID, now); err != nil {
+				return nil, false, err
 			}
 		}
 		out = append(out, g.item)
 	}
 	return out, more, nil
+}
+
+// authorHistory is the restrictions author has had in scopeID, and the one
+// active at now.
+func (s *Service) authorHistory(ctx context.Context, q querier, author, scopeID string, now time.Time) (AuthorHistory, error) {
+	var history AuthorHistory
+	tenant, err := s.tenantOver(ctx, q, s.opts.RestrictionsTable)
+	if err != nil {
+		return history, err
+	}
+	var marks []string
+	var args []any
+	for i, form := range storedForms(author) {
+		marks = append(marks, s.ph(i+1))
+		args = append(args, form)
+	}
+	args = append(args, scopeID)
+	where := fmt.Sprintf("principal_id IN (%s) AND (scope_id = '' OR scope_id = %s)", strings.Join(marks, ", "), s.ph(len(args)))
+	where += andTenant(s.opts.Postgres, tenant, &args)
+	countQ := fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE %s`, quoteIdent(s.opts.RestrictionsTable), where)
+	if err := q.QueryRowContext(ctx, countQ, args...).Scan(&history.PriorRestrictionsCount); err != nil {
+		return history, err
+	}
+	active, err := s.reader.active(ctx, q, tenant, []string{author}, scopeID, now)
+	if err != nil || active == nil {
+		return history, err
+	}
+	history.ActiveRestrictionKind = active.Kind
+	if active.ExpiresAt != nil {
+		history.ActiveRestrictionExpiresAt = active.ExpiresAt.UTC().Format(time.RFC3339Nano)
+	}
+	return history, nil
 }
 
 // ActInput is the payload for an atomic moderation decision.
@@ -887,61 +1001,14 @@ func (s *Service) Act(ctx context.Context, actor session.Caller, actorPerms []st
 		return nil, &ProblemError{Status: http.StatusBadRequest, Code: "bad_request", Message: "timeout requires a positive durationSeconds"}
 	}
 
-	targetRow, err := s.readTarget(ctx, actor, in.TargetType, in.TargetID, false)
-	if err != nil {
+	var about decided
+	if err := within(ctx, s.opts.DB, s.opts.Postgres, func(q querier) (err error) {
+		about, err = s.readDecided(ctx, q, target, in)
+		return err
+	}); err != nil {
 		return nil, err
 	}
-	targetAuthorID := ""
-	if targetRow != nil {
-		if raw := targetRow[target.AuthorField]; raw != nil {
-			targetAuthorID = fmt.Sprint(raw)
-		} else if target.AuthorColumn != "" && targetRow[target.AuthorColumn] != nil {
-			targetAuthorID = fmt.Sprint(targetRow[target.AuthorColumn])
-		}
-	}
-
-	// Collect matching open reports. A report holds the target's id as its
-	// reporter gave it, in either form of a UUID.
-	repArgs := []any{in.ScopeID, in.TargetType, "open"}
-	var targetIDs []string
-	forms, err := s.keyForms(ctx, target, in.TargetID)
-	if err != nil {
-		return nil, err
-	}
-	for _, form := range forms {
-		repArgs = append(repArgs, form)
-		targetIDs = append(targetIDs, s.ph(len(repArgs)))
-	}
-	repQ := fmt.Sprintf(`SELECT id, reporter_id, target_author_id FROM %s WHERE scope_id = %s AND target_type = %s AND status = %s AND target_id IN (%s)`, quoteIdent(s.opts.ReportsTable), s.ph(1), s.ph(2), s.ph(3), strings.Join(targetIDs, ", "))
-	repRows, err := s.opts.DB.QueryContext(ctx, repQ, repArgs...)
-	if err != nil {
-		return nil, err
-	}
-	wantIDs := map[string]bool{}
-	for _, id := range storedForms(in.ReportIDs...) {
-		wantIDs[id] = true
-	}
-	var resolvedIDs []string
-	reporterSet := map[string]bool{}
-	for repRows.Next() {
-		var id, reporter string
-		var author sql.NullString
-		if err := repRows.Scan(&id, &reporter, &author); err != nil {
-			_ = repRows.Close()
-			return nil, err
-		}
-		if len(wantIDs) > 0 && !wantIDs[id] {
-			continue
-		}
-		resolvedIDs = append(resolvedIDs, id)
-		if reporter != "" {
-			reporterSet[reporter] = true
-		}
-		if targetAuthorID == "" && author.Valid {
-			targetAuthorID = author.String
-		}
-	}
-	_ = repRows.Close()
+	targetAuthorID, resolvedIDs := about.author, about.reports
 
 	if in.Action == "timeout" || in.Action == "ban" {
 		if targetAuthorID == "" {
@@ -949,6 +1016,7 @@ func (s *Service) Act(ctx context.Context, actor session.Caller, actorPerms []st
 		}
 		var targetPerms []string
 		if s.opts.PermissionsOf != nil {
+			var err error
 			targetPerms, err = s.opts.PermissionsOf(ctx, targetAuthorID, in.ScopeID)
 			if err != nil {
 				return nil, err
@@ -959,77 +1027,10 @@ func (s *Service) Act(ctx context.Context, actor session.Caller, actorPerms []st
 		}
 	}
 
-	var removedKey string
-	if in.Action == "remove" {
-		if removedKey, err = s.targetKey(ctx, target, in.TargetID); err != nil {
-			return nil, err
-		}
-	}
-
 	now := s.opts.Now().UTC()
 	nowIso := now.Format(time.RFC3339Nano)
 	decisionID := uuid.NewString()
 	var restrictionID, expiresAtIso, escalationID string
-
-	tx, err := s.opts.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	switch in.Action {
-	case "remove":
-		if removedKey == "" {
-			break
-		}
-		q := fmt.Sprintf(`UPDATE %s SET moderation_removed_at = %s, moderation_tombstone_reason = %s, moderation_removed_by = %s WHERE %s = %s`, quoteIdent(target.SQLTable), s.ph(1), s.ph(2), s.ph(3), quoteIdent(target.keyColumn()), s.ph(4))
-		if _, err := tx.ExecContext(ctx, q, nowIso, in.SanitizedReason, actor.Subject, removedKey); err != nil {
-			return nil, err
-		}
-	case "timeout", "ban":
-		restrictionID = uuid.NewString()
-		var expArg sql.NullString
-		if in.Action == "timeout" {
-			expiresAtIso = now.Add(time.Duration(in.DurationSeconds) * time.Second).Format(time.RFC3339Nano)
-			expArg = sql.NullString{String: expiresAtIso, Valid: true}
-		}
-		var noteArg sql.NullString
-		if in.InternalNote != "" {
-			noteArg = sql.NullString{String: in.InternalNote, Valid: true}
-		}
-		q := fmt.Sprintf(`INSERT INTO %s (id, scope_id, principal_id, kind, sanitized_reason, internal_note, issued_by, starts_at, expires_at, revoked_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NULL)`, quoteIdent(s.opts.RestrictionsTable), s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7), s.ph(8), s.ph(9))
-		if _, err := tx.ExecContext(ctx, q, restrictionID, in.ScopeID, targetAuthorID, in.Action, in.SanitizedReason, noteArg, actor.Subject, nowIso, expArg); err != nil {
-			return nil, err
-		}
-	case "escalate":
-		escalationID = uuid.NewString()
-		snapshot := targetRow
-		if snapshot == nil {
-			snapshot = map[string]any{}
-		}
-		snapshotJSON, err := json.Marshal(snapshot)
-		if err != nil {
-			return nil, err
-		}
-		escalatedJSON, err := json.Marshal(nonNilSlice(resolvedIDs))
-		if err != nil {
-			return nil, err
-		}
-		var noteArg sql.NullString
-		if in.InternalNote != "" {
-			noteArg = sql.NullString{String: in.InternalNote, Valid: true}
-		}
-		// A message of the queue, a column per field: the queue's own columns
-		// take their defaults, so it is due at once.
-		q := fmt.Sprintf(`INSERT INTO %s (id, report_ids, scope_id, target_type, target_id, target_snapshot, escalated_by, reason, internal_note) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)`, quoteIdent(s.opts.EscalationsTable), s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7), s.ph(8), s.ph(9))
-		if _, err := tx.ExecContext(ctx, q, escalationID, string(escalatedJSON), in.ScopeID, in.TargetType, in.TargetID, string(snapshotJSON), actor.Subject, in.SanitizedReason, noteArg); err != nil {
-			return nil, err
-		}
-	case "dismiss":
-	default:
-		return nil, &ProblemError{Status: http.StatusBadRequest, Code: "bad_request", Message: fmt.Sprintf("Unsupported moderation action %q", in.Action)}
-	}
-
 	nextStatus := "resolved"
 	switch in.Action {
 	case "dismiss":
@@ -1037,27 +1038,88 @@ func (s *Service) Act(ctx context.Context, actor session.Caller, actorPerms []st
 	case "escalate":
 		nextStatus = "escalated"
 	}
-	for _, id := range resolvedIDs {
-		q := fmt.Sprintf(`UPDATE %s SET status = %s, resolved_at = %s, resolved_by = %s WHERE id = %s AND status = %s`, quoteIdent(s.opts.ReportsTable), s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5))
-		if _, err := tx.ExecContext(ctx, q, nextStatus, nowIso, actor.Subject, id, "open"); err != nil {
-			return nil, err
-		}
-	}
-
-	reportIDsJSON, _ := json.Marshal(nonNilSlice(resolvedIDs))
-	var restrictedArg, internalArg sql.NullString
-	if in.Action == "timeout" || in.Action == "ban" {
-		restrictedArg = sql.NullString{String: targetAuthorID, Valid: true}
-	}
-	if in.InternalNote != "" {
-		internalArg = sql.NullString{String: in.InternalNote, Valid: true}
-	}
-	auditQ := fmt.Sprintf(`INSERT INTO %s (id, scope_id, decision_kind, actor_id, target_type, target_id, restricted_principal_id, sanitized_reason, internal_reason, report_ids, enforced_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)`, quoteIdent(s.opts.AuditTable), s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6), s.ph(7), s.ph(8), s.ph(9), s.ph(10), s.ph(11))
-	if _, err := tx.ExecContext(ctx, auditQ, decisionID, in.ScopeID, in.Action, actor.Subject, in.TargetType, in.TargetID, restrictedArg, in.SanitizedReason, internalArg, string(reportIDsJSON), nowIso); err != nil {
+	reportIDsJSON, err := json.Marshal(nonNilSlice(resolvedIDs))
+	if err != nil {
 		return nil, err
 	}
+	noteArg := sql.NullString{String: in.InternalNote, Valid: in.InternalNote != ""}
 
-	if err := tx.Commit(); err != nil {
+	if err := transact(ctx, s.opts.DB, s.opts.Postgres, func(tx querier) error {
+		switch in.Action {
+		case "remove":
+			if about.key == "" {
+				break
+			}
+			tenant, err := s.tenantOver(ctx, tx, target.SQLTable)
+			if err != nil {
+				return err
+			}
+			args := []any{nowIso, in.SanitizedReason, actor.Subject, about.key}
+			q := fmt.Sprintf(`UPDATE %s SET moderation_removed_at = %s, moderation_tombstone_reason = %s, moderation_removed_by = %s WHERE %s = %s%s`, quoteIdent(target.SQLTable), s.ph(1), s.ph(2), s.ph(3), quoteIdent(target.keyColumn()), s.ph(4), andTenant(s.opts.Postgres, tenant, &args))
+			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+				return err
+			}
+		case "timeout", "ban":
+			restrictionID = uuid.NewString()
+			var expArg sql.NullString
+			if in.Action == "timeout" {
+				expiresAtIso = now.Add(time.Duration(in.DurationSeconds) * time.Second).Format(time.RFC3339Nano)
+				expArg = sql.NullString{String: expiresAtIso, Valid: true}
+			}
+			if err := s.insert(ctx, tx, s.opts.RestrictionsTable, []cell{
+				{"id", restrictionID}, {"scope_id", in.ScopeID}, {"principal_id", targetAuthorID}, {"kind", in.Action},
+				{"sanitized_reason", in.SanitizedReason}, {"internal_note", noteArg}, {"issued_by", actor.Subject},
+				{"starts_at", nowIso}, {"expires_at", expArg},
+			}); err != nil {
+				return err
+			}
+		case "escalate":
+			escalationID = uuid.NewString()
+			snapshot := about.row
+			if snapshot == nil {
+				snapshot = map[string]any{}
+			}
+			snapshotJSON, err := json.Marshal(snapshot)
+			if err != nil {
+				return err
+			}
+			// A message of the queue, a column per field: the queue's own columns
+			// take their defaults, so it is due at once.
+			if err := s.insert(ctx, tx, s.opts.EscalationsTable, []cell{
+				{"id", escalationID}, {"report_ids", string(reportIDsJSON)}, {"scope_id", in.ScopeID},
+				{"target_type", in.TargetType}, {"target_id", in.TargetID}, {"target_snapshot", string(snapshotJSON)},
+				{"escalated_by", actor.Subject}, {"reason", in.SanitizedReason}, {"internal_note", noteArg},
+			}); err != nil {
+				return err
+			}
+		case "dismiss":
+		default:
+			return &ProblemError{Status: http.StatusBadRequest, Code: "bad_request", Message: fmt.Sprintf("Unsupported moderation action %q", in.Action)}
+		}
+
+		tenant, err := s.tenantOver(ctx, tx, s.opts.ReportsTable)
+		if err != nil {
+			return err
+		}
+		for _, id := range resolvedIDs {
+			args := []any{nextStatus, nowIso, actor.Subject, id, "open"}
+			q := fmt.Sprintf(`UPDATE %s SET status = %s, resolved_at = %s, resolved_by = %s WHERE id = %s AND status = %s%s`, quoteIdent(s.opts.ReportsTable), s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), andTenant(s.opts.Postgres, tenant, &args))
+			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+				return err
+			}
+		}
+
+		var restrictedArg sql.NullString
+		if in.Action == "timeout" || in.Action == "ban" {
+			restrictedArg = sql.NullString{String: targetAuthorID, Valid: true}
+		}
+		return s.insert(ctx, tx, s.opts.AuditTable, []cell{
+			{"id", decisionID}, {"scope_id", in.ScopeID}, {"decision_kind", in.Action}, {"actor_id", actor.Subject},
+			{"target_type", in.TargetType}, {"target_id", in.TargetID}, {"restricted_principal_id", restrictedArg},
+			{"sanitized_reason", in.SanitizedReason}, {"internal_reason", noteArg}, {"report_ids", string(reportIDsJSON)},
+			{"enforced_at", nowIso},
+		})
+	}); err != nil {
 		return nil, err
 	}
 
@@ -1091,7 +1153,7 @@ func (s *Service) Act(ctx context.Context, actor session.Caller, actorPerms []st
 				s.opts.OnBestEffortErr("notifier", err)
 			}
 		}
-		reporters := slices.Sorted(maps.Keys(reporterSet))
+		reporters := slices.Sorted(maps.Keys(about.reporters))
 		for _, rep := range reporters {
 			if err := s.opts.Notifier.Notify(ctx, "moderation.reportResolved", rep, map[string]any{
 				"outcome":    nextStatus,
@@ -1115,6 +1177,79 @@ func (s *Service) Act(ctx context.Context, actor session.Caller, actorPerms []st
 	}, nil
 }
 
+// decided is what a decision is about: its target's row by column, nil for
+// one that is gone, and the row's key where the decision removes it; the
+// target's author, by the row or else its reports; and the open reports the
+// decision resolves, with who made them.
+type decided struct {
+	row       map[string]any
+	key       string
+	author    string
+	reports   []string
+	reporters map[string]bool
+}
+
+func (s *Service) readDecided(ctx context.Context, q querier, target TargetConfig, in ActInput) (decided, error) {
+	about := decided{reporters: map[string]bool{}}
+	row, err := s.readTarget(ctx, q, target, in.TargetID)
+	if err != nil {
+		return about, err
+	}
+	about.row = row
+	if raw := row[target.AuthorField]; raw != nil {
+		about.author = fmt.Sprint(raw)
+	} else if target.AuthorColumn != "" && row[target.AuthorColumn] != nil {
+		about.author = fmt.Sprint(row[target.AuthorColumn])
+	}
+	if in.Action == "remove" {
+		if about.key, err = s.targetKey(ctx, q, target, in.TargetID); err != nil {
+			return about, err
+		}
+	}
+
+	// A report holds the target's id as its reporter gave it, in either form
+	// of a UUID.
+	tenant, err := s.tenantOver(ctx, q, s.opts.ReportsTable)
+	if err != nil {
+		return about, err
+	}
+	forms, err := s.keyForms(ctx, q, target, in.TargetID)
+	if err != nil {
+		return about, err
+	}
+	args := []any{in.ScopeID, in.TargetType, "open"}
+	var targetIDs []string
+	for _, form := range forms {
+		args = append(args, form)
+		targetIDs = append(targetIDs, s.ph(len(args)))
+	}
+	reportsQ := fmt.Sprintf(`SELECT id, reporter_id, target_author_id FROM %s WHERE scope_id = %s AND target_type = %s AND status = %s AND target_id IN (%s)%s`, quoteIdent(s.opts.ReportsTable), s.ph(1), s.ph(2), s.ph(3), strings.Join(targetIDs, ", "), andTenant(s.opts.Postgres, tenant, &args))
+	rows, err := q.QueryContext(ctx, reportsQ, args...)
+	if err != nil {
+		return about, err
+	}
+	defer func() { _ = rows.Close() }()
+	named := storedForms(in.ReportIDs...)
+	for rows.Next() {
+		var id, reporter string
+		var author sql.NullString
+		if err := rows.Scan(&id, &reporter, &author); err != nil {
+			return about, err
+		}
+		if len(named) > 0 && !slices.Contains(named, id) {
+			continue
+		}
+		about.reports = append(about.reports, id)
+		if reporter != "" {
+			about.reporters[reporter] = true
+		}
+		if about.author == "" && author.Valid {
+			about.author = author.String
+		}
+	}
+	return about, rows.Err()
+}
+
 func (t TargetConfig) keyColumn() string {
 	if t.KeyColumn == "" {
 		return "id"
@@ -1125,11 +1260,11 @@ func (t TargetConfig) keyColumn() string {
 // keyedByUUID reports whether target's key column is a UUID on Postgres,
 // which refuses a base62 text as one. SQLite holds each key as a text, so
 // the column does not say.
-func (s *Service) keyedByUUID(ctx context.Context, target TargetConfig) (bool, error) {
+func (s *Service) keyedByUUID(ctx context.Context, q querier, target TargetConfig) (bool, error) {
 	if held, ok := s.uuidKeys.Load(target.SQLTable); ok {
 		return held.(bool), nil
 	}
-	rows, err := s.opts.DB.QueryContext(ctx, fmt.Sprintf(`SELECT %s FROM %s LIMIT 0`, quoteIdent(target.keyColumn()), quoteIdent(target.SQLTable)))
+	rows, err := q.QueryContext(ctx, fmt.Sprintf(`SELECT %s FROM %s LIMIT 0`, quoteIdent(target.keyColumn()), quoteIdent(target.SQLTable)))
 	if err != nil {
 		return false, err
 	}
@@ -1146,9 +1281,9 @@ func (s *Service) keyedByUUID(ctx context.Context, target TargetConfig) (bool, e
 // keyForms are the texts a report or a row of target may hold the key id by:
 // on Postgres id alone unless the key is a UUID, and on SQLite, whose column
 // does not say, id and the other form of a UUID.
-func (s *Service) keyForms(ctx context.Context, target TargetConfig, id string) ([]string, error) {
+func (s *Service) keyForms(ctx context.Context, q querier, target TargetConfig, id string) ([]string, error) {
 	if s.opts.Postgres {
-		held, err := s.keyedByUUID(ctx, target)
+		held, err := s.keyedByUUID(ctx, q, target)
 		if err != nil {
 			return nil, err
 		}
@@ -1165,9 +1300,9 @@ func (s *Service) keyForms(ctx context.Context, target TargetConfig, id string) 
 // targetKey is the key of the row of target id names, as its column holds
 // it: a UUID hyphenated. It is empty when id names no row a statement can
 // look for.
-func (s *Service) targetKey(ctx context.Context, target TargetConfig, id string) (string, error) {
+func (s *Service) targetKey(ctx context.Context, q querier, target TargetConfig, id string) (string, error) {
 	if s.opts.Postgres {
-		held, err := s.keyedByUUID(ctx, target)
+		held, err := s.keyedByUUID(ctx, q, target)
 		if err != nil || !held {
 			return id, err
 		}
@@ -1178,34 +1313,38 @@ func (s *Service) targetKey(ctx context.Context, target TargetConfig, id string)
 	if len(forms) == 0 {
 		return "", nil
 	}
-	marks, args := make([]string, len(forms)), make([]any, len(forms), len(forms)+1)
+	tenant, err := s.tenantOver(ctx, q, target.SQLTable)
+	if err != nil {
+		return "", err
+	}
+	marks, args := make([]string, len(forms)), make([]any, len(forms), len(forms)+2)
 	for i, form := range forms {
 		marks[i], args[i] = "?", form
 	}
 	column := quoteIdent(target.keyColumn())
-	q := fmt.Sprintf(`SELECT CAST(%s AS TEXT) FROM %s WHERE %s IN (%s) ORDER BY %s = ? DESC LIMIT 1`, column, quoteIdent(target.SQLTable), column, strings.Join(marks, ", "), column)
+	keyQ := fmt.Sprintf(`SELECT CAST(%s AS TEXT) FROM %s WHERE %s IN (%s)%s ORDER BY %s = ? DESC LIMIT 1`, column, quoteIdent(target.SQLTable), column, strings.Join(marks, ", "), andTenant(false, tenant, &args), column)
 	var key string
-	err := s.opts.DB.QueryRowContext(ctx, q, append(args, id)...).Scan(&key)
+	err = q.QueryRowContext(ctx, keyQ, append(args, id)...).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	return key, err
 }
 
-func (s *Service) readTarget(ctx context.Context, actor session.Caller, targetType, targetID string, enforceVisibility bool) (map[string]any, error) {
-	if enforceVisibility && s.opts.ReadTarget != nil {
-		return s.opts.ReadTarget(ctx, actor, targetType, targetID)
+// readTarget is the row of target id names, by column, nil for none,
+// whoever sees it.
+func (s *Service) readTarget(ctx context.Context, q querier, target TargetConfig, id string) (map[string]any, error) {
+	tenant, err := s.tenantOver(ctx, q, target.SQLTable)
+	if err != nil {
+		return nil, err
 	}
-	target, ok := s.opts.Targets[targetType]
-	if !ok {
-		return nil, nil
-	}
-	key, err := s.targetKey(ctx, target, targetID)
+	key, err := s.targetKey(ctx, q, target, id)
 	if err != nil || key == "" {
 		return nil, err
 	}
-	q := fmt.Sprintf(`SELECT * FROM %s WHERE %s = %s LIMIT 1`, quoteIdent(target.SQLTable), quoteIdent(target.keyColumn()), s.ph(1))
-	rows, err := s.opts.DB.QueryContext(ctx, q, key)
+	args := []any{key}
+	rowQ := fmt.Sprintf(`SELECT * FROM %s WHERE %s = %s%s LIMIT 1`, quoteIdent(target.SQLTable), quoteIdent(target.keyColumn()), s.ph(1), andTenant(s.opts.Postgres, tenant, &args))
+	rows, err := q.QueryContext(ctx, rowQ, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1215,7 +1354,7 @@ func (s *Service) readTarget(ctx context.Context, actor session.Caller, targetTy
 		return nil, err
 	}
 	if !rows.Next() {
-		return nil, nil
+		return nil, rows.Err()
 	}
 	vals := make([]any, len(cols))
 	ptrs := make([]any, len(cols))

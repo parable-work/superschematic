@@ -1,12 +1,13 @@
-# The superschematic agent skill
+# The superschematic agent skills
 
-The skill a coding agent reads to build software **with** superschematic:
+The skills a coding agent reads to build software **with** superschematic:
 it declares types, tables, routes, permissions, row access, jobs,
 queues, behaviors and stacks in schema files, and lets the compiler
 generate the SQL, migrations, validation, servers, OpenAPI, SDKs and
-deploys it would otherwise write by hand (D76). For search, notifications,
-outside parties and agent runs, which the generated servers wire
-themselves, it names the declarations and the guide that covers each.
+deploys it would otherwise write by hand (D76). `superschematic` is the
+skill for the schemas; three shorter ones cover the code beside them. For
+search, notifications, outside parties and agent runs, which the generated
+servers wire themselves, it names the declarations and the guide that covers each.
 
 ```text
 .claude-plugin/marketplace.json            the marketplace, at the repository root: one plugin, superschematic
@@ -23,11 +24,14 @@ agent/
       orchestration-and-engines.md
       deploy-and-stacks.md
       tasks.md
+  skills/superschematic-implement/SKILL.md handlers, jobs and workers: the generated repositories and runtime helpers
+  skills/superschematic-frontend/SKILL.md  pages: the generated SDK, live hooks and forms, and the workspace
+  skills/superschematic-audit/SKILL.md     the checklist before a pull request
 ```
 
-`SKILL.md` follows the [Agent Skills](https://agentskills.io/specification)
-format, so any agent that reads skills can use it. It lives outside
-`.claude/`, so an agent working on superschematic itself does not load it.
+Each `SKILL.md` follows the [Agent Skills](https://agentskills.io/specification)
+format, so any agent that reads skills can use it. They live outside
+`.claude/`, so an agent working on superschematic itself does not load them.
 
 ## Install
 
@@ -39,11 +43,13 @@ In Claude Code:
 ```
 
 For another agent, or without the marketplace, copy
-`agent/skills/superschematic/` into the agent's skills directory:
-`.claude/skills/` in a project, or `~/.claude/skills/` for every project.
+the directories under `agent/skills/` into the agent's skills directory:
+`.claude/skills/` in a project, or `~/.claude/skills/` for every project. A new project can point at them instead of copying:
+`superschematic init --agents` writes an `AGENTS.md` and a Claude Code
+skill that name the skills of the checkout the project builds against.
 
-The skill needs a `superschematic` binary on the `PATH` that has the
-`catalog` and `check` commands.
+The skills need a `superschematic` binary on the `PATH` that has the
+`catalog`, `check` and `audit code` commands.
 
 ## Why the skill holds no reference tables
 
@@ -54,6 +60,7 @@ superschematic catalog capabilities   # need -> declaration -> what is generated
 superschematic catalog scalars        # every scalar, its checks, its SQL and language types
 superschematic catalog decorators     # every decorator and wrapper, with its TypeScript declaration
 superschematic catalog behaviors      # every behavior @behavior composes, its config, what it adds
+superschematic catalog runtime --language go   # what a handler calls, in each server language
 ```
 
 Each is written from the binary's own registry, the extensions it links
@@ -74,7 +81,8 @@ stop and ask the user.
 - Keep `SKILL.md` short (~150–200 lines): it loads whenever the skill
   triggers. Put feature-specific rules and gotchas into the matching
   `references/*.md` file so agents load only the topic they need.
-- `name` must stay `superschematic`, matching its directory. Keep
+- Each `name` must match its directory. A new skill joins the list in
+  `cli/init_agents.go`, which `init --agents` writes from. Keep
   `description` under 1024 characters: it decides when the skill
   triggers.
 - Bump `version` in `agent/.claude-plugin/plugin.json` and the

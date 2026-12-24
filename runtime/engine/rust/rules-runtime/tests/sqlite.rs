@@ -644,3 +644,49 @@ fn two_moves_at_once_close_no_cycle() {
     };
     common::trees::moves_at_once(&opener(file("tree-moves")), &binaries);
 }
+
+#[test]
+fn a_formulas_source_is_checked_and_settled() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::formulas::sources(&opener(file("formulas-sources")), &binaries);
+}
+
+#[test]
+fn a_publish_that_moves_a_source_computes_the_rows_again() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::formulas::a_moved_source(&opener(file("formulas-moved")), &binaries);
+}
+
+#[test]
+fn a_running_total_settles_two_messages_a_row() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::formulas::a_running_total(&opener(file("formulas-running")), &binaries, 1000);
+}
+
+#[test]
+fn a_lookup_keeps_to_tables_without_an_audience() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::formulas::a_lookup_keeps_to_tables_without_an_audience(
+        &opener(file("formulas-audience")),
+        &binaries,
+    );
+}
+
+#[test]
+fn a_sets_path_reads_what_the_set_reads() {
+    let Some(binaries) = binaries() else {
+        return skipped();
+    };
+    common::formulas::a_sets_path_reads_what_the_set_reads(
+        &opener(file("formulas-paths")),
+        &binaries,
+    );
+}

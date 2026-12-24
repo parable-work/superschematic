@@ -75,13 +75,48 @@ pub struct RuntimeStore {
     /// The time the unit being applied stamps its deletes with, once one has
     /// asked: one time for every row a command deletes (#1360).
     stamp: Option<Value>,
+    rests: Rests,
     /// Whether the record's table is known to exist: a server role that
     /// may not create it reads no record until the runner writes one.
     recorded: bool,
+    /// Whether the host has an evaluator, and so serves a type whose
+    /// Formulas gives a source (#1314).
+    pub(crate) evaluates: bool,
     /// Shared Cranelift JIT cache pre-warmed whenever published schemas are
     /// loaded or refreshed from the database.
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
     jit: Option<Arc<superschematic_rules_handler::JitCache>>,
+}
+
+/// Where the change commands of the messages this store has begun left off
+/// (#1315), by the queue's table and the message: a change that concerns
+/// more rows than one command judges keeps its message until the last
+/// command, and goes on from here. A process that stops forgets it, and the
+/// message then runs from its start, which writes nothing twice.
+#[derive(Default)]
+struct Rests {
+    left: BTreeMap<(String, String), Value>,
+    /// What the open transaction leaves, kept once it commits.
+    open: Option<Value>,
+    kept: Option<((String, String), Value)>,
+}
+
+impl Rests {
+    fn message(table: &str, id: &Value) -> (String, String) {
+        (table.to_owned(), id.to_string())
+    }
+
+    fn commit(&mut self) {
+        if let Some((message, resume)) = self.kept.take() {
+            self.left.insert(message, resume);
+        }
+        self.open = None;
+    }
+
+    fn rollback(&mut self) {
+        self.kept = None;
+        self.open = None;
+    }
 }
 
 /// The record's table, as a runtime store and the runners create it
@@ -135,10 +170,21 @@ impl RuntimeStore {
             queued: BTreeMap::new(),
             next_seq: 0,
             stamp: None,
+            rests: Rests::default(),
             recorded,
+            evaluates: false,
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
             jit: None,
         })
+    }
+
+    // What serving a recorded type does with a formula's source.
+    fn sources(&self) -> record::Sources<'static> {
+        if self.evaluates {
+            record::Sources::Published
+        } else {
+            record::Sources::Refused
+        }
     }
 
     /// Whether the record's table exists, once it does.
@@ -342,7 +388,12 @@ impl RuntimeStore {
         let record = self
             .read_record()?
             .ok_or_else(|| internal("the runtime record went while it was read"))?;
-        self.types = Arc::new(record::serve(&record, &self.core, &self.declarations)?);
+        self.types = Arc::new(record::serve(
+            &record,
+            &self.core,
+            &self.declarations,
+            self.sources(),
+        )?);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         self.warm_jit();
         Ok(())
@@ -428,7 +479,12 @@ impl RuntimeStore {
     /// Serves the types of a record from now, as a publish that recorded it
     /// does in its own process.
     pub(crate) fn serve_record(&mut self, record: &Record) -> Result<(), Refusal> {
-        self.types = Arc::new(record::serve(record, &self.core, &self.declarations)?);
+        self.types = Arc::new(record::serve(
+            record,
+            &self.core,
+            &self.declarations,
+            self.sources(),
+        )?);
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         self.warm_jit();
         Ok(())
@@ -1440,6 +1496,10 @@ impl RuntimeStore {
                     ],
                 )?;
             }
+            StoreWrite::Change { change, .. } if change.resume.is_some() => {
+                // The message stays in its queue: the Dequeue after it.
+                self.rests.open.clone_from(&change.resume);
+            }
             StoreWrite::Change { type_name, .. } => {
                 // The table's change trigger, which the plan wrote, has
                 // written the change to its queue with the write itself.
@@ -1449,6 +1509,16 @@ impl RuntimeStore {
                         "the behaviors hear {type_name}'s writes, and its layout gives it no change queue"
                     ))));
                 }
+            }
+            StoreWrite::Dequeue { seq } if self.rests.open.is_some() => {
+                let Some((table, id)) = self.queued.get(seq) else {
+                    return Err(Stop::Moved);
+                };
+                self.rests.kept = self
+                    .rests
+                    .open
+                    .take()
+                    .map(|resume| (Rests::message(table, id), resume));
             }
             StoreWrite::Dequeue { seq } => {
                 let Some((table, id)) = self.queued.remove(seq) else {
@@ -1737,6 +1807,7 @@ impl Store for RuntimeStore {
                     at,
                     before: image_of(served, dialect, row.get("before"))?,
                     after: image_of(served, dialect, row.get("after"))?,
+                    resume: None,
                 };
                 found.push((
                     at,
@@ -1752,7 +1823,24 @@ impl Store for RuntimeStore {
                 ));
             }
         }
-        found.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
+        // A message whose commands have begun goes on behind those that wait.
+        let mut begun = BTreeMap::new();
+        for (_, _, table, message, change) in &mut found {
+            let message = Rests::message(table, message);
+            if let Some(resume) = self.rests.left.remove(&message) {
+                change.change.resume = Some(resume.clone());
+                begun.insert(message, resume);
+            }
+        }
+        self.rests.left = begun;
+        found.sort_by(|a, b| {
+            (a.4.change.resume.is_some(), a.0, a.1, &a.2).cmp(&(
+                b.4.change.resume.is_some(),
+                b.0,
+                b.1,
+                &b.2,
+            ))
+        });
         self.queued.clear();
         let mut out = Vec::with_capacity(found.len());
         for (_, _, table, message, mut change) in found {
@@ -1778,10 +1866,13 @@ impl Store for RuntimeStore {
     }
 
     fn commit(&mut self) -> Result<(), Refusal> {
-        self.db.commit()
+        self.db.commit()?;
+        self.rests.commit();
+        Ok(())
     }
 
     fn rollback(&mut self) -> Result<(), Refusal> {
+        self.rests.rollback();
         self.db.rollback()
     }
 

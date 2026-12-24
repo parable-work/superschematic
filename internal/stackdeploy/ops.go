@@ -26,6 +26,12 @@ type PlanOptions struct {
 	Bundles map[string]string
 	Planner Planner
 	Gate    Gate
+
+	// Sources, when set, is where a deploy would build the images from,
+	// which the plan checks holds what they build from
+	// (PlanResult.MissingSources). It reads the checkout and builds
+	// nothing.
+	Sources *Sources
 }
 
 // PlanResult is what a deploy of the run would do.
@@ -55,6 +61,10 @@ type PlanResult struct {
 	// Unpinned are the servers and jobs with no image yet, planned at their
 	// repository with no digest.
 	Unpinned []string `json:"unpinned,omitempty"`
+
+	// MissingSources is what the checkout lacks of the sources the images
+	// build from, which a deploy that builds them from it refuses.
+	MissingSources *MissingSources `json:"missingSources,omitempty"`
 
 	// Unpublished are the sites with no files yet, planned with no digest
 	// where their platform serves their files from (D55).
@@ -179,6 +189,9 @@ func Plan(ctx context.Context, o PlanOptions) (*PlanResult, error) {
 	out := &PlanResult{Run: s.run.Name(), Databases: plans, Unpinned: unpinned, Unpublished: sites.missing(s.env), Unbundled: bundles.missing(s.env), Unallowed: unallowed, Jobs: deployJobs(s.env), Lock: held}
 	if acks != nil {
 		out.Unmatched = acks.Problems
+	}
+	if out.MissingSources, err = s.missingSources(o.Sources, o.Images, nil); err != nil {
+		return nil, err
 	}
 	for _, database := range slices.Sorted(maps.Keys(pending)) {
 		for _, p := range pending[database] {
@@ -650,7 +663,7 @@ func Bootstrap(ctx context.Context, o BootstrapOptions) ([]RecordedValue, error)
 			continue
 		}
 		if o.Prompter == nil {
-			return recorded, fmt.Errorf("credential %s has no value, and no terminal to ask for it on: run bootstrap at a terminal", c.Secret)
+			return recorded, fmt.Errorf("credential %s has no value, and no terminal to ask for it on: run bootstrap at a terminal, or give it with `stack secrets set %s %s --from-stdin` or --value-file and run bootstrap again", c.Secret, s.env.Environment, c.Secret)
 		}
 		if err := promptSecret(ctx, s, o.Prompter, c.Secret, credentialPrompt(c)); err != nil {
 			return recorded, err

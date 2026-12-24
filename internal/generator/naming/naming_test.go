@@ -139,7 +139,7 @@ func TestParseRejectsUnknownTopLevelKeyNextToExtensionTable(t *testing.T) {
 }
 
 func TestParseReadsPathsTable(t *testing.T) {
-	n, err := Parse([]byte("[paths]\nscalar_go = \"vendor/scalars/go\"\nhttp_runtime_rust = \"runtime/http/rust\"\nschema_runtime_rust = \"runtime/schema/rust\"\nrules_adapter_rust = \"runtime/engine/rust/rules-adapter\"\nrules_behaviors_rust = \"runtime/engine/rust/rules-behaviors\"\n"), "test")
+	n, err := Parse([]byte("[paths]\nscalar_go = \"vendor/scalars/go\"\nhttp_runtime_rust = \"runtime/http/rust\"\nschema_runtime_rust = \"runtime/schema/rust\"\nrules_adapter_rust = \"runtime/engine/rust/rules-adapter\"\nrules_behaviors_rust = \"runtime/engine/rust/rules-behaviors\"\nformulas_rust = \"runtime/engine/rust/formulas\"\n"), "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,6 +161,9 @@ func TestParseReadsPathsTable(t *testing.T) {
 	}
 	if want := filepath.Join("/repo", "runtime", "engine", "rust", "rules-behaviors"); local.RulesBehaviorsRust != want {
 		t.Fatalf("LocalPaths.RulesBehaviorsRust = %q, want %q", local.RulesBehaviorsRust, want)
+	}
+	if want := filepath.Join("/repo", "runtime", "engine", "rust", "formulas"); local.FormulasRust != want {
+		t.Fatalf("LocalPaths.FormulasRust = %q, want %q", local.FormulasRust, want)
 	}
 	if local.SchemaIR != "" {
 		t.Fatalf("unset key must resolve to empty, got %q", local.SchemaIR)

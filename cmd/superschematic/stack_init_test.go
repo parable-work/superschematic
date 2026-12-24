@@ -113,7 +113,7 @@ func TestStackInitWritesAGcpEnvironment(t *testing.T) {
 	}
 	for _, want := range []string{
 		"declare module \"@superschematic/stack\" {\n  interface Targets {\n    gcp: {\n",
-		"      values: { project: string; projectNumber?: string; region: string; production?: boolean; telemetry?: { endpoint?: string; sampleRatio?: number; headersSecret?: string } };\n",
+		"      values: { project: string; projectNumber?: string; region: string; production?: boolean; resourceNames?: \"stack\" | \"environment\"; telemetry?: { endpoint?: string; sampleRatio?: number; headersSecret?: string } };\n",
 		"      server: { minInstances?: number; ",
 		"      database: { tier?: string; highAvailability?: boolean; version?: \"POSTGRES_15\" | ",
 		"      memoryStore: { nodeType?: \"SHARED_CORE_NANO\" | ",
@@ -128,6 +128,30 @@ func TestStackInitWritesAGcpEnvironment(t *testing.T) {
 	for _, env := range []string{"Dev", "Staging"} {
 		if _, err := os.Stat(filepath.Join(outputRoot, "stack", "notes-stack", env, "environment.json")); err != nil {
 			t.Errorf("the stack generator wrote no %s: %v", env, err)
+		}
+	}
+
+	// A second environment in Staging's project names its resources as
+	// Staging does, which the build and check warn of, until one of the two
+	// puts its name in them.
+	declare := func(values string) {
+		t.Helper()
+		second := "\n@environment({ target: \"gcp\", gcp: { project: \"notes-staging\", region: \"us-east1\"" + values + " } })\nexport abstract class Production {}\n"
+		if err := os.WriteFile(filepath.Join(dir, "src", "stack.schema.ts"), []byte(string(schema)+second), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const conflict = "environments Staging and Production of stack notes-stack are both in project notes-staging and name resources alike: "
+	declare("")
+	for _, args := range [][]string{{"build", dir, "--out", t.TempDir()}, {"check", dir}} {
+		if out := run(t, args...); !strings.Contains(out, conflict) {
+			t.Errorf("%s does not warn of two environments in one project:\n%s", args[0], out)
+		}
+	}
+	declare(`, resourceNames: "environment"`)
+	for _, args := range [][]string{{"build", dir, "--out", t.TempDir()}, {"check", dir}} {
+		if out := run(t, args...); strings.Contains(out, "name resources alike") {
+			t.Errorf("%s warns of environments whose names are apart:\n%s", args[0], out)
 		}
 	}
 }

@@ -113,6 +113,22 @@ async function pastes(dev: Dev | AsyncDev): Promise<void> {
   const after = await dev.request(alice, { kind: 'list', type: 'Line' });
   expect(after.items.map(row => [row.id, row.subtotal, row._version])).toEqual(listed.items.map(row => [row.id, row.subtotal, row._version]));
   expect((await refused(dev.request(alice, { kind: 'get', type: 'Sheet', id: 's2' }))).code).toBe('not_found');
+
+  // An upsert updates the row that holds its key's values and creates the
+  // one that does not exist, each answered as the settle left it (#1315).
+  const upserted = await dev.request(alice, {
+    kind: 'batch',
+    items: [
+      { kind: 'upsert', type: 'Line', key: { id: 'l2' }, data: { quantity: 5 } },
+      { kind: 'upsert', type: 'Line', key: { id: 'l5' }, data: { quantity: 2, unitPrice: 3 } },
+      { kind: 'upsert', type: 'Line', key: { id: 'l5' }, data: { quantity: 3 } },
+    ],
+  });
+  expect((upserted.results as Record<string, unknown>[]).map(row => [row.id, row.subtotal, row.formulasHasStale])).toEqual([
+    ['l2', 20, false],
+    ['l5', 9, false],
+    ['l5', 9, false],
+  ]);
 }
 
 test('a batch applies in one transaction over SQLite, its formulas settled once', async () => {
@@ -213,7 +229,7 @@ test('the route and the tool take a batch', async () => {
   // An item the route cannot read is a 400 that names it.
   const unread = await post([{ kind: 'list', type: 'Sheet' }]);
   expect(unread.status).toBe(400);
-  expect(((await unread.json()) as { detail: string }).detail).toBe('batch item 0: kind is create, update, delete, restore or operation, not list');
+  expect(((await unread.json()) as { detail: string }).detail).toBe('batch item 0: kind is create, update, upsert, delete, restore or operation, not list');
 
   const tool = dev.tools(alice).find(entry => entry.tool.name === 'batch');
   expect(tool?.call).toEqual({ kind: 'batch' });

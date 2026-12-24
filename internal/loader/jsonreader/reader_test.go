@@ -95,15 +95,19 @@ func TestReadUserRoutes(t *testing.T) {
 			{"name": "AccountAdmin", "operations": [], "userAdministration": {}},
 			{"name": "Keyed", "operations": [], "userSessions": {"apiKeys": true}},
 			{"name": "KeyedAdmin", "operations": [], "userAdministration": {"path": "staff", "apiKeys": true}},
-			{"name": "Unkeyed", "operations": [], "userAdministration": {"apiKeys": false}}
+			{"name": "Unkeyed", "operations": [], "userAdministration": {"apiKeys": false}},
+			{"name": "Single", "operations": [], "userSessions": {"noPasswords": true, "oauth": {"signInPath": "/auth/start"}}}
 		]
 	}`), "account.schema.json")
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
 	sets := doc.OperationSets
-	if len(sets) != 6 {
+	if len(sets) != 7 {
 		t.Fatalf("operation sets = %+v", sets)
+	}
+	if cfg := sets[6].UserSessions; cfg == nil || !cfg.NoPasswords || cfg.OAuth == nil || cfg.OAuth.SignInPath != "/auth/start" || sets[1].UserSessions.NoPasswords {
+		t.Errorf("Single.UserSessions = %+v", cfg)
 	}
 	if sets[0].UserSessions.APIKeys || sets[1].UserSessions.APIKeys || sets[2].UserAdministration.APIKeys {
 		t.Errorf("a config without apiKeys has it: %+v, %+v, %+v", sets[0].UserSessions, sets[1].UserSessions, sets[2].UserAdministration)

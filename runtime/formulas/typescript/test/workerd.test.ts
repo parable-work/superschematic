@@ -1,7 +1,7 @@
 // The package's main entry bundles for Workers (workerd): Bun.build with
 // the workerd condition reaches no node: module and no .wasm of its own,
-// since a Worker imports quickjs-wasi/quickjs.wasm itself and gives the
-// compiled module to createFormulaEvaluator. The bundle then runs a source
+// since a Worker imports @superschematic/formulas/engine.wasm itself and
+// gives the compiled module to createFormulaEvaluator. The bundle then runs a source
 // from a WebAssembly.Module, as workerd would hand it one.
 import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -36,10 +36,13 @@ test('the main entry bundles with no node: import and runs from a compiled modul
     expect(imports.some(one => one.path.startsWith('node:'))).toBe(false);
 
     const bundle = (await import(pathToFileURL(join(outDir, 'main.js')).href)) as typeof import('../dist/index.js');
-    const wasm = await WebAssembly.compile(readFileSync(createRequire(import.meta.url).resolve('quickjs-wasi/quickjs.wasm')));
+    const wasm = await WebAssembly.compile(readFileSync(createRequire(join(workDir, 'entry.ts')).resolve('@superschematic/formulas/engine.wasm')));
     const evaluator = await bundle.createFormulaEvaluator({ wasm });
     expect(evaluator.evaluate('({ a, b }) => a + b', { a: 1, b: 2 })).toEqual({ ok: true, value: 3 });
     evaluator.close();
+    // The engine quickjs-wasi ships has no steps and no prelude.
+    const upstream = await WebAssembly.compile(readFileSync(createRequire(import.meta.url).resolve('quickjs-wasi/quickjs.wasm')));
+    await expect(bundle.createFormulaEvaluator({ wasm: upstream })).rejects.toThrow("formulas: wasm is this package's engine");
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

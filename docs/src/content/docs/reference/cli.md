@@ -68,6 +68,17 @@ ready to import (D71, #648):
 | `api-worker` | `<project>-db` (`Item` and `@queue()` `ItemQueued`) and `<project>-api` (`Items` CRUD, `enqueueItem` and `@worker` `ProcessItems`) |
 | `full-stack` | `<project>-db` with sign-in, `<project>-api` wired to it, and `<project>-web` (`Site` wired with `calls: [<Project>Api]`) |
 
+With `--agents`, `init` also writes what a coding agent reads first,
+beside the schemas root:
+
+| File | What it holds |
+| --- | --- |
+| `AGENTS.md` | the skills under `agent/skills` of the checkout the project builds against, and when to read each; the `catalog` commands; what to run before a change is done |
+| `.claude/skills/superschematic/SKILL.md` | the same, as a skill Claude Code loads by itself |
+
+Both point at the checkout and the binary and copy neither, so what an
+agent reads is as old as the project's toolchain.
+
 With any non-empty template, `--language` picks the API server's language
 (`go`, `typescript` or `rust`, default `go`); passing `--language` with
 `empty` is an error.
@@ -92,6 +103,7 @@ superschematic init --superschematic ~/src/superschematic
 superschematic init ./schemas --go-module-root example.com/acme --npm-scope @acme
 superschematic init --template api-auth --superschematic ~/src/superschematic
 superschematic init --template full-stack --language typescript --superschematic ~/src/superschematic
+superschematic init --template api-db --agents --superschematic ~/src/superschematic
 ```
 
 | Flag | Default | Meaning |
@@ -101,6 +113,7 @@ superschematic init --template full-stack --language typescript --superschematic
 | `--superschematic` | the checkout that holds the schemas root | the superschematic checkout the schema files and generated packages build against |
 | `--template` | `empty` | starter scenario template to write under `services/`: `api-auth`, `api-db`, `api-worker`, `empty`, or `full-stack` |
 | `--language` | `go` (for templates with an API) | the API server's language for scenario templates: `go`, `typescript` or `rust` |
+| `--agents` | false | write `AGENTS.md` and a Claude Code skill beside the schemas root |
 
 ## `new service <name> --kind DB|API|General|Bucket|Site|MemoryStore|Tasks`
 
@@ -219,7 +232,8 @@ A service whose load fails only because a service it reads failed, such
 as an API whose user model reads its `authDb`, is `blocked` by that
 service rather than reported with the same errors again. A finding in a
 dependency's file is the dependency's. The command exits 1 when any
-finding is an error; warnings leave it at 0. Among the warnings are a
+finding is an error; warnings leave it at 0 unless
+[`--strict`](#check---strict) is set. Among the warnings are a
 view that omits a `@sourceMustProject` field and an API's MCP and prompt
 hygiene lints (#1133), which a build prints too:
 
@@ -257,6 +271,33 @@ Paths are relative to the working directory when they are under it, else
 absolute. A diagnostic has no `line` and `column` when its finding names a
 file and no position, as the JSON and YAML readers' findings do, and no
 `file` when it names none.
+
+### `check --strict`
+
+With `--strict`, a warning fails the run as an error does. The
+[generated CI](/superschematic/guides/stacks/#generated-ci) checks this
+way after its build.
+
+A warning that is wrong for the project is accepted by name, in
+`accepted-warnings.json` at the schemas root:
+
+```json
+{
+  "accepted": [
+    {
+      "service": "shop-api",
+      "message": "visible @mcp tools",
+      "reason": "Two agents share this API, and neither is given more than 14 of them."
+    }
+  ]
+}
+```
+
+Each entry takes the warnings of one service whose text holds `message`,
+and must give a `reason`. An accepted warning is still printed, with its
+reason, and fails nothing. An entry that matches no warning of a service
+the run checked is a warning of its own, so the file does not outlive
+what it accepts.
 
 ### `check --watch`
 
@@ -1673,14 +1714,33 @@ Ask for the value of every secret of the environment that has none, and
 every platform credential, with the terminal's echo off, and store each in
 the target's secret store (Secret Manager on gcp), or, for a local
 environment, in the `secrets.env` `stack dev` reads. Name one secret, by
-the type that declares it and its field, to replace its value. It needs a
-terminal. On a fresh cloud environment, deploy first: its infrastructure
-step creates each secret's storage.
+the type that declares it and its field, to replace its value. On a fresh
+cloud environment, deploy first: its infrastructure step creates each
+secret's storage.
 
 ```
 superschematic stack secrets set Staging
 superschematic stack secrets set Staging PaymentsSecrets.STRIPE_KEY
 ```
+
+Asking needs a terminal. Without one, as in a script or an agent's shell,
+name one secret and give its value with one of these flags:
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--from-stdin` | off | Read the named secret's value from standard input. It refuses a terminal, which would show what is typed. |
+| `--value-file` | none | Read the named secret's value from this file. |
+
+```
+pass show stripe-key | superschematic stack secrets set Staging PaymentsSecrets.STRIPE_KEY --from-stdin
+superschematic stack secrets set Staging PaymentsSecrets.STRIPE_KEY --value-file ./stripe.key
+```
+
+Exactly one trailing newline, `\n` or `\r\n`, is stripped from the value,
+and the rest is stored as it is. An empty value is refused, and so is a
+call that names no secret. A platform credential is named by its secret in
+the target's store, which `stack bootstrap` prints. No argument takes a
+value: the shell's history and the process list would show it.
 
 ### `stack prepare [environment...]`
 
@@ -1737,13 +1797,19 @@ the secrets with no value, the servers and jobs with no image or bundle
 yet and the sites with no files yet (which a deploy builds), the migration
 phases a failed deploy left part-way, the jobs the deploy runs once after
 its rollout, the records to create by hand
-for a domain no DNS platform holds, and the run's deploy lock when a
+for a domain no DNS platform holds, the superscalar sources this checkout
+lacks for an image it would build, with the command that checks them out
+(`scripts/superscalar-dep.sh --checkout`), and the run's deploy lock when a
 deploy holds it, since what the plan reads may change when that deploy
 ends. It takes no lock itself. It exits 1 after printing when a plan
 has a hazard of a `--fail-on` class that no `--allow` names and no
 acknowledgment of `--acknowledgments` acknowledges, or when an
 acknowledgment matches no hazard of the plans
 ([Migration acknowledgments](/superschematic/guides/stacks/#migration-acknowledgments)).
+On stderr it warns, as `stack deploy` does, of another environment of the
+stack that could not be deployed beside this one, such as one on gcp whose
+resources have the same names in the same project
+([Two environments in one project](/superschematic/guides/stacks/#two-environments-in-one-project)).
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -1830,7 +1896,9 @@ error, and the next deploy runs it again. Before any step, it builds the image o
 server and job
 `--image` names none for whose build context changed since the image the
 manifest records, as `stack build` does; one with no Dockerfile keeps the
-manifest's image. It builds each site `--site` names no files for, and
+manifest's image. A checkout without the superscalar sources those images
+compile is refused before that, with the paths it lacks and the command
+that checks them out. It builds each site `--site` names no files for, and
 before the wave that rolls the site out it uploads the site's files under
 their digest when they are new and writes the site's config for the run,
 each API it calls with its public address; the wave's apply then serves
@@ -1986,6 +2054,7 @@ superschematic identity bootstrap --descriptor ./schemas/dist/types/go/shop-db/i
 | `--database-url` | `$DATABASE_URL` | the database URL |
 | `--dialect` | the URL's | `postgres` or `sqlite` |
 | `--config` | the runtime's cost | an identity config JSON file |
+| `--no-password` | off | create the administrator with no password, for a project that signs people in itself; nothing is read from standard input, and `--config` is refused beside it |
 | `--descriptor` | none | the identity descriptor file, in place of a service directory |
 | `--naming` | `<db-service-dir>/../../superschematic.toml` | naming config file; the command reads it and the runner does not |
 
@@ -2014,7 +2083,10 @@ pipe it in. It must be an `Auth.Password`, 8 to 128 characters. It is
 hashed with argon2id at the cost the identity config file `--config`
 sets under `password.argon2`, else at the runtime's default. The runner
 prints the role and the user it created, with their ids, and never the
-password or its hash. It exits 0 when it created them, 1 when it refused
+password or its hash. With `--no-password` it asks for none, and the user
+has none: a project whose API has
+[`passwords: false`](/superschematic/guides/users-and-sessions/#serve-sessions-without-passwords)
+signs them in by its own code. It exits 0 when it created them, 1 when it refused
 or failed, and 2 for flags it cannot run with.
 
 ```
@@ -2065,7 +2137,7 @@ eval "$(superschematic env)" && go build ./...
 go env -w CGO_LDFLAGS="$(superschematic env CGO_LDFLAGS)"
 ```
 
-## `catalog scalars|decorators|behaviors|capabilities`
+## `catalog scalars|decorators|behaviors|capabilities|runtime`
 
 Print a Markdown reference of what the binary knows, written from the
 registry it assembles, so the reference lists an extension's scalars,
@@ -2090,6 +2162,9 @@ place of documentation that could describe another version.
   behavior gives its config's JSON Schema.
 - `capabilities`: the [capability map](/superschematic/start/capabilities/),
   with its links pointing at this site.
+- `runtime`: what the hand-written code of a generated server calls, by
+  task, each with its signature and when to use it. `--language` picks
+  `typescript` (the default), `go` or `rust`.
 
 A binary whose extension registers a
 [capability profile](/superschematic/extending/write-an-extension/#a-curated-subset-of-the-core)
@@ -2098,11 +2173,13 @@ wrappers, behaviors and bundles the profile prohibits, and what names one
 as code.
 
 `--naming` reads a naming file first, for a binary whose extensions read
-it. A name that is not one of the four fails, listing them.
+it. A name that is not one of the five fails, listing them, and so does
+`--language` with a page other than `runtime`.
 
 ```
 superschematic catalog decorators | grep -A 12 '^### `@paginated`'
 superschematic catalog scalars > scalars.md
+superschematic catalog runtime --language go
 ```
 
 ## `tasks <tasks-service-dir>`
@@ -2467,6 +2544,48 @@ superschematic provider test sandbox --provider builtin --json
 | `--idle-seconds` | `3` | `idleShutdownSeconds` used in the idle self-reaping test |
 | `--ttl-seconds` | `2` | `maxLifetimeSeconds` used in the substrate TTL backstop test |
 | `--json` | false | emit the conformance report as JSON |
+
+## `audit code [<services-root>]`
+
+Read the hand-written code beside the schemas, and report what a server's
+image cannot hold and what a generated surface already does. It reads each
+TypeScript API's implementation and apps, each site, and the packages the
+naming file's `[implementation_paths] typescript_packages` lists, and
+leaves out tests and generated files.
+
+| Rule | Severity | Raised when |
+| --- | --- | --- |
+| `escaped-import` | error | an implementation imports a file outside its package, which its server's image does not hold |
+| `raw-sql` | warning | a handler sends SQL that names a modeled table through its database client, past the repository's audience, tenant and transaction |
+| `manual-behavior-caller` | warning | a handler writes `withBehaviorCaller({ ... })` out of its request, in place of [`behaviorCaller(ctx)`](/superschematic/guides/handler-cheat-sheet/#whom-it-runs-as) |
+| `raw-fetch` | warning | code calls `/api/...` with `fetch` where the API generates a TypeScript SDK |
+| `unused-workflow` | warning | no operation set serves a table's `Workflow`, and no code runs it |
+| `unused-import-permission` | warning | a DB sets `outputs.sql.importPermission`, and no create names a row's own times |
+| `ignore` | warning | an ignore comment names no rule, or gives no reason |
+
+A finding you mean to keep takes a comment on its line or the one above:
+
+```ts
+// superschematic-audit-ignore raw-sql: a vector scan no @query states
+```
+
+The command exits 1 on an error, and with `--strict` on a warning too.
+The schemas must load: run `check` first. A build of a stack acts on
+`escaped-import` as well: it writes no Dockerfile for that server, and its
+log says which import is why.
+
+```
+superschematic audit code
+superschematic audit code --strict --json
+superschematic audit code ./schemas/services --client ./apps/console/src
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--strict` | false | exit 1 on a warning, as on an error |
+| `--client` | none | a further directory of code that calls the APIs or imports rows, such as a web app the stack does not know; repeatable |
+| `--json` | false | write the result as one JSON document |
+| `--naming` | `<services-root>/../superschematic.toml` | naming config file |
 
 ## `audit verify <export.json>`
 

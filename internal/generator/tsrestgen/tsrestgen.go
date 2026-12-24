@@ -858,6 +858,9 @@ type IdentityInfo struct {
 	// EmailConfirmation is the API's @userSessions({ emailConfirmation })
 	// (#815): "code" or "trusted", empty for none.
 	EmailConfirmation string
+	// NoPasswords is the API's @userSessions({ passwords: false }):
+	// identityService builds the service with passwords: false.
+	NoPasswords bool
 	// ExternalSignIn is true when the project's auth provider signs its
 	// users in (#1323, apigen.ExternalUserProvider): identityService then
 	// needs the provider's sign-in, which its module exports as
@@ -903,6 +906,9 @@ func oauthLiteral(cfg *ir.UserSessionsConfig) string {
 	}
 	if o.ConsentPath != "" {
 		members = append(members, "consentPath: "+tsString(o.ConsentPath))
+	}
+	if o.SignInPath != "" {
+		members = append(members, "signInPath: "+tsString(o.SignInPath))
 	}
 	members = append(members, "sessionsPath: "+tsString(cfg.UserSessionsPath()))
 	return "{ " + strings.Join(members, ", ") + " }"
@@ -1618,6 +1624,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			DirectoryTeams:   opts.AuthDB.TeamTable() != nil,
 		}
 		output.Identity.EmailConfirmation = apigen.IdentityEmailConfirmation(schema)
+		output.Identity.NoPasswords = schema.NoPasswords()
 		if cfg := apigen.IdentityOAuth(schema); cfg != nil {
 			output.Identity.OAuth = oauthLiteral(cfg)
 			output.Identity.OAuthAdministration = apigen.IdentityOAuthAdministration(schema)

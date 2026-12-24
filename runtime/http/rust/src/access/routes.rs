@@ -224,19 +224,26 @@ fn holds(principal: &Principal, query: &AccessGrantsQuery) -> bool {
 
 #[cfg(feature = "postgres")]
 mod pg {
+    use deadpool_postgres::GenericClient;
     use serde_json::Value;
 
     use super::{
         administers, caller, holds, one, owned_target, owns, refused, views, AccessGrantsOperation,
         AccessGrantsQuery,
     };
+    use crate::access::active_grants_as;
     use crate::auth::Principal;
     use crate::error::ApiError;
-    use crate::orm::postgres::{Repositories, Tables};
+    use crate::orm::postgres::{begin_in_tenant, commit, tenant_to_set, Repositories, Tables};
+    use crate::tenancy::current_tenant;
 
     impl Tables {
         /// Lists the active grants `principal` may see of those `query`
-        /// keeps (#735), as the route's AccessGrant views, as JSON.
+        /// keeps (#735), as the route's AccessGrant views, as JSON. Where the
+        /// grants are a tenant's (#923), they are those of the task's tenant,
+        /// which the tenant layer sets, or else of the tenant the tables are
+        /// scoped to ([`Tables::in_tenant`]); with neither the read is
+        /// refused, 403.
         pub async fn active_grants_route(
             &self,
             operation: AccessGrantsOperation,
@@ -244,32 +251,50 @@ mod pg {
             query: AccessGrantsQuery,
         ) -> Result<Value, ApiError> {
             let principal = caller(principal.as_ref())?;
-            let client = self.pool().get().await.map_err(|err| {
+            let mut client = self.pool().get().await.map_err(|err| {
                 tracing::error!(error = %err, "Database unreachable");
                 ApiError::service_unavailable("The database is temporarily unavailable")
             })?;
             let definition = self.definition()?;
-            if !administers(principal, &operation) {
-                let mut allowed = holds(principal, &query);
-                if !allowed {
-                    if let Some((member, table, filter)) =
-                        owned_target(&operation, definition, &query)
-                    {
-                        let system = Repositories::new(&client, definition)?.as_system();
-                        let found = system
-                            .table(&table)?
-                            .find_many(Some(&filter), &one())
-                            .await?;
-                        allowed = owns(&found.rows, member, &principal.subject);
-                    }
-                }
-                if !allowed {
-                    return Err(refused(&operation));
+            let tenant = current_tenant().or_else(|| self.tenant().cloned());
+            let Some(tenant) = tenant_to_set(definition, tenant.as_ref()) else {
+                let system = Repositories::new(&client, definition)?.system_in(None);
+                return list(&system, &operation, principal, &query).await;
+            };
+            let tx = begin_in_tenant(&mut client, tenant).await?;
+            let system = Repositories::new(&tx, definition)?.system_in(Some(tenant));
+            let listed = list(&system, &operation, principal, &query).await?;
+            commit(tx).await?;
+            Ok(listed)
+        }
+    }
+
+    /// The route's answer to `principal`, read through `system`, the
+    /// system's repositories in the request's tenant.
+    async fn list<C: GenericClient + Sync>(
+        system: &Repositories<'_, C>,
+        operation: &AccessGrantsOperation,
+        principal: &Principal,
+        query: &AccessGrantsQuery,
+    ) -> Result<Value, ApiError> {
+        if !administers(principal, operation) {
+            let mut allowed = holds(principal, query);
+            if !allowed {
+                if let Some((member, table, filter)) =
+                    owned_target(operation, system.definition(), query)
+                {
+                    let found = system
+                        .table(&table)?
+                        .find_many(Some(&filter), &one())
+                        .await?;
+                    allowed = owns(&found.rows, member, &principal.subject);
                 }
             }
-            let rows = crate::access::active_grants(&client, definition, &query.filter()).await?;
-            Ok(views(rows))
+            if !allowed {
+                return Err(refused(operation));
+            }
         }
+        Ok(views(active_grants_as(system, &query.filter()).await?))
     }
 
     // A route of a multi-threaded runtime awaits the handler, so its
@@ -290,14 +315,19 @@ mod sqlite {
         administers, caller, holds, one, owned_target, owns, refused, views, AccessGrantsOperation,
         AccessGrantsQuery,
     };
+    use crate::access::sqlite::active_grants_as;
     use crate::auth::Principal;
     use crate::error::ApiError;
     use crate::orm::sqlite::{Repositories, Tables};
+    use crate::tenancy::current_tenant;
 
     impl Tables {
         /// Lists the active grants `principal` may see of those `query`
         /// keeps (#735), as the route's AccessGrant views, as JSON, on a
-        /// reading connection of the file.
+        /// reading connection of the file. Where the grants are a tenant's
+        /// (#923), they are those of the task's tenant, which the tenant
+        /// layer sets, or else of the tenant the tables are scoped to
+        /// ([`Tables::in_tenant`]); with neither the read is refused, 403.
         pub async fn active_grants_route(
             &self,
             operation: AccessGrantsOperation,
@@ -306,15 +336,17 @@ mod sqlite {
         ) -> Result<Value, ApiError> {
             let principal = caller(principal.as_ref())?.clone();
             let definition = self.definition()?;
+            let tenant = current_tenant().or_else(|| self.tenant().cloned());
             self.database()
                 .read_async(move |connection| -> Result<Value, ApiError> {
+                    let system =
+                        Repositories::new(connection, definition)?.system_in(tenant.as_ref());
                     if !administers(&principal, &operation) {
                         let mut allowed = holds(&principal, &query);
                         if !allowed {
                             if let Some((member, table, filter)) =
                                 owned_target(&operation, definition, &query)
                             {
-                                let system = Repositories::new(connection, definition)?.as_system();
                                 let found =
                                     system.table(&table)?.find_many(Some(&filter), &one())?;
                                 allowed = owns(&found.rows, member, &principal.subject);
@@ -324,12 +356,7 @@ mod sqlite {
                             return Err(refused(&operation));
                         }
                     }
-                    let rows = crate::access::sqlite::active_grants(
-                        connection,
-                        definition,
-                        &query.filter(),
-                    )?;
-                    Ok(views(rows))
+                    Ok(views(active_grants_as(&system, &query.filter())?))
                 })
                 .await
         }

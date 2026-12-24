@@ -180,6 +180,15 @@ impl Store {
         }
     }
 
+    /// The task's tenant (#923), which the tenant layer or a queue's worker
+    /// sets, where the database holds a tenant's tables; none where it holds
+    /// none, whose reads need neither. What [`in_task_tenant`] reads in.
+    pub(crate) fn task_tenant(&self) -> Result<Option<TenantContext>, Error> {
+        let definition = self.definition()?;
+        Ok(crate::tenancy::current_tenant()
+            .filter(|_| definition.tables.iter().any(|table| table.tenant_scoped)))
+    }
+
     /// A connection of the pool, or the file.
     pub async fn client(&self) -> Result<StoreClient, Error> {
         match self {
@@ -195,6 +204,35 @@ impl Store {
         }
     }
 }
+
+/// Runs a read of a [`Store`] in the task's tenant (#923): the answer of
+/// `$read`, over `$db` and the tenant `$tenant`, if any. On Postgres
+/// row-level security reads the tenant of the transaction a statement runs
+/// in, so a read in a tenant is one's; on SQLite the statements name the
+/// tenant, and a transaction would hold the file's write lock.
+macro_rules! in_task_tenant {
+    ($store:expr, |$db:ident, $tenant:ident| $read:expr) => {{
+        let store: &$crate::orm::store::Store = $store;
+        let current = store.task_tenant()?;
+        let mut client = store.client().await?;
+        match current.as_ref().filter(|_| !store.is_sqlite()) {
+            Some(tenant) => {
+                let tx = client.transaction_in_tenant(tenant).await?;
+                let read = {
+                    let ($db, $tenant) = (tx.db(), Some(tenant));
+                    $read
+                };
+                tx.commit().await?;
+                read
+            }
+            None => {
+                let ($db, $tenant) = (client.db(), current.as_ref());
+                $read
+            }
+        }
+    }};
+}
+pub(crate) use in_task_tenant;
 
 /// A connection of a Postgres pool, or a SQLite file.
 #[allow(clippy::large_enum_variant)]
@@ -727,6 +765,19 @@ impl<'c, C: PgClient> StoreRepositories<'c, C> {
         })
     }
 
+    /// The repositories acting as the system actor in `tenant`'s rows alone
+    /// (#923), as what runs for a request reads: with no tenant they refuse
+    /// a tenant's table ([`Error::NoTenant`]), and never bypass row-level
+    /// security, as [`StoreRepositories::as_system`] does.
+    #[must_use]
+    pub(crate) fn system_in(self, tenant: Option<&TenantContext>) -> Self {
+        let mut system = self.as_system();
+        edit!(system, |r| r.system_in(tenant), |s, _d| {
+            s.system_bypass = false;
+            s.tenant = tenant.cloned();
+        })
+    }
+
     /// Scopes the repositories to `tenant` for `@tenantScoped` tables and
     /// Postgres `SET LOCAL app.tenant_id` (#923).
     #[must_use]
@@ -795,6 +846,24 @@ impl<'c, C: PgClient> StoreRepositories<'c, C> {
                 PhantomData,
             ),
         })
+    }
+
+    /// The active grants `filter` reads (D156) through the repositories as
+    /// they are: the system's, in the tenant they are kept to (#923).
+    pub(crate) async fn active_grants(
+        &self,
+        filter: &ActiveGrantsFilter,
+    ) -> Result<Vec<Values>, Error> {
+        match &self.inner {
+            #[cfg(feature = "postgres")]
+            Inner::Postgres(repositories) => {
+                crate::access::active_grants_as(repositories, filter).await
+            }
+            #[cfg(feature = "sqlite")]
+            Inner::Sqlite(repositories, _) => repositories.run(false, |r| {
+                crate::access::sqlite::active_grants_as(r, filter)
+            }),
+        }
     }
 
     /// Makes a grant (D156) and its token, written through the

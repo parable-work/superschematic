@@ -211,7 +211,15 @@ writes them, and `test/corpus.test.ts` does not list them.
   the line's change, and one that stays on its side; a row a path
   reaches, judged at the next read; a deleted line; an order with no
   customer and no lines; and the define refusals of a `where`'s tests. A
-  set past its bound is not here: reaching it takes 1,001 rows. No engine
+  set past its bound is not here: reaching it takes 1,001 rows. A lookup
+  (#1315): a row of another type found by its unique key, no key and no
+  row read as none, and the row's create, write, move to another key and
+  delete heard by the rows that hold the key. The row before (#1315): a
+  running total over an Ordered field, in its order and within its group,
+  a row that waits left out of `staleFormulas`, a settle, a move and a
+  delete heard by the row after, and an error passed on. A set's `or`, a
+  `where`'s path through a to-one relation, and its tests of a date and
+  of a date-time (#1315). Each with its define refusals. No engine
   implements Formulas.
 - `core-ordered.json` (#1316): Ordered's position on a table's field: a
   create at the end of its group, each value of `within` a group and the

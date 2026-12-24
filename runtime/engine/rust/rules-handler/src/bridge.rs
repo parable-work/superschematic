@@ -1609,6 +1609,7 @@ pub fn change_of(
             at,
             before: before.map(image),
             after: after.map(image),
+            resume: None,
         },
     }
 }
@@ -1616,7 +1617,8 @@ pub fn change_of(
 /// The types whose writes are heard, as the core's behaviors say from the
 /// types' live versions: a type one of whose uses' behaviors hears its
 /// row's writes, and a type a listener of another type names
-/// ([`Core::listeners`]) through a relation of it to that type, as the
+/// ([`Core::listeners`]) through a relation of it to that type, or whose
+/// writes it hears on the rows they concern ([`Core::hears`]), as the
 /// reference host computes them.
 pub fn hearing(core: &Core, specs: &BTreeMap<String, TypeSpec>) -> BTreeSet<String> {
     let mut hearing = BTreeSet::new();
@@ -1636,6 +1638,11 @@ pub fn hearing(core: &Core, specs: &BTreeMap<String, TypeSpec>) -> BTreeSet<Stri
                 .is_some_and(|relation| relation.type_name == *name);
             if points_here {
                 hearing.insert(listen.type_name);
+            }
+        }
+        for heard in core.hears(spec).unwrap_or_default() {
+            if specs.contains_key(&heard) {
+                hearing.insert(heard);
             }
         }
     }

@@ -27,27 +27,32 @@ func identityRouteDecorators() []DecoratorSpec {
 	}
 }
 
-// applyUserSessions reads @userSessions({ path?, login?, register?,
-// registration?, defaultRoles?, firstUser?, apiKeys?, oauth?,
-// emailConfirmation? }). login is true and
+// applyUserSessions reads @userSessions({ path?, login?, passwords?,
+// register?, registration?, defaultRoles?, firstUser?, apiKeys?, oauth?,
+// emailConfirmation? }). login and passwords are true and
 // register false when absent, and register needs the login; registration,
 // defaultRoles and firstUser (D81) need register. apiKeys (D114), false
 // when absent, needs the login too: a key is made by a caller with a
 // session. oauth (#695) needs the login too: a person signs in to consent.
 // emailConfirmation (#815) is true, false or "trusted", and needs the login
-// too: the caller confirms the address that is their login.
+// too: the caller confirms the address that is their login. passwords:
+// false takes no register, which sets a password, and no login: false,
+// which leaves no session to serve; oauth.signInPath needs it.
 func applyUserSessions(args []any, set *ir.OperationSet) error {
 	const name = "userSessions"
 	if err := identityRoutesDeclared(name, set); err != nil {
 		return err
 	}
 	cfg := &ir.UserSessionsConfig{}
-	login, register, apiKeys := true, false, false
+	login, passwords, register, apiKeys := true, true, false, false
 	var registrationKeys []string
 	err := identityRoutesConfig(name, args, map[string]func(any) error{
 		"path": func(v any) error { return identityRoutesPath(name, v, &cfg.Path) },
 		"login": func(v any) error {
 			return identityRoutesFlag(name, "login", v, &login)
+		},
+		"passwords": func(v any) error {
+			return identityRoutesFlag(name, "passwords", v, &passwords)
 		},
 		"register": func(v any) error {
 			return identityRoutesFlag(name, "register", v, &register)
@@ -100,6 +105,19 @@ func applyUserSessions(args []any, set *ir.OperationSet) error {
 	if err != nil {
 		return err
 	}
+	if !passwords && !login {
+		return ArgErrorf(0, "@userSessions: %s", ir.IdentityNoPasswordsNoLogin)
+	}
+	if !passwords && register {
+		return ArgErrorf(0, "@userSessions: %s", ir.IdentityNoPasswordsRegister)
+	}
+	if !passwords && len(registrationKeys) > 0 {
+		verb := "configures"
+		if len(registrationKeys) > 1 {
+			verb = "configure"
+		}
+		return ArgErrorf(0, "@userSessions: %s %s register, which passwords: false does not serve; drop %s or passwords: false", joinKeys(registrationKeys), verb, joinKeys(registrationKeys))
+	}
 	if register && !login {
 		return ArgErrorf(0, "@userSessions: register needs the login; drop register: true or login: false")
 	}
@@ -119,7 +137,10 @@ func applyUserSessions(args []any, set *ir.OperationSet) error {
 	if cfg.EmailConfirmation != "" && !login {
 		return ArgErrorf(0, "@userSessions: emailConfirmation needs the login, since a caller confirms the address that is their login; drop emailConfirmation or login: false")
 	}
-	cfg.NoLogin, cfg.Register, cfg.APIKeys = !login, register, apiKeys
+	if cfg.OAuth != nil && cfg.OAuth.SignInPath != "" && passwords {
+		return ArgErrorf(0, "@userSessions: %s", ir.IdentityOAuthSignInPathPasswords)
+	}
+	cfg.NoLogin, cfg.NoPasswords, cfg.Register, cfg.APIKeys = !login, !passwords, register, apiKeys
 	set.UserSessions = cfg
 	return nil
 }
@@ -187,9 +208,10 @@ func identityRoutesFirstUser(v any) (*ir.IdentityFirstUser, error) {
 // identityRoutesOAuth reads oauth (#695): true for every default, false
 // for none, or { accessTokenTtlSeconds?, refreshTokenTtlSeconds?,
 // grantMaxTtlSeconds?, clients?: { metadataDocuments?, registration? },
-// consentPath? }. Each lifetime is a positive whole number of seconds, an
+// consentPath?, signInPath? }. Each lifetime is a positive whole number of seconds, an
 // access token's shorter than a refresh token's and a refresh token's no
-// longer than the grant's, and the two kinds of client are not both off.
+// longer than the grant's, the two kinds of client are not both off, and
+// signInPath is a path on the API's own origin, with no consentPath.
 func identityRoutesOAuth(v any) (*ir.IdentityOAuthConfig, error) {
 	if flag, ok := v.(bool); ok {
 		if !flag {
@@ -199,7 +221,7 @@ func identityRoutesOAuth(v any) (*ir.IdentityOAuthConfig, error) {
 	}
 	obj, ok := v.(map[string]any)
 	if !ok {
-		return nil, ArgErrorf(0, "@userSessions oauth must be true or an object literal: { accessTokenTtlSeconds?, refreshTokenTtlSeconds?, grantMaxTtlSeconds?, clients?, consentPath? }")
+		return nil, ArgErrorf(0, "@userSessions oauth must be true or an object literal: { accessTokenTtlSeconds?, refreshTokenTtlSeconds?, grantMaxTtlSeconds?, clients?, consentPath?, signInPath? }")
 	}
 	cfg := &ir.IdentityOAuthConfig{}
 	seconds := func(key string, value any, dst *int64) error {
@@ -233,10 +255,16 @@ func identityRoutesOAuth(v any) (*ir.IdentityOAuthConfig, error) {
 				err = ArgErrorf(0, "@userSessions oauth.consentPath must be a non-empty string, the path or URL of the project's consent page")
 			}
 			cfg.ConsentPath = path
+		case "signInPath":
+			path, ok := value.(string)
+			if !ok || !ir.ValidOAuthSignInPath(path) {
+				err = ArgErrorf(0, "@userSessions oauth.signInPath must be a path on the API's own origin: one leading /, then path characters, such as /auth/start")
+			}
+			cfg.SignInPath = path
 		case "clients":
 			cfg.Clients, err = identityRoutesOAuthClients(value)
 		default:
-			err = ArgErrorf(0, "@userSessions oauth has unknown key %q; it takes accessTokenTtlSeconds, clients, consentPath, grantMaxTtlSeconds and refreshTokenTtlSeconds", key)
+			err = ArgErrorf(0, "@userSessions oauth has unknown key %q; it takes accessTokenTtlSeconds, clients, consentPath, grantMaxTtlSeconds, refreshTokenTtlSeconds and signInPath", key)
 		}
 		if err != nil {
 			return nil, err
@@ -249,6 +277,9 @@ func identityRoutesOAuth(v any) (*ir.IdentityOAuthConfig, error) {
 		return nil, ArgErrorf(0, "@userSessions oauth: a refresh token's lifetime (%d s) must be no longer than a grant's (%d s)", cfg.RefreshTokenTTL(), cfg.GrantMaxTTL())
 	case !cfg.MetadataDocuments() && !cfg.Registration():
 		return nil, ArgErrorf(0, "@userSessions oauth.clients turns off both kinds of client, so no client could connect; keep metadataDocuments or registration")
+	}
+	if cfg.SignInPath != "" && cfg.ConsentPath != "" {
+		return nil, ArgErrorf(0, "@userSessions: %s", ir.IdentityOAuthSignInPathConsent)
 	}
 	return cfg, nil
 }

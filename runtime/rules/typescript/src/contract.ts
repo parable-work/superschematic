@@ -52,6 +52,8 @@ export interface TypeSpec {
   readonly uses?: readonly UseSpec[];
   readonly fields?: readonly FieldSpec[];
   readonly validatedBy?: readonly string[];
+  /** The types whose behaviors hear a write of this type's rows on the rows of their own it concerns. */
+  readonly heardBy?: readonly string[];
 }
 
 /** Who makes the call: a subject and the permissions it holds; standsIn for a service standing in for an end user, which holds none (D37). */
@@ -143,6 +145,8 @@ export interface RowChange {
   readonly at: number;
   readonly before?: RowImage;
   readonly after?: RowImage;
+  /** Where a command that ran the write before left off, as its result gave it: a write that concerns more rows than one command judges is run again with it. */
+  readonly resume?: unknown;
 }
 
 /** One command (superschematic_rules::Command): who calls, when (epoch milliseconds), what, and the host's id for the request, the same for every run of the command. */

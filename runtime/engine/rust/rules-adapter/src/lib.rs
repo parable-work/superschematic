@@ -81,6 +81,8 @@ mod condition;
     allow(dead_code)
 )]
 mod convert;
+#[cfg(any(feature = "postgres", feature = "sqlite", test))]
+mod formulas;
 mod host;
 mod layout;
 #[cfg(any(feature = "postgres", feature = "sqlite", test))]
@@ -104,11 +106,12 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
 
-pub use host::{Host, ReadFilter, TenantScope, WAKE_HORIZON_MS};
+pub use host::{settle_formulas_with, Host, ReadFilter, TenantScope, WAKE_HORIZON_MS};
 pub use layout::{
     Changes, Column, Convert, Deadlines, Events, Fence, Layout, Live, Operation, OwnedField,
     Permissions, SharedTable, SubTable, Table, Use,
 };
+pub use superschematic_rules::formulas::{FormulaError, FormulaRunner};
 pub use superschematic_rules::{
     Action, Assurance, Caller, ChangeSet, Code, Command, Core, ListOp, Refusal, Row, Signal,
     SubRow, TypeSpec,

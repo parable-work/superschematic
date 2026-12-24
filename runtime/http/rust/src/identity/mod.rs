@@ -144,8 +144,8 @@ pub use handlers::{
 };
 pub use login_rules::CompiledLoginRules;
 pub use oauth::{
-    ApproveOAuthRequestInput, AuthorizeOutcome, ConnectedApp, DenyOAuthRequestInput, OAuthAnswer,
-    OAuthClientInfo, OAuthClientsOptions, OAuthDecision, OAuthError, OAuthOptions,
+    ApproveOAuthRequestInput, AuthorizeOutcome, ConnectedApp, ConsentSignIn, DenyOAuthRequestInput,
+    OAuthAnswer, OAuthClientInfo, OAuthClientsOptions, OAuthDecision, OAuthError, OAuthOptions,
     OAuthRequestView, OAuthServer, DEFAULT_OAUTH_ACCESS_TOKEN_TTL_SECONDS,
     DEFAULT_OAUTH_GRANT_MAX_TTL_SECONDS, DEFAULT_OAUTH_REFRESH_TOKEN_TTL_SECONDS,
     OAUTH_CLIENT_UNUSED_SECONDS, OAUTH_CODE_TTL_SECONDS, OAUTH_REQUEST_TTL_SECONDS,
@@ -153,9 +153,9 @@ pub use oauth::{
 #[cfg(feature = "server")]
 pub use oauth_axum::mount_oauth_routes;
 pub use oauth_axum::{
-    consent_page, oauth_base_of, oauth_challenge, OAUTH_AUTHORIZE_RATE_LIMIT,
-    OAUTH_DISCOVERY_RATE_LIMIT, OAUTH_REGISTER_RATE_LIMIT, OAUTH_REVOKE_RATE_LIMIT,
-    OAUTH_TOKEN_RATE_LIMIT,
+    consent_page, consent_page_without_passwords, oauth_base_of, oauth_challenge,
+    OAUTH_AUTHORIZE_RATE_LIMIT, OAUTH_DISCOVERY_RATE_LIMIT, OAUTH_REGISTER_RATE_LIMIT,
+    OAUTH_REVOKE_RATE_LIMIT, OAUTH_TOKEN_RATE_LIMIT,
 };
 pub use oauth_protocol::{
     audience_holds, authorization_server_metadata, bearer_challenge, code_challenge_of,

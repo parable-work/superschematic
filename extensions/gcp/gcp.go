@@ -364,6 +364,7 @@ func (e Extension) Register(r *registry.Registry) error {
 			{Name: PolicyPrivateBuckets, Check: checkPrivateBuckets},
 			{Name: PolicyMemoryStoresTLSAndIAM, Check: checkMemoryStores},
 		},
+		Conflicts:  conflicts,
 		State:      stateStore{ext: e},
 		Secrets:    secretStore{ext: e},
 		Bootstrap:  bootstrapper{ext: e},

@@ -28,7 +28,8 @@
 //! each was settled under, and lists the table's stale rows, a command
 //! without a row; it holds an override and its recompute (#1319), and an
 //! order's paths and sets, each change of a line the runner ran a command
-//! on the order it points at (#1315).
+//! on the order it points at, a lookup and a running total over the row
+//! before (#1315).
 //! `core-ordered` (#1316) places rows by their creates, moves and arranges,
 //! each holding the ends row of its group, a shared row, and a move that
 //! leaves its row where it is writing nothing.
@@ -49,15 +50,15 @@ use superschematic_rules_testkit::{
 use superschematic_rules_testkit::{load, ScenarioFile};
 
 /// The steps `core-formulas.transcript.json` holds, of `core-formulas.json`'s
-/// 95 (#1312, #1313, #1315, #1319): the 21 define and publish checks, the
-/// nine define refusals among them, five of a where's tests, and 59
-/// commands: the creates, the updates, a caller's refused ones among them,
-/// an override and the write of no value, pending, settle and recompute on
-/// a row, staleFormulas, a command without a row, a delete, and the 7
-/// changes of a line the runner's 5 runs ran, each a command on the order
-/// the line points at. The 17 left out are the opens and the reads of the
-/// host's.
-const FORMULAS_FLOOR: usize = 80;
+/// 235 (#1312, #1313, #1315, #1319): the 51 define and publish checks, 27 of
+/// them refused, and 165 commands: the creates, the updates, a caller's
+/// refused ones among them, an override and the write of no value, pending,
+/// settle and recompute on a row, staleFormulas, a command without a row,
+/// the deletes, and the 36 changes the runner's runs ran, of a line on the
+/// order it points at, of a row a lookup finds, and of a row on the one
+/// after it. What is left out is the opens, the reads of the host's and a
+/// run with nothing to do.
+const FORMULAS_FLOOR: usize = 216;
 
 /// The steps `core-ordered.transcript.json` holds, of `core-ordered.json`'s
 /// 80 (#1316): the 10 define and publish checks, four of them refused, and

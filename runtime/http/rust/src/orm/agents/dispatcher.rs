@@ -17,14 +17,14 @@ use super::super::inbound::{
     SteerRunInput, SteerRunOutcome,
 };
 use super::super::notify::{Notifier, NotifierError, RaiseInput, ReplyAction, ReplyContext};
-use super::super::parties::{party_principal, role_named, same_uuid, PartyRef};
+use super::super::parties::{party_principal_as, role_named, same_uuid, PartyRef};
 #[cfg(feature = "postgres")]
 use super::super::postgres::deadpool_postgres;
 use super::super::rowfeatures::RowRef;
 use super::super::search_tables::SearchOptions;
 use super::super::store::{
-    Db, PartQueue, PgClient, PoolClient, PoolTransaction, Store, StoreGrants, StoreRepositories,
-    TxRepositories,
+    in_task_tenant, Db, PartQueue, PgClient, PoolClient, PoolTransaction, Store, StoreGrants,
+    StoreRepositories, TxRepositories,
 };
 use super::super::{
     rfc3339_millis, AccessCaller, Caller, Definition, Error, FindOptions, OrderBy, Values,
@@ -69,6 +69,7 @@ use crate::providers::{
     SecretValue,
 };
 use crate::queue::{QueueDefinition, QueueError};
+use crate::tenancy::{scope_tenant, tenant_of, TenantContext};
 use crate::uuid62::parse_uuid;
 use crate::BoxError;
 
@@ -1455,28 +1456,45 @@ impl Agents {
         Ok(repositories)
     }
 
-    pub(super) async fn find_one(&self, table: &str, filter: Value) -> Result<Option<Values>> {
-        let client = self.store().client().await?;
-        Ok(self
-            .sys(client.db())?
-            .table(table)?
-            .find_one(Some(&obj(filter)), &FindOptions::default())
-            .await?)
+    /// [`Self::sys`] in `tenant`'s rows alone, when there is one (#923).
+    fn sys_of<'c, C: PgClient>(
+        &'c self,
+        client: Db<'c, C>,
+        tenant: Option<&TenantContext>,
+    ) -> Result<StoreRepositories<'c, C>> {
+        let repositories = self.sys(client)?;
+        Ok(match tenant {
+            Some(_) => repositories.system_in(tenant),
+            None => repositories,
+        })
     }
 
+    /// The row of `table` that `filter` finds, in the task's tenant.
+    pub(super) async fn find_one(&self, table: &str, filter: Value) -> Result<Option<Values>> {
+        let filter = obj(filter);
+        Ok(in_task_tenant!(self.store(), |db, tenant| {
+            self.sys_of(db, tenant)?
+                .table(table)?
+                .find_one(Some(&filter), &FindOptions::default())
+                .await?
+        }))
+    }
+
+    /// The rows of `table` that `filter` finds, in the task's tenant.
     pub(super) async fn find_many(
         &self,
         table: &str,
         filter: Value,
         options: &FindOptions,
     ) -> Result<Vec<Values>> {
-        let client = self.store().client().await?;
-        Ok(self
-            .sys(client.db())?
-            .table(table)?
-            .find_many(Some(&obj(filter)), options)
-            .await?
-            .rows)
+        let filter = obj(filter);
+        Ok(in_task_tenant!(self.store(), |db, tenant| {
+            self.sys_of(db, tenant)?
+                .table(table)?
+                .find_many(Some(&filter), options)
+                .await?
+                .rows
+        }))
     }
 
     pub(super) async fn create(&self, table: &str, values: Value) -> Result<Values> {
@@ -3316,8 +3334,25 @@ impl Agents {
 
     // ---- the run's principal ----
 
+    /// What the principal of `kind` whose id is `subject` may do, read in
+    /// the task's tenant (#923).
     async fn permissions_of(
         &self,
+        kind: &str,
+        subject: &str,
+        table: Option<&str>,
+        grant: Option<&str>,
+    ) -> Result<Vec<String>> {
+        Ok(in_task_tenant!(self.store(), |db, tenant| {
+            let system = self.sys(db)?.system_in(tenant);
+            self.permissions_as(&system, kind, subject, table, grant)
+                .await?
+        }))
+    }
+
+    async fn permissions_as<C: PgClient>(
+        &self,
+        system: &StoreRepositories<'_, C>,
         kind: &str,
         subject: &str,
         table: Option<&str>,
@@ -3341,13 +3376,11 @@ impl Agents {
                 }
             }
         };
-        let client = self.store().client().await?;
         if kind == "user" {
             let Ok(grants) = definition.table("UserRoleGrant") else {
                 return Ok(Vec::new());
             };
-            let rows = self
-                .sys(client.db())?
+            let rows = system
                 .table(&grants.name)?
                 .find_many(
                     Some(&obj(json!({ "userId": { "eq": subject } }))),
@@ -3356,8 +3389,7 @@ impl Agents {
                 .await?
                 .rows;
             for grant in rows {
-                let role = self
-                    .sys(client.db())?
+                let role = system
                     .table(&roles.name)?
                     .find_one(
                         Some(&obj(json!({ "id": { "eq": grant.get("roleId").cloned().unwrap_or(Value::Null) } }))),
@@ -3369,9 +3401,8 @@ impl Agents {
         } else if let Some(table) = table {
             // A party is what D157's party principal says it is: its active
             // grants' roles, or the one grant the run is under.
-            return Ok(party_principal(
-                client.db(),
-                definition,
+            return Ok(party_principal_as(
+                system,
                 &PartyRef::new(table, subject),
                 grant,
                 self.now(),
@@ -3379,27 +3410,39 @@ impl Agents {
             .await?
             .permissions);
         } else {
-            for grant in client
-                .db()
-                .active_grants(
-                    definition,
-                    &ActiveGrantsFilter {
-                        holder: Some(subject.to_owned()),
-                        now: Some(self.now()),
-                        ..ActiveGrantsFilter::default()
-                    },
-                )
+            for grant in system
+                .active_grants(&ActiveGrantsFilter {
+                    holder: Some(subject.to_owned()),
+                    now: Some(self.now()),
+                    ..ActiveGrantsFilter::default()
+                })
                 .await?
             {
-                add(role_named(client.db(), definition, &string(&grant, "role")).await?);
+                add(role_named(system, &string(&grant, "role")).await?);
             }
         }
         Ok(out)
     }
 
+    /// The active grants of `holder`, read in the task's tenant (#923).
+    async fn grants_of(&self, holder: &str) -> Result<Vec<Values>> {
+        let filter = ActiveGrantsFilter {
+            holder: Some(holder.to_owned()),
+            now: Some(self.now()),
+            ..ActiveGrantsFilter::default()
+        };
+        Ok(in_task_tenant!(self.store(), |db, tenant| {
+            self.sys(db)?
+                .system_in(tenant)
+                .active_grants(&filter)
+                .await?
+        }))
+    }
+
     async fn role_reaches(&self, name: &str) -> Result<BTreeMap<String, Vec<String>>> {
-        let client = self.store().client().await?;
-        let role = role_named(client.db(), self.inner.definition, name).await?;
+        let role = in_task_tenant!(self.store(), |db, tenant| {
+            role_named(&self.sys(db)?.system_in(tenant), name).await?
+        });
         let entries: Vec<String> = role
             .and_then(|r| r.get("reaches").cloned())
             .and_then(|r| r.as_array().cloned())
@@ -3418,6 +3461,10 @@ impl Agents {
     /// party's grant of the same target reaches too when it acts for a
     /// party, and its claims the run, the agent, the definition's version
     /// and the run's trust.
+    ///
+    /// Where the runs are a tenant's (#923), a token is a run's in the
+    /// task's tenant alone, which the tenant layer sets, and no run's with
+    /// no tenant.
     pub async fn principal_of(&self, token: &str) -> Result<Option<Principal>> {
         if !token.starts_with(GRANT_TOKEN_PREFIX) {
             return Ok(None);
@@ -3464,19 +3511,7 @@ impl Agents {
         let mut party_grants: Option<Vec<PartyReach>> = None;
         if let Some((kind, subject)) = &acting_for {
             if kind == "party" {
-                let client = self.store().client().await?;
-                let grants = client
-                    .db()
-                    .active_grants(
-                        self.inner.definition,
-                        &ActiveGrantsFilter {
-                            holder: Some(subject.clone()),
-                            now: Some(self.now()),
-                            ..ActiveGrantsFilter::default()
-                        },
-                    )
-                    .await?;
-                drop(client);
+                let grants = self.grants_of(subject).await?;
                 let mut held = Vec::new();
                 for grant in grants {
                     if run_grant.as_deref().is_some_and(|g| {
@@ -3493,20 +3528,7 @@ impl Agents {
                 party_grants = Some(held);
             }
         }
-        let own_grants = {
-            let client = self.store().client().await?;
-            client
-                .db()
-                .active_grants(
-                    self.inner.definition,
-                    &ActiveGrantsFilter {
-                        holder: Some(base.subject.clone()),
-                        now: Some(self.now()),
-                        ..ActiveGrantsFilter::default()
-                    },
-                )
-                .await?
-        };
+        let own_grants = self.grants_of(&base.subject).await?;
         let mut reaches = Vec::new();
         for grant in own_grants {
             let target_type = string(&grant, "targetType");
@@ -5212,7 +5234,12 @@ impl Authenticator for RunAuthenticator {
     ) -> Result<Option<Principal>, crate::ApiError> {
         match crate::auth::bearer_token(&request.headers) {
             Some(token) if token.starts_with(GRANT_TOKEN_PREFIX) => {
-                match self.agents.principal_of(token).await {
+                let resolved = self.agents.principal_of(token);
+                let resolved = match tenant_of(&request.extensions) {
+                    Some(tenant) => scope_tenant(tenant, resolved).await,
+                    None => resolved.await,
+                };
+                match resolved {
                     Ok(Some(principal)) => Ok(Some(principal)),
                     // A grant's token that is no running run's is any other
                     // grant's.

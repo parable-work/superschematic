@@ -172,6 +172,83 @@ func demoImage(n int) string {
 	return "demo-api=" + stacktest.ImageRepository("demo-api") + "@sha256:" + strings.Repeat(fmt.Sprintf("%x", n), 64)
 }
 
+// TestStackConflictsAreWarnings: two environments the target says could not
+// be deployed beside each other are a warning of the build, of check, and
+// of the plan and the deploy of either, and stop none of them.
+func TestStackConflictsAreWarnings(t *testing.T) {
+	stackDir := demoTree(t)
+	var pairs []string
+	ext := &stacktest.Extension{Conflicts: func(a, b *ir.ResolvedEnvironment) []string {
+		pairs = append(pairs, a.Environment+" "+b.Environment)
+		return []string{a.Environment + " and " + b.Environment + " name resources alike"}
+	}}
+	useTerminal(t, &fakeTerminal{answers: []string{"key-1"}})
+	run := func(args ...string) (stdout, stderr string) {
+		t.Helper()
+		pairs = nil
+		var out, errs bytes.Buffer
+		root := New(Config{}, ext)
+		root.SetOut(&out)
+		root.SetErr(&errs)
+		root.SetArgs(args)
+		require.NoError(t, root.Execute(), "%v: %s", args, errs.String())
+		return out.String(), errs.String()
+	}
+	// A data form's environments with no order come by name.
+	const declared = "warning: Preview and Staging name resources alike"
+
+	stdout, stderr := run("build", stackDir, "--out", t.TempDir())
+	assert.Contains(t, stdout+stderr, declared)
+	assert.Equal(t, []string{"Preview Staging"}, pairs, "Dev is on another target")
+	stdout, stderr = run("check", stackDir)
+	assert.Contains(t, stdout+stderr, declared)
+	_, stderr = run("stack", "plan", "Preview", "--param", "pr=1", "--stack", stackDir)
+	assert.Contains(t, stderr, declared)
+	// The environment planned or deployed comes first.
+	_, stderr = run("stack", "plan", "Staging", "--stack", stackDir)
+	assert.Contains(t, stderr, "warning: Staging and Preview name resources alike")
+	_, stderr = run("stack", "deploy", "Staging", "--image", demoImage(1), "--stack", stackDir)
+	assert.Contains(t, stderr, "warning: Staging and Preview name resources alike")
+}
+
+// TestStackPlanNamesMissingSources: in a checkout with superscalar's
+// prebuilt bindings alone, the plan names the sources its image builds from
+// and the command that checks them out, and the deploy refuses before it
+// changes anything, unless the image is given.
+func TestStackPlanNamesMissingSources(t *testing.T) {
+	stackDir := demoTree(t)
+	schemasRoot := filepath.Dir(filepath.Dir(stackDir))
+	server := filepath.Join(schemasRoot, "dist", "server", "demo-stack", "demo-api")
+	require.NoError(t, os.MkdirAll(server, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(server, "Dockerfile"), []byte("FROM scratch\nCOPY third_party/superscalar/crates ./crates\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(server, "Dockerfile.dockerignore"), []byte("*\n!third_party/superscalar/crates\n"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(filepath.Dir(schemasRoot), "third_party", "superscalar", "go"), 0o755))
+	ext := &stacktest.Extension{}
+	useTerminal(t, nil)
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		var stdout bytes.Buffer
+		root := New(Config{}, ext)
+		root.SetOut(&stdout)
+		root.SetErr(io.Discard)
+		root.SetArgs(append([]string{"stack"}, append(args, "--stack", stackDir)...))
+		err := root.Execute()
+		return stdout.String(), err
+	}
+	out, err := run("plan", "Staging")
+	require.NoError(t, err)
+	assert.Contains(t, out, "This checkout cannot build the images of demo-api, so a deploy from it stops before it changes anything.")
+	assert.Contains(t, out, "\n  third_party/superscalar/crates\nRun `scripts/superscalar-dep.sh --checkout` before the deploy, or give each image with --image.\n")
+	out, err = run("plan", "Staging", "--image", demoImage(1))
+	require.NoError(t, err)
+	assert.NotContains(t, out, "cannot build")
+
+	n := len(ext.Provisioner.Calls())
+	_, err = run("deploy", "Staging")
+	require.ErrorContains(t, err, "it lacks third_party/superscalar/crates; run `scripts/superscalar-dep.sh --checkout`")
+	assert.Empty(t, ext.Provisioner.Calls()[n:], "the refused deploy reached the provisioner")
+}
+
 // TestStackCommands runs plan, deploy, secrets set, outputs, bootstrap and
 // destroy over the demo tree on the fake target, which records the calls.
 func TestStackCommands(t *testing.T) {
@@ -265,7 +342,7 @@ func TestStackCommands(t *testing.T) {
 	require.ErrorContains(t, err, "has no secret Other.KEY (its secrets: DemoConfig.API_KEY)")
 	useTerminal(t, nil)
 	_, err = run("secrets", "set", "Staging")
-	require.ErrorContains(t, err, "stdin is not one")
+	require.ErrorContains(t, err, "stdin is not one; name one secret and give its value with --from-stdin or --value-file <path>")
 
 	// outputs prints the outputs file of what the provisioner read, and
 	// --out writes the same file.
@@ -353,6 +430,86 @@ func TestStackCommands(t *testing.T) {
 	require.ErrorContains(t, err, "stack demo-stack has no environment Nowhere (its environments: Dev, Preview, Staging)")
 	_, err = run("deploy", "Staging", "--image", "demo-api")
 	require.ErrorContains(t, err, "want <deployable>=<repository>@sha256:<digest>")
+}
+
+// TestStackSecretsSetWithoutATerminal: --from-stdin and --value-file give
+// one named secret's value, less one trailing newline, to a local
+// environment's file and to a target's store; an empty value, a call that
+// names no secret and both flags at once are refused, and no output or
+// error shows a value.
+func TestStackSecretsSetWithoutATerminal(t *testing.T) {
+	stackDir := demoTree(t)
+	ext := &stacktest.Extension{}
+	useTerminal(t, nil)
+	run := func(stdin string, args ...string) (string, error) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		root := New(Config{}, ext)
+		root.SetOut(&stdout)
+		root.SetErr(&stderr)
+		root.SetIn(strings.NewReader(stdin))
+		root.SetArgs(append([]string{"stack", "secrets", "set"}, append(args, "--stack", stackDir)...))
+		err := root.Execute()
+		assert.NotContains(t, stdout.String()+stderr.String(), "key-", "a secret value reached the output")
+		if err != nil {
+			assert.NotContains(t, err.Error(), "key-", "a secret value reached the error")
+		}
+		return stdout.String(), err
+	}
+	const secret = "DemoConfig.API_KEY"
+	stored := func() string {
+		t.Helper()
+		values, err := local.ReadSecrets(filepath.Join(local.StateDir(filepath.Dir(filepath.Dir(stackDir)), "demo-stack", "Dev"), local.SecretsFile))
+		require.NoError(t, err)
+		return values[secret]
+	}
+	file := filepath.Join(t.TempDir(), "value")
+
+	for _, tc := range []struct{ name, given, want string }{
+		{"no newline", "key-1", "key-1"},
+		{"a newline", "key-2\n", "key-2"},
+		{"a CRLF", "key-3\r\n", "key-3"},
+		{"one newline of two", "key-4\n\n", "key-4\n"},
+		{"a carriage return alone", "key-5\r", "key-5\r"},
+		{"spaces and lines inside", " key-6\nmore \n", " key-6\nmore "},
+	} {
+		out, err := run(tc.given, "Dev", secret, "--from-stdin")
+		require.NoError(t, err, tc.name)
+		assert.Equal(t, "stored 1 secret value(s) of Dev\n", out)
+		assert.Equal(t, tc.want, stored(), "--from-stdin, %s", tc.name)
+
+		require.NoError(t, os.WriteFile(file, []byte("x"+tc.given), 0o600))
+		_, err = run("", "Dev", secret, "--value-file", file)
+		require.NoError(t, err, tc.name)
+		assert.Equal(t, "x"+tc.want, stored(), "--value-file, %s", tc.name)
+	}
+
+	// A target's store takes it too.
+	_, err := run("key-7\n", "Staging", secret, "--from-stdin")
+	require.NoError(t, err)
+	value, err := ext.Secrets.Get(context.Background(), &ir.ResolvedEnvironment{Stack: "demo-stack", Environment: "Staging"}, secret)
+	require.NoError(t, err)
+	assert.Equal(t, "key-7", string(value))
+
+	before := stored()
+	for _, given := range []string{"", "\n", "\r\n"} {
+		_, err = run(given, "Dev", secret, "--from-stdin")
+		require.ErrorContains(t, err, "--from-stdin gives an empty value for "+secret+"; nothing was stored")
+		require.NoError(t, os.WriteFile(file, []byte(given), 0o600))
+		_, err = run("", "Dev", secret, "--value-file", file)
+		require.ErrorContains(t, err, "--value-file gives an empty value for "+secret)
+	}
+	_, err = run("key-8", "Dev", "--from-stdin")
+	require.ErrorContains(t, err, "--from-stdin gives the value of one secret: name it after the environment")
+	_, err = run("", "Dev", "--value-file", file)
+	require.ErrorContains(t, err, "--value-file gives the value of one secret")
+	_, err = run("key-8", "Dev", secret, "--from-stdin", "--value-file", file)
+	require.ErrorContains(t, err, "none of the others can be")
+	_, err = run("", "Dev", secret, "--value-file", file+".none")
+	require.ErrorContains(t, err, "--value-file: open ")
+	_, err = run("key-8", "Dev", "Other.KEY", "--from-stdin")
+	require.ErrorContains(t, err, "has no secret Other.KEY")
+	assert.Equal(t, before, stored(), "a refused call changed the value")
 }
 
 // TestStackBuild runs stack build and a deploy that builds over the demo

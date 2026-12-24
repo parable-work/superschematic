@@ -59,7 +59,7 @@ func TestCheckLength(t *testing.T) {
 }
 
 func TestSecretName(t *testing.T) {
-	if got := secretName("Shop", "PaymentsSecrets.STRIPE_KEY"); got != "Shop-PaymentsSecrets-STRIPE_KEY" {
+	if got := secretName(registry.StackEnvironment{Stack: "Shop", Name: "Staging"}, "PaymentsSecrets.STRIPE_KEY"); got != "Shop-PaymentsSecrets-STRIPE_KEY" {
 		t.Errorf("secretName = %s", got)
 	}
 }

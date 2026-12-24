@@ -703,7 +703,8 @@ func (r run) generateAPI() error {
 			return err
 		}
 	}
-	// A Go or a Rust server runs no formula's source (#1314).
+	// A Go server runs no formula's source, and a Rust one only from a
+	// checkout (#1314).
 	if err := r.checkFormulaSources(); err != nil {
 		return fmt.Errorf("generator: %w", err)
 	}
@@ -1990,6 +1991,13 @@ func (r run) rustDeps(schemas map[string]*ir.Schema) (rustrestgen.DepsInfo, erro
 		deps.FileProcessing = r.rustFiles(db)
 		if err := r.rustFieldKeys(db, &deps); err != nil {
 			return deps, err
+		}
+		if schema, err := r.LoadDependency(db); err == nil && schema != nil {
+			// A table whose Formulas field gives its source (#1314): the
+			// entrypoints start the evaluator.
+			if table, field, ok := firstFormulaSource(schema); ok {
+				deps.FormulaSource = table + "." + field
+			}
 		}
 		if deps.DatabaseTypesCrate == "" && dbRustTypes && r.schemaHasSourceFilter(db) {
 			path, err := naming.RelPath(apiDir, TypesDir(r.Options.OutputRoot, LangRust, db))

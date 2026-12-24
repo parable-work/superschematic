@@ -3301,6 +3301,15 @@ writes it) and a DATE as its text, through parsers of the pool's own;
 `typeParsers: false` keeps pg's. A vector column's value is a `number[]`,
 which crosses as pgvector's text form (`vectorText`).
 
+:::note[UUIDs in raw SQL]
+An id in TypeScript is base62, and Postgres compares the hyphenated form.
+Repositories and declared queries convert; SQL you send yourself does not.
+Wrap each id going in with `uuidToDb(id)`, and each coming out with
+`uuidFromDb(value)`, or read the rows with `{ decode: table }`. Both
+functions come from `@superschematic/http-runtime/postgres`
+([an example](/superschematic/guides/handler-cheat-sheet/#working-with-uuids-and-raw-sql)).
+:::
+
 `query(sql, values, { decode: lineItemTable })`, on the ORM and on a
 transaction, reads a raw query's rows as the table's repository does:
 each column the row holds decoded, by its name, and an `Encrypted<T>`
@@ -4226,8 +4235,9 @@ their updates and deletes of one row by its key, the table's behavior
 operations and its deadlines, a Timers `then` and a Reactions move among
 them. A repository's update runs as the acting user holding no
 permissions, so Constants' and StateRules' `permission` passes only for a
-write that names its caller: `orm.withBehaviorCaller({ subject,
-permissions })` in TypeScript, `WithBehaviorCaller(ctx, rules.Caller{...})`
+write that names its caller:
+`orm.withBehaviorCaller(behaviorCaller(ctx))` in a TypeScript handler, or
+`{ subject, permissions }` where there is no request, `WithBehaviorCaller(ctx, rules.Caller{...})`
 in Go. The uses a table implements are asked before its Workflow field, so
 a move into a state whose rule or gate is unmet is `missing_fields` or
 `approvals_missing` before Workflow's `by` or permission is asked; a move

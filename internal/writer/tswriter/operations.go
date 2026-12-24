@@ -130,6 +130,9 @@ func (e *emitter) emitIdentityRoutesSet(set *ir.OperationSet, owner string) {
 		if cfg.NoLogin {
 			keys = append(keys, "login: false")
 		}
+		if cfg.NoPasswords {
+			keys = append(keys, "passwords: false")
+		}
 		if cfg.Register {
 			keys = append(keys, "register: true")
 		}
@@ -1158,6 +1161,9 @@ func oauthLiteral(o *ir.IdentityOAuthConfig) string {
 	}
 	if o.ConsentPath != "" {
 		keys = append(keys, "consentPath: "+quote(o.ConsentPath))
+	}
+	if o.SignInPath != "" {
+		keys = append(keys, "signInPath: "+quote(o.SignInPath))
 	}
 	if len(keys) == 0 {
 		return "true"

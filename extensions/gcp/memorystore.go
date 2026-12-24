@@ -67,18 +67,20 @@ const memoryStoreSettings = `{
 
 // memoryStoreName names a store's instance `<project>-<stack>-<store>`
 // (`acme-staging-shop-shop-cache`), as a bucket is named, shortened when
-// over an instance id's 63 characters (D97). A member of a parameterized
-// environment shares its parent's instance, so the name holds no
+// over an instance id's 63 characters (D97), with the environment's name
+// last under resourceNames. A member of a parameterized environment shares
+// its parent's instance, so the name is the parent's and holds no
 // parameter.
 func memoryStoreName(ctx registry.PlatformContext) any {
-	return resname.Shorten(memoryStoreFullName(ctx.Environment, ctx.Deployable), 63, "-")
+	name, _ := memoryStoreNameOf(ctx.Environment, ctx.Deployable)
+	return name
 }
 
-// memoryStoreFullName is a store's instance's name before memoryStoreName
-// shortens it.
-func memoryStoreFullName(env registry.StackEnvironment, d ir.ResolvedDeployable) string {
+// memoryStoreNameOf is memoryStoreName's name, and whether it was
+// shortened.
+func memoryStoreNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) (any, bool) {
 	v := valuesOf(env)
-	return v.project + "-" + kebab(env.Stack) + "-" + kebab(d.Name)
+	return named(ownerOf(env), v.project+"-"+kebab(env.Stack)+"-"+kebab(d.Name), "-", 63)
 }
 
 // The instance's outputs a connection reads: the first Private Service
@@ -158,7 +160,7 @@ func lowerMemoryStore(ctx registry.PlatformContext) (registry.Lowered, error) {
 			}},
 		},
 	}
-	if full := memoryStoreFullName(env, d); len(full) > 63 {
+	if _, short := memoryStoreNameOf(env, d); short {
 		instance.Properties["labels"] = nameLabels(d, true)
 	}
 	out.Resources = append(out.Resources, instance)

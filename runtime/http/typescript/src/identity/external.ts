@@ -1,6 +1,6 @@
 import { currentTenant, withSystemBypass } from '../tenancy.js';
 import type { DirectorySettings } from './directory.js';
-import { identityForbidden, pendingApproval } from './errors.js';
+import { DISABLED_MESSAGE, identityForbidden, pendingApproval } from './errors.js';
 import { isStoreError, type ExternalSubject, type ExternalUserRecord, type IdentityStore, type LoginIdentityTrust, type StoredUser } from './store.js';
 import type { Transport } from './token.js';
 
@@ -102,7 +102,6 @@ const FIRST_SIGN_IN_BAD_EMAIL = "A first sign-in needs an email address, and thi
 const EMAIL_TAKEN = "A user has the token's email address as their login already, and this sign-in is not linked to them";
 const CLIENT_TOKEN = "The token is a client's own, and only a person signs in as a user";
 const NOT_IN_DIRECTORY = "The issuer's directory has not added the user here";
-const DISABLED = 'The user is disabled';
 
 /** Finds, creates and updates the users an external issuer signs in. */
 export class ExternalUsers {
@@ -139,7 +138,7 @@ export class ExternalUsers {
     const now = this.now();
     const external: ExternalSubject = { issuer: caller.issuer, subject: caller.subject };
     const { user, lastSeenAt } = (await this.find(external)) ?? (await this.signUp(caller, external, now));
-    if (user.disabled) throw identityForbidden(DISABLED);
+    if (user.disabled) throw identityForbidden(DISABLED_MESSAGE);
     if (user.pending) throw pendingApproval();
     const interval = EXTERNAL_TOUCH_INTERVAL_SECONDS * 1000;
     if (lastSeenAt === null || now.getTime() - lastSeenAt.getTime() >= interval) {

@@ -136,6 +136,11 @@ func TestExternalUsersRoutes(t *testing.T) {
 			want:     "Account: @userSessions has a password login, and the auth provider issuer signs the API's users in; set login: false",
 		},
 		{
+			name:     "sessions without passwords",
+			sessions: ir.UserSessionsConfig{NoPasswords: true},
+			want:     "Account: @userSessions({ passwords: false }) serves the API's own sessions, and the auth provider issuer signs the API's users in; set login: false in place of passwords: false",
+		},
+		{
 			name:     "API keys",
 			sessions: ir.UserSessionsConfig{APIKeys: true},
 			want:     "Account: @userSessions makes API keys, and the auth provider issuer authenticates every caller",

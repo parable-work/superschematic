@@ -166,6 +166,59 @@ func TestUserModelRoutes(t *testing.T) {
 			},
 			want: "Account: a class takes @userSessions or @userAdministration, not both",
 		},
+		// @userSessions({ passwords: false }).
+		{
+			name: "sessions without passwords, with API keys and OAuth",
+			api: func(s *ir.Schema) {
+				sessions(s).UserSessions = &ir.UserSessionsConfig{NoPasswords: true, APIKeys: true, OAuth: &ir.IdentityOAuthConfig{SignInPath: "/auth/start"}}
+			},
+			in: func(in *Input) { in.TypeScriptServer, in.MCPServer = true, true },
+		},
+		{
+			name: "passwords: false in a Go server",
+			api:  func(s *ir.Schema) { sessions(s).UserSessions = &ir.UserSessionsConfig{NoPasswords: true} },
+			in:   func(in *Input) { in.GoServer = true },
+		},
+		{
+			name: "passwords: false beside login: false",
+			api: func(s *ir.Schema) {
+				sessions(s).UserSessions = &ir.UserSessionsConfig{NoPasswords: true, NoLogin: true}
+			},
+			want: "Account: @userSessions: passwords: false serves the API's own sessions, and login: false serves none; use passwords: false alone to issue sessions here with issueSession, or login: false alone for an API whose users sign in through another API of its authDb",
+		},
+		{
+			name: "passwords: false beside register",
+			api:  func(s *ir.Schema) { sessions(s).UserSessions.NoPasswords = true },
+			want: "Account: @userSessions: register sets the new user's password; drop register: true or passwords: false",
+		},
+		{
+			name: "passwords: false beside registration",
+			api: func(s *ir.Schema) {
+				sessions(s).UserSessions = &ir.UserSessionsConfig{NoPasswords: true, Registration: ir.IdentityRegistrationApproval, DefaultRoles: []string{"member"}}
+			},
+			want: "Account: @userSessions: registration and defaultRoles configure register, which passwords: false does not serve; drop registration and defaultRoles or passwords: false",
+		},
+		{
+			name: "oauth.signInPath on an API with passwords",
+			api: func(s *ir.Schema) {
+				sessions(s).UserSessions.OAuth = &ir.IdentityOAuthConfig{SignInPath: "/auth/start"}
+			},
+			want: "Account: @userSessions: oauth.signInPath is where the consent page sends a person to sign in, and the page has a sign-in form of its own unless passwords is false; set passwords: false or drop signInPath",
+		},
+		{
+			name: "oauth.signInPath beside consentPath",
+			api: func(s *ir.Schema) {
+				sessions(s).UserSessions = &ir.UserSessionsConfig{NoPasswords: true, OAuth: &ir.IdentityOAuthConfig{SignInPath: "/auth/start", ConsentPath: "/connect"}}
+			},
+			want: "Account: @userSessions: oauth.signInPath is the runtime's own consent page's, which consentPath replaces; drop signInPath or consentPath",
+		},
+		{
+			name: "oauth.signInPath on another host",
+			api: func(s *ir.Schema) {
+				sessions(s).UserSessions = &ir.UserSessionsConfig{NoPasswords: true, OAuth: &ir.IdentityOAuthConfig{SignInPath: "//example.com/start"}}
+			},
+			want: `Account: @userSessions oauth.signInPath "//example.com/start" must be a path on the API's own origin: one leading /, then path characters, such as /auth/start`,
+		},
 		{
 			name: "register without the login",
 			api:  func(s *ir.Schema) { sessions(s).UserSessions.NoLogin = true },

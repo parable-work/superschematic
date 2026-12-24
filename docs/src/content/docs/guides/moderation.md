@@ -138,10 +138,15 @@ structural tables, and each reportable table with the settings of its
 - Go: `moderation.NewService(moderation.ServiceOptions{...})`, as
   `Config.Moderation`. A caller sees every row unless `ReadTarget` reads the
   target as the caller.
-- Rust: `SqliteModerationService::new(SqliteServiceOptions { ... })`, as the
-  last argument of `Implementations::new`. A caller sees every row unless
-  `read_target` reads the target as the caller. The runtime has no service
-  for Postgres: implement `ModerationHandler` there.
+- Rust: `PostgresModerationService::new(PostgresServiceOptions { pool, ... })`
+  over the server's pool, or `SqliteModerationService::new(SqliteServiceOptions
+  { connection, ... })`, as the last argument of `Implementations::new`. A
+  caller sees every row unless `read_target` reads the target as the caller.
+
+In Go and Rust, where the moderation tables are `@tenantScoped`, each operation
+reads and writes the rows of the tenant the request resolved, and is refused
+with `403` when it resolved none. On Postgres the service also names the tenant
+to row-level security.
 
 Hierarchy guardrails refuse restricting yourself, a peer moderator, or an
 owner unless the actor holds explicit `ownerPermission`

@@ -7,7 +7,6 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
-	"github.com/parable-work/superschematic/stack/resname"
 )
 
 // The Cloud Storage platform (section 7.2, D54): a bucket is a Cloud
@@ -26,7 +25,8 @@ import (
 // name is global across Google Cloud and the project's id is the
 // environment's own, then the parameter's name and value under a
 // parameter: `acme-staging-shop-stack-shop-media`, or
-// `acme-staging-shop-stack-shop-media-pr123`. A name over a bucket's 63
+// `acme-staging-shop-stack-shop-media-pr123`, with the environment's name
+// before the parameter under resourceNames. A name over a bucket's 63
 // characters is shortened (D97).
 func bucketName(ctx registry.PlatformContext) any {
 	name, _ := bucketNameOf(ctx.Environment, ctx.Deployable)
@@ -36,7 +36,7 @@ func bucketName(ctx registry.PlatformContext) any {
 // bucketNameOf is bucketName's name, and whether it was shortened.
 func bucketNameOf(env registry.StackEnvironment, d ir.ResolvedDeployable) (any, bool) {
 	v := valuesOf(env)
-	return resname.Fitted(env, v.project+"-"+kebab(env.Stack)+"-"+kebab(d.Name), "-", 63)
+	return named(env, v.project+"-"+kebab(env.Stack)+"-"+kebab(d.Name), "-", 63)
 }
 
 // bucketAddress is the bucket's name, an output of the bucket, so each

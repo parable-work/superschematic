@@ -111,6 +111,8 @@ export interface Responses {
   lookup: Row;
   create: Row;
   update: Row;
+  /** The row that holds the key, updated or created (#1315). */
+  upsert: Row;
   delete: { deleted: { type: string; id: string }[] };
   /** The row as the restore brought it back (#1360). */
   restore: Row;

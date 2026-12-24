@@ -85,7 +85,7 @@ fn with_database(url: &str, name: &str) -> String {
 }
 
 macro_rules! scenario {
-    ($test:ident, $name:literal, $run:path) => {
+    ($test:ident, $name:literal, $run:expr) => {
         #[test]
         fn $test() {
             let Some(binaries) = binaries() else {
@@ -105,6 +105,31 @@ scenario!(
     common::publish_and_extend
 );
 scenario!(a_rename_keeps_its_values, "rename", common::rename);
+scenario!(
+    a_formulas_source_is_checked_and_settled,
+    "formulas_sources",
+    common::formulas::sources
+);
+scenario!(
+    a_publish_that_moves_a_source_computes_the_rows_again,
+    "formulas_moved",
+    common::formulas::a_moved_source
+);
+scenario!(
+    a_running_total_settles_two_messages_a_row,
+    "formulas_running",
+    |open, binaries| common::formulas::a_running_total(open, binaries, 200)
+);
+scenario!(
+    a_lookup_keeps_to_tables_without_an_audience,
+    "formulas_audience",
+    common::formulas::a_lookup_keeps_to_tables_without_an_audience
+);
+scenario!(
+    a_sets_path_reads_what_the_set_reads,
+    "formulas_paths",
+    common::formulas::a_sets_path_reads_what_the_set_reads
+);
 scenario!(
     a_drop_is_refused_unless_allowed,
     "drop",

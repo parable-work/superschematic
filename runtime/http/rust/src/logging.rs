@@ -391,6 +391,7 @@ fn format_time(t: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_log::with_default;
     use std::sync::Mutex;
     use std::time::Duration;
 
@@ -412,7 +413,7 @@ mod tests {
     #[test]
     fn a_line_is_the_typescript_loggers() {
         let (subscriber, lines) = capture(LevelFilter::INFO);
-        tracing::subscriber::with_default(subscriber, || {
+        with_default(subscriber, || {
             tracing::info!(addr = ":8080", "listening");
             let api = api_span("shop-stock");
             api.in_scope(|| {
@@ -440,7 +441,7 @@ mod tests {
     #[test]
     fn a_later_field_replaces_an_earlier_one_in_its_place_and_none_the_head() {
         let (subscriber, lines) = capture(LevelFilter::DEBUG);
-        tracing::subscriber::with_default(subscriber, || {
+        with_default(subscriber, || {
             let outer = tracing::info_span!("outer", api = "a", request = tracing::field::Empty);
             outer.record("request", "r-1");
             outer.in_scope(|| {
@@ -460,7 +461,7 @@ mod tests {
     #[test]
     fn a_message_field_beside_the_events_message_is_a_field() {
         let (subscriber, lines) = capture(LevelFilter::INFO);
-        tracing::subscriber::with_default(subscriber, || {
+        with_default(subscriber, || {
             tracing::info!(message = "m-1", attempt = 2, "message handled");
             tracing::info!(message = "only a message");
         });
@@ -476,7 +477,7 @@ mod tests {
     #[test]
     fn an_api_span_names_its_api_at_every_level() {
         let (subscriber, lines) = capture(LevelFilter::ERROR);
-        tracing::subscriber::with_default(subscriber, || {
+        with_default(subscriber, || {
             api_span("shop-stock").in_scope(|| tracing::error!("down"));
         });
         assert_eq!(
@@ -498,7 +499,7 @@ mod tests {
             let layer = json_lines_as("shop-stack", kind, name)
                 .with_clock(at)
                 .with_writer(move |line| sink.lock().unwrap().push(line.to_string()));
-            tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            with_default(tracing_subscriber::registry().with(layer), || {
                 tracing::info!(api = "shop-stock", "started");
             });
             assert_eq!(
@@ -508,6 +509,22 @@ mod tests {
                 )]
             );
         }
+    }
+
+    // The capture every test of the log uses: a thread with no subscriber
+    // that reaches a callsite first does not turn it off for the thread
+    // that captures.
+    #[test]
+    fn a_line_is_captured_when_a_thread_with_no_subscriber_logs_it_first() {
+        fn log() {
+            tracing::info!("shared");
+        }
+        let (subscriber, lines) = capture(LevelFilter::INFO);
+        with_default(subscriber, || {
+            std::thread::spawn(log).join().unwrap();
+            log();
+        });
+        assert_eq!(lines.lock().unwrap().len(), 1);
     }
 
     #[test]

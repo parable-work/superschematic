@@ -605,7 +605,10 @@ It asks, with the terminal's echo off, for every secret of the
 environment that has no value and every platform credential that has
 none (section 7.3), or for the one secret named
 (`PaymentsSecrets.STRIPE_KEY`), which it asks for even when it has a value,
-to replace it. Each value goes through the target's secret store, keyed
+to replace it. With no terminal, `--from-stdin` or `--value-file` gives the
+value of the one secret named, less one trailing newline; no argument takes
+one, which the shell's history and the process list would show. Each value
+goes through the target's secret store, keyed
 by the secret's identity, to Secret Manager on GCP, and never into a log.
 For a local environment it goes to the `secrets.env` that `stack dev`
 reads (section 8.3), the one file a value is written to. A parameterized
@@ -1612,6 +1615,10 @@ bucket (D57).
   secret (`<Type>.<FIELD>`) whose value is the collector's headers
   (section 8.11, #644). A server's, job's or worker's `telemetry: false`
   or `true` turns its own export off or on;
+- `resourceNames`, which is optional: `stack`, the default, names each
+  resource after its deployable or the stack, and `environment` puts the
+  environment's name after that, in kebab case, so two environments of one
+  stack can share a project (section 7.2);
 - secret values, through `stack secrets set`.
 
 Bootstrap reads the GitHub repository from the git remote.
@@ -1669,6 +1676,25 @@ execution each time the schedule fires, whether or not the last has
 ended, where `stack dev` skips a run that comes due while the last goes
 on (section 8.7): a job whose run may outlast its interval keeps its runs
 apart itself.
+
+Two environments of one stack in one project would make each of these
+under one name, the accounts, the instance, the buckets, the secrets, the
+network and the load balancers' nodes among them. Under `resourceNames:
+"environment"` each of an environment's names holds the environment's:
+`shop-api-staging`, `shop-api-preview-pr123`, `shop_db_staging`,
+`<project>-<stack>-<bucket>-staging`, `<stack>-staging` for the network,
+`<Stack>-staging-<Type>-<FIELD>` for a secret. One over its limit shortens
+the part before the environment's name. A member of a parameterized
+environment names what it inherits as its parent does, from the parent's
+name and values. What bootstrap makes (section 7.3) is the project's and
+keeps its names, and a host stays `<deployable>.<domain>`, since the domain
+is the environment's own. The setting is opt-in because a resource with
+another name is another resource: turning it on replaces every resource of a
+deployed environment, its databases included. The target's `Conflicts`
+hook compares each pair of a stack's environments and says which names, or
+which host, both would take; the build, `check`, `stack plan` and `stack
+deploy` print it as a warning, since a stack may declare two environments
+and deploy one.
 
 Every node sets its `project`, so the provisioner needs no provider
 configuration, and the network lives in the environment's graph rather
@@ -3085,9 +3111,10 @@ export abstract class Backoffice {}
   no bundle (#654). gcp runs a Cloud Run
   service, `gcp.cloudrunapp`, whose startup probe is a GET of the
   readiness path on the server's `/readyz` schedule, or, with none, a
-  TCP connection, and whose liveness probe is a TCP connection either
-  way: the readiness path may answer 503 while a database is down,
-  which is no reason to restart the instance. An app not exposed is
+  TCP connection. It has no liveness probe: Cloud Run's liveness probes
+  are HTTP or gRPC, never TCP, an app declares no path for one, and the
+  readiness path may answer 503 while a database is down, which is no
+  reason to restart the instance. An app not exposed is
   internal-only and reachable by no one. cloudflare runs it in a
   container, `cloudflare.container-app`, whose version binds the
   readiness path as `CONTAINER_READINESS`; its proxy forwards no request
@@ -5632,7 +5659,13 @@ store keeps no lock deploys without one, and the deploy says so.
 with the images pinned, plans each database's migration the same way, and
 prints both, with the secrets that have no value, the servers and jobs
 with no image yet, and the records to create by hand for a `manual` domain. It
-changes nothing, so the read-only `planner` account runs it. `stack
+changes nothing, so the read-only `planner` account runs it. It also names
+the superscalar sources the checkout lacks for the images a deploy would
+build, read from the ignore file beside each Dockerfile, with the command
+that checks them out: a checkout staged with `superscalar-dep.sh
+--prebuilt` has the bindings and not the sources. `stack deploy`, `stack
+build` and `stack prepare` refuse on the same, before a build and, in a
+deploy, before the lock. `stack
 destroy` removes a run's resources and its manifest, and `stack outputs`
 prints the run's outputs file, or writes it with `--out`, which the
 bindings generator reads (section 6.6).
@@ -7535,7 +7568,8 @@ once its program says it is ready and leaves its Service while it says
 otherwise; with none, each is a TCP connection to its port. Its liveness
 probe is a TCP connection either way: a program may answer its readiness
 path with 503 while a database it reaches is down, and the kubelet would
-restart a pod that only waits for it, as on Cloud Run. An
+restart a pod that only waits for it. Cloud Run takes no TCP liveness
+probe, so an app has none there (section 8.6). An
 app the environment turns off lowers to nothing, as on Cloudflare, and
 has no address; its edges still derive its endpoint and its callee's
 entry, but no NetworkPolicy, since no pod of it runs. Its http edges are

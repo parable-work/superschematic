@@ -193,8 +193,17 @@ func TestBootstrap(t *testing.T) {
 
 	// Without a terminal, a missing credential fails.
 	f = newFixture(t)
-	if _, err := stackdeploy.Bootstrap(ctx, stackdeploy.BootstrapOptions{Options: f.options(t, env, nil)}); err == nil || !strings.Contains(err.Error(), "no terminal") {
+	headless := stackdeploy.BootstrapOptions{Options: f.options(t, env, nil)}
+	if _, err := stackdeploy.Bootstrap(ctx, headless); err == nil || !strings.Contains(err.Error(), "no terminal") ||
+		!strings.Contains(err.Error(), "`stack secrets set Staging "+dnsToken.Secret+" --from-stdin`") {
 		t.Errorf("bootstrap without a terminal: %v", err)
+	}
+	// secrets set, naming the credential, gives it, and bootstrap passes.
+	if _, err := stackdeploy.SetSecrets(ctx, stackdeploy.SecretsOptions{Options: f.options(t, env, nil), Only: dnsToken.Secret, Prompter: &terminal{answers: []string{"dns-token"}}}); err != nil {
+		t.Fatalf("secrets set of a credential: %v", err)
+	}
+	if _, err := stackdeploy.Bootstrap(ctx, headless); err != nil {
+		t.Errorf("bootstrap without a terminal, once the credential has a value: %v", err)
 	}
 }
 

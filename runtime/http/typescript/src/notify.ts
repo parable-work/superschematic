@@ -2319,6 +2319,8 @@ export interface PasswordResetOptions {
   readonly identity: {
     readonly store: { findLogin(login: string): Promise<{ readonly user: { readonly id: string } }> };
     resetPassword(userId: string, password: string): Promise<void>;
+    /** Throws for a service that takes no passwords, which has nothing to reset. */
+    requirePasswords?(): void;
   };
 }
 
@@ -2328,7 +2330,9 @@ export interface PasswordResetOptions {
  * user's email channel identity; complete checks it and writes the new
  * password, which ends every session of the user, and marks the address
  * verified, since its owner proved they read it. request answers alike
- * for a login that does not exist, so it tells no one which do.
+ * for a login that does not exist, so it tells no one which do. An
+ * identity service without passwords has nothing to reset: both answer its
+ * 403 forbidden, and request sends no code.
  */
 export function passwordReset(options: PasswordResetOptions) {
   const identitiesOf = (): RepositoryShape => {
@@ -2352,11 +2356,13 @@ export function passwordReset(options: PasswordResetOptions) {
   };
   return {
     async request(input: { readonly login: string }): Promise<void> {
+      options.identity.requirePasswords?.();
       const identity = await identityOf(input.login);
       if (!identity) return;
       await options.notifier.startVerification(String(identity.id), 'reset');
     },
     async complete(input: { readonly login: string; readonly code: string; readonly password: string }): Promise<boolean> {
+      options.identity.requirePasswords?.();
       const identity = await identityOf(input.login);
       if (!identity) return false;
       const identities = identitiesOf();

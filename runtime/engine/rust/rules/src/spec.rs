@@ -238,6 +238,14 @@ pub struct TypeSpec {
     /// this type via `requirementsFrom`, #625). Empty for every other type.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub validated_by: Vec<String>,
+    /// The types whose behaviors hear a write of this type's rows on the
+    /// rows of their own it concerns ([`crate::Behavior::hears`]), this type
+    /// among them when a behavior of its own does: what a Formulas lookup
+    /// and the row before are heard by (#1315). A host that computes it
+    /// asks [`crate::Core::hears`] of each type. Empty for every other
+    /// type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub heard_by: Vec<String>,
 }
 
 impl TypeSpec {
@@ -248,6 +256,7 @@ impl TypeSpec {
             uses: Vec::new(),
             fields: Vec::new(),
             validated_by: Vec::new(),
+            heard_by: Vec::new(),
         }
     }
 
@@ -269,6 +278,16 @@ impl TypeSpec {
         let name = type_name.into();
         if !self.validated_by.contains(&name) {
             self.validated_by.push(name);
+        }
+        self
+    }
+
+    /// The type with another type whose behaviors hear a write of this
+    /// type's rows on the rows it concerns (#1315).
+    pub fn with_heard_by(mut self, type_name: impl Into<String>) -> Self {
+        let name = type_name.into();
+        if !self.heard_by.contains(&name) {
+            self.heard_by.push(name);
         }
         self
     }

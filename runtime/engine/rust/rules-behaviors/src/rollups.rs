@@ -1298,6 +1298,7 @@ mod tests {
                 owner: false,
             }],
             validated_by: Vec::new(),
+            heard_by: Vec::new(),
         };
         let board_spec = TypeSpec {
             name: "Board".to_owned(),
@@ -1325,6 +1326,7 @@ mod tests {
             ],
             fields: Vec::new(),
             validated_by: Vec::new(),
+            heard_by: Vec::new(),
         };
 
         let mut board_row = Row {
