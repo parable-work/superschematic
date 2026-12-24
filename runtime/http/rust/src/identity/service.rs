@@ -2399,6 +2399,29 @@ impl Service {
         self.user(id).await
     }
 
+    /// The user with the roles they hold in `tenant`, which need not be the
+    /// task's.
+    async fn user_in_tenant(
+        &self,
+        tenant: &crate::tenancy::TenantContext,
+        id: &str,
+    ) -> Result<IdentityUser, ApiError> {
+        let record = self
+            .store
+            .find_credential(id)
+            .await
+            .map_err(|err| store_error(err, "User"))?;
+        let roles = self
+            .store
+            .user_roles_in_tenant(tenant.tenant_id(), id)
+            .await
+            .map_err(store_failure)?;
+        Ok(identity_user(User {
+            roles,
+            ..record.user
+        }))
+    }
+
     async fn user(&self, id: &str) -> Result<IdentityUser, ApiError> {
         self.store
             .get_user(id)
@@ -2651,17 +2674,7 @@ impl Service {
             .grant_role_in_tenant(tenant.tenant_id(), user_id, role_id, self.now())
             .await
             .map_err(|err| store_error(err, "User or role"))?;
-        let mut user = self
-            .store
-            .get_user(user_id)
-            .await
-            .map_err(|err| store_error(err, "User"))?;
-        user.roles = self
-            .store
-            .user_roles_in_tenant(tenant.tenant_id(), user_id)
-            .await
-            .map_err(store_failure)?;
-        Ok(identity_user(user))
+        self.user_in_tenant(tenant, user_id).await
     }
 
     fn require_role_review(&self, caller: &IdentityPrincipal) -> Result<(), ApiError> {
@@ -2843,17 +2856,7 @@ impl Service {
             .revoke_role_in_tenant(tenant.tenant_id(), user_id, role_id)
             .await
             .map_err(|err| store_error(err, "User or role"))?;
-        let mut user = self
-            .store
-            .get_user(user_id)
-            .await
-            .map_err(|err| store_error(err, "User"))?;
-        user.roles = self
-            .store
-            .user_roles_in_tenant(tenant.tenant_id(), user_id)
-            .await
-            .map_err(store_failure)?;
-        Ok(identity_user(user))
+        self.user_in_tenant(tenant, user_id).await
     }
 
     /// Admits the caller of an API key operation of the session set

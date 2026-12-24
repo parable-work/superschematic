@@ -454,6 +454,9 @@ export class Account {}
   registrations at once make one administrator: on Postgres the first
   locks the grants table until it commits, and SQLite lets one transaction
   write at a time. A self-hosted app then needs no bootstrap step.
+  In a [database with tenants](/superschematic/guides/multi-tenancy/) a grant
+  is a tenant's, so the first registration in each tenant makes that tenant's
+  administrator.
 
 `defaultRoles` and `firstUser` need a `UserRole` table in the `authDb`.
 Open registration, the default, grants the default roles too, and its

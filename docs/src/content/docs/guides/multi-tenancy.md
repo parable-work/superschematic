@@ -403,6 +403,14 @@ CREATE POLICY "project_tenant_isolation" ON "project"
   before the identity routes and the SCIM routes. A sign-in in no tenant passes
   and writes no row; the user's next sign-in in a tenant writes theirs there,
   and after a changed login replaces the old address in that tenant.
+- A role grant and a role proposal are a tenant's rows, while a user and a role
+  are every tenant's. The identity store writes and reads both in the request's
+  tenant, in Go, TypeScript and Rust, so a user holds in each tenant only the
+  roles granted there, and a proposal is listed, approved and denied only where
+  it was opened. In no tenant the store refuses with 403 to grant or revoke a
+  role, to open or decide a proposal, to register a user with `defaultRoles` or
+  `firstUser`, and to read a user with their roles, a signed-in caller's
+  included.
 - In Rust, the copy into an environment's search index that is a tenant's
   writes each row's `tenant_id`. `index_environment_search` takes the task's
   tenant, else the tenant of the source's row. `reindex_environment_search`
