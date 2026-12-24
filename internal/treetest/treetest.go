@@ -188,7 +188,7 @@ func start(t *testing.T, a API, ddl string, command func() *exec.Cmd) *server {
 		}
 		go func() {
 			for lines.Scan() {
-				fmt.Fprintln(&logged, lines.Text())
+				_, _ = fmt.Fprintln(&logged, lines.Text())
 			}
 		}()
 	}
@@ -248,7 +248,7 @@ func (s *server) control(t testing.TB, i int, path string, body any) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	answer, _ := io.ReadAll(response.Body)
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("%s %s: %s", path, data[:min(len(data), 2000)], answer)
@@ -340,7 +340,7 @@ func (s *server) send(r request) (answer, error) {
 	if err != nil {
 		return out, err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	text, err := io.ReadAll(response.Body)
 	if err != nil {
 		return out, err

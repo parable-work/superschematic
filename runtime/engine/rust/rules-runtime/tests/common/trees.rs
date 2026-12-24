@@ -27,7 +27,6 @@ fn person(n: u128) -> Caller {
 /// its own, and a folder a delete deletes for good.
 fn wiki() -> Value {
     let title = json!({"name": "title", "typeRef": {"name": "string"}, "required": true});
-    let parent = |target: &str| json!({"name": "parent", "typeRef": {"name": target}, "relation": {"type": target}});
     json!({"name": "wiki-db", "kind": "DB", "scalars": scalars(), "types": {
         "Page": {"name": "Page", "role": "DBTable",
             "audience": {"owner": "owner", "inheritFrom": "parent", "levels": ["read", "comment", "edit"]},
@@ -36,7 +35,8 @@ fn wiki() -> Value {
                     "parent": "parent", "order": "rank", "label": "title", "maxDepth": 6, "trash": {"purgeAfterDays": 30}}},
                 {"name": "Ordered", "field": "rank", "config": {"within": "parent"}}
             ],
-            "fields": [key(), title, parent("Page"),
+            "fields": [key(), title,
+                {"name": "parent", "typeRef": {"name": "Page"}, "relation": {"type": "Page", "onDelete": "SET NULL"}},
                 {"name": "owner", "typeRef": {"name": "Identity.UUID"}, "required": true},
                 {"name": "deletedAt", "typeRef": {"name": "Temporal.DateTime"}}]},
         "Folder": {"name": "Folder", "role": "DBTable",
@@ -44,7 +44,8 @@ fn wiki() -> Value {
                 {"name": "Tree", "implements": true, "config": {"parent": "parent", "order": "rank", "label": "title", "maxDepth": 4}},
                 {"name": "Ordered", "field": "rank", "config": {"within": "parent"}}
             ],
-            "fields": [key(), title, parent("Folder")]}
+            "fields": [key(), title,
+                {"name": "parent", "typeRef": {"name": "Folder"}, "relation": {"type": "Folder"}}]}
     }})
 }
 
