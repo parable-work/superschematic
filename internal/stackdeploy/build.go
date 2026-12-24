@@ -386,11 +386,14 @@ func Build(ctx context.Context, o BuildOptions) (*BuildResult, error) {
 			return nil, fmt.Errorf("environment %s turns app %s off, so it runs no image to build; turn it on in the environment's settings", s.env.Environment, name)
 		}
 	}
+	src := o.Sources
+	if err := s.checkSources(&src, nil, o.Deployables); err != nil {
+		return nil, err
+	}
 	prev, err := readManifest(ctx, s.target.State, s.run)
 	if err != nil {
 		return nil, err
 	}
-	src := o.Sources
 	out := &BuildResult{Run: s.run.Name(), Images: map[string]string{}}
 	if s.buildsImages() {
 		p, err := s.planImages(prev, nil, &src, o.Deployables, o.Force)

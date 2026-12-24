@@ -1,0 +1,55 @@
+{
+  "name": "fixture-issued-sessions-api",
+  "kind": "API",
+  "authDb": "fixture-user-model-db",
+  "types": {
+    "Greeting": {
+      "name": "Greeting",
+      "owner": "src/account.schema.ts",
+      "comment": "A greeting for the signed-in user.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "message",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true
+        }
+      ]
+    }
+  },
+  "operationSets": [
+    {
+      "name": "Account",
+      "comment": "The project signs people in itself and issues their sessions, so no\nroute here takes a password.",
+      "operations": [],
+      "userSessions": {
+        "noPasswords": true,
+        "apiKeys": true
+      }
+    },
+    {
+      "name": "AccountAdmin",
+      "comment": "Manages users, who have no password, roles and the grants between them.",
+      "operations": [],
+      "userAdministration": {}
+    },
+    {
+      "name": "GreetingQueries",
+      "comment": "An operation the project implements.",
+      "operations": [
+        {
+          "name": "greet",
+          "typeRef": {
+            "name": "Greeting"
+          },
+          "required": true,
+          "auth": true,
+          "httpMethod": "GET",
+          "restPath": "greeting"
+        }
+      ]
+    }
+  ]
+}

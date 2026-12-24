@@ -134,6 +134,9 @@ func checkExternalUsers(schema *ir.Schema, opts Options, auth AuthModel) error {
 		return fmt.Errorf("apigen: %s: the auth provider %s signs users in as rows of the User table of the API's authDb, and %s has none: a table that implements User from @superschematic/db", opts.SchemaName, name, opts.UpstreamIR.Name)
 	}
 	for _, set := range schema.OperationSets {
+		if set != nil && set.UserSessions != nil && set.UserSessions.NoPasswords && !set.UserSessions.NoLogin {
+			return fmt.Errorf("apigen: %s: @userSessions({ passwords: false }) of %s serves the API's own sessions, and the auth provider %s signs users in; set login: false in place of passwords: false", opts.SchemaName, set.Name, name)
+		}
 		if set != nil && set.UserSessions != nil && !set.UserSessions.NoLogin {
 			return fmt.Errorf("apigen: %s: @userSessions of %s has a password login, and the auth provider %s signs users in; set login: false", opts.SchemaName, set.Name, name)
 		}

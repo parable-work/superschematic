@@ -49,7 +49,7 @@ use super::oauth_axum::oauth_base_of;
 use super::scalars::parse_uuid;
 use super::service::{
     ChangePasswordInput, ConfirmEmailInput, CreateApiKeyInput, CreateUserInput, IdentityPrincipal,
-    Input, IssuedSession, LoginInput, RegisterInput, Registered, RoleInput, Service,
+    Input, IssuedSession, LoginInput, NewUserInput, RegisterInput, Registered, RoleInput, Service,
     SetPasswordInput,
 };
 use super::token::Transport;
@@ -144,8 +144,31 @@ pub struct Operation {
     /// the session set has only when [`Service::with_email_confirmation`]
     /// turns them on.
     pub email_confirmation: bool,
+    /// The operation takes a password, so its set does not have it on a
+    /// service without them ([`Service::without_passwords`]).
+    pub password: bool,
     pub method: &'static str,
     pub path: &'static str,
+}
+
+/// An operation that takes a password.
+const fn password_op(
+    name: &'static str,
+    administration: bool,
+    method: &'static str,
+    path: &'static str,
+) -> Operation {
+    Operation {
+        name,
+        administration,
+        api_keys: false,
+        role_review: false,
+        oauth: false,
+        email_confirmation: false,
+        password: true,
+        method,
+        path,
+    }
 }
 
 const fn op(
@@ -161,6 +184,7 @@ const fn op(
         role_review: false,
         oauth: false,
         email_confirmation: false,
+        password: false,
         method,
         path,
     }
@@ -180,6 +204,7 @@ const fn key_op(
         role_review: false,
         oauth: false,
         email_confirmation: false,
+        password: false,
         method,
         path,
     }
@@ -194,6 +219,7 @@ const fn review_op(name: &'static str, method: &'static str, path: &'static str)
         role_review: true,
         oauth: false,
         email_confirmation: false,
+        password: false,
         method,
         path,
     }
@@ -213,6 +239,7 @@ const fn oauth_op(
         role_review: false,
         oauth: true,
         email_confirmation: false,
+        password: false,
         method,
         path,
     }
@@ -227,6 +254,7 @@ const fn email_op(name: &'static str, path: &'static str) -> Operation {
         role_review: false,
         oauth: false,
         email_confirmation: true,
+        password: false,
         method: "POST",
         path,
     }
@@ -235,14 +263,14 @@ const fn email_op(name: &'static str, path: &'static str) -> Operation {
 /// Every route of the user model, in `ir/identity_routes.go`'s order, each
 /// set's API key and OAuth operations after its others.
 pub const OPERATIONS: &[Operation] = &[
-    op(OP_LOGIN, false, "POST", "login"),
+    password_op(OP_LOGIN, false, "POST", "login"),
     op(OP_LOGOUT, false, "POST", "logout"),
     op(OP_ME, false, "GET", "me"),
     op(OP_CAPABILITIES, false, "GET", "capabilities"),
-    op(OP_CHANGE_PASSWORD, false, "POST", "password"),
+    password_op(OP_CHANGE_PASSWORD, false, "POST", "password"),
     op(OP_LIST_SESSIONS, false, "GET", "sessions"),
     op(OP_REVOKE_SESSION, false, "DELETE", "sessions/{id}"),
-    op(OP_REGISTER, false, "POST", "register"),
+    password_op(OP_REGISTER, false, "POST", "register"),
     key_op(OP_CREATE_API_KEY, false, "POST", "keys"),
     key_op(OP_LIST_API_KEYS, false, "GET", "keys"),
     key_op(OP_ROTATE_API_KEY, false, "POST", "keys/{id}/rotate"),
@@ -253,7 +281,7 @@ pub const OPERATIONS: &[Operation] = &[
     op(OP_DISABLE_USER, true, "POST", "users/{id}/disable"),
     op(OP_ENABLE_USER, true, "POST", "users/{id}/enable"),
     op(OP_APPROVE_USER, true, "POST", "users/{id}/approve"),
-    op(OP_SET_USER_PASSWORD, true, "PUT", "users/{id}/password"),
+    password_op(OP_SET_USER_PASSWORD, true, "PUT", "users/{id}/password"),
     op(OP_LIST_ROLES, true, "GET", "roles"),
     op(OP_CREATE_ROLE, true, "POST", "roles"),
     op(OP_UPDATE_ROLE, true, "PUT", "roles/{id}"),
@@ -429,7 +457,9 @@ fn same_session_id(a: &str, b: &str) -> bool {
 
 impl Service {
     /// The handler of the operation named `op` (an `OP_` constant), or
-    /// `None` for a name that is none, to mount at the operation's route. A
+    /// `None` for a name that is none and for an operation that takes a
+    /// password on a service without them ([`Service::without_passwords`]),
+    /// to mount at the operation's route. A
     /// route that needs a caller reads the [`Principal`] the router's
     /// [`IdentityAuthenticator`] put on the request, or authenticates the
     /// request itself without one. Success is 200 with the success envelope:
@@ -444,7 +474,9 @@ impl Service {
     where
         S: Clone + Send + Sync + 'static,
     {
-        let operation = OPERATIONS.iter().find(|o| o.name == op)?;
+        let operation = OPERATIONS
+            .iter()
+            .find(|o| o.name == op && (self.passwords() || !o.password))?;
         let service = Arc::clone(self);
         let name = operation.name;
         Some(on(
@@ -475,6 +507,9 @@ impl Service {
     {
         let mut routes = Vec::new();
         for operation in OPERATIONS {
+            if operation.password && !self.passwords() {
+                continue;
+            }
             let base = if operation.administration {
                 match administration {
                     Some(_) if operation.api_keys && !self.api_key_administration() => continue,
@@ -660,6 +695,9 @@ impl Service {
         params: &HashMap<String, String>,
         request_id: Option<&str>,
     ) -> Result<http::Response<Bytes>, ApiError> {
+        if OPERATIONS.iter().any(|o| o.name == op && o.password) {
+            self.require_passwords()?;
+        }
         if op == OP_LOGIN {
             let input: LoginInput = decode_bytes(body)?;
             self.check_cookie_login(parts, &input.session)?;
@@ -793,7 +831,16 @@ impl Service {
         let ok = |data: &dyn ErasedSerialize| respond(data, request_id);
         match op {
             OP_CREATE_USER => {
-                let input: CreateUserInput = decode_bytes(body)?;
+                let input = if self.passwords() {
+                    decode_bytes(body)?
+                } else {
+                    let NewUserInput { login, name } = decode_bytes(body)?;
+                    CreateUserInput {
+                        login,
+                        name,
+                        ..CreateUserInput::default()
+                    }
+                };
                 Ok(ok(&self.create_user(caller, &input).await?))
             }
             OP_LIST_USERS => Ok(ok(&self.list_users(caller, pending_param(parts)?).await?)),

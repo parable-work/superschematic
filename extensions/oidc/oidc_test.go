@@ -76,6 +76,13 @@ auth_route_prefix = "/oidc/"
 		{"negative-leeway", "auth_provider = \"oidc\"\n[extension.oidc]\nleeway_seconds = -5\n"},
 		{"bad-route-prefix", "auth_provider = \"oidc\"\n[extension.oidc]\nauth_route_prefix = \"auth\"\n"},
 		{"empty-cookie-name", "auth_provider = \"oidc\"\n[extension.oidc]\nsession_cookie_name = \"   \"\n"},
+		{"algorithms-not-a-list", "auth_provider = \"oidc\"\n[extension.oidc]\nalgorithms = \"RS256\"\n"},
+		{"empty-algorithms", "auth_provider = \"oidc\"\n[extension.oidc]\nalgorithms = []\n"},
+		{"unknown-algorithm", "auth_provider = \"oidc\"\n[extension.oidc]\nalgorithms = [\"ES256\", \"HS256\"]\n"},
+		{"algorithm-none", "auth_provider = \"oidc\"\n[extension.oidc]\nalgorithms = [\"none\"]\n"},
+		{"duplicate-algorithm", "auth_provider = \"oidc\"\n[extension.oidc]\nalgorithms = [\"RS256\", \"RS256\"]\n"},
+		{"discovery-not-a-boolean", "auth_provider = \"oidc\"\n[extension.oidc]\ndiscovery = \"yes\"\n"},
+		{"discovery-over-http", "auth_provider = \"oidc\"\n[extension.oidc]\ndiscovery = true\nissuer_url = \"http://localhost.example.com\"\n"},
 		{"unknown-users", "auth_provider = \"oidc\"\n[extension.oidc]\nusers = \"all\"\n"},
 		{"users-not-a-string", "auth_provider = \"oidc\"\n[extension.oidc]\nusers = true\n"},
 		{"link-by-email-not-a-boolean", "auth_provider = \"oidc\"\n[extension.oidc]\nusers = \"login\"\nlink_by_email = \"yes\"\n"},
@@ -195,6 +202,88 @@ role_permission_prefix = "role:"
 	if oidcScheme["openIdConnectUrl"] != "https://auth.example.com/oauth/.well-known/openid-configuration" {
 		t.Fatalf("unexpected openIdConnectUrl: %v", oidcScheme["openIdConnectUrl"])
 	}
+}
+
+// TestAlgorithmsAndDiscovery holds what the two keys put in the generated
+// files and the OpenAPI document, and that their defaults put nothing there.
+func TestAlgorithmsAndDiscovery(t *testing.T) {
+	generate := func(t *testing.T, keys string) (ts, rs, description string) {
+		t.Helper()
+		naming, err := registry.ParseNaming([]byte("auth_provider = \"oidc\"\n[extension.oidc]\n"+keys), "superschematic.toml")
+		if err != nil {
+			t.Fatalf("ParseNaming: %v", err)
+		}
+		reg, err := generator.Assemble(naming, oidc.Extension{})
+		if err != nil {
+			t.Fatalf("Assemble: %v", err)
+		}
+		ap, err := reg.SelectedAuthProvider()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tsFiles, _, err := ap.(registry.TypeScriptAuthProvider).TypeScriptFiles(&registry.APIOutput{Naming: naming})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rsFiles, _, err := ap.(registry.RustAuthProvider).RustFiles(&registry.APIOutput{Naming: naming})
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc := map[string]any{}
+		for _, hook := range reg.OpenAPIHooks() {
+			if err := hook.Edit(nil, doc); err != nil {
+				t.Fatal(err)
+			}
+		}
+		scheme := doc["components"].(map[string]any)["securitySchemes"].(map[string]any)["OidcBearer"].(map[string]any)
+		return string(tsFiles[0].Content), string(rsFiles[0].Content), scheme["description"].(string)
+	}
+
+	const issuer = "issuer_url = \"https://login.example.com\"\n"
+	plainTS, plainRust, plainDescription := generate(t, issuer)
+	ts, rs, _ := generate(t, issuer+"algorithms = [\"ES256\"]\ndiscovery = false\n")
+	if ts != plainTS || rs != plainRust {
+		t.Error("the defaults written out change the generated files")
+	}
+	if strings.Contains(plainRust, "algorithms") || strings.Contains(plainRust, "discovery") {
+		t.Errorf("the defaults are in auth_provider.rs:\n%s", plainRust)
+	}
+	if strings.Contains(plainTS, "OIDC_CONFIG.algorithms") || strings.Contains(plainTS, "OIDC_CONFIG.discovery") {
+		t.Errorf("the defaults are in OIDC_CONFIG:\n%s", plainTS)
+	}
+	if want := "ES256 access token (typ: at+jwt) issued by https://login.example.com and verified locally via https://login.example.com/jwks."; plainDescription != want {
+		t.Errorf("description = %q, want %q", plainDescription, want)
+	}
+	for _, needle := range []string{"env.OIDC_ALGORITHMS", "env.OIDC_DISCOVERY"} {
+		if !strings.Contains(plainTS, needle) {
+			t.Errorf("auth-provider.ts does not read %s", needle)
+		}
+	}
+
+	ts, rs, description := generate(t, issuer+"algorithms = [\"RS256\", \"ES256\"]\ndiscovery = true\n")
+	for _, needle := range []string{
+		`algorithms: ["RS256","ES256"] as readonly string[],`,
+		"discovery: true,",
+		"algorithms: envAlgorithms && envAlgorithms.length > 0 ? envAlgorithms : OIDC_CONFIG.algorithms,",
+		"discovery: envDiscovery ? envDiscovery === 'true' : OIDC_CONFIG.discovery,",
+	} {
+		if !strings.Contains(ts, needle) {
+			t.Errorf("auth-provider.ts missing %q:\n%s", needle, ts)
+		}
+	}
+	for _, needle := range []string{`algorithms: vec!["RS256".to_string(), "ES256".to_string()],`, "discovery: true,"} {
+		if !strings.Contains(rs, needle) {
+			t.Errorf("auth_provider.rs missing %q:\n%s", needle, rs)
+		}
+	}
+	if want := "RS256 or ES256 access token (typ: at+jwt) issued by https://login.example.com and verified locally via the JWKS its discovery document names."; description != want {
+		t.Errorf("description = %q, want %q", description, want)
+	}
+	if _, _, description = generate(t, issuer+"discovery = true\njwks_url = \"https://keys.example.net/jwks\"\n"); !strings.HasSuffix(description, "via https://keys.example.net/jwks.") {
+		t.Errorf("description = %q, want the configured JWKS", description)
+	}
+	// A loopback issuer may be http.
+	generate(t, "issuer_url = \"http://localhost:8080/realms/dev\"\ndiscovery = true\n")
 }
 
 func TestEndToEndGenerateTypeScriptAndRust(t *testing.T) {

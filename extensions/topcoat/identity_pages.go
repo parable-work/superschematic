@@ -66,13 +66,23 @@ var identityPageWords = []string{"sign-in", "sign-out", "sign-up", "account", "u
 
 // identityPagesOf is the identity pages of the crate, nil when it has none:
 // its pages are off, its API does not authenticate with the identity
-// runtime (D50), pages.identity is false, or a resource's pages take one
-// of their paths, which the build log says.
+// runtime (D50), pages.identity is false, a resource's pages take one of
+// their paths, or the API takes no passwords (@userSessions({ passwords:
+// false })), which their sign-in, account and user pages need. The build
+// log says which of the last two it is, and pages.identity.signUp on an API
+// without passwords is refused.
 func identityPagesOf(c registry.GenerateContext, api *generator.RustAPI, cfg Config, out *crate) (*identityPagesModel, error) {
 	if out.Pages == nil || !out.Identity || !cfg.PagesIdentity() {
 		return nil, nil
 	}
 	prefix := out.Pages.Prefix
+	if c.Schema.NoPasswords() {
+		if cfg.PagesSignUp() {
+			return nil, fmt.Errorf("pages.identity.signUp registers users with a password, which this API's @userSessions({ passwords: false }) does not take; remove signUp")
+		}
+		c.Logf("  - topcoat: no sign-in, account, users or roles pages under %s: they sign people in with a password, which this API's @userSessions({ passwords: false }) does not take\n", prefix)
+		return nil, nil
+	}
 	for _, r := range out.Pages.Resources {
 		word, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(r.Path, prefix), "/"), "/")
 		for _, taken := range identityPageWords {

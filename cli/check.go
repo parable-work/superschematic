@@ -34,6 +34,7 @@ import (
 type checkFlags struct {
 	json       bool
 	watch      bool
+	strict     bool
 	interval   time.Duration
 	namingPath string
 }
@@ -74,6 +75,16 @@ status (ok, error or blocked) and every diagnostic with its service, file,
 line, column, severity and message. The command exits 1 when any
 diagnostic is an error.
 
+--strict exits 1 on a warning too, but for one the project has accepted:
+accepted-warnings.json at the schemas root names each by its service and a
+part of its message, with the reason it stays.
+
+  {"accepted": [{"service": "shop-api", "message": "publishes 31 MCP tools",
+    "reason": "the back office agent needs them all"}]}
+
+An accepted warning is still printed, with its reason, and an entry that
+names no warning is a warning itself. Generated CI runs check --strict.
+
 --watch checks once, then polls the schema tree and, on each edit,
 re-checks the services the edited files belong to and every service that
 depends on them, and prints each result as it lands; with --json, one
@@ -91,6 +102,7 @@ implementation files, and those that read a generator's built output
 Examples:
   superschematic check
   superschematic check ./schemas/services/shop-api --json
+  superschematic check --strict
   superschematic check --watch ./schemas/services`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -103,6 +115,7 @@ Examples:
 	}
 	cmd.Flags().BoolVar(&flags.json, "json", false, "write the result as one JSON document (with --watch, one per line)")
 	cmd.Flags().BoolVar(&flags.watch, "watch", false, "check, then re-check the services each edit affects until interrupted")
+	cmd.Flags().BoolVar(&flags.strict, "strict", false, "exit 1 on a warning "+acceptedWarningsFile+" does not accept, as on an error")
 	cmd.Flags().DurationVar(&flags.interval, "interval", 200*time.Millisecond, "with --watch, how often to look for edits")
 	addNamingFlag(cmd, &flags.namingPath, "(default <services-root>/../superschematic.toml)")
 	return cmd
@@ -116,6 +129,7 @@ func runCheck(cmd *cobra.Command, a *app, flags *checkFlags, path string) error 
 	if err != nil {
 		return err
 	}
+	c.strict = flags.strict
 	if flags.watch {
 		return c.watch(cmd, flags)
 	}
@@ -124,7 +138,15 @@ func runCheck(cmd *cobra.Command, a *app, flags *checkFlags, path string) error 
 		return err
 	}
 	if !report.OK {
-		return &ExitError{Code: 1, Err: fmt.Errorf("check found %s", countNoun(report.Errors, "error"))}
+		found := countNoun(report.Errors, "error")
+		if report.Errors == 0 {
+			found = countNoun(report.Warnings-report.Accepted, "warning")
+			if report.Accepted > 0 {
+				found += " " + acceptedWarningsFile + " does not accept"
+			}
+			found += ", which --strict refuses"
+		}
+		return &ExitError{Code: 1, Err: fmt.Errorf("check found %s", found)}
 	}
 	return nil
 }
@@ -176,6 +198,9 @@ type checkDiagnostic struct {
 	Column   int    `json:"column,omitempty"`
 	Severity string `json:"severity"`
 	Message  string `json:"message"`
+	// Accepted is the reason accepted-warnings.json gives for a warning
+	// the project keeps, else empty.
+	Accepted string `json:"accepted,omitempty"`
 }
 
 func (d checkDiagnostic) key() string {
@@ -194,10 +219,14 @@ func (d checkDiagnostic) String() string {
 	case d.Service != "":
 		where = d.Service
 	}
-	if where == "" {
-		return d.Severity + ": " + d.Message
+	severity := d.Severity
+	if d.Accepted != "" {
+		severity += " (accepted: " + d.Accepted + ")"
 	}
-	return where + ": " + d.Severity + ": " + d.Message
+	if where == "" {
+		return severity + ": " + d.Message
+	}
+	return where + ": " + severity + ": " + d.Message
 }
 
 // dependencyFailedError is what a check's dependency loader returns for a
@@ -326,6 +355,8 @@ type checker struct {
 	// target is the directory of the one service the command names, else
 	// empty: the whole services root.
 	target string
+	// strict fails a report with a warning the project has not accepted.
+	strict bool
 
 	names    naming.Naming
 	reg      *registry.Registry
@@ -364,9 +395,12 @@ type checkReport struct {
 	Changed []string `json:"changed,omitempty"`
 	// Checked names the services this run loaded; a watch keeps the other
 	// services' last results.
-	Checked     []string             `json:"checked"`
-	Errors      int                  `json:"errors"`
-	Warnings    int                  `json:"warnings"`
+	Checked  []string `json:"checked"`
+	Errors   int      `json:"errors"`
+	Warnings int      `json:"warnings"`
+	// Accepted counts the warnings accepted-warnings.json accepts, which
+	// Warnings counts too.
+	Accepted    int                  `json:"accepted,omitempty"`
 	DurationMS  int64                `json:"durationMs"`
 	Services    []checkServiceReport `json:"services"`
 	Diagnostics []checkDiagnostic    `json:"diagnostics"`
@@ -562,7 +596,8 @@ func (c *checker) fill(report *checkReport, scope []buildplan.Service) {
 			add(d)
 		}
 	}
-	report.OK = report.Errors == 0
+	c.acceptWarnings(report)
+	report.OK = report.Errors == 0 && (!c.strict || report.Warnings == report.Accepted)
 }
 
 // checkLoad is one run's loads: each service in it loads once, its
@@ -654,6 +689,18 @@ func (l *checkLoad) check(service buildplan.Service) {
 				findings = append(findings, d)
 			}
 		}
+		// Two environments of a stack that could not be deployed beside
+		// each other, which the build warns of too.
+		for _, d := range l.checkStackConflicts(schema, cfg) {
+			file := d.File
+			if file != "" && !filepath.IsAbs(file) {
+				file = filepath.Join(service.Dir, filepath.FromSlash(file))
+			}
+			if file == "" {
+				file = service.ConfigPath
+			}
+			findings = append(findings, checkDiagnostic{File: file, Severity: string(verify.SeverityWarning), Message: d.Msg})
+		}
 		if hasServiceSentinel(service.Dir, cfg, c.reg) {
 			changed, err := sentinel.EmitHandle(service.Dir, cfg, c.reg, sentinel.HandleTypesOf(schema))
 			if err != nil {
@@ -718,8 +765,20 @@ func (l *checkLoad) checkScaffoldDependencies(schema *ir.Schema, cfg *schemaconf
 // against the discovered services' configs and loaded schemas without
 // generating or writing any files under dist/.
 func (l *checkLoad) checkPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaConfig) error {
+	return generator.CheckPreflight(schema, cfg, l.preflightOptions())
+}
+
+// checkStackConflicts returns a stack's environments that could not be
+// deployed beside each other (generator.CheckStackConflicts).
+func (l *checkLoad) checkStackConflicts(schema *ir.Schema, cfg *schemaconfig.SchemaConfig) []*verify.Diagnostic {
+	return generator.CheckStackConflicts(schema, cfg, l.preflightOptions())
+}
+
+// preflightOptions are a build's options over the discovered services'
+// configs and loaded schemas.
+func (l *checkLoad) preflightOptions() generator.Options {
 	c := l.checker
-	return generator.CheckPreflight(schema, cfg, generator.Options{
+	return generator.Options{
 		SchemasRoot:    c.schemasRoot,
 		Naming:         c.names,
 		Registry:       c.reg,
@@ -728,7 +787,7 @@ func (l *checkLoad) checkPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaCo
 			depCfg, ok := l.configs[name]
 			return depCfg, ok
 		},
-	})
+	}
 }
 
 // checkProjectionStamps renders the projection migrations a build of the
@@ -833,13 +892,18 @@ func writeCheckReport(w io.Writer, report checkReport, asJSON, watching bool) er
 	switch {
 	case report.Errors == 0 && report.Warnings == 0:
 		summary += ": ok"
-	case report.Errors == 0:
+	case report.OK:
 		summary += ": ok, " + countNoun(report.Warnings, "warning")
+	case report.Errors == 0:
+		summary += ": " + countNoun(report.Warnings, "warning")
 	default:
 		summary += ": " + countNoun(report.Errors, "error")
 		if report.Warnings > 0 {
 			summary += ", " + countNoun(report.Warnings, "warning")
 		}
+	}
+	if report.Accepted > 0 {
+		summary += fmt.Sprintf(" (%d accepted)", report.Accepted)
 	}
 	if len(failed) > 0 {
 		summary += "; failed: " + strings.Join(failed, ", ")

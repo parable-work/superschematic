@@ -107,11 +107,13 @@ func TestTSWriterWritesRouteConfigs(t *testing.T) {
 	schema.OperationSets = []*ir.OperationSet{
 		{Name: "Me", Operations: []*ir.FieldDef{}, UserSessions: &ir.UserSessionsConfig{Path: "account", NoLogin: true}},
 		{Name: "Staff", Operations: []*ir.FieldDef{}, UserAdministration: &ir.UserAdministrationConfig{Path: "staff/admin"}, Middleware: &ir.MiddlewareConfig{RateLimit: &limit}},
+		{Name: "Single", Operations: []*ir.FieldDef{}, UserSessions: &ir.UserSessionsConfig{NoPasswords: true, APIKeys: true, OAuth: &ir.IdentityOAuthConfig{SignInPath: "/auth/start"}}},
 	}
 	source := writtenSource(t, schema, FormatTS)
 	for _, want := range []string{
 		"@userSessions({ path: \"account\", login: false })\nexport class Me {}\n",
 		"@userAdministration({ path: \"staff/admin\" })\n@rateLimit({ requestsPerMinute: 30 })\nexport class Staff {}\n",
+		"@userSessions({ passwords: false, apiKeys: true, oauth: { signInPath: \"/auth/start\" } })\nexport class Single {}\n",
 	} {
 		if !strings.Contains(source, want) {
 			t.Errorf("written TypeScript lacks %q:\n%s", want, source)

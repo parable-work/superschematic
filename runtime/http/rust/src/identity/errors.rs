@@ -84,6 +84,16 @@ pub(crate) fn not_covered(permissions: Vec<String>) -> ApiError {
         .with_details(json!({ "permissions": permissions }))
 }
 
+/// The 403 of an operation that takes a password on a service without them
+/// (`Service::without_passwords`), the same text in every runtime.
+pub(crate) const NO_PASSWORDS_MESSAGE: &str = "This API takes no passwords";
+/// The 403 of a sign-in of a disabled user, the same text in every runtime.
+pub(crate) const DISABLED_MESSAGE: &str = "The user is disabled";
+/// The 403 of `issue_session` on a service whose auth provider signs its
+/// users in (#1323), the same text in every runtime.
+pub(crate) const EXTERNAL_SESSIONS_MESSAGE: &str =
+    "This API issues no session: its auth provider signs its users in";
+
 /// The refusals of the API key operations (D114), the same text in every
 /// runtime: the 403 of a caller an API key authenticated on a route that
 /// acts on its own account (the key routes of the session set, `logout`

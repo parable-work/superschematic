@@ -2,6 +2,7 @@ package oidc
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 )
@@ -15,6 +16,11 @@ const (
 
 	// DefaultAuthRoutePrefix is the default BFF mount prefix (/auth/login, etc.).
 	DefaultAuthRoutePrefix = "/auth"
+
+	// AlgorithmES256 and AlgorithmRS256 are the algorithms the runtimes
+	// verify a token with.
+	AlgorithmES256 = "ES256"
+	AlgorithmRS256 = "RS256"
 
 	// UsersNone is the default of users: a caller is the token's own
 	// subject, and no row of the project's stands for them.
@@ -36,12 +42,23 @@ const (
 // DefaultScopes are the default OIDC scopes requested during login.
 var DefaultScopes = []string{"openid", "profile", "email"}
 
+// DefaultAlgorithms are the algorithms accepted on access and ID tokens
+// unless algorithms names others.
+var DefaultAlgorithms = []string{AlgorithmES256}
+
 // Config is the strictly decoded [extension.oidc] table from
 // superschematic.toml.
 type Config struct {
-	IssuerURL                 string
-	JWKSURL                   string
-	ClientID                  string
+	IssuerURL string
+	JWKSURL   string
+	ClientID  string
+	// Algorithms are the algorithms accepted on access and ID tokens; empty
+	// is DefaultAlgorithms.
+	Algorithms []string
+	// Discovery reads the issuer's endpoints from its
+	// /.well-known/openid-configuration in place of the fixed paths under
+	// IssuerURL.
+	Discovery                 bool
 	Scopes                    []string
 	LeewaySeconds             int
 	AllowedWorkspaces         []string
@@ -62,6 +79,7 @@ type Config struct {
 // DefaultConfig returns the default oidc configuration.
 func DefaultConfig() Config {
 	return Config{
+		Algorithms:                slices.Clone(DefaultAlgorithms),
 		Scopes:                    slices.Clone(DefaultScopes),
 		LeewaySeconds:             DefaultLeewaySeconds,
 		IncludeRolesInPermissions: true,
@@ -98,6 +116,18 @@ func DecodeConfig(table map[string]any) (Config, error) {
 				return Config{}, fmt.Errorf("[extension.%s] client_id must be a string, got %T", Name, val)
 			}
 			cfg.ClientID = strings.TrimSpace(s)
+		case "algorithms":
+			algorithms, err := decodeAlgorithms(val)
+			if err != nil {
+				return Config{}, err
+			}
+			cfg.Algorithms = algorithms
+		case "discovery":
+			b, ok := val.(bool)
+			if !ok {
+				return Config{}, fmt.Errorf("[extension.%s] discovery must be a boolean, got %T", Name, val)
+			}
+			cfg.Discovery = b
 		case "scopes":
 			scopes, err := decodeStringSlice(val, "scopes")
 			if err != nil {
@@ -183,7 +213,7 @@ func DecodeConfig(table map[string]any) (Config, error) {
 			cfg.LinkByEmail = b
 		default:
 			return Config{}, fmt.Errorf(
-				"[extension.%s] unknown key %q (known: issuer_url, jwks_url, client_id, scopes, leeway_seconds, allowed_workspaces, include_roles_in_permissions, role_permission_prefix, session_cookie_name, auth_route_prefix, users, link_by_email)",
+				"[extension.%s] unknown key %q (known: issuer_url, jwks_url, client_id, algorithms, discovery, scopes, leeway_seconds, allowed_workspaces, include_roles_in_permissions, role_permission_prefix, session_cookie_name, auth_route_prefix, users, link_by_email)",
 				Name,
 				key,
 			)
@@ -192,7 +222,41 @@ func DecodeConfig(table map[string]any) (Config, error) {
 	if cfg.LinkByEmail && cfg.Users != UsersLogin && cfg.Users != UsersDirectory {
 		return Config{}, fmt.Errorf("[extension.%s] link_by_email links a first sign-in to a user of the project's User table, which needs users = %q or %q", Name, UsersLogin, UsersDirectory)
 	}
+	if cfg.Discovery && cfg.IssuerURL != "" && !secureURL(cfg.IssuerURL) {
+		return Config{}, fmt.Errorf("[extension.%s] discovery needs an https issuer_url, or http on localhost, 127.0.0.1 or [::1]", Name)
+	}
 	return cfg, nil
+}
+
+// decodeAlgorithms decodes algorithms: at least one of the algorithms the
+// runtimes verify, each once.
+func decodeAlgorithms(val any) ([]string, error) {
+	algorithms, err := decodeStringSlice(val, "algorithms")
+	if err != nil {
+		return nil, err
+	}
+	if len(algorithms) == 0 {
+		return nil, fmt.Errorf("[extension.%s] algorithms must not be empty", Name)
+	}
+	for i, algorithm := range algorithms {
+		if algorithm != AlgorithmES256 && algorithm != AlgorithmRS256 {
+			return nil, fmt.Errorf("[extension.%s] algorithms must name %q or %q, got %q", Name, AlgorithmES256, AlgorithmRS256, algorithm)
+		}
+		if slices.Contains(algorithms[:i], algorithm) {
+			return nil, fmt.Errorf("[extension.%s] duplicate algorithm %q", Name, algorithm)
+		}
+	}
+	return algorithms, nil
+}
+
+// secureURL reports whether the URL is https, or http on a loopback host, as
+// the runtimes require of an issuer whose discovery document they read.
+func secureURL(s string) bool {
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	return u.Scheme == "https" || u.Scheme == "http" && slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, u.Hostname())
 }
 
 func decodeHTTPURL(val any, key string) (string, error) {

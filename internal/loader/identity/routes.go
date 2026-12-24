@@ -57,6 +57,7 @@ func ExpandRoutes(api, authDB *ir.Schema, permissionPrefix string) []string {
 		return nil
 	}
 	e := newRouteExpansion(api, authDB, permissionPrefix)
+	e.noPasswords = api.NoPasswords()
 	for _, set := range sets {
 		switch {
 		case set.UserSessions != nil:
@@ -81,6 +82,10 @@ type routeExpansion struct {
 
 	// The UserRole table's key and name types: string without one.
 	roleKey, roleName string
+
+	// noPasswords is @userSessions({ passwords: false }), which holds for
+	// the API's @userAdministration set too.
+	noPasswords bool
 
 	added   map[string]bool
 	scalars []string
@@ -109,20 +114,24 @@ func newRouteExpansion(api, db *ir.Schema, prefix string) *routeExpansion {
 // revokeSession, me and capabilities alone without the login, register with
 // Register, createApiKey, listApiKeys and revokeApiKey with APIKeys (D114),
 // and sendEmailConfirmation and confirmEmail with EmailConfirmation (#815).
+// With NoPasswords it has no login, register or changePassword.
 func (e *routeExpansion) sessionOperations(cfg *ir.UserSessionsConfig) []*ir.FieldDef {
 	path := cfg.UserSessionsPath()
 	var ops []*ir.FieldDef
-	if !cfg.NoLogin {
+	if !cfg.NoLogin && !cfg.NoPasswords {
 		login := e.operation(ir.IdentityOpLogin, "POST", path+"/login", ir.IdentityLoginResultType,
 			"Signs a user in with their login and password and starts a session. A bearer session answers its token; a cookie session sets the session cookie and answers none.")
 		e.input(login, ir.IdentityLoginInputType)
 		public(login)
 		rateLimited(login, ir.IdentityLoginRateLimit)
 		hiddenTool(login)
+		ops = append(ops, login)
+	}
+	if !cfg.NoLogin {
 		logout := e.operation(ir.IdentityOpLogout, "POST", path+"/logout", "boolean",
 			"Ends the caller's session and clears the session cookie. It answers true.")
 		logout.Auth = true
-		ops = append(ops, login, logout)
+		ops = append(ops, logout)
 	}
 	me := e.operation(ir.IdentityOpMe, "GET", path+"/me", ir.IdentityCurrentUserType,
 		"The caller's user, the roles they hold and the permissions those roles grant.")
@@ -131,13 +140,16 @@ func (e *routeExpansion) sessionOperations(cfg *ir.UserSessionsConfig) []*ir.Fie
 		"For each operation of the API an end user may call, keyed by its OpenAPI operation id, whether its route admits the caller.")
 	capabilities.Auth = true
 	ops = append(ops, me, capabilities)
-	if !cfg.NoLogin {
+	if !cfg.NoLogin && !cfg.NoPasswords {
 		change := e.operation(ir.IdentityOpChangePassword, "POST", path+"/password", "boolean",
 			"Changes the caller's password, given their current one, and ends their other sessions. It answers true.")
 		e.input(change, ir.IdentityChangePasswordInputType)
 		change.Auth = true
 		rateLimited(change, ir.IdentityChangePasswordRateLimit)
 		hiddenTool(change)
+		ops = append(ops, change)
+	}
+	if !cfg.NoLogin {
 		sessions := path + "/sessions"
 		listSessions := e.operation(ir.IdentityOpListSessions, "GET", sessions, ir.IdentitySessionType,
 			"Lists the caller's active sessions, newest first, never a token or hash.")
@@ -147,9 +159,9 @@ func (e *routeExpansion) sessionOperations(cfg *ir.UserSessionsConfig) []*ir.Fie
 			"Revokes a session of the caller's, which authenticates no request after. It answers true.")
 		e.pathArgument(revokeSession, ir.IdentityIDArgument, ir.IdentityAPIKeyKeyScalar)
 		revokeSession.Auth = true
-		ops = append(ops, change, listSessions, revokeSession)
+		ops = append(ops, listSessions, revokeSession)
 	}
-	if cfg.Register && !cfg.NoLogin {
+	if cfg.Register && !cfg.NoLogin && !cfg.NoPasswords {
 		result, comment := ir.IdentityLoginResultType, "Creates a user with the login, name and password given and signs them in, as login does."
 		if cfg.Approval() {
 			// Under approval the user waits for an administrator, with no
@@ -266,17 +278,24 @@ func effectiveRoleReview(cfg *ir.UserAdministrationConfig, db *ir.Schema) *ir.Ro
 // under its path, each needing one of the four permissions, with
 // listUserApiKeys and revokeUserApiKey when the set has APIKeys (D114),
 // listUserOAuthGrants and revokeUserOAuthGrant when it has OAuth (#695),
-// and reviewed role-proposal routes when review is enabled (#625).
+// and reviewed role-proposal routes when review is enabled (#625). In an
+// API with passwords: false createUser takes no password, and there is no
+// setUserPassword.
 func (e *routeExpansion) administrationOperations(cfg *ir.UserAdministrationConfig) []*ir.FieldDef {
 	path := cfg.UserAdministrationPath()
 	users, user, roles, role := path+"/users", path+"/users/{id}", path+"/roles", path+"/roles/{id}"
 	grant := user + "/roles/{roleId}"
 	review := effectiveRoleReview(cfg, e.db)
 
-	createUser := e.operation(ir.IdentityOpCreateUser, "POST", users, ir.IdentityUserType,
-		"Creates a user with the login, name and password given.")
+	createComment := "Creates a user with the login, name and password given."
+	if e.noPasswords {
+		createComment = "Creates a user with the login and name given, who has no password."
+	}
+	createUser := e.operation(ir.IdentityOpCreateUser, "POST", users, ir.IdentityUserType, createComment)
 	e.input(createUser, ir.IdentityCreateUserInputType)
-	hiddenTool(createUser)
+	if !e.noPasswords {
+		hiddenTool(createUser)
+	}
 	listUsers := e.operation(ir.IdentityOpListUsers, "GET", users, ir.IdentityUserType,
 		"Lists the users and the roles each holds.")
 	listUsers.TypeRef.IsArray = true
@@ -293,13 +312,18 @@ func (e *routeExpansion) administrationOperations(cfg *ir.UserAdministrationConf
 		"Enables a disabled user.")
 	approveUser := e.operation(ir.IdentityOpApproveUser, "POST", user+"/approve", ir.IdentityUserType,
 		"Approves a user who registered to wait for approval, who can then sign in with the roles register granted them. The caller's own permissions must cover those roles'.")
-	setPassword := e.operation(ir.IdentityOpSetUserPassword, "PUT", user+"/password", "boolean",
-		"Sets a user's password and ends their sessions. It answers true.")
-	hiddenTool(setPassword)
-	for _, op := range []*ir.FieldDef{getUser, disableUser, enableUser, approveUser, setPassword} {
+	userOps := []*ir.FieldDef{getUser, disableUser, enableUser, approveUser}
+	for _, op := range userOps {
 		e.pathArgument(op, ir.IdentityIDArgument, e.userKey)
 	}
-	e.input(setPassword, ir.IdentitySetPasswordInputType)
+	if !e.noPasswords {
+		setPassword := e.operation(ir.IdentityOpSetUserPassword, "PUT", user+"/password", "boolean",
+			"Sets a user's password and ends their sessions. It answers true.")
+		hiddenTool(setPassword)
+		e.pathArgument(setPassword, ir.IdentityIDArgument, e.userKey)
+		e.input(setPassword, ir.IdentitySetPasswordInputType)
+		userOps = append(userOps, setPassword)
+	}
 
 	listRoles := e.operation(ir.IdentityOpListRoles, "GET", roles, ir.IdentityRoleType,
 		"Lists the roles and the permissions each grants.")
@@ -330,13 +354,12 @@ func (e *routeExpansion) administrationOperations(cfg *ir.UserAdministrationConf
 	}
 
 	e.permission(ir.IdentityPermissionUsersRead, listUsers, getUser)
-	e.permission(ir.IdentityPermissionUsersWrite, createUser, disableUser, enableUser, approveUser, setPassword)
+	e.permission(ir.IdentityPermissionUsersWrite, createUser)
+	e.permission(ir.IdentityPermissionUsersWrite, userOps[1:]...)
 	e.permission(ir.IdentityPermissionRolesRead, listRoles)
 	e.permission(ir.IdentityPermissionRolesWrite, createRole, updateRole, deleteRole, grantRole, revokeRole)
-	ops := []*ir.FieldDef{
-		createUser, listUsers, getUser, disableUser, enableUser, approveUser, setPassword,
-		listRoles, createRole, updateRole, deleteRole, grantRole, revokeRole,
-	}
+	ops := append([]*ir.FieldDef{createUser, listUsers}, userOps...)
+	ops = append(ops, listRoles, createRole, updateRole, deleteRole, grantRole, revokeRole)
 	if cfg.APIKeys {
 		keys := user + "/keys"
 		listKeys := e.operation(ir.IdentityOpListUserAPIKeys, "GET", keys, ir.IdentityAPIKeyType,
@@ -589,8 +612,12 @@ func (e *routeExpansion) typeDef(name string) *ir.TypeDef {
 			field("current", "boolean", true, "Whether this session authenticated the request."))
 	case ir.IdentityCreateUserInputType:
 		fields := append([]*ir.FieldDef{login()}, inputName()...)
-		fields = append(fields, password("password", "The new user's password."))
-		td = input(name, "What createUser takes: the new user's login, name and password.", fields...)
+		takes := "What createUser takes: the new user's login and name."
+		if !e.noPasswords {
+			fields = append(fields, password("password", "The new user's password."))
+			takes = "What createUser takes: the new user's login, name and password."
+		}
+		td = input(name, takes, fields...)
 	case ir.IdentitySetPasswordInputType:
 		td = input(name, "What setUserPassword takes: the user's new password.", password("password", "The new password."))
 	case ir.IdentityUserType:

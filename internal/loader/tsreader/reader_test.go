@@ -34,6 +34,7 @@ func TestLoadServiceGolden(t *testing.T) {
 		"fixture-service-auth-api",
 		"fixture-users-db",
 		"fixture-user-routes-api",
+		"fixture-issued-sessions-api",
 		"fixture-display",
 		"fixture-paged-api",
 		"fixture-refs-api",

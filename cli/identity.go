@@ -37,6 +37,7 @@ type identityBootstrapFlags struct {
 	role        string
 	permissions []string
 	config      string
+	noPassword  bool
 	namingPath  string
 }
 
@@ -59,7 +60,7 @@ func newIdentityBootstrapCmd(a *app) *cobra.Command {
 	flags := &identityBootstrapFlags{}
 	cmd := &cobra.Command{
 		Use:   "bootstrap [<db-service-dir>] --login <login> --permission <permission>...",
-		Short: "Create a database's first administrator: a role, a user with a password, and the grant",
+		Short: "Create a database's first administrator: a role, a user, and the grant",
 		Long: `bootstrap creates a database's first administrator in one transaction: a
 role with the permissions --permission names, a user who signs in with
 --login and a password, and the grant of the role to the user. It refuses
@@ -95,6 +96,11 @@ characters, and is hashed with argon2id at the cost of --config, an
 identity config file, else at the runtime's default. The runner prints
 the role and the user it created, never the password or its hash.
 
+--no-password creates the administrator with no password and reads
+nothing from standard input. Use it when the project's APIs take no
+password (@userSessions({ passwords: false })): the project signs the
+person in itself, finds the user by --login, and issues their session.
+
 A permission is dotted segments of letters, digits, _ and -. The build
 writes each API's permission catalog beside its OpenAPI document
 (<schemas-root>/dist/api/<api>/permissions.json). When catalogs of APIs
@@ -106,6 +112,7 @@ the schemas it publishes at run time.
 Examples:
   superschematic identity bootstrap ./schemas/services/shop-db --login admin@example.com --permission identity --permission orders
   printf '%s\n' "$ADMIN_PASSWORD" | superschematic identity bootstrap ./schemas/services/shop-db --database-url "$SHOP_DB_URL" --login admin@example.com --name "Shop Admin" --role owner --permission identity
+  superschematic identity bootstrap ./schemas/services/shop-db --login admin@example.com --permission identity --no-password
   superschematic identity bootstrap --descriptor ./schemas/dist/types/go/shop-db/identity/shop-db.json --database-url sqlite:./shop.db --login admin@example.com --permission identity`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -120,6 +127,7 @@ Examples:
 	cmd.Flags().StringVar(&flags.role, "role", "admin", "the name of the role the administrator holds")
 	cmd.Flags().StringArrayVar(&flags.permissions, "permission", nil, "a permission the role carries, such as identity or orders.read (repeatable; at least one)")
 	cmd.Flags().StringVar(&flags.config, "config", "", "an identity config JSON file whose password.argon2 sets the hash's cost (default the runtime's)")
+	cmd.Flags().BoolVar(&flags.noPassword, "no-password", false, "create the administrator with no password, for APIs with @userSessions({ passwords: false })")
 	addNamingFlag(cmd, &flags.namingPath, "(default <db-service-dir>/../../superschematic.toml)")
 	_ = cmd.MarkFlagRequired("login")
 	_ = cmd.MarkFlagRequired("permission")
@@ -209,6 +217,9 @@ func bootstrapRunnerArgs(cmd *cobra.Command, flags *identityBootstrapFlags, desc
 		if cmd.Flags().Changed(f.name) {
 			args = append(args, "--"+f.name, f.value)
 		}
+	}
+	if flags.noPassword {
+		args = append(args, "--no-password")
 	}
 	for _, p := range flags.permissions {
 		args = append(args, "--permission", p)

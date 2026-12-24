@@ -1841,11 +1841,16 @@ link to sign in then uses; without it they use `identity_pages::SIGN_IN`.
 The acme shop names its `/sign-in`, so `/console/sign-in` is routed but
 linked from nowhere, and its staff sign out at `/console/sign-out`.
 `pages.identity: false` (`pages_identity = false`) turns the pages off.
-The build log says why a crate has no sign-up, or none of the pages:
+An API whose `@userSessions` has `passwords: false` has none of the pages,
+since they sign people in with a password; `signUp` there is refused. Name
+the app's sign-in page in `pages::Settings::sign_in`, and administer users
+with the API's `@userAdministration` operations. The build log says why a
+crate has no sign-up, or none of the pages:
 
 ```
   - topcoat: no sign-up page under /console: neither pages.identity.signUp nor the API's @userSessions({ register: true }) opens registration
   - topcoat: no sign-in, account, users or roles pages under /console: the pages of users are at /console/users, where the identity pages would be
+  - topcoat: no sign-in, account, users or roles pages under /console: they sign people in with a password, which this API's @userSessions({ passwords: false }) does not take
 ```
 
 The account page lists the caller's sessions (`listSessions`), each with

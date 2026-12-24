@@ -4450,6 +4450,11 @@ pub trait ResetIdentity: Send + Sync {
     async fn user_of_login(&self, login: &str) -> Option<String>;
     /// Sets the user's password.
     async fn reset_password(&self, user: &str, password: &str) -> Result<(), BoxError>;
+    /// Refuses for a service that takes no passwords, which has nothing to
+    /// reset.
+    fn require_passwords(&self) -> Result<(), BoxError> {
+        Ok(())
+    }
 }
 
 #[cfg(feature = "identity")]
@@ -4468,6 +4473,11 @@ impl ResetIdentity for crate::identity::Service {
             .await
             .map_err(|err| -> BoxError { err.to_string().into() })
     }
+
+    fn require_passwords(&self) -> Result<(), BoxError> {
+        crate::identity::Service::require_passwords(self)
+            .map_err(|err| -> BoxError { err.to_string().into() })
+    }
 }
 
 /// Password reset over a channel (D81, D153): `request` sends a code to
@@ -4475,8 +4485,9 @@ impl ResetIdentity for crate::identity::Service {
 /// the user's email channel identity; `complete` checks it and writes the
 /// new password, which ends every session of the user, and marks the
 /// address verified, since its owner proved they read it. `request`
-/// answers alike for a login that does not exist. The TypeScript runtime's
-/// `passwordReset`.
+/// answers alike for a login that does not exist. Over an identity service
+/// without passwords both fail, and `request` sends no code. The TypeScript
+/// runtime's `passwordReset`.
 pub struct PasswordReset {
     notifier: Notifier,
     identity: Arc<dyn ResetIdentity>,
@@ -4528,6 +4539,7 @@ impl PasswordReset {
     /// Sends a reset code to the login's address; nothing for a login that
     /// does not exist, alike.
     pub async fn request(&self, login: &str) -> Result<()> {
+        self.identity.require_passwords().map_err(failed)?;
         let Some(identity) = self.identity_of(login).await? else {
             return Ok(());
         };
@@ -4538,6 +4550,7 @@ impl PasswordReset {
 
     /// Checks the code and sets the password; answers whether it did.
     pub async fn complete(&self, login: &str, code: &str, password: &str) -> Result<bool> {
+        self.identity.require_passwords().map_err(failed)?;
         let Some(identity) = self.identity_of(login).await? else {
             return Ok(false);
         };

@@ -56,12 +56,18 @@ func lowerApp(ctx registry.PlatformContext) (registry.Lowered, error) {
 
 // portProbe is the health checks of an app that declares no readiness
 // path: a TCP connection to its port, as its startup probe on the startup
-// probe's schedule, Cloud Run's own check for a service that sets none,
-// and as its liveness probe (portLiveness). TCP is all such an app offers
-// to probe: its program, the project's serve, owns every route, so it
-// answers neither /readyz nor /healthz, and the entrypoint serves no route
-// of its own beside it. A TCP probe passes once the program listens,
-// whether or not it accepts, and whatever its pools reach.
+// probe's schedule, Cloud Run's own check for a service that sets none.
+// TCP is all such an app offers to probe: its program, the project's
+// serve, owns every route, so it answers neither /readyz nor /healthz, and
+// the entrypoint serves no route of its own beside it. A TCP probe passes
+// once the program listens, whether or not it accepts, and whatever its
+// pools reach.
+//
+// An app has no liveness probe. Cloud Run's liveness probe is an HTTP or a
+// gRPC request, never a TCP connection, which it takes as a startup probe
+// alone (https://docs.cloud.google.com/run/docs/configuring/healthchecks),
+// and an app declares no path to ask for one. An instance whose process
+// exits is replaced without it.
 func portProbe(container map[string]any) {
 	container["startupProbe"] = map[string]any{
 		"tcpSocket":        map[string]any{"port": containerPort},
@@ -69,17 +75,16 @@ func portProbe(container map[string]any) {
 		"timeoutSeconds":   startupTimeout,
 		"failureThreshold": startupFailures,
 	}
-	portLiveness(container)
 }
 
 // readinessProbe is the health checks of an app whose `@app` declares the
 // readiness path path (#654): a GET of path as its startup probe, on the
 // entrypoint's /readyz schedule, so an instance takes traffic once its
 // program says it is ready, and a revision whose program never does never
-// serves; and the TCP liveness probe of every app (portLiveness). The path
-// is no liveness check: a program may answer it with 503 while a database
-// it reaches is down, and Cloud Run would restart an instance that waits
-// for the database, which the entrypoint's /healthz answers 200 through.
+// serves; and no liveness probe, as any app (portProbe). The path is no
+// liveness check: a program may answer it with 503 while a database it
+// reaches is down, and Cloud Run would restart an instance that waits for
+// the database, which the entrypoint's /healthz answers 200 through.
 func readinessProbe(path string) func(container map[string]any) {
 	return func(container map[string]any) {
 		container["startupProbe"] = map[string]any{
@@ -88,18 +93,5 @@ func readinessProbe(path string) func(container map[string]any) {
 			"timeoutSeconds":   startupTimeout,
 			"failureThreshold": startupFailures,
 		}
-		portLiveness(container)
-	}
-}
-
-// portLiveness is an app's liveness probe: a TCP connection to its port
-// on a server's liveness schedule, so an instance that stops accepting
-// connections is restarted.
-func portLiveness(container map[string]any) {
-	container["livenessProbe"] = map[string]any{
-		"tcpSocket":        map[string]any{"port": containerPort},
-		"periodSeconds":    livenessPeriod,
-		"timeoutSeconds":   livenessTimeout,
-		"failureThreshold": livenessFailures,
 	}
 }

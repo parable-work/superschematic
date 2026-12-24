@@ -52,7 +52,7 @@ GO_BUILD_FLAGS := -trimpath -buildvcs=false
         gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check tailscale-schemas tailscale-schemas-check kubernetes-schemas kubernetes-schemas-check generic-schemas generic-schemas-check ts python rust rust-fast-dev rules-rust \
         link-check rules-archive rules-handler-archive dataplane-archive \
         versiongraph versiongraph-wasm versiongraph-scenarios versiongraph-scenarios-ts versiongraph-scenarios-rust \
-        versiongraph-scenarios-python docs cli-smoke example-migrations example-linked-pages scrub versions clean
+        versiongraph-scenarios-python docs cli-smoke example-migrations example-linked-pages example-support-desk example-workspace-sign-in scrub versions clean
 
 all: build test lint
 
@@ -588,6 +588,18 @@ example-migrations:
 # type-checks it with its web page, and runs its test on Bun.
 example-linked-pages:
 	examples/linked-pages/scripts/check.sh
+
+# examples/support-desk: generates the desk's server, SDK and UI package with
+# the core, builds its Vite site, and runs its tests on Bun, on databases of
+# their own on the Postgres SUPPORT_DESK_TEST_DATABASE_URL names.
+example-support-desk:
+	examples/support-desk/scripts/check.sh
+
+# examples/workspace-sign-in: generates the server with the core and signs
+# people in at a Google the tests play, on a database of their own on the
+# Postgres WORKSPACE_SIGN_IN_TEST_DATABASE_URL names.
+example-workspace-sign-in:
+	examples/workspace-sign-in/scripts/check.sh
 
 # The extraction scrub: the only allowed maintainer mentions are the license
 # holder, the GitHub org in module paths and publisher registrations, and the

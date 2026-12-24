@@ -163,6 +163,17 @@ func TestIdentityBootstrapPassesADescriptorThrough(t *testing.T) {
 	assert.Equal(t, []string{"bootstrap", "--descriptor", descriptor, "--login", "alice@example.com", "--role", "owner", "--permission", "identity"}, stub.args(t))
 }
 
+// TestIdentityBootstrapPassesNoPasswordThrough: --no-password is the
+// runner's, which then reads no password.
+func TestIdentityBootstrapPassesNoPasswordThrough(t *testing.T) {
+	stub := newStubRunner(t)
+	descriptor := filepath.Join(identityFixtureDir, userModelDB+".json")
+	run := runBootstrap(t, "", "--descriptor", descriptor, "--login", "alice@example.com", "--permission", "identity", "--no-password")
+	require.NoError(t, run.err, run.stderr)
+	args := stub.args(t)
+	assert.ElementsMatch(t, []string{"bootstrap", "--descriptor", descriptor, "--login", "alice@example.com", "--permission", "identity", "--no-password"}, args)
+}
+
 // TestIdentityBootstrapExitsWithTheRunnersStatus: a runner that refuses
 // has said why on standard error; bootstrap returns an *ExitError with its
 // status, which Exit exits with and prints nothing more for.

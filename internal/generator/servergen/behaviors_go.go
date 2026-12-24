@@ -51,14 +51,18 @@ type rulesDocker struct {
 // names every crate under crates/ a member. Cargo reads the manifest of
 // every member's path dependency, an optional one too, to load the
 // workspace: development mode's server (rules-dev's server feature, D117)
-// reaches the Rust http runtime and, through it, the schema runtime, and
-// runtime mode (rules-runtime) the Rust migration runner. The engine's
-// crates, and the schema reader and version graph they reached, went with
-// the engine (D103, #587).
+// reaches the Rust http runtime and, through it, the schema runtime,
+// runtime mode (rules-runtime) the Rust migration runner, and the jit
+// feature of rules-behaviors and rules-handler the data-plane compiler,
+// which reaches the schema runtime too. The engine's crates, and the schema
+// reader and version graph they reached, went with the engine (D103, #587).
+// TestEngineCratesAreTheWorkspacesPathDependencies holds the list to the
+// manifests.
 var engineCrates = []string{
 	"runtime/schema/rust",
 	"runtime/http/rust",
 	"runtime/migrate/rust",
+	"runtime/dataplane/rust",
 	"third_party/superscalar/Cargo.toml",
 	"third_party/superscalar/crates",
 }

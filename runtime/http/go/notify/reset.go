@@ -21,9 +21,21 @@ type ResetIdentity interface {
 // marks the address verified, since its owner proved they read it.
 // Request answers alike for a login that does not exist, so it tells no
 // one which do.
+//
+// An Identity with a RequirePasswords that refuses, a service without
+// passwords, has nothing to reset: both answer that refusal, and Request
+// sends no code.
 type PasswordReset struct {
 	Notifier *Notifier
 	Identity ResetIdentity
+}
+
+// requirePasswords is the refusal of an Identity that takes no passwords.
+func (p PasswordReset) requirePasswords() error {
+	if i, ok := p.Identity.(interface{ RequirePasswords() error }); ok {
+		return i.RequirePasswords()
+	}
+	return nil
 }
 
 // identityOf is the email identity of the user login names, made
@@ -56,6 +68,9 @@ func (p PasswordReset) identityOf(ctx context.Context, login string) (row, bool,
 
 // Request sends a reset code to the login's address.
 func (p PasswordReset) Request(ctx context.Context, login string) error {
+	if err := p.requirePasswords(); err != nil {
+		return err
+	}
 	identity, ok, err := p.identityOf(ctx, login)
 	if err != nil || !ok {
 		return err
@@ -66,6 +81,9 @@ func (p PasswordReset) Request(ctx context.Context, login string) error {
 // Complete checks code for login and sets password, and reports whether
 // it did.
 func (p PasswordReset) Complete(ctx context.Context, login, code, password string) (bool, error) {
+	if err := p.requirePasswords(); err != nil {
+		return false, err
+	}
 	n := p.Notifier
 	identity, ok, err := p.identityOf(ctx, login)
 	if err != nil || !ok {

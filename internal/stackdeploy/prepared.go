@@ -438,6 +438,11 @@ func (p *Prepared) build(ctx context.Context, s *session, src *Sources, envs []*
 			}
 		}
 	}
+	if missing, err := src.missingSources(p.Stack, slices.Collect(maps.Values(images))); err != nil {
+		return err
+	} else if missing != nil {
+		return &MissingSourcesError{Missing: missing}
+	}
 	// The contexts come first, as a deploy writes them before it builds
 	// a site or a bundle, whose output may lie in the repository.
 	for _, name := range slices.Sorted(maps.Keys(images)) {

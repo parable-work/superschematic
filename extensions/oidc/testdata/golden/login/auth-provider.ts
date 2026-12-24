@@ -37,10 +37,14 @@ export function oidcConfigFromEnv(
 ): OidcVerifierOptions {
   const envScopes = env.OIDC_SCOPES?.split(/[\s,]+/u).map(s => s.trim()).filter(Boolean);
   const envWorkspaces = env.OIDC_ALLOWED_WORKSPACES?.split(',').map(s => s.trim()).filter(Boolean);
+  const envAlgorithms = env.OIDC_ALGORITHMS?.split(/[\s,]+/u).filter(Boolean);
+  const envDiscovery = env.OIDC_DISCOVERY?.trim();
   return {
     issuerUrl: env.OIDC_ISSUER_URL?.trim() || OIDC_CONFIG.issuerUrl,
     jwksUrl: env.OIDC_JWKS_URL?.trim() || OIDC_CONFIG.jwksUrl || undefined,
     clientId: env.OIDC_CLIENT_ID?.trim() || OIDC_CONFIG.clientId,
+    algorithms: envAlgorithms && envAlgorithms.length > 0 ? envAlgorithms : undefined,
+    discovery: envDiscovery ? envDiscovery === 'true' : undefined,
     clientSecret: env.OIDC_CLIENT_SECRET?.trim() || undefined,
     redirectUri: env.OIDC_REDIRECT_URI?.trim() || undefined,
     sessionSecret: env.OIDC_SESSION_SECRET?.trim() || undefined,

@@ -1,6 +1,6 @@
 ---
 title: OpenID Connect sign-in (oidc)
-description: Accept ES256 access tokens from an OpenID Connect / OAuth 2.1 issuer, and sign a browser in through backend-for-frontend routes that keep the tokens in an encrypted HTTP-only cookie, in TypeScript and Rust servers.
+description: Accept ES256 or RS256 access tokens from an OpenID Connect / OAuth 2.1 issuer, sign a browser in through backend-for-frontend routes that keep the tokens in an encrypted HTTP-only cookie, or sign people in with Google and keep the built-in sessions, in TypeScript and Rust servers.
 sidebar:
   order: 4.65
 ---
@@ -13,10 +13,17 @@ for them; with `users = "login"` each one is a row of the project's `User`
 table, created at their first sign-in ([below](#keep-the-users-in-your-database),
 #1323), and with `users = "directory"` one the issuer's directory creates,
 by SCIM 2.0 or by a job of yours
-([below](#sync-the-issuers-directory)). It has three parts:
+([below](#sync-the-issuers-directory)).
 
-- a token verifier that checks an ES256 JWT against the issuer's JWKS,
-  locally, and turns its claims into the request's `Principal`;
+To sign people in with Google Workspace or Okta and keep superschematic's
+own sessions, roles and API keys, you need the runtime's sign-in routes and
+not this provider: go to
+[Sign in with Google and keep the built-in sessions](#sign-in-with-google-and-keep-the-built-in-sessions).
+
+The provider has three parts:
+
+- a token verifier that checks an ES256 or RS256 JWT against the issuer's
+  JWKS, locally, and turns its claims into the request's `Principal`;
 - backend-for-frontend (BFF) routes, `/login`, `/callback`, `/refresh`,
   `/logout` and `/me`, which run the Authorization Code flow with PKCE
   `S256` and keep the tokens in an AES-256-GCM encrypted HTTP-only cookie;
@@ -32,12 +39,14 @@ Cloudflare Workers and workerd (`scripts/workers-check.mjs` checks both).
 
 | Built | Not built yet |
 | --- | --- |
-| `[extension.oidc]` in `superschematic.toml`, decoded strictly | discovery of the issuer's endpoints from `/.well-known/openid-configuration`: the runtimes call fixed paths under the issuer (below) |
-| ES256 access-token and ID-token verification against the issuer's JWKS, in TypeScript and Rust | an algorithm other than ES256 |
-| the BFF routes and the encrypted session cookie, in TypeScript (Hono) and Rust (Axum) | a Go OIDC verifier: a Go server renders through the provider but checks no token (below) |
-| `users = "login"`: a local user for each person the issuer signs in, on Postgres, SQLite and D1, in TypeScript and Rust | API keys, and OAuth for MCP clients, for users the issuer signs in |
-| `users = "directory"`: users and teams the issuer's directory keeps, by SCIM 2.0 routes and a `syncDirectory` function, on the same databases and languages | roles granted in your database added to the token's permissions |
-| a generated `auth-provider.ts` and `src/auth_provider.rs` per API package, and the OpenAPI document's security schemes | mounting: your entrypoint wires the authenticator and mounts the routes |
+| `[extension.oidc]` in `superschematic.toml`, decoded strictly | an algorithm other than ES256 and RS256 |
+| ES256 and RS256 access-token and ID-token verification against the issuer's JWKS, in TypeScript and Rust | a Go OIDC verifier: a Go server renders through the provider but checks no token (below) |
+| discovery of the issuer's endpoints from `/.well-known/openid-configuration`, with `discovery = true` | API keys, and OAuth for MCP clients, for users this provider signs in |
+| the BFF routes and the encrypted session cookie, in TypeScript (Hono) and Rust (Axum) | roles granted in your database added to the token's permissions |
+| sign-in routes that start a built-in session, for a project that does not select this provider, with a preset for Google ([below](#sign-in-with-google-and-keep-the-built-in-sessions)) | those routes in a server a stack generates |
+| `users = "login"`: a local user for each person the issuer signs in, on Postgres, SQLite and D1, in TypeScript and Rust | mounting: your entrypoint wires the authenticator and mounts the routes |
+| `users = "directory"`: users and teams the issuer's directory keeps, by SCIM 2.0 routes and a `syncDirectory` function, on the same databases and languages | |
+| a generated `auth-provider.ts` and `src/auth_provider.rs` per API package, and the OpenAPI document's security schemes | |
 
 ## 1. Enable oidc in `superschematic.toml`
 
@@ -45,7 +54,8 @@ Set the naming file's
 [`auth_provider`](/superschematic/reference/naming/#auth_provider) to
 `"oidc"` and configure `[extension.oidc]`. A key the extension does not
 know, a URL that is not `http://` or `https://`, an empty or duplicated
-scope, or a negative leeway fails config loading.
+scope, an algorithm that is not supported, or a negative leeway fails config
+loading.
 
 ```toml
 auth_provider = "oidc"
@@ -61,8 +71,10 @@ role_permission_prefix = "role:"
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `issuer_url` | `""` | The expected `iss` claim and the base of the issuer's endpoints. A trailing `/` is trimmed. |
-| `jwks_url` | `<issuer_url>/jwks` | The JWKS the verifier fetches signing keys from. |
+| `jwks_url` | `<issuer_url>/jwks`, or the discovery document's | The JWKS the verifier fetches signing keys from. Set, it wins over the discovery document's. |
 | `client_id` | `""` | The OAuth client; every token's `aud` must include it. |
+| `algorithms` | `["ES256"]` | The algorithms a token may be signed with: `ES256`, `RS256` or both. |
+| `discovery` | `false` | Reads the issuer's endpoints from `<issuer_url>/.well-known/openid-configuration` in place of the fixed paths ([below](#what-the-issuer-must-serve)). The issuer URL must be `https`, or `http` on `localhost`, `127.0.0.1` or `[::1]`. |
 | `scopes` | `["openid", "profile", "email"]` | The scopes `/login` asks for. |
 | `leeway_seconds` | `60` | Clock skew allowed on `exp`, `nbf` and `iat`. |
 | `allowed_workspaces` | `[]` | When non-empty, a token must carry a `workspace_slug` (or `tenant`) or `workspace_id` claim in the list, else the request is refused 403. |
@@ -79,19 +91,29 @@ the issuer, client and secrets without a rebuild.
 
 ### What the issuer must serve
 
-The runtimes call these paths under `issuer_url` and nothing else:
+Without `discovery`, the runtimes call these paths under `issuer_url` and
+nothing else:
 
 | Path | Used by |
 | --- | --- |
-| `/jwks` (or `jwks_url`) | the verifier, for the ES256 public keys (`kty: EC`, `crv: P-256`) by `kid` |
+| `/jwks` (or `jwks_url`) | the verifier, for the public keys by `kid`: `kty: EC`, `crv: P-256` for ES256, and `kty: RSA` of at least 2048 bits for RS256 |
 | `/authorize` | `/login`'s redirect |
 | `/token` | `/callback` (`authorization_code`) and `/refresh` and `/me` (`refresh_token`), form-encoded; with a client secret, as HTTP Basic |
 | `/revoke` | `/logout`, best effort, with `token_type_hint=refresh_token` |
 
+With `discovery = true` they call the document's `jwks_uri`,
+`authorization_endpoint`, `token_endpoint` and `revocation_endpoint`
+instead. The last is optional: without it, `/logout` revokes nothing. The
+document's `issuer` must be `issuer_url` exactly, and each endpoint `https`,
+unless the issuer itself is on `http://localhost`. The document is kept for
+an hour. While it cannot be fetched again, the last one serves for up to a
+day; with none, a request that needs it is a 503.
+
 ### What a token must carry
 
-The verifier reads a compact JWS whose header has `alg: ES256` and a `kid`
-the JWKS holds. An access token's `typ` must be `at+jwt` or
+The verifier reads a compact JWS whose header has one of the `algorithms`
+as `alg` and a `kid` the JWKS holds. The key must be of that algorithm's
+type, and its own `alg` and `use`, when it has them, must agree. An access token's `typ` must be `at+jwt` or
 `application/at+jwt`; an ID token's must be `JWT` or absent. It then checks `iss`
 against `issuer_url`, `aud` against `client_id`, and `exp`, `nbf` and `iat`
 within the leeway, and requires `sub`. Each failure is a 401 naming the
@@ -135,7 +157,7 @@ that serves the user model's routes.
 
 | Export | What it does |
 | --- | --- |
-| `oidcConfigFromEnv(env, overrides)` | `OIDC_CONFIG` with `OIDC_ISSUER_URL`, `OIDC_JWKS_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`, `OIDC_SESSION_SECRET`, `OIDC_SCOPES` (space- or comma-separated) and `OIDC_ALLOWED_WORKSPACES` (comma-separated) from `env` laid over it, then `overrides` |
+| `oidcConfigFromEnv(env, overrides)` | `OIDC_CONFIG` with `OIDC_ISSUER_URL`, `OIDC_JWKS_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`, `OIDC_SESSION_SECRET`, `OIDC_SCOPES` and `OIDC_ALGORITHMS` (space- or comma-separated), `OIDC_ALLOWED_WORKSPACES` (comma-separated) and `OIDC_DISCOVERY` (`true` is on, any other value off) from `env` laid over it, then `overrides` |
 | `createConfiguredOidcAuthenticator(options)` | an `Authenticator` over `OIDC_CONFIG` and `options` |
 | `createConfiguredOidcAuthRoutes(options)` | the BFF routes as a Hono app |
 | `createOidcVerifier(options)` | an `OidcTokenVerifier` |
@@ -440,10 +462,10 @@ be at least 16 characters; its SHA-256 is the AES-256-GCM key.
 
 | Route | What it does |
 | --- | --- |
-| `GET /login` | makes a state, a nonce and a PKCE verifier, seals them in the `<cookie>_tx` cookie for ten minutes, and redirects 302 to `<issuer>/authorize` with `code_challenge_method=S256`. A `return_to` (or `returnTo`) query parameter that is a path on this origin is where `/callback` sends the browser; any other is replaced by `/` |
-| `GET /callback` | checks the state against the transaction cookie, exchanges the code at `<issuer>/token`, verifies the access token and the ID token's nonce, seals `{accessToken, refreshToken, idToken, expiresAt}` in the session cookie, and redirects to the `return_to`. An `error` from the issuer, or a missing or stale state, is a 400 JSON error |
+| `GET /login` | makes a state, a nonce and a PKCE verifier, seals them in the `<cookie>_tx` cookie for ten minutes, and redirects 302 to the authorization endpoint with `code_challenge_method=S256`. A `return_to` (or `returnTo`) query parameter that is a path on this origin is where `/callback` sends the browser; any other is replaced by `/` |
+| `GET /callback` | checks the state against the transaction cookie, exchanges the code at the token endpoint, verifies the access token and the ID token's nonce, seals `{accessToken, refreshToken, idToken, expiresAt}` in the session cookie, and redirects to the `return_to`. An `error` from the issuer, or a missing or stale state, is a 400 JSON error |
 | `POST /refresh` | exchanges the session's refresh token and rewrites the cookie with the rotated tokens |
-| `POST /logout` | revokes the refresh token at `<issuer>/revoke`, ignoring a failure, and clears the cookie |
+| `POST /logout` | revokes the refresh token at the revocation endpoint, if there is one, ignoring a failure, and clears the cookie |
 | `GET /me` | `{authenticated: true, user}` from a Bearer token or the session, refreshing an expired session's access token once; else 401 `{authenticated: false}` |
 
 `/me`'s `user` holds `sub`, `email`, `name`, `workspaceId`,
@@ -451,7 +473,220 @@ be at least 16 characters; its SHA-256 is the AES-256-GCM key.
 `HttpOnly`, `SameSite=Lax`, on path `/`; the session cookie lives 30 days.
 They are `Secure` unless the redirect URI is `http://localhost` or
 `http://127.0.0.1`, which `cookieSecure` (`cookie_secure` in Rust)
-overrides.
+overrides. With `discovery`, a route that needs the document while it cannot
+be read answers 503 and leaves the session as it was.
+
+## Sign in with Google and keep the built-in sessions
+
+There are two ways to let an outside issuer sign people in. Choose by who
+your API's sessions and permissions belong to:
+
+| | `auth_provider = "oidc"` | The sign-in routes of this section |
+| --- | --- | --- |
+| What a request carries | the issuer's access token, as a Bearer token or in the session cookie | your own session cookie, or an API key |
+| The access token must be | a JWT for your client, `typ: at+jwt` | anything: it is neither read nor kept |
+| Permissions come from | the token's claims | the roles in your database |
+| API keys, and OAuth for MCP clients | no | yes |
+| Signing out, or disabling a user | the issuer's token stays good until it expires; with `users` set, a disabled user is refused at once | ends the session at once |
+| Fits | an issuer of your own that puts permissions in its tokens | Google Workspace, Okta, or any issuer that you need only to say who a person is |
+
+Google's documentation describes its access tokens as tokens to send to
+Google's APIs, and promises no JWT for your API, so Google takes the second
+way.
+
+The sign-in routes work in a project that keeps the default auth provider
+and [the built-in users and sessions](/superschematic/guides/users-and-sessions/).
+Leave `auth_provider` unset: `[extension.oidc]` and the `OIDC_*` variables do
+not configure these routes, and the options in your entrypoint do. In a server
+that a [stack](/superschematic/guides/stacks/) generates, two manual routes
+of the API [hand their requests to these](#mount-them-in-a-typescript-server).
+
+These routes are tested against an issuer the tests play. They have not been
+run against Google, Okta or Entra.
+
+### Register the client
+
+In the Google Cloud console, create an OAuth client of type "Web
+application" and add the URL of your callback as an authorized redirect
+URI, such as `https://app.example.com/auth/google/callback`. Google compares
+it exactly, takes no wildcard and no fragment, and asks for `https`, except
+on localhost. Register `http://localhost:3000/auth/google/callback` too if
+you sign in on your machine. For Google Workspace alone, set the consent
+screen's audience to internal; keep `allowedDomains` as well, which is your
+server's own check.
+
+### Declare the routes
+
+```ts
+@userSessions({ passwords: false, apiKeys: true, oauth: true })
+```
+
+on the API's operations keeps the session, API key and MCP OAuth routes and
+serves no route that takes a password. See
+[Users and sessions](/superschematic/guides/users-and-sessions/).
+
+### Mount them in a TypeScript server
+
+```ts
+import { createOidcSignInRoutes, googleOidc } from '@superschematic/http-runtime/oidc';
+
+const identity = identityService({ store, config });
+
+app.route('/auth/google', createOidcSignInRoutes({
+  ...googleOidc({
+    clientId: process.env.GOOGLE_CLIENT_ID!,
+    clientSecret: process.env.GOOGLE_CLIENT_SECRET!,
+    redirectUri: 'https://app.example.com/auth/google/callback',
+    allowedDomains: ['example.com'],
+  }),
+  sessionSecret: process.env.SIGN_IN_SECRET!,
+  identity,
+}));
+app.route('/', buildRouter(implementations, { identity }));
+```
+
+`identityService` and `buildRouter` are the API package's, and `identity` is
+one service, given to both. `sessionSecret` seals the cookie of a login in
+progress: make one with `openssl rand -base64 48`, and give every instance
+the same. The path is yours, as long as the redirect URI is the callback's
+public URL and no route of the API has it.
+
+Point your sign-in button at `/auth/google/login?return_to=/reports`.
+
+The server a stack generates mounts the API's own routes alone, so declare
+the two there and hand each to these:
+
+```ts
+@rest(HttpMethod.GET, "auth/google/login")
+@publicRoute
+@rateLimit({ requestsPerMinute: 30 })
+@manualRouteRegistration
+startSignIn(): string {
+  throw new Error("schema declaration only");
+}
+```
+
+```ts
+export const createManualRoutes: ManualRoutesConstructor = deps => {
+  const routes = new Hono().route('/api/auth/google', createOidcSignInRoutes({ /* as above */ }));
+  return { startSignIn: c => routes.fetch(c.req.raw), finishSignIn: c => routes.fetch(c.req.raw) };
+};
+```
+
+[`examples/workspace-sign-in`](https://github.com/parable-work/superschematic/tree/main/examples/workspace-sign-in)
+is a whole project that does so, with its tests.
+
+| Route | What it does |
+| --- | --- |
+| `GET /login` | makes a state, a nonce and a PKCE verifier, seals them in the `oidc_session_tx` cookie for ten minutes, and redirects 302 to the issuer. A `return_to` that is a path on this origin is where `/callback` sends the browser; any other is replaced by `/` |
+| `GET /callback` | checks the state against the cookie, exchanges the code, verifies the ID token, decides the user, starts a session of the identity service, sets its session cookie, and redirects to the `return_to` |
+
+The ID token must have a signature of an accepted algorithm by a key of the
+issuer's, its `iss`, your client in `aud`, the login's nonce, `exp` and
+`iat`. `azp` must be your client when the token has one, and a token with
+several audiences must have one. From then on the session is the service's
+own: its lifetime, its `me` and `logout`, and the list of a user's sessions
+are the built-in ones. Signing out ends it, and does not sign the person out
+of Google. Leave the session cookie's `sameSite` at `Lax`: with `Strict` the
+browser holds the cookie back on the page it reaches from Google.
+
+### Decide the user
+
+The ID token must have an `email` and an `email_verified` of the boolean
+`true`. Then:
+
+1. `allowedDomains` holds the account to your domains. For Google it is
+   checked against the token's `hd` claim, the Workspace domain, and an
+   account with no `hd` is refused: Google documents that the domain of an
+   address alone does not show that the organization manages the account. For
+   another issuer it is checked against the domain of the address. A
+   subdomain is a domain of its own.
+2. `resolveUser(claims)` answers the id of the user, or `null` to refuse
+   them. Without it, the user is the one whose login is the address, and
+   nobody is created.
+
+Google signs in anyone with an account, so the routes refuse to build for it
+with neither.
+
+`superschematic identity bootstrap` makes
+[the first user](/superschematic/guides/users-and-sessions/). To create each
+person of the domain at their first sign-in, say so in `resolveUser`:
+
+```ts
+resolveUser: async ({ email, name }) => {
+  const known = await identity.userOfLogin(email);
+  if (known) return known;
+  // An empty hash is a user no password signs in.
+  const user = await identity.store.createUser({ login: email, name: name ?? email, passwordHash: '', at: new Date() });
+  return user.id;
+},
+```
+
+A new user has no role until someone grants one. Google asks an app to know
+an account by `sub`, which never changes, and not by the address, which may.
+Finding users by address fits a Workspace whose administrators decide who
+has which address. Otherwise keep `claims.sub` in a table of yours and look
+the user up by it.
+
+### What a refusal answers
+
+A refusal is JSON, `{ error, error_description }`, and no session starts:
+
+| Status and `error` | When |
+| --- | --- |
+| 400 `invalid_request`, `invalid_state` | the state or the code is missing, or the state is stale or another login's |
+| 400 `authorization_failed` | the issuer answered an error, as when the person cancels |
+| 401 `authentication_failed` | the code was not exchanged, or the ID token does not verify |
+| 403 `access_denied` | no verified address, a domain that is not allowed, no user, or a user who is disabled or waits for approval |
+| 503 `service_unavailable` | the discovery document or the JWKS cannot be read |
+
+### In a Rust server
+
+```rust
+use superschematic_http_runtime::oidc::{
+    google_oidc, oidc_sign_in_router, GoogleOidc, IdentitySessions, OidcSignInFlow, ReqwestOidcTokenClient,
+};
+
+let mut google = google_oidc(GoogleOidc {
+    client_id,
+    client_secret,
+    redirect_uri: "https://app.example.com/auth/google/callback".to_string(),
+    allowed_domains: Some(vec!["example.com".to_string()]),
+});
+google.oidc.session_secret = Some(sign_in_secret);
+
+// service is the Arc<identity::Service> your IdentityAuthenticator has.
+let client = Arc::new(ReqwestOidcTokenClient::new(None)?);
+let flow = OidcSignInFlow::new(google, Arc::new(IdentitySessions(service)), None, client)?;
+let app = app.nest("/auth/google", oidc_sign_in_router(Arc::new(flow)));
+```
+
+It needs the features `server`, `identity` and `http-client`. The third
+argument is an `OidcUserResolver`, `resolveUser`'s counterpart. An identity
+service of your own implements `OidcSessions`.
+
+### Another issuer
+
+In place of the preset, give the options it sets:
+
+```ts
+createOidcSignInRoutes({
+  issuerUrl: 'https://example.okta.com',
+  discovery: true,
+  algorithms: ['RS256'],
+  clientId, clientSecret, redirectUri, sessionSecret,
+  scopes: ['openid', 'email', 'profile'],
+  allowedDomains: ['example.com'],
+  identity,
+})
+```
+
+The issuer must put `email` and `email_verified` in the ID token. Okta
+documents both for the `email` scope. Microsoft Entra ID documents no
+`email_verified` among its ID token's claims, so its sign-ins are refused
+unless your tenant adds one that is the boolean `true`. An issuer whose
+`iss` ends in `/` does not verify, since the trailing `/` of `issuerUrl` is
+trimmed.
 
 ## 6. The Perceptions client
 

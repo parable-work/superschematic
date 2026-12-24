@@ -181,6 +181,7 @@ superschematic-identity version
 | `--database-url` | `$DATABASE_URL` | a `postgres://` or `postgresql://` URL is Postgres; a `sqlite:` URL, a `file:` URI or a path is SQLite, which must exist |
 | `--dialect` | the URL's | `postgres` or `sqlite` |
 | `--config` | the runtime's cost | an identity config file; its `password.argon2` sets the hash's cost |
+| `--no-password` | off | create the administrator with no password and read no standard input, for a project that signs people in with `Service.IssueSession`; `--config` is refused beside it |
 
 The password is read from standard input, never from a flag or the
 environment: at a terminal it is asked for twice with the echo off,

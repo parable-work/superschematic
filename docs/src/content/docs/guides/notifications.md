@@ -409,7 +409,9 @@ sends a six-digit code to it, and a reply with the code, or
 `confirmIdentity`, verifies it. `passwordReset({ notifier, orm, identity })`
 sends a reset code to the address the login names, through the email
 adapter, and `complete` sets the new password with the identity service's
-`resetPassword`, which ends every session, and verifies the address.
+`resetPassword`, which ends every session, and verifies the address. Over
+a service [without passwords](/superschematic/guides/users-and-sessions/#serve-sessions-without-passwords)
+both are 403 and no code is sent.
 
 ### A login's email address
 

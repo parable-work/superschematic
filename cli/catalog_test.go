@@ -38,6 +38,15 @@ func TestCatalogCommand(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "# Capability map\n")
 
+	out, err = runCommandWith(t, nil, "catalog", "runtime")
+	require.NoError(t, err)
+	assert.Contains(t, out, "# Runtime helpers: TypeScript\n")
+	out, err = runCommandWith(t, nil, "catalog", "runtime", "--language", "go")
+	require.NoError(t, err)
+	assert.Contains(t, out, "# Runtime helpers: Go\n")
+	_, err = runCommandWith(t, nil, "catalog", "scalars", "--language", "go")
+	assert.ErrorContains(t, err, "--language goes with catalog runtime")
+
 	_, err = runCommandWith(t, nil, "catalog", "everything")
 	require.ErrorContains(t, err, `no catalog named "everything"`)
 }
