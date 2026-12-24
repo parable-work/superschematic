@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/parable-work/superschematic/runtime/http/go/apperror"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 )
 
@@ -38,11 +37,18 @@ func (h *Routes) Mount(r chi.Router, prefix string) {
 	r.Post(prefix+"/{request}/drain", h.HandleDrain)
 }
 
-func (h *Routes) actorID(r *http.Request) *string {
+func (h *Routes) operations() Operations {
+	return Operations{Executor: h.Executor, RootType: h.RootType}
+}
+
+func (h *Routes) actorID(r *http.Request) string {
 	if h.ActorID == nil {
-		return nil
+		return ""
 	}
-	return h.ActorID(r)
+	if id := h.ActorID(r); id != nil {
+		return *id
+	}
+	return ""
 }
 
 // HandleSubmit handles POST /erasure/<root> returning 202 Accepted on submission
@@ -53,36 +59,20 @@ func (h *Routes) HandleSubmit(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, "bad_request", "invalid JSON request body")
 		return
 	}
-	if in.RequestID == "" || in.RootID == "" {
-		writeProblem(w, http.StatusBadRequest, "bad_request", "requestId and rootId are required")
-		return
-	}
-	req, _, err := h.Executor.Submit(r.Context(), in.RequestID, RootRef{RootType: h.RootType, RootID: in.RootID}, h.actorID(r), in.MediatingActor)
-	if err != nil {
-		writeErasureError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusAccepted, req)
+	req, err := h.operations().Submit(r.Context(), in, h.actorID(r))
+	writeAnswer(w, http.StatusAccepted, req, err)
 }
 
 // HandleStatus handles GET /erasure/<root>/{request}.
 func (h *Routes) HandleStatus(w http.ResponseWriter, r *http.Request) {
-	req, err := h.Executor.Status(r.Context(), chi.URLParam(r, "request"))
-	if err != nil {
-		writeErasureError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, req)
+	req, err := h.operations().Status(r.Context(), chi.URLParam(r, "request"))
+	writeAnswer(w, http.StatusOK, req, err)
 }
 
 // HandleInventory handles GET /erasure/<root>/{request}/inventory.
 func (h *Routes) HandleInventory(w http.ResponseWriter, r *http.Request) {
-	inv, err := h.Executor.Inventory(r.Context(), chi.URLParam(r, "request"))
-	if err != nil {
-		writeErasureError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, inv)
+	inv, err := h.operations().Inventory(r.Context(), chi.URLParam(r, "request"))
+	writeAnswer(w, http.StatusOK, inv, err)
 }
 
 // HandleApprove handles POST /erasure/<root>/{request}/approve.
@@ -92,39 +82,27 @@ func (h *Routes) HandleApprove(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, "bad_request", "invalid JSON request body")
 		return
 	}
-	if in.InventoryDigest == "" {
-		writeProblem(w, http.StatusBadRequest, "bad_request", "inventoryDigest is required")
-		return
-	}
-	req, err := h.Executor.Approve(r.Context(), chi.URLParam(r, "request"), in.InventoryDigest, h.actorID(r))
-	if err != nil {
-		writeErasureError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, req)
+	req, err := h.operations().Approve(r.Context(), chi.URLParam(r, "request"), in, h.actorID(r))
+	writeAnswer(w, http.StatusOK, req, err)
 }
 
 // HandleAbort handles POST /erasure/<root>/{request}/abort.
 func (h *Routes) HandleAbort(w http.ResponseWriter, r *http.Request) {
-	req, err := h.Executor.Abort(r.Context(), chi.URLParam(r, "request"))
-	if err != nil {
-		writeErasureError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, req)
+	req, err := h.operations().Abort(r.Context(), chi.URLParam(r, "request"))
+	writeAnswer(w, http.StatusOK, req, err)
 }
 
 // HandleDrain handles POST /erasure/<root>/{request}/drain.
 func (h *Routes) HandleDrain(w http.ResponseWriter, r *http.Request) {
-	res, err := h.Executor.AdvanceAll(r.Context(), chi.URLParam(r, "request"))
+	req, err := h.operations().Drain(r.Context(), chi.URLParam(r, "request"))
+	writeAnswer(w, http.StatusOK, req, err)
+}
+
+func writeAnswer(w http.ResponseWriter, status int, v any, err error) {
 	if err != nil {
 		writeErasureError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res.Request)
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
 	response.JSON(w, status, v)
 }
 
@@ -145,6 +123,3 @@ func writeProblem(w http.ResponseWriter, status int, code, detail string) {
 		"detail": detail,
 	})
 }
-
-// Ensure apperror is referenced.
-var _ = (*apperror.AppError)(nil)

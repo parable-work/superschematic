@@ -509,6 +509,10 @@ type APIOutput struct {
 	AccessGrantEndpoints []EndpointInfo
 	// ErasureEndpoints are the operations of the API's @erasureOperations sets (#926).
 	ErasureEndpoints []EndpointInfo
+	// Erasure is what the erasure service those routes run through is built
+	// on: nil for an API with no erasure operation, and for one generated
+	// without its database's schema.
+	Erasure *sqlutil.Erasure
 
 	// TriageEndpoints are the operations of the API's @triageOperations set
 	// (#746), which triage.go serves through Config.Inbound:
@@ -1367,6 +1371,19 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 			return nil, fmt.Errorf("apigen: %s: %w", schema.Name, err)
 		}
 		output.Moderation = moderation
+	}
+
+	// The erasure operations run through a service over them too (#926).
+	if operations := erasureOperations(output.Endpoints); len(operations) > 0 {
+		db := operations[0].Database
+		if output.Deps.Database == "" {
+			output.Deps = DepsInfo{Database: db, ORMModule: opts.Naming.GoORMModule(db), Rules: DeclaresTableBehaviors(opts.Dependencies[db])}
+		}
+		erasure, err := sqlutil.ErasureOf(opts.Dependencies[db], operations)
+		if err != nil {
+			return nil, fmt.Errorf("apigen: %s: %w", schema.Name, err)
+		}
+		output.Erasure = erasure
 	}
 
 	output.populateTenancy(schema, opts)

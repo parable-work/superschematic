@@ -184,6 +184,7 @@ export type {
   ErasureRootRef,
   ErasureStage,
   ErasureStoreKind,
+  ErasureTableHop,
   ErasureTablePlan,
   KeysChunkPayload,
   LeaseStore,
@@ -195,6 +196,8 @@ export type {
   StepResult,
   WorkLease,
 } from './erasure.js';
+export { PostgresErasureStore } from './erasure-postgres.js';
+export type { ErasureTables } from './erasure-postgres.js';
 export {
   DEFAULT_IFC_UNIVERSE,
   FlowState,

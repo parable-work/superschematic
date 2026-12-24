@@ -361,6 +361,14 @@ func run(logger *zap.Logger) error {
 {{- if .Importers }}
 {{- template "importers" . }}
 {{- end }}
+{{- if .Erasure }}
+	// The service its erasure operations run through (#926), with what the
+	// implementation's New sets of it.
+	{{ .Var }}Erasure, err := {{ .Package }}.NewErasure({{ .Database.Var }}SQL, {{ .Var }}Implementations.Erasure)
+	if err != nil {
+		return fmt.Errorf("the erasures of {{ .Service }}: %w", err)
+	}
+{{- end }}
 	{{ .Var }}Router := chi.NewRouter()
 {{- if not .Public }}
 	{{ .Var }}Router.Use(runtimemiddleware.Logger({{ .Var }}Logger, {{ .Package }}.ContextWithLogger))
@@ -390,6 +398,9 @@ func run(logger *zap.Logger) error {
 		// The service its moderation operations run through (#931), with
 		// what the implementation's New sets of it.
 		Moderation: {{ .Package }}.NewModeration({{ .Database.Var }}, {{ .Database.Var }}SQL, {{ if .Identity }}{{ .ConfigDB.Var }}IdentityStore, {{ end }}logger, {{ .Var }}Implementations.Moderation),
+{{- end }}
+{{- if .Erasure }}
+		Erasure: {{ .Var }}Erasure,
 {{- end }}
 {{- if .Importers }}
 		// The starts and the cancels of its imports (#820).

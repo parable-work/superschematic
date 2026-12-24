@@ -106,6 +106,11 @@ type DepsInfo struct {
 	// @moderationOperations (#931) runs on, which SetDeps reads from
 	// Database's schema: nil for an API with none.
 	Moderation *sqlutil.Moderation
+
+	// Erasure is what the erasure service of the API's @erasureOperations
+	// (#926) runs on, which SetDeps reads from Database's schema: nil for
+	// an API with none.
+	Erasure *sqlutil.Erasure
 }
 
 // DatabaseTypesCrateIdent is DatabaseTypesCrate as Rust source spells it.
@@ -766,6 +771,9 @@ func (o *APIOutput) NewSignature() string {
 	}
 	if o.HasModerationOperations() {
 		params = append(params, "moderation: Arc<dyn crate::runtime::moderation::ModerationHandler>")
+	}
+	if o.HasErasureOperations() {
+		params = append(params, "erasure: Arc<dyn crate::runtime::erasure::ErasureHandler>")
 	}
 	return rustFn("    ", "pub fn new", params, "Self")
 }

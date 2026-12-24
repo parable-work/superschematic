@@ -13,10 +13,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use aws_lc_rs::digest;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
+use crate::auth::Principal;
 use crate::error::ApiError;
+use crate::moderation::format_rfc3339;
+use crate::uuid62::{parse_uuid, uuid_to_base62};
 
 /// SQLSTATE raised by the generated Postgres erasure fence triggers.
 pub const ERASURE_FENCED_SQLSTATE: &str = "SSE01";
@@ -267,13 +271,26 @@ pub struct WorkLease {
     pub expires_at_ms: u64,
 }
 
+/// A hop from a row to its parent: the column that holds the parent's key,
+/// and the parent's table and key column (`id` when empty).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TableHop {
+    pub column: String,
+    pub parent_table: String,
+    pub parent_pk_column: String,
+}
+
 /// Table entry in an `@erasureRoot`'s leaf-to-root `ErasureGraph`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct TablePlan {
     pub type_name: String,
     pub table_name: String,
     pub pk_column: String,
+    /// The hops from the table up to the root; none for the root's own table.
+    pub path: Vec<TableHop>,
     pub retain: bool,
+    /// The column a retained row lets go of its parent by; the first hop's
+    /// unless set.
     pub clear_column: Option<String>,
     pub anonymize_cols: Vec<String>,
     pub detach_cols: Vec<String>,
@@ -525,6 +542,20 @@ pub trait SearchPurger: Send + Sync {
 pub trait MemoryStorePurger: Send + Sync {
     async fn list_keys(&self, root: &RootRef, prefix: &str) -> Result<Vec<String>, ErasureError>;
     async fn delete_keys(&self, root: &RootRef, keys: &[String]) -> Result<(), ErasureError>;
+}
+
+/// How an implementation finds and deletes what an erased row owns outside
+/// its database, which a schema does not say. Without one, that store is
+/// left as it is.
+#[derive(Clone, Default)]
+pub struct ErasureOptions {
+    /// Its objects in buckets.
+    pub objects: Option<Arc<dyn ObjectPurger>>,
+    /// Its documents in a search service. A search index in the database
+    /// loses a row's entries with the row.
+    pub search: Option<Arc<dyn SearchPurger>>,
+    /// Its keys in memory stores.
+    pub memory_store: Option<Arc<dyn MemoryStorePurger>>,
 }
 
 /// Configuration options for `acquire_serving_write`.
@@ -937,6 +968,15 @@ impl<S: DeletionStore> ErasureExecutor<S> {
         }
     }
 
+    /// The executor with the purgers `options` sets.
+    #[must_use]
+    pub fn with_options(mut self, options: ErasureOptions) -> Self {
+        self.objects = options.objects;
+        self.search = options.search;
+        self.memory = options.memory_store;
+        self
+    }
+
     #[must_use]
     pub fn with_object_purger(mut self, p: Arc<dyn ObjectPurger>) -> Self {
         self.objects = Some(p);
@@ -1237,7 +1277,10 @@ impl<S: DeletionStore> ErasureExecutor<S> {
                     },
                     keys: batch.to_vec(),
                     retain: table.retain,
-                    clear_column: table.clear_column.clone(),
+                    clear_column: table.clear_column.clone().or_else(|| {
+                        let hop = table.path.first().filter(|_| table.retain)?;
+                        Some(hop.column.clone())
+                    }),
                     anonymize_cols: table.anonymize_cols.clone(),
                     detach_cols: table.detach_cols.clone(),
                     versioned: table.versioned,
@@ -1556,5 +1599,1101 @@ impl<S: DeletionStore> ErasureExecutor<S> {
                 .await?;
         }
         Ok(Some(format!("db.{}:{cnt}", table.table_name)))
+    }
+}
+
+/// The service the routes of an API's `@erasureOperations` run through: an
+/// [`ErasureExecutor`], whatever its store. Every id it takes or answers is
+/// hyphenated, as a database holds it.
+#[async_trait]
+pub trait ErasureHandler: Send + Sync + 'static {
+    async fn submit(
+        &self,
+        request_id: &str,
+        root: &RootRef,
+        requested_by: Option<&str>,
+        mediating_actor: Option<&str>,
+    ) -> Result<ErasureRequest, ErasureError>;
+    async fn status(&self, request_id: &str) -> Result<ErasureRequest, ErasureError>;
+    async fn inventory(&self, request_id: &str) -> Result<ErasureInventory, ErasureError>;
+    async fn approve(
+        &self,
+        request_id: &str,
+        digest: &str,
+        approved_by: Option<&str>,
+    ) -> Result<ErasureRequest, ErasureError>;
+    async fn abort(&self, request_id: &str) -> Result<ErasureRequest, ErasureError>;
+    /// Advances a request as far as it can go.
+    async fn drain(&self, request_id: &str) -> Result<ErasureRequest, ErasureError>;
+}
+
+#[async_trait]
+impl<S: DeletionStore + 'static> ErasureHandler for ErasureExecutor<S> {
+    async fn submit(
+        &self,
+        request_id: &str,
+        root: &RootRef,
+        requested_by: Option<&str>,
+        mediating_actor: Option<&str>,
+    ) -> Result<ErasureRequest, ErasureError> {
+        let submitted = Self::submit(self, request_id, root, requested_by, mediating_actor).await?;
+        Ok(submitted.0)
+    }
+
+    async fn status(&self, request_id: &str) -> Result<ErasureRequest, ErasureError> {
+        Self::status(self, request_id).await
+    }
+
+    async fn inventory(&self, request_id: &str) -> Result<ErasureInventory, ErasureError> {
+        Self::inventory(self, request_id).await
+    }
+
+    async fn approve(
+        &self,
+        request_id: &str,
+        digest: &str,
+        approved_by: Option<&str>,
+    ) -> Result<ErasureRequest, ErasureError> {
+        Self::approve(self, request_id, digest, approved_by).await
+    }
+
+    async fn abort(&self, request_id: &str) -> Result<ErasureRequest, ErasureError> {
+        Self::abort(self, request_id).await
+    }
+
+    async fn drain(&self, request_id: &str) -> Result<ErasureRequest, ErasureError> {
+        Ok(self.advance_all(request_id).await?.request)
+    }
+}
+
+/// One root's `@erasureOperations` set, for the routes that serve it. An id
+/// it takes is a UUID in either form, the base62 a request holds or the
+/// hyphenated one a database does; an id it answers is base62. An actor
+/// whose id is no UUID is not kept, as the columns that name one are. A
+/// request of another root is not found: the set's callers may hold a
+/// permission that does not reach that root.
+pub struct Operations<'a> {
+    handler: &'a dyn ErasureHandler,
+    root_type: &'a str,
+}
+
+/// A submission as a request's body holds it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubmitInput {
+    request_id: String,
+    root_id: String,
+    mediating_actor: Option<String>,
+}
+
+/// An approval as a request's body holds it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApproveInput {
+    inventory_digest: String,
+}
+
+impl<'a> Operations<'a> {
+    #[must_use]
+    pub fn new(handler: &'a dyn ErasureHandler, root_type: &'a str) -> Self {
+        Self { handler, root_type }
+    }
+
+    /// Submits the erasure of the root `input` names, or answers the
+    /// request already submitted by its id.
+    pub async fn submit<T: DeserializeOwned>(
+        &self,
+        actor: Option<&Principal>,
+        input: &impl Serialize,
+    ) -> Result<T, ApiError> {
+        let input: SubmitInput = body(input)?;
+        let (Some(request), Some(root)) = (stored_id(&input.request_id), stored_id(&input.root_id))
+        else {
+            return Err(ApiError::bad_request(
+                "requestId and rootId are required, each a UUID",
+            ));
+        };
+        let mediating = input
+            .mediating_actor
+            .map(|id| {
+                stored_id(&id).ok_or_else(|| ApiError::bad_request("mediatingActor is a UUID"))
+            })
+            .transpose()?;
+        let root = RootRef {
+            root_type: self.root_type.to_owned(),
+            root_id: root,
+        };
+        let submitted = self
+            .handler
+            .submit(
+                &request,
+                &root,
+                actor_id(actor).as_deref(),
+                mediating.as_deref(),
+            )
+            .await;
+        answer(&submitted?)
+    }
+
+    /// A request's state.
+    pub async fn status<T: DeserializeOwned>(
+        &self,
+        request: &impl Serialize,
+    ) -> Result<T, ApiError> {
+        answer(&self.request(request).await?)
+    }
+
+    /// A request's frozen manifest.
+    pub async fn inventory<T: DeserializeOwned>(
+        &self,
+        request: &impl Serialize,
+    ) -> Result<T, ApiError> {
+        let request = self.request(request).await?;
+        let inventory = self.handler.inventory(&request.id).await?;
+        let chunks: Vec<Value> = inventory
+            .chunks
+            .iter()
+            .map(|chunk| {
+                json!({
+                    "id": wire_id(&chunk.id),
+                    "storeKind": chunk.store_kind,
+                    "chunkSeq": chunk.chunk_seq,
+                    "payload": chunk.payload,
+                    "chunkDigest": chunk.chunk_digest,
+                    "purgedAt": chunk.purged_at_ms.map(wire_time),
+                })
+            })
+            .collect();
+        typed(json!({
+            "requestId": wire_id(&inventory.request_id),
+            "rootType": inventory.root_type,
+            "rootId": wire_id(&inventory.root_id),
+            "stage": inventory.stage,
+            "inventoryDigest": inventory.inventory_digest,
+            "chunks": chunks,
+        }))
+    }
+
+    /// Approves the inventory whose digest `input` names, as `actor`.
+    pub async fn approve<T: DeserializeOwned>(
+        &self,
+        actor: Option<&Principal>,
+        request: &impl Serialize,
+        input: &impl Serialize,
+    ) -> Result<T, ApiError> {
+        let input: ApproveInput = body(input)?;
+        if input.inventory_digest.is_empty() {
+            return Err(ApiError::bad_request("inventoryDigest is required"));
+        }
+        let request = self.request(request).await?;
+        let approved = self
+            .handler
+            .approve(
+                &request.id,
+                &input.inventory_digest,
+                actor_id(actor).as_deref(),
+            )
+            .await;
+        answer(&approved?)
+    }
+
+    /// Aborts a request that has not drained.
+    pub async fn abort<T: DeserializeOwned>(
+        &self,
+        request: &impl Serialize,
+    ) -> Result<T, ApiError> {
+        let request = self.request(request).await?;
+        answer(&self.handler.abort(&request.id).await?)
+    }
+
+    /// Advances a request as far as it can go.
+    pub async fn drain<T: DeserializeOwned>(
+        &self,
+        request: &impl Serialize,
+    ) -> Result<T, ApiError> {
+        let request = self.request(request).await?;
+        answer(&self.handler.drain(&request.id).await?)
+    }
+
+    /// The request `id` names, not found for one of another root.
+    async fn request(&self, id: &impl Serialize) -> Result<ErasureRequest, ApiError> {
+        let id: String = body(id)?;
+        let not_found = || ApiError::not_found(format!("erasure request {id} not found"));
+        let request = self
+            .handler
+            .status(&stored_id(&id).ok_or_else(not_found)?)
+            .await?;
+        if request.root_type != self.root_type {
+            return Err(not_found());
+        }
+        Ok(request)
+    }
+}
+
+/// What a generated type writes on the wire, read as this module's.
+fn body<T: DeserializeOwned>(value: &impl Serialize) -> Result<T, ApiError> {
+    serde_json::to_value(value)
+        .and_then(serde_json::from_value)
+        .map_err(|err| ApiError::bad_request(format!("erasure argument: {err}")))
+}
+
+/// A wire value in the generated API's type.
+fn typed<T: DeserializeOwned>(value: Value) -> Result<T, ApiError> {
+    serde_json::from_value(value)
+        .map_err(|err| ApiError::internal(format!("erasure answer: {err}")))
+}
+
+/// A request as its routes answer it: the store's lease on it stays the
+/// store's.
+fn answer<T: DeserializeOwned>(request: &ErasureRequest) -> Result<T, ApiError> {
+    let id = |id: &Option<String>| id.as_deref().map(wire_id);
+    typed(json!({
+        "id": wire_id(&request.id),
+        "rootType": request.root_type,
+        "rootId": wire_id(&request.root_id),
+        "stage": request.stage,
+        "requestedBy": id(&request.requested_by),
+        "mediatingActor": id(&request.mediating_actor),
+        "inventoryDigest": request.inventory_digest,
+        "approvedBy": id(&request.approved_by),
+        "approvedAt": request.approved_at_ms.map(wire_time),
+        "diagnostic": request.diagnostic,
+        "createdAt": wire_time(request.created_at_ms),
+        "updatedAt": wire_time(request.updated_at_ms),
+        "abortedAt": request.aborted_at_ms.map(wire_time),
+        "completedAt": request.completed_at_ms.map(wire_time),
+    }))
+}
+
+/// A UUID in either of its forms as a database holds it, hyphenated.
+fn stored_id(id: &str) -> Option<String> {
+    parse_uuid(id).map(|uuid| uuid.to_string())
+}
+
+fn actor_id(actor: Option<&Principal>) -> Option<String> {
+    stored_id(&actor?.subject)
+}
+
+/// An id of the store's as the wire holds a UUID, in base62.
+fn wire_id(id: &str) -> String {
+    uuid::Uuid::parse_str(id).map_or_else(|_| id.to_owned(), uuid_to_base62)
+}
+
+fn wire_time(ms: u64) -> String {
+    format_rfc3339(UNIX_EPOCH + Duration::from_millis(ms))
+}
+
+#[cfg(feature = "postgres")]
+pub mod postgres {
+    //! The erasure executor's [`DeletionStore`] on Postgres, with the statements of the Go
+    //! runtime's `PostgresStore`, on the tables sqlgen writes for a
+    //! schema's `@erasure` classes. It acts as the system, so an erasure
+    //! reaches every tenant's rows its root owns.
+    //!
+    //! An id it takes for a UUID column is hyphenated, as the column holds
+    //! it, and so are the ids it answers; [`super::Operations`] converts at
+    //! the route.
+
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use async_trait::async_trait;
+    use deadpool_postgres::{Client, Pool, Transaction};
+    use tokio_postgres::types::ToSql;
+    use tokio_postgres::Row;
+
+    use super::{
+        is_root_fenced_message, now_ms, DbChunkPayload, DeletionStore, ErasureError,
+        ErasureRequest, ErasureStage, ErasureStoreKind, LeaseStore, ManifestChunk, RootRef,
+        ServingWriteLease, TablePlan, WorkLease,
+    };
+    use crate::moderation::{format_rfc3339, quote_ident};
+    use crate::orm::postgres::failure;
+    use crate::queue::codec::Text;
+
+    /// The SQL tables a database keeps its erasures in: its `@erasure`
+    /// classes'.
+    #[derive(Clone, Debug)]
+    pub struct ErasureTables {
+        pub requests: String,
+        pub manifests: String,
+        pub serving_leases: String,
+    }
+
+    /// The erasure executor's store over a pool of connections.
+    pub struct PostgresErasureStore {
+        pool: Pool,
+        requests: String,
+        manifests: String,
+        serving_leases: String,
+    }
+
+    const REQUEST_COLUMNS: &str = "id::text, root_type::text, root_id::text, stage::text, \
+         requested_by::text, mediating_actor::text, inventory_digest::text, approved_by::text, \
+         approved_at, lease_holder::text, lease_generation::bigint, lease_expires_at, \
+         diagnostic::text, created_at, updated_at, aborted_at, completed_at";
+
+    type Params<'a> = &'a [&'a (dyn ToSql + Sync)];
+
+    fn failed(doing: &str) -> impl Fn(tokio_postgres::Error) -> ErasureError + '_ {
+        move |err| {
+            // A write to a fenced root's rows, which its triggers refuse.
+            if err.as_db_error().is_some_and(|refused| {
+                is_root_fenced_message(refused.code().code())
+                    || is_root_fenced_message(refused.message())
+            }) {
+                return root_fenced();
+            }
+            ErasureError::Store(failure(doing, &err).to_string())
+        }
+    }
+
+    fn root_fenced() -> ErasureError {
+        ErasureError::RootFenced("root is fenced for erasure".to_owned())
+    }
+
+    fn lease_lost() -> ErasureError {
+        ErasureError::WorkLeaseLost("executor work lease lost to another generation".to_owned())
+    }
+
+    fn root_taken() -> ErasureError {
+        ErasureError::Conflict("another erasure request is active for this root".to_owned())
+    }
+
+    fn time(ms: u64) -> Text {
+        Text::of(format_rfc3339(UNIX_EPOCH + Duration::from_millis(ms)))
+    }
+
+    fn optional(value: Option<&str>) -> Text {
+        Text(value.map(str::to_owned))
+    }
+
+    fn millis(at: SystemTime) -> u64 {
+        at.duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|since| u64::try_from(since.as_millis()).ok())
+            .unwrap_or(0)
+    }
+
+    fn column<'r, T: tokio_postgres::types::FromSql<'r>>(
+        row: &'r Row,
+        index: usize,
+    ) -> Result<T, ErasureError> {
+        row.try_get(index)
+            .map_err(|err| ErasureError::Store(format!("read an erasure's row: {err}")))
+    }
+
+    fn optional_millis(row: &Row, index: usize) -> Result<Option<u64>, ErasureError> {
+        Ok(column::<Option<SystemTime>>(row, index)?.map(millis))
+    }
+
+    /// A stage or store kind as the wire and the database both write it.
+    fn named<T: serde::de::DeserializeOwned>(name: String) -> Result<T, ErasureError> {
+        serde_json::from_value(serde_json::Value::String(name))
+            .map_err(|err| ErasureError::Store(format!("read an erasure's row: {err}")))
+    }
+
+    fn stage_name(stage: ErasureStage) -> Text {
+        Text(
+            serde_json::to_value(stage)
+                .ok()
+                .and_then(|name| name.as_str().map(str::to_owned)),
+        )
+    }
+
+    fn request_of(row: &Row) -> Result<ErasureRequest, ErasureError> {
+        Ok(ErasureRequest {
+            id: column(row, 0)?,
+            root_type: column(row, 1)?,
+            root_id: column(row, 2)?,
+            stage: named(column(row, 3)?)?,
+            requested_by: column(row, 4)?,
+            mediating_actor: column(row, 5)?,
+            inventory_digest: column(row, 6)?,
+            approved_by: column(row, 7)?,
+            approved_at_ms: optional_millis(row, 8)?,
+            lease_holder: column(row, 9)?,
+            lease_generation: column(row, 10)?,
+            lease_expires_at_ms: optional_millis(row, 11)?,
+            diagnostic: column(row, 12)?,
+            created_at_ms: millis(column(row, 13)?),
+            updated_at_ms: millis(column(row, 14)?),
+            aborted_at_ms: optional_millis(row, 15)?,
+            completed_at_ms: optional_millis(row, 16)?,
+        })
+    }
+
+    fn key_column(name: &str) -> String {
+        quote_ident(if name.is_empty() { "id" } else { name })
+    }
+
+    /// The statement that selects `what` of `table`'s rows whose path ends
+    /// at the root row `$1`.
+    fn rows_of_root(table: &TablePlan, what: &str) -> String {
+        let from = format!("SELECT {what} FROM {} t0", quote_ident(&table.table_name));
+        let Some((last, hops)) = table.path.split_last() else {
+            return format!(
+                "{from} WHERE t0.{} = $1::uuid",
+                key_column(&table.pk_column)
+            );
+        };
+        let joins: String = hops
+            .iter()
+            .enumerate()
+            .map(|(i, hop)| {
+                format!(
+                    " JOIN {} t{} ON t{i}.{} = t{}.{}",
+                    quote_ident(&hop.parent_table),
+                    i + 1,
+                    quote_ident(&hop.column),
+                    i + 1,
+                    key_column(&hop.parent_pk_column),
+                )
+            })
+            .collect();
+        format!(
+            "{from}{joins} WHERE t{}.{} = $1::uuid",
+            hops.len(),
+            quote_ident(&last.column)
+        )
+    }
+
+    /// Opens a transaction of the system's, which row-level security holds
+    /// to no tenant.
+    async fn begin(client: &mut Client) -> Result<Transaction<'_>, ErasureError> {
+        let doing = "begin an erasure's transaction";
+        let tx = client.transaction().await.map_err(failed(doing))?;
+        tx.execute("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
+            .await
+            .map_err(failed(doing))?;
+        Ok(tx)
+    }
+
+    async fn commit(tx: Transaction<'_>) -> Result<(), ErasureError> {
+        tx.commit()
+            .await
+            .map_err(failed("commit an erasure's step"))
+    }
+
+    impl PostgresErasureStore {
+        #[must_use]
+        pub fn new(pool: Pool, tables: &ErasureTables) -> Self {
+            Self {
+                pool,
+                requests: quote_ident(&tables.requests),
+                manifests: quote_ident(&tables.manifests),
+                serving_leases: quote_ident(&tables.serving_leases),
+            }
+        }
+
+        async fn connection(&self) -> Result<Client, ErasureError> {
+            self.pool
+                .get()
+                .await
+                .map_err(|err| ErasureError::Store(format!("the database is unreachable: {err}")))
+        }
+
+        /// Runs one statement in a transaction of its own.
+        async fn rows(
+            &self,
+            doing: &str,
+            sql: &str,
+            params: Params<'_>,
+        ) -> Result<Vec<Row>, ErasureError> {
+            let mut client = self.connection().await?;
+            let tx = begin(&mut client).await?;
+            let rows = tx.query(sql, params).await.map_err(failed(doing))?;
+            commit(tx).await?;
+            Ok(rows)
+        }
+
+        async fn request(
+            &self,
+            doing: &str,
+            sql: &str,
+            params: Params<'_>,
+        ) -> Result<Option<ErasureRequest>, ErasureError> {
+            let rows = self.rows(doing, sql, params).await?;
+            rows.first().map(request_of).transpose()
+        }
+
+        async fn find(&self, request_id: &str) -> Result<Option<ErasureRequest>, ErasureError> {
+            let sql = format!(
+                "SELECT {REQUEST_COLUMNS} FROM {} WHERE id = $1::uuid",
+                self.requests
+            );
+            self.request("read an erasure request", &sql, &[&Text::of(request_id)])
+                .await
+        }
+
+        async fn fenced(&self, tx: &Transaction<'_>, root: &RootRef) -> Result<bool, ErasureError> {
+            let sql = format!(
+                "SELECT 1 FROM {} WHERE root_type = $1 AND root_id = $2::uuid \
+                 AND stage IN ('fenced', 'drained', 'purging', 'verifying') LIMIT 1",
+                self.requests
+            );
+            let row = tx
+                .query_opt(&sql, &[&root.root_type, &Text::of(&root.root_id)])
+                .await
+                .map_err(failed("read a root's fence"))?;
+            Ok(row.is_some())
+        }
+    }
+
+    #[async_trait]
+    impl LeaseStore for PostgresErasureStore {
+        async fn acquire_serving_lease(
+            &self,
+            root: &RootRef,
+            operation: &str,
+            holder: &str,
+            ttl: Duration,
+        ) -> Result<ServingWriteLease, ErasureError> {
+            let created_at_ms = now_ms();
+            let lease = ServingWriteLease {
+                id: uuid::Uuid::new_v4().to_string(),
+                root_type: root.root_type.clone(),
+                root_id: root.root_id.clone(),
+                operation: operation.to_owned(),
+                holder: holder.to_owned(),
+                expires_at_ms: created_at_ms + ttl.as_millis() as u64,
+                released_at_ms: None,
+                created_at_ms,
+            };
+            let mut client = self.connection().await?;
+            let tx = begin(&mut client).await?;
+            if self.fenced(&tx, root).await? {
+                return Err(root_fenced());
+            }
+            let sql = format!(
+                "INSERT INTO {} (id, root_type, root_id, operation, holder, expires_at, created_at) \
+                 VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6::timestamptz, $7::timestamptz)",
+                self.serving_leases
+            );
+            tx.execute(
+                &sql,
+                &[
+                    &Text::of(&lease.id),
+                    &lease.root_type,
+                    &Text::of(&lease.root_id),
+                    &lease.operation,
+                    &lease.holder,
+                    &time(lease.expires_at_ms),
+                    &time(created_at_ms),
+                ],
+            )
+            .await
+            .map_err(failed("acquire a serving lease"))?;
+            commit(tx).await?;
+            Ok(lease)
+        }
+
+        async fn renew_serving_lease(
+            &self,
+            lease_id: &str,
+            root: &RootRef,
+            ttl: Duration,
+        ) -> Result<u64, ErasureError> {
+            let now = now_ms();
+            let expires_at_ms = now + ttl.as_millis() as u64;
+            let mut client = self.connection().await?;
+            let tx = begin(&mut client).await?;
+            if self.fenced(&tx, root).await? {
+                return Err(root_fenced());
+            }
+            let sql = format!(
+                "UPDATE {} SET expires_at = $1::timestamptz \
+                 WHERE id = $2::uuid AND released_at IS NULL AND expires_at > $3::timestamptz",
+                self.serving_leases
+            );
+            let renewed = tx
+                .execute(
+                    &sql,
+                    &[&time(expires_at_ms), &Text::of(lease_id), &time(now)],
+                )
+                .await
+                .map_err(failed("renew a serving lease"))?;
+            commit(tx).await?;
+            if renewed == 0 {
+                return Err(ErasureError::LeaseLost(
+                    "serving-write lease expired or was released".to_owned(),
+                ));
+            }
+            Ok(expires_at_ms)
+        }
+
+        async fn release_serving_lease(&self, lease_id: &str) -> Result<(), ErasureError> {
+            let sql = format!(
+                "UPDATE {} SET released_at = $1::timestamptz \
+                 WHERE id = $2::uuid AND released_at IS NULL",
+                self.serving_leases
+            );
+            let params: Params<'_> = &[&time(now_ms()), &Text::of(lease_id)];
+            self.rows("release a serving lease", &sql, params).await?;
+            Ok(())
+        }
+
+        async fn is_serving_lease_alive(
+            &self,
+            lease_id: &str,
+            root: &RootRef,
+        ) -> Result<bool, ErasureError> {
+            let mut client = self.connection().await?;
+            let tx = begin(&mut client).await?;
+            if self.fenced(&tx, root).await? {
+                return Ok(false);
+            }
+            let sql = format!(
+                "SELECT 1 FROM {} \
+                 WHERE id = $1::uuid AND released_at IS NULL AND expires_at > $2::timestamptz",
+                self.serving_leases
+            );
+            let alive = tx
+                .query_opt(&sql, &[&Text::of(lease_id), &time(now_ms())])
+                .await
+                .map_err(failed("read a serving lease"))?;
+            commit(tx).await?;
+            Ok(alive.is_some())
+        }
+
+        async fn is_root_fenced(&self, root: &RootRef) -> Result<bool, ErasureError> {
+            let mut client = self.connection().await?;
+            let tx = begin(&mut client).await?;
+            let fenced = self.fenced(&tx, root).await?;
+            commit(tx).await?;
+            Ok(fenced)
+        }
+
+        async fn reap_expired_serving_leases(&self, root: &RootRef) -> Result<u64, ErasureError> {
+            let now = time(now_ms());
+            let root_id = Text::of(&root.root_id);
+            let params: Params<'_> = &[&now, &root.root_type, &root_id];
+            let doing = "reap a root's serving leases";
+            let mut client = self.connection().await?;
+            let tx = begin(&mut client).await?;
+            let reap = format!(
+                "UPDATE {} SET released_at = $1::timestamptz \
+                 WHERE root_type = $2 AND root_id = $3::uuid \
+                 AND released_at IS NULL AND expires_at <= $1::timestamptz",
+                self.serving_leases
+            );
+            tx.execute(&reap, params).await.map_err(failed(doing))?;
+            let count = format!(
+                "SELECT count(*) FROM {} WHERE root_type = $2 AND root_id = $3::uuid \
+                 AND released_at IS NULL AND expires_at > $1::timestamptz",
+                self.serving_leases
+            );
+            let active = tx.query_one(&count, params).await.map_err(failed(doing))?;
+            commit(tx).await?;
+            Ok(column::<i64>(&active, 0)?.unsigned_abs())
+        }
+    }
+
+    #[async_trait]
+    impl DeletionStore for PostgresErasureStore {
+        async fn submit_request(
+            &self,
+            request_id: &str,
+            root: &RootRef,
+            requested_by: Option<&str>,
+            mediating_actor: Option<&str>,
+        ) -> Result<(ErasureRequest, bool), ErasureError> {
+            // A request already there is answered when it is the same one;
+            // any other holds the root.
+            let sql = format!(
+                "INSERT INTO {} (id, root_type, root_id, stage, requested_by, mediating_actor, \
+                 lease_generation, created_at, updated_at) \
+                 VALUES ($1::uuid, $2, $3::uuid, 'submitted', $4::uuid, $5::uuid, 0, \
+                 $6::timestamptz, $6::timestamptz) \
+                 ON CONFLICT DO NOTHING RETURNING {REQUEST_COLUMNS}",
+                self.requests
+            );
+            let created = self
+                .request(
+                    "submit an erasure request",
+                    &sql,
+                    &[
+                        &Text::of(request_id),
+                        &root.root_type,
+                        &Text::of(&root.root_id),
+                        &optional(requested_by),
+                        &optional(mediating_actor),
+                        &time(now_ms()),
+                    ],
+                )
+                .await?;
+            if let Some(request) = created {
+                return Ok((request, true));
+            }
+            match self.find(request_id).await? {
+                Some(request)
+                    if request.root_type == root.root_type && request.root_id == root.root_id =>
+                {
+                    Ok((request, false))
+                }
+                _ => Err(root_taken()),
+            }
+        }
+
+        async fn get_request(&self, request_id: &str) -> Result<ErasureRequest, ErasureError> {
+            self.find(request_id).await?.ok_or_else(|| {
+                ErasureError::NotFound(format!("erasure request {request_id} not found"))
+            })
+        }
+
+        async fn claim_work_lease(
+            &self,
+            request_id: &str,
+            holder: &str,
+            ttl: Duration,
+        ) -> Result<WorkLease, ErasureError> {
+            let now = now_ms();
+            let expires_at_ms = now + ttl.as_millis() as u64;
+            let sql = format!(
+                "UPDATE {} SET lease_holder = $1, lease_generation = lease_generation + 1, \
+                 lease_expires_at = $2::timestamptz, updated_at = $3::timestamptz \
+                 WHERE id = $4::uuid AND (lease_expires_at IS NULL \
+                 OR lease_expires_at <= $3::timestamptz OR lease_holder = $1) \
+                 RETURNING lease_generation::bigint",
+                self.requests
+            );
+            let params: Params<'_> = &[
+                &holder,
+                &time(expires_at_ms),
+                &time(now),
+                &Text::of(request_id),
+            ];
+            let rows = self.rows("claim an erasure", &sql, params).await?;
+            Ok(WorkLease {
+                request_id: request_id.to_owned(),
+                holder: holder.to_owned(),
+                generation: column(rows.first().ok_or_else(lease_lost)?, 0)?,
+                expires_at_ms,
+            })
+        }
+
+        async fn transition_stage(
+            &self,
+            lease: &WorkLease,
+            from: ErasureStage,
+            to: ErasureStage,
+            inventory_digest: Option<&str>,
+            diagnostic: Option<&str>,
+        ) -> Result<ErasureRequest, ErasureError> {
+            let now = time(now_ms());
+            let completed = match to {
+                ErasureStage::Deleted => now.clone(),
+                _ => Text(None),
+            };
+            let sql = format!(
+                "UPDATE {} SET stage = $1, inventory_digest = COALESCE($2, inventory_digest), \
+                 diagnostic = COALESCE($3, diagnostic), \
+                 completed_at = COALESCE($4::timestamptz, completed_at), \
+                 updated_at = $5::timestamptz \
+                 WHERE id = $6::uuid AND stage = $7 AND lease_generation = $8 \
+                 RETURNING {REQUEST_COLUMNS}",
+                self.requests
+            );
+            let params: Params<'_> = &[
+                &stage_name(to),
+                &optional(inventory_digest),
+                &optional(diagnostic),
+                &completed,
+                &now,
+                &Text::of(&lease.request_id),
+                &stage_name(from),
+                &Text::of(lease.generation),
+            ];
+            self.request("advance an erasure", &sql, params)
+                .await?
+                .ok_or_else(lease_lost)
+        }
+
+        async fn write_manifest_chunks(
+            &self,
+            lease: &WorkLease,
+            chunks: &[ManifestChunk],
+        ) -> Result<(), ErasureError> {
+            if chunks.is_empty() {
+                return Ok(());
+            }
+            let doing = "write an erasure's manifest";
+            let mut client = self.connection().await?;
+            let tx = begin(&mut client).await?;
+            let held = format!(
+                "SELECT 1 FROM {} WHERE id = $1::uuid AND lease_generation = $2",
+                self.requests
+            );
+            let request = Text::of(&lease.request_id);
+            let holds = tx
+                .query_opt(&held, &[&request, &Text::of(lease.generation)])
+                .await
+                .map_err(failed(doing))?;
+            if holds.is_none() {
+                return Err(lease_lost());
+            }
+            let insert = format!(
+                "INSERT INTO {} \
+                 (id, request_id, store_kind, chunk_seq, payload, chunk_digest, created_at) \
+                 VALUES ($1::uuid, $2::uuid, $3, $4, $5::jsonb, $6, $7::timestamptz) \
+                 ON CONFLICT (request_id, store_kind, chunk_seq) DO NOTHING",
+                self.manifests
+            );
+            for chunk in chunks {
+                tx.execute(
+                    &insert,
+                    &[
+                        &Text::of(&chunk.id),
+                        &request,
+                        &Text::of(chunk.store_kind.as_str()),
+                        &Text::of(chunk.chunk_seq),
+                        &Text::of(&chunk.payload),
+                        &chunk.chunk_digest,
+                        &time(chunk.created_at_ms),
+                    ],
+                )
+                .await
+                .map_err(failed(doing))?;
+            }
+            commit(tx).await
+        }
+
+        async fn list_manifest_chunks(
+            &self,
+            request_id: &str,
+        ) -> Result<Vec<ManifestChunk>, ErasureError> {
+            let sql = format!(
+                "SELECT id::text, request_id::text, store_kind::text, chunk_seq::bigint, \
+                 payload::text, chunk_digest::text, purged_at, created_at \
+                 FROM {} WHERE request_id = $1::uuid",
+                self.manifests
+            );
+            let rows = self
+                .rows("read an erasure's manifest", &sql, &[&Text::of(request_id)])
+                .await?;
+            let mut chunks = rows
+                .iter()
+                .map(|row| {
+                    let payload: String = column(row, 4)?;
+                    Ok(ManifestChunk {
+                        id: column(row, 0)?,
+                        request_id: column(row, 1)?,
+                        store_kind: named::<ErasureStoreKind>(column(row, 2)?)?,
+                        chunk_seq: column(row, 3)?,
+                        payload: serde_json::from_str(&payload)
+                            .map_err(|err| ErasureError::Store(err.to_string()))?,
+                        chunk_digest: column(row, 5)?,
+                        purged_at_ms: optional_millis(row, 6)?,
+                        created_at_ms: millis(column(row, 7)?),
+                    })
+                })
+                .collect::<Result<Vec<_>, ErasureError>>()?;
+            chunks.sort_by_key(|chunk| (chunk.store_kind.sort_order(), chunk.chunk_seq));
+            Ok(chunks)
+        }
+
+        async fn mark_chunk_purged(
+            &self,
+            lease: &WorkLease,
+            chunk_id: &str,
+        ) -> Result<(), ErasureError> {
+            let sql = format!(
+                "UPDATE {} m SET purged_at = $1::timestamptz FROM {} r \
+                 WHERE m.id = $2::uuid AND m.request_id = r.id AND r.id = $3::uuid \
+                 AND r.lease_generation = $4 RETURNING m.id::text",
+                self.manifests, self.requests
+            );
+            let params: Params<'_> = &[
+                &time(now_ms()),
+                &Text::of(chunk_id),
+                &Text::of(&lease.request_id),
+                &Text::of(lease.generation),
+            ];
+            let marked = self.rows("mark a chunk purged", &sql, params).await?;
+            marked.first().map(|_| ()).ok_or_else(lease_lost)
+        }
+
+        async fn record_diagnostic(
+            &self,
+            lease: &WorkLease,
+            diagnostic: &str,
+        ) -> Result<(), ErasureError> {
+            let sql = format!(
+                "UPDATE {} SET diagnostic = $1, updated_at = $2::timestamptz \
+                 WHERE id = $3::uuid AND lease_generation = $4",
+                self.requests
+            );
+            let params: Params<'_> = &[
+                &diagnostic,
+                &time(now_ms()),
+                &Text::of(&lease.request_id),
+                &Text::of(lease.generation),
+            ];
+            self.rows("record an erasure's diagnostic", &sql, params)
+                .await?;
+            Ok(())
+        }
+
+        async fn approve_request(
+            &self,
+            request_id: &str,
+            inventory_digest: &str,
+            approved_by: Option<&str>,
+        ) -> Result<ErasureRequest, ErasureError> {
+            let request = self.get_request(request_id).await?;
+            match request.inventory_digest.as_deref() {
+                None => {
+                    return Err(ErasureError::Conflict(
+                        "the request has no inventory to approve".to_owned(),
+                    ))
+                }
+                Some(digest) if digest != inventory_digest => {
+                    return Err(ErasureError::DigestMismatch(
+                        "the approval's digest is not the inventory's".to_owned(),
+                    ))
+                }
+                Some(_) => {}
+            }
+            if request.stage == ErasureStage::Approved {
+                return Ok(request);
+            }
+            let sql = format!(
+                "UPDATE {} SET stage = 'approved', approved_by = $1::uuid, \
+                 approved_at = $2::timestamptz, updated_at = $2::timestamptz \
+                 WHERE id = $3::uuid AND stage = 'inventoried' AND inventory_digest = $4 \
+                 RETURNING {REQUEST_COLUMNS}",
+                self.requests
+            );
+            let params: Params<'_> = &[
+                &optional(approved_by),
+                &time(now_ms()),
+                &Text::of(request_id),
+                &inventory_digest,
+            ];
+            self.request("approve an erasure", &sql, params)
+                .await?
+                .ok_or_else(|| {
+                    ErasureError::Conflict(format!(
+                        "a request in the stage {} is not approved",
+                        stage_name(request.stage).0.unwrap_or_default()
+                    ))
+                })
+        }
+
+        async fn abort_request(&self, request_id: &str) -> Result<ErasureRequest, ErasureError> {
+            let request = self.get_request(request_id).await?;
+            if request.stage == ErasureStage::Aborted {
+                return Ok(request);
+            }
+            let sql = format!(
+                "UPDATE {} SET stage = 'aborted', aborted_at = $1::timestamptz, \
+                 updated_at = $1::timestamptz WHERE id = $2::uuid \
+                 AND stage IN ('submitted', 'inventoried', 'approved', 'fenced') \
+                 RETURNING {REQUEST_COLUMNS}",
+                self.requests
+            );
+            let params: Params<'_> = &[&time(now_ms()), &Text::of(request_id)];
+            self.request("abort an erasure", &sql, params)
+                .await?
+                .ok_or_else(|| {
+                    ErasureError::Irreversible(
+                        "the erasure has drained and cannot be aborted".to_owned(),
+                    )
+                })
+        }
+
+        async fn snapshot_table_keys(
+            &self,
+            table: &TablePlan,
+            root_id: &str,
+        ) -> Result<Vec<String>, ErasureError> {
+            let key = format!("t0.{}::text", key_column(&table.pk_column));
+            let sql = rows_of_root(table, &key);
+            let rows = self
+                .rows("list a root's rows", &sql, &[&Text::of(root_id)])
+                .await?;
+            rows.iter().map(|row| column(row, 0)).collect()
+        }
+
+        async fn purge_db_chunk(
+            &self,
+            payload: &DbChunkPayload,
+            reference_tables: &[String],
+        ) -> Result<(), ErasureError> {
+            if payload.keys.is_empty() {
+                return Ok(());
+            }
+            let doing = "purge a root's rows";
+            let table = quote_ident(&payload.table_name);
+            let key = format!("{}::text", key_column(&payload.pk_column));
+            let mut client = self.connection().await?;
+            let tx = begin(&mut client).await?;
+            // The fence the root is under stops every write but the
+            // executor's.
+            tx.execute("SELECT set_config('app.erasure_bypass', 'on', true)", &[])
+                .await
+                .map_err(failed(doing))?;
+            let cleared: Vec<String> = if payload.retain {
+                let anonymized = payload.anonymize_cols.iter();
+                payload.clear_column.iter().chain(anonymized).collect()
+            } else {
+                payload.detach_cols.iter().collect::<Vec<_>>()
+            }
+            .into_iter()
+            .map(|name| format!("{} = NULL", quote_ident(name)))
+            .collect();
+            if !cleared.is_empty() {
+                let sql = format!(
+                    "UPDATE {table} SET {} WHERE {key} = ANY($1::text[])",
+                    cleared.join(", ")
+                );
+                tx.execute(&sql, &[&payload.keys])
+                    .await
+                    .map_err(failed(doing))?;
+            }
+            if payload.retain {
+                return commit(tx).await;
+            }
+            for reference in reference_tables {
+                let sql = format!(
+                    "DELETE FROM {} WHERE target_table = $1 AND target_key = ANY($2::text[])",
+                    quote_ident(reference)
+                );
+                tx.execute(&sql, &[&Text::of(&payload.type_name), &payload.keys])
+                    .await
+                    .map_err(failed(doing))?;
+            }
+            let sql = format!("DELETE FROM {table} WHERE {key} = ANY($1::text[])");
+            tx.execute(&sql, &[&payload.keys])
+                .await
+                .map_err(failed(doing))?;
+            // The history goes last: deleting a row writes its delete to it.
+            if payload.versioned {
+                let history = payload
+                    .history_table
+                    .clone()
+                    .unwrap_or_else(|| format!("{}_history", payload.table_name));
+                let sql = format!(
+                    "DELETE FROM {} WHERE {key} = ANY($1::text[])",
+                    quote_ident(&history)
+                );
+                tx.execute(&sql, &[&payload.keys])
+                    .await
+                    .map_err(failed(doing))?;
+            }
+            commit(tx).await
+        }
+
+        async fn count_remaining_table_rows(
+            &self,
+            table: &TablePlan,
+            root_id: &str,
+        ) -> Result<u64, ErasureError> {
+            let sql = rows_of_root(table, "count(*)");
+            let rows = self
+                .rows("count a root's rows", &sql, &[&Text::of(root_id)])
+                .await?;
+            let count = rows.first().map_or(Ok(0), |row| column::<i64>(row, 0))?;
+            Ok(count.unsigned_abs())
+        }
     }
 }

@@ -655,7 +655,7 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
 {{- end }}
 {{- if .HasErasure }}
   /**
-   * The staged cross-store erasure executor (#926) serving @erasureOperations routes.
+   * The staged cross-store erasure executor (#926) serving @erasureOperations routes{{ if .HasErasureService }}: erasureService(implementation, deps){{ end }}.
    */
   erasure: ErasureExecutor;
 {{- end }}
@@ -872,7 +872,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   // around non-identity routes.
   const identityRuntime = options.wrapAuthenticate ? { ...runtime, authenticate: identityAuthenticator(runtime.identity) } : runtime;
 {{- end }}
-{{- else if or .RouterNeedsORM .HasPrincipalRateLimit .HasTriage .HasImporters .HasModeration -}}
+{{- else if or .RouterNeedsORM .HasPrincipalRateLimit .HasTriage .HasImporters .HasModeration .HasErasure -}}
 export function buildRouter<E extends Env = Env>(implementations: Implementations, {{ if .NamesResponseHeaders }}routerOptions{{ else }}options{{ end }}: RouterOptions<E>): Hono<E> {
 {{- if .NamesResponseHeaders }}
   // Each answer carries the headers its implementation names (#1051),
@@ -922,6 +922,11 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
 {{- if .HasImporters }}
   if (!options.imports) {
     throw new Error({{ tsString (printf "RouterOptions.imports is required: it runs the @importer classes of %s (#820), importersOf(deps, { personOf })" .SchemaName) }});
+  }
+{{- end }}
+{{- if .HasErasure }}
+  if (!options.erasure) {
+    throw new Error({{ tsString (printf "RouterOptions.erasure is required: it runs the erasure operations of %s (#926)" .SchemaName) }});
   }
 {{- end }}
 {{- if .HasModeration }}
@@ -1230,16 +1235,8 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   mountOperation(
     router,
     operationSpecs.{{ .Key }},
-    async (ctx) => {
-      const res = await dispatchErasureOperation(
-        options.erasure,
-        erasureOperations.{{ .Key }},
-        { request: ctx.path['request'] },
-        ctx.body as Record<string, unknown> | undefined,
-        ctx.auth?.principalId,
-      );
-      return res.data;
-    },
+    async (ctx, request) =>
+      (await dispatchErasureOperation(options.erasure, erasureOperations.{{ .Key }}, request.path, request.input as Record<string, unknown> | undefined, ctx.principal?.subject)).data,
     {{ $runtime }},
     {
       bodyLimitBytes: bodyLimits.{{ .Key }},
