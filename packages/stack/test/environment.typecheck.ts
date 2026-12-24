@@ -1,7 +1,7 @@
 // Type-level checks of @superschematic/stack (docs/stack-model.md, section
 // 4.3). Nothing imports this file: `bun run typecheck`, which `make ts`
 // runs, checks it, and fails on an @ts-expect-error that no longer errors.
-import type { Default, Secret } from "@superschematic/schema";
+import type { Default, Secret, Validate } from "@superschematic/schema";
 import { SchemaKind, service } from "@superschematic/schema-config";
 import { database, environment, network, server, stack } from "../src/index";
 
@@ -32,6 +32,12 @@ enum LogLevel {
   Warn = "warn",
 }
 
+// A scalar's type, as superscalar declares each: a string or a number with
+// a brand no literal has.
+type Brand<T, TName extends string> = T & { readonly __brand: TName };
+type Uri = Brand<string, "Network.Uri">;
+type Port = Brand<number, "Network.Port">;
+
 abstract class PaymentsSecrets {
   STRIPE_KEY: Secret<string>;
 }
@@ -40,6 +46,10 @@ abstract class ShopApiConfig extends PaymentsSecrets {
   LOG_LEVEL: Default<LogLevel, LogLevel.Info>;
   MAX_PAGE: Default<number, 50>;
   PREVIEW_ID?: string;
+  EXPORT_URL: Uri | null;
+  CALLBACK_URL?: Validate<Uri, { maxLength: 200 }>;
+  SMTP_PORT: Default<Port, 25>;
+  SIGNING_URL: Secret<Uri>;
 }
 
 // What the sentinel generator writes: an API handle with its config type,
@@ -83,6 +93,9 @@ export abstract class Data {}
     { of: ShopDb, tier: "large", highAvailability: true },
     { of: ShopApi, minInstances: 1, env: { LOG_LEVEL: "warn", MAX_PAGE: 100 } },
     { of: ShopApi, env: { LOG_LEVEL: LogLevel.Debug, PREVIEW_ID: { parameter: "pr" } } },
+    // A scalar's field takes a literal of the type it brands, or a parameter.
+    { of: ShopApi, env: { EXPORT_URL: "https://old.acme.dev/export.json", CALLBACK_URL: "https://acme.dev/hook", SMTP_PORT: 587 } },
+    { of: ShopApi, env: { EXPORT_URL: { parameter: "pr" }, SMTP_PORT: { parameter: "pr" } } },
     // A handle with no config type takes any field.
     { of: ShopOrders, env: { FULFILLMENT_REGION: "us" } },
     // A declared deployable's class takes either kind's settings.
@@ -137,6 +150,27 @@ export abstract class ValuesWithoutTarget {}
   settings: [{ of: ShopApi, env: { STRIPE_KEY: "sk_live" } }],
 })
 export abstract class SecretLiteral {}
+
+@environment({
+  target: "fake",
+  // @ts-expect-error a secret scalar takes no literal either
+  settings: [{ of: ShopApi, env: { SIGNING_URL: "https://acme.dev/sign" } }],
+})
+export abstract class SecretScalarLiteral {}
+
+@environment({
+  target: "fake",
+  // @ts-expect-error a string scalar takes no number
+  settings: [{ of: ShopApi, env: { EXPORT_URL: 8080 } }],
+})
+export abstract class NumberForUri {}
+
+@environment({
+  target: "fake",
+  // @ts-expect-error a number scalar takes no string
+  settings: [{ of: ShopApi, env: { SMTP_PORT: "587" } }],
+})
+export abstract class StringForPort {}
 
 @environment({
   target: "fake",

@@ -2923,7 +2923,11 @@ caller's when `RunEvent` runs in one.
 
 `ErrNotFound` from a lookup, and the unique index's `23505` error from
 Postgres, are the errors an implementation usually turns into a 404 or a
-409; [API routes](/superschematic/guides/api-routes/) shows how.
+409; [API routes](/superschematic/guides/api-routes/) shows how. In a
+TypeScript handler, `behaviorOperation(() => ...)` from
+`@superschematic/http-runtime` around the work answers a repository's
+`NotFoundError` 404 and its `VersionConflictError` 409; outside it, either
+is a 500 like any other error.
 
 In TypeScript, `deps.orm.transaction(async tx => ...)` runs a function
 with repositories bound to one transaction, `tx.query(sql, values)` and

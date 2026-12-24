@@ -118,17 +118,21 @@ Its entry points:
   an empty subject. `behaviorOperation(run)` throws the core's refusal, or
   a repository's `NotFoundError` over one, as the `HttpProblem` of its
   status, code, message and details, and a refusal of status 500 as a
-  plain error, so the route answers the server's own 500. It knows a
-  refusal by its shape and imports neither `pg` nor the adapter, so this
-  entry stays free of them. `behaviorParams(input, optional)` gives a
-  behavior route its input with each optional member that is null left
-  out (D104): the API's types and MCP tool schemas take null for an
-  optional member and a behavior's paramsSchema does not (Workflow's
-  `from`), so a caller's `from: null` reaches the core absent; its third
-  argument names the members it leaves out whatever their value, the
-  input's `preconditions` among them. `behaviorPreconditions(input)` is
-  what the input presents the core apart from the parameters (D16, D104):
-  its `preconditions` member, each use's entry by its use id (`{ Lease: {
+  plain error, so the route answers the server's own 500. Around a
+  handler's own work over the repositories it throws their
+  `NotFoundError` and `ParentNotFoundError` as a 404 and their
+  `VersionConflictError` as a 409 too, and rethrows any other error, which
+  the route answers 500. It knows a refusal by its shape and imports
+  neither `pg` nor the adapter, so this entry stays free of them.
+  `behaviorParams(input, optional)` gives a behavior route its input with
+  each optional member that is null left out (D104): the API's types and
+  MCP tool schemas take null for an optional member and a behavior's
+  paramsSchema does not (Workflow's `from`), so a caller's `from: null`
+  reaches the core absent; its third argument names the members it leaves
+  out whatever their value, the input's `preconditions` among them.
+  `behaviorPreconditions(input)` is what the input presents the core apart
+  from the parameters (D16, D104): its `preconditions` member, each use's
+  entry by its use id (`{ Lease: {
   token } }`), a null entry left out, which the route hands the
   repository's operation in its options beside the caller.
   `decodeParam` reads a path or query value from its strings; a query
