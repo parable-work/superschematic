@@ -169,34 +169,54 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gk
 	var out registry.Lowered
 	add := func(res ...*ir.Resource) { out.Resources = append(out.Resources, res...) }
 
-	// 1. GCP Service Account + Workload Identity binding + annotated KSA.
-	gsaNodeID := d.Name + ".gsa"
-	gsaAccountID := gsaID(env, d)
-	add(&ir.Resource{
-		ID:    gsaNodeID,
-		Type:  "gcp:serviceaccount/account:Account",
-		Phase: ir.PhaseInfrastructure,
-		Properties: map[string]any{
-			"project":     v.project,
-			"accountId":   gsaAccountID,
-			"displayName": fmt.Sprintf("%s %s (%s)", env.Stack, d.Name, env.Name),
-		},
-	})
-	add(&ir.Resource{
-		ID:    d.Name + ".workload-identity",
-		Type:  gcp.TypeServiceAccountIAMMember,
-		Phase: ir.PhaseInfrastructure,
-		Properties: map[string]any{
-			"serviceAccountId": ir.Output{Resource: gsaNodeID, Name: "name"},
-			"role":             "roles/iam.workloadIdentityUser",
-			"member":           resname.Join("serviceAccount:", v.project, ".svc.id.goog[", v.namespace, "/", d.ResourceName, "]"),
-		},
-	})
+	// 1. GCP Service Account (or adopted existing GSA) + Workload Identity binding + annotated KSA.
+	var gsaEmailVal any
+	existingGsaEmail, _ := d.Settings["existingGsaEmail"].(string)
+	existingWI, _ := d.Settings["existingWorkloadIdentity"].(bool)
+	if existingGsaEmail != "" {
+		gsaEmailVal = existingGsaEmail
+		if !existingWI {
+			add(&ir.Resource{
+				ID:    d.Name + ".workload-identity",
+				Type:  gcp.TypeServiceAccountIAMMember,
+				Phase: ir.PhaseInfrastructure,
+				Properties: map[string]any{
+					"serviceAccountId": fmt.Sprintf("projects/%s/serviceAccounts/%s", v.project, existingGsaEmail),
+					"role":             "roles/iam.workloadIdentityUser",
+					"member":           resname.Join("serviceAccount:", v.project, ".svc.id.goog[", v.namespace, "/", d.ResourceName, "]"),
+				},
+			})
+		}
+	} else {
+		gsaNodeID := d.Name + ".gsa"
+		gsaAccountID := gsaID(env, d)
+		add(&ir.Resource{
+			ID:    gsaNodeID,
+			Type:  "gcp:serviceaccount/account:Account",
+			Phase: ir.PhaseInfrastructure,
+			Properties: map[string]any{
+				"project":     v.project,
+				"accountId":   gsaAccountID,
+				"displayName": fmt.Sprintf("%s %s (%s)", env.Stack, d.Name, env.Name),
+			},
+		})
+		add(&ir.Resource{
+			ID:    d.Name + ".workload-identity",
+			Type:  gcp.TypeServiceAccountIAMMember,
+			Phase: ir.PhaseInfrastructure,
+			Properties: map[string]any{
+				"serviceAccountId": ir.Output{Resource: gsaNodeID, Name: "name"},
+				"role":             "roles/iam.workloadIdentityUser",
+				"member":           resname.Join("serviceAccount:", v.project, ".svc.id.goog[", v.namespace, "/", d.ResourceName, "]"),
+			},
+		})
+		gsaEmailVal = ir.Output{Resource: gsaNodeID, Name: "email"}
+	}
 
 	ksaNodeID := d.Name + ".account"
 	ksaMeta := metadataOf(env, v, d, d.ResourceName)
 	ksaAnn := map[string]any{
-		"iam.gke.io/gcp-service-account": ir.Output{Resource: gsaNodeID, Name: "email"},
+		"iam.gke.io/gcp-service-account": gsaEmailVal,
 	}
 	if extra, ok := d.Settings["serviceAccountAnnotations"].(map[string]any); ok {
 		for _, k := range slices.Sorted(maps.Keys(extra)) {
@@ -339,6 +359,52 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gk
 		}
 	}
 
+	// Existing K8s Secrets and ConfigMaps (managed outside this stack, e.g. by a base platform stack).
+	if rawSecs, ok := d.Settings["existingSecrets"].([]any); ok {
+		for _, item := range rawSecs {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			envName, _ := m["env"].(string)
+			secName, _ := m["name"].(string)
+			keyName, _ := m["key"].(string)
+			if envName == "" || secName == "" || keyName == "" {
+				continue
+			}
+			ref := map[string]any{"name": secName, "key": keyName}
+			if opt, ok := m["optional"].(bool); ok {
+				ref["optional"] = opt
+			}
+			envs = append(envs, map[string]any{
+				"name":      envName,
+				"valueFrom": map[string]any{"secretKeyRef": ref},
+			})
+		}
+	}
+	if rawCMs, ok := d.Settings["existingConfigMaps"].([]any); ok {
+		for _, item := range rawCMs {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			envName, _ := m["env"].(string)
+			cmName, _ := m["name"].(string)
+			keyName, _ := m["key"].(string)
+			if envName == "" || cmName == "" || keyName == "" {
+				continue
+			}
+			ref := map[string]any{"name": cmName, "key": keyName}
+			if opt, ok := m["optional"].(bool); ok {
+				ref["optional"] = opt
+			}
+			envs = append(envs, map[string]any{
+				"name":      envName,
+				"valueFrom": map[string]any{"configMapKeyRef": ref},
+			})
+		}
+	}
+
 	// 4. Container spec (prebuilt image + command/args, hardened securityContext).
 	img := v.imageRepository + "/" + kebab(d.Name)
 	if d.Prebuilt != nil && d.Prebuilt.Image != "" {
@@ -429,19 +495,56 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gk
 		})
 	}
 
-	// Cloud SQL Auth Proxy sidecar when cloudSqlMode == "proxy".
-	if len(cloudSQLInstances) > 0 && v.cloudSqlMode == "proxy" {
-		volumes = append(volumes, map[string]any{
-			"name":     "cloudsql",
-			"emptyDir": map[string]any{},
-		})
-		mounts = append(mounts, map[string]any{
-			"name":      "cloudsql",
-			"mountPath": "/cloudsql",
-		})
-		proxyArgs := []any{"--auto-iam-authn", "--structured-logs", "--unix-socket=/cloudsql"}
-		proxyArgs = append(proxyArgs, cloudSQLInstances...)
-		containers = append(containers, map[string]any{
+	// Cloud SQL Auth Proxy sidecar for stack-managed Cloud SQL databases (unix socket)
+	// and/or adopted shared Cloud SQL instances (TCP or unix socket via cloudSqlConnections).
+	var existingCloudSQLArgs []any
+	existingNeedsUnixSocket := false
+	if rawConns, ok := d.Settings["cloudSqlConnections"].([]any); ok {
+		for _, item := range rawConns {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			inst, _ := m["instance"].(string)
+			if inst == "" {
+				continue
+			}
+			var p int
+			switch pv := m["port"].(type) {
+			case float64:
+				p = int(pv)
+			case int:
+				p = pv
+			}
+			if p > 0 {
+				existingCloudSQLArgs = append(existingCloudSQLArgs, fmt.Sprintf("%s?port=%d", inst, p))
+			} else {
+				existingCloudSQLArgs = append(existingCloudSQLArgs, inst)
+				existingNeedsUnixSocket = true
+			}
+		}
+	}
+	if (len(cloudSQLInstances) > 0 && v.cloudSqlMode == "proxy") || len(existingCloudSQLArgs) > 0 {
+		proxyArgs := []any{"--auto-iam-authn", "--structured-logs"}
+		needsSocket := (len(cloudSQLInstances) > 0 && v.cloudSqlMode == "proxy") || existingNeedsUnixSocket
+		var proxyMounts []any
+		if needsSocket {
+			volumes = append(volumes, map[string]any{
+				"name":     "cloudsql",
+				"emptyDir": map[string]any{},
+			})
+			mounts = append(mounts, map[string]any{
+				"name":      "cloudsql",
+				"mountPath": "/cloudsql",
+			})
+			proxyArgs = append(proxyArgs, "--unix-socket=/cloudsql")
+			proxyMounts = []any{map[string]any{"name": "cloudsql", "mountPath": "/cloudsql"}}
+		}
+		if v.cloudSqlMode == "proxy" {
+			proxyArgs = append(proxyArgs, cloudSQLInstances...)
+		}
+		proxyArgs = append(proxyArgs, existingCloudSQLArgs...)
+		proxyContainer := map[string]any{
 			"name":  "cloud-sql-proxy",
 			"image": v.cloudSqlProxyImage,
 			"args":  proxyArgs,
@@ -455,8 +558,11 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gk
 				"requests": map[string]any{"cpu": "50m", "memory": "64Mi"},
 				"limits":   map[string]any{"memory": "128Mi"},
 			},
-			"volumeMounts": []any{map[string]any{"name": "cloudsql", "mountPath": "/cloudsql"}},
-		})
+		}
+		if len(proxyMounts) > 0 {
+			proxyContainer["volumeMounts"] = proxyMounts
+		}
+		containers = append(containers, proxyContainer)
 	}
 	if len(mounts) > 0 {
 		container["volumeMounts"] = mounts
@@ -489,8 +595,18 @@ func lowerPod(ctx registry.PlatformContext, baseEnv []any) (registry.Lowered, gk
 	if tol, ok := d.Settings["tolerations"].([]any); ok && len(tol) > 0 {
 		spec["tolerations"] = tol
 	}
+	if grace, ok := d.Settings["terminationGracePeriodSeconds"]; ok {
+		spec["terminationGracePeriodSeconds"] = grace
+	}
 
 	meta := map[string]any{"labels": labelsOf(env, d)}
+	if ann, ok := d.Settings["podAnnotations"].(map[string]any); ok && len(ann) > 0 {
+		copied := make(map[string]any, len(ann))
+		for _, k := range slices.Sorted(maps.Keys(ann)) {
+			copied[k] = ann[k]
+		}
+		meta["annotations"] = copied
+	}
 	return out, gkePod{metadata: meta, spec: spec, container: container}, nil
 }
 
@@ -518,7 +634,38 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	}
 	add := func(res ...*ir.Resource) { out.Resources = append(out.Resources, res...) }
 
-	p.container["ports"] = []any{map[string]any{"name": "http", "containerPort": port, "protocol": "TCP"}}
+	containerPorts := []any{map[string]any{"name": "http", "containerPort": port, "protocol": "TCP"}}
+	var extraSvcPorts []any
+	if rawExtra, ok := d.Settings["extraPorts"].([]any); ok {
+		for _, item := range rawExtra {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			pName, _ := m["name"].(string)
+			var cPort, sPort int
+			switch v := m["containerPort"].(type) {
+			case float64:
+				cPort = int(v)
+			case int:
+				cPort = v
+			}
+			switch v := m["servicePort"].(type) {
+			case float64:
+				sPort = int(v)
+			case int:
+				sPort = v
+			}
+			if pName == "" || cPort < 1 {
+				continue
+			}
+			containerPorts = append(containerPorts, map[string]any{"name": pName, "containerPort": cPort, "protocol": "TCP"})
+			if sPort > 0 {
+				extraSvcPorts = append(extraSvcPorts, map[string]any{"name": pName, "port": sPort, "targetPort": pName, "protocol": "TCP"})
+			}
+		}
+	}
+	p.container["ports"] = containerPorts
 	if probePath != "" {
 		p.container["readinessProbe"] = map[string]any{
 			"httpGet":          map[string]any{"path": probePath, "port": "http"},
@@ -592,17 +739,24 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		})
 	}
 
-	// Optional PDB when minAvailable is configured.
-	if minAvail, ok := d.Settings["minAvailable"]; ok {
+	// Optional PDB when minAvailable or maxUnavailable is configured.
+	minAvail, hasMinAvail := d.Settings["minAvailable"]
+	maxUnavail, hasMaxUnavail := d.Settings["maxUnavailable"]
+	if hasMinAvail || hasMaxUnavail {
+		pdbSpec := map[string]any{
+			"selector": map[string]any{"matchLabels": selectorOf(d)},
+		}
+		if hasMinAvail {
+			pdbSpec["minAvailable"] = minAvail
+		} else {
+			pdbSpec["maxUnavailable"] = maxUnavail
+		}
 		add(&ir.Resource{
 			ID:   d.Name + ".pdb",
 			Type: TypePDB,
 			Properties: map[string]any{
 				"metadata": metadataOf(env, v, d, d.ResourceName),
-				"spec": map[string]any{
-					"minAvailable": minAvail,
-					"selector":     map[string]any{"matchLabels": selectorOf(d)},
-				},
+				"spec":     pdbSpec,
 			},
 		})
 	}
@@ -616,6 +770,7 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 	if port != servicePort && port != defaultContainerPort {
 		svcPorts = append(svcPorts, map[string]any{"name": fmt.Sprintf("http-%d", port), "port": port, "targetPort": "http", "protocol": "TCP"})
 	}
+	svcPorts = append(svcPorts, extraSvcPorts...)
 	add(&ir.Resource{
 		ID:   d.Name + ".service",
 		Type: kubernetes.TypeService,
@@ -648,16 +803,32 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 		},
 	})
 
-	// GKE Gateway API HTTPRoute + HealthCheckPolicy when exposed with gateway configured.
+	// GKE Gateway API HTTPRoute + HealthCheckPolicy + optional Cloud Armor GCPBackendPolicy.
 	if d.Exposed && v.gateway != nil {
 		parentRef := map[string]any{"name": v.gateway.name}
 		if v.gateway.namespace != "" {
 			parentRef["namespace"] = v.gateway.namespace
 		}
+		prefixes := []string{"/"}
+		if rawPrefixes, ok := d.Settings["pathPrefixes"].([]any); ok && len(rawPrefixes) > 0 {
+			prefixes = prefixes[:0]
+			for _, pfx := range rawPrefixes {
+				if s, ok := pfx.(string); ok && s != "" {
+					prefixes = append(prefixes, s)
+				}
+			}
+			if len(prefixes) == 0 {
+				prefixes = []string{"/"}
+			}
+		}
+		matches := make([]any, 0, len(prefixes))
+		for _, pfx := range prefixes {
+			matches = append(matches, map[string]any{"path": map[string]any{"type": "PathPrefix", "value": pfx}})
+		}
 		routeSpec := map[string]any{
 			"parentRefs": []any{parentRef},
 			"rules": []any{map[string]any{
-				"matches": []any{map[string]any{"path": map[string]any{"type": "PathPrefix", "value": "/"}}},
+				"matches": matches,
 				"backendRefs": []any{map[string]any{
 					"name": d.ResourceName,
 					"port": servicePort,
@@ -710,6 +881,27 @@ func lowerServing(ctx registry.PlatformContext, probePath string) (registry.Lowe
 				},
 			},
 		})
+		if secPolicy, ok := d.Settings["securityPolicy"].(string); ok && secPolicy != "" {
+			add(&ir.Resource{
+				ID:        d.Name + ".backendpolicy",
+				Type:      TypeBackendPolicy,
+				Phase:     ir.PhaseExposure,
+				DependsOn: []string{d.Name + ".service"},
+				Properties: map[string]any{
+					"metadata": metadataOf(env, v, d, resname.Join(d.ResourceName, "-bp")),
+					"spec": map[string]any{
+						"default": map[string]any{
+							"securityPolicy": secPolicy,
+						},
+						"targetRef": map[string]any{
+							"group": "",
+							"kind":  "Service",
+							"name":  d.ResourceName,
+						},
+					},
+				},
+			})
+		}
 	}
 
 	return out, nil

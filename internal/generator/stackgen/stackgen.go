@@ -207,6 +207,16 @@ func loadService(c registry.GenerateContext, name, importAlias string) (stack.Se
 	if err != nil {
 		return stack.Service{}, err
 	}
+	// When an API service keeps its @envVars class in a General dependency
+	// (e.g. web-api -> web-apis-env) or a sibling <service>-env General schema,
+	// resolve that config so SchemaKind.Stack validates and binds its env vars.
+	if schema.Kind == ir.SchemaKindAPI && svc.Config == nil {
+		if cfg, err := loadFallbackAPIConfig(c, schema, importAlias); err != nil {
+			return stack.Service{}, err
+		} else if cfg != nil {
+			svc.Config = cfg
+		}
+	}
 	svc.Import = importAlias
 	if c.Options.DependencyFieldNames != nil {
 		svc.FieldNames = c.Options.DependencyFieldNames(lookupKey)
@@ -255,6 +265,56 @@ func declaresUserModel(c registry.GenerateContext, schema *ir.Schema, public boo
 		return false, fmt.Errorf("load %s, the auth database of %s: %w", name, schema.Name, err)
 	}
 	return db.UserTable() != nil, nil
+}
+
+// loadFallbackAPIConfig loads an API service's @envVars config from a declared
+// General dependency or sibling "<service>-env" General schema when the API
+// schema declares no @envVars class of its own.
+func loadFallbackAPIConfig(c registry.GenerateContext, schema *ir.Schema, importAlias string) (*stack.Config, error) {
+	loadCandidate := func(depName string) (*stack.Config, error) {
+		key := depName
+		if importAlias != "" {
+			key = importAlias + ":" + depName
+		}
+		depSchema, err := c.LoadDependency(key)
+		if err != nil || depSchema == nil || depSchema.Kind != ir.SchemaKindGeneral {
+			return nil, nil
+		}
+		var depImported map[string]*ir.Schema
+		for _, imp := range depSchema.Imports {
+			sub := typegen.DependencyServiceName(imp.Package)
+			if depImported[sub] != nil {
+				continue
+			}
+			subKey := sub
+			if importAlias != "" {
+				subKey = importAlias + ":" + sub
+			}
+			subSchema, subErr := c.LoadDependency(subKey)
+			if subErr != nil || subSchema == nil {
+				continue
+			}
+			if depImported == nil {
+				depImported = map[string]*ir.Schema{}
+			}
+			depImported[sub] = subSchema
+		}
+		return configOf(depSchema, depImported)
+	}
+
+	for _, dep := range schema.Dependencies {
+		if dep.Kind != ir.SchemaKindGeneral {
+			continue
+		}
+		cfg, err := loadCandidate(dep.Name)
+		if err != nil {
+			return nil, err
+		}
+		if cfg != nil {
+			return cfg, nil
+		}
+	}
+	return loadCandidate(schema.Name + "-env")
 }
 
 // SiteOf reads what a Site service builds and where its code is (D55): its

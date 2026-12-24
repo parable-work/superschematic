@@ -1,6 +1,7 @@
 package gke_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -250,5 +251,117 @@ func TestGKEPolicyRefusesWildcardRBAC(t *testing.T) {
 	_, err := stack.Resolve(reg, stack.Input{Stack: s, Services: services, Environment: "Dev"})
 	if err == nil || !strings.Contains(err.Error(), "wildcard") {
 		t.Fatalf("expected wildcard RBAC policy refusal, got: %v", err)
+	}
+}
+
+func TestGKEAdoptedPlatformWorkload(t *testing.T) {
+	reg := assembleGKE(t)
+	api := ir.ServiceRef{Name: "slack-gateway", Kind: ir.SchemaKindAPI}
+	s := &ir.Stack{
+		Name:   "slack-gateway-stack",
+		Deploy: []ir.ServiceRef{api},
+		Expose: []ir.DeployableRef{{Service: &api}},
+		Environments: []*ir.Environment{{
+			Name:   "Staging",
+			Target: gke.Target,
+			Values: map[string]any{
+				"project":   "parable-staging",
+				"region":    "us-east1",
+				"cluster":   "parable-staging-platform-cluster-1",
+				"namespace": "parable-apps",
+				"gateway": map[string]any{
+					"name":      "parable-apps-gateway",
+					"namespace": "parable-apps",
+				},
+			},
+			Settings: []*ir.DeployableSettings{{
+				Of: ir.DeployableRef{Service: &api},
+				Values: map[string]any{
+					"replicas":                      2,
+					"maxUnavailable":                1,
+					"port":                          8099,
+					"hostname":                      "slack.staging.parable.work",
+					"pathPrefixes":                  []any{"/api/slack"},
+					"securityPolicy":                "parable-staging-slack-security-policy",
+					"existingGsaEmail":              "sa-parable-apps@parable-staging.iam.gserviceaccount.com",
+					"existingWorkloadIdentity":      true,
+					"terminationGracePeriodSeconds": 120,
+					"podAnnotations":                map[string]any{"ad.datadoghq.com/slack-gateway.logs": "[]"},
+					"extraPorts":                    []any{map[string]any{"name": "staff", "containerPort": 8100}},
+					"existingSecrets": []any{
+						map[string]any{"env": "MEMORY_STORE_URL", "name": "web-memory-store", "key": "url", "optional": true},
+						map[string]any{"env": "SLACK_SIGNING_SECRET", "name": "parable-apps-config-secrets", "key": "slack-signing-secret", "optional": true},
+					},
+					"existingConfigMaps": []any{
+						map[string]any{"env": "SERVICE_JWT_PUBLIC_KEY", "name": "service-jwt-public", "key": "public-key"},
+					},
+					"cloudSqlConnections": []any{
+						map[string]any{"instance": "parable-staging:us-east1:parable-staging-web-db", "port": 5432},
+						map[string]any{"instance": "parable-staging:us-east1:parable-staging-web-db-reader-1", "port": 5433},
+					},
+				},
+			}},
+		}},
+	}
+	services := []stack.Service{
+		{Name: "slack-gateway", Kind: ir.SchemaKindAPI, Language: registry.APILanguageGo, Operations: []stack.Operation{{Name: "Slack.events"}}},
+	}
+	env, err := stack.Resolve(reg, stack.Input{Stack: s, Services: services, Environment: "Staging"})
+	if err != nil {
+		t.Fatalf("resolve adopted GKE workload: %v", err)
+	}
+	// Adopted GSA + WI: must NOT create gsa or workload-identity resources.
+	if env.Resources.Resource("slack-gateway.gsa") != nil {
+		t.Fatal("existingGsaEmail must not create a new gcp ServiceAccount")
+	}
+	if env.Resources.Resource("slack-gateway.workload-identity") != nil {
+		t.Fatal("existingWorkloadIdentity=true must not create a duplicate IAM binding")
+	}
+	// KSA must be annotated with existingGsaEmail.
+	ksa := env.Resources.Resource("slack-gateway.account")
+	if ksa == nil {
+		t.Fatal("missing slack-gateway.account KSA")
+	}
+	ksaAnn := ksa.Properties["metadata"].(map[string]any)["annotations"].(map[string]any)
+	if ksaAnn["iam.gke.io/gcp-service-account"] != "sa-parable-apps@parable-staging.iam.gserviceaccount.com" {
+		t.Fatalf("KSA annotation = %v", ksaAnn["iam.gke.io/gcp-service-account"])
+	}
+	// Cloud Armor GCPBackendPolicy + pathPrefix /api/slack on HTTPRoute.
+	bp := env.Resources.Resource("slack-gateway.backendpolicy")
+	if bp == nil || bp.Type != gke.TypeBackendPolicy {
+		t.Fatalf("expected GCPBackendPolicy resource, got %+v", bp)
+	}
+	route := env.Resources.Resource("slack-gateway.httproute")
+	if route == nil {
+		t.Fatal("missing slack-gateway.httproute")
+	}
+	matches := route.Properties["spec"].(map[string]any)["rules"].([]any)[0].(map[string]any)["matches"].([]any)
+	gotPrefix := matches[0].(map[string]any)["path"].(map[string]any)["value"]
+	if gotPrefix != "/api/slack" {
+		t.Fatalf("HTTPRoute pathPrefix = %v, want /api/slack", gotPrefix)
+	}
+	// PDB uses maxUnavailable: 1.
+	pdb := env.Resources.Resource("slack-gateway.pdb")
+	if pdb == nil {
+		t.Fatal("missing slack-gateway.pdb")
+	}
+	if fmt.Sprint(pdb.Properties["spec"].(map[string]any)["maxUnavailable"]) != "1" {
+		t.Fatalf("PDB maxUnavailable = %v, want 1", pdb.Properties["spec"].(map[string]any)["maxUnavailable"])
+	}
+	// Deployment has cloud-sql-proxy sidecar with both TCP instance ports, terminationGracePeriodSeconds, podAnnotations, and existing secret/configmap envs.
+	dep := env.Resources.Resource("slack-gateway.deployment")
+	tpl := dep.Properties["spec"].(map[string]any)["template"].(map[string]any)
+	podSpec := tpl["spec"].(map[string]any)
+	if fmt.Sprint(podSpec["terminationGracePeriodSeconds"]) != "120" {
+		t.Fatalf("terminationGracePeriodSeconds = %v, want 120", podSpec["terminationGracePeriodSeconds"])
+	}
+	containers := podSpec["containers"].([]any)
+	if len(containers) != 2 || containers[1].(map[string]any)["name"] != "cloud-sql-proxy" {
+		t.Fatalf("expected app + cloud-sql-proxy sidecar, got %d containers", len(containers))
+	}
+	proxyArgs := containers[1].(map[string]any)["args"].([]any)
+	joinedArgs := fmt.Sprint(proxyArgs)
+	if !strings.Contains(joinedArgs, "parable-staging-web-db?port=5432") || !strings.Contains(joinedArgs, "parable-staging-web-db-reader-1?port=5433") {
+		t.Fatalf("cloud-sql-proxy args = %v, want both TCP port instances", proxyArgs)
 	}
 }

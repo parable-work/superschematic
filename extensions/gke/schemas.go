@@ -69,6 +69,7 @@ func resourceTypeSchemas() (map[string]json.RawMessage, error) {
 		TypeClusterRoleBinding: k8sRoleBindingSchema,
 		TypeHTTPRoute:          k8sObjectWithSpecSchema,
 		TypeHealthCheckPolicy:  k8sObjectWithSpecSchema,
+		TypeBackendPolicy:      k8sObjectWithSpecSchema,
 	}
 	for k, raw := range extra {
 		types[k] = json.RawMessage(raw)

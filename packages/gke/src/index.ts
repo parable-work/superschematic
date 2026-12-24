@@ -38,6 +38,24 @@ export interface GkeValues {
   readonly gateway?: GkeGatewayConfig;
 }
 
+export interface GkeExistingEnvRef {
+  readonly env: string;
+  readonly name: string;
+  readonly key: string;
+  readonly optional?: boolean;
+}
+
+export interface GkeCloudSqlConnection {
+  readonly instance: string;
+  readonly port?: number;
+}
+
+export interface GkeExtraPort {
+  readonly name: string;
+  readonly containerPort: number;
+  readonly servicePort?: number;
+}
+
 export interface GkeBackgroundSettings {
   readonly cpu?: string;
   readonly cpuLimit?: string;
@@ -47,8 +65,15 @@ export interface GkeBackgroundSettings {
   readonly nodeSelector?: Readonly<Record<string, string>>;
   readonly tolerations?: readonly GkeToleration[];
   readonly readOnlyRootFilesystem?: boolean;
+  readonly terminationGracePeriodSeconds?: number;
+  readonly existingGsaEmail?: string;
+  readonly existingWorkloadIdentity?: boolean;
   readonly serviceAccountAnnotations?: Readonly<Record<string, string>>;
   readonly podLabels?: Readonly<Record<string, string>>;
+  readonly podAnnotations?: Readonly<Record<string, string>>;
+  readonly existingSecrets?: readonly GkeExistingEnvRef[];
+  readonly existingConfigMaps?: readonly GkeExistingEnvRef[];
+  readonly cloudSqlConnections?: readonly GkeCloudSqlConnection[];
   readonly rbac?: readonly GkeRbacRule[];
   readonly clusterRbac?: readonly GkeRbacRule[];
 }
@@ -59,8 +84,12 @@ export interface GkeDeploymentSettings extends GkeBackgroundSettings {
   readonly maxReplicas?: number;
   readonly targetCPUUtilizationPercentage?: number;
   readonly minAvailable?: number | string;
+  readonly maxUnavailable?: number | string;
   readonly port?: number;
+  readonly extraPorts?: readonly GkeExtraPort[];
   readonly hostname?: string;
+  readonly pathPrefixes?: readonly string[];
+  readonly securityPolicy?: string;
 }
 
 export interface GkeCloudSqlSettings {

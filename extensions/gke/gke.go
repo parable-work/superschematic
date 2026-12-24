@@ -51,6 +51,7 @@ const (
 	TypeClusterRoleBinding = "kubernetes:rbac.authorization.k8s.io/v1:ClusterRoleBinding"
 	TypeHTTPRoute          = "kubernetes:gateway.networking.k8s.io/v1:HTTPRoute"
 	TypeHealthCheckPolicy  = "kubernetes:networking.gke.io/v1:HealthCheckPolicy"
+	TypeBackendPolicy      = "kubernetes:networking.gke.io/v1:GCPBackendPolicy"
 )
 
 const targetValues = `{
@@ -105,6 +106,39 @@ const tolerationSchema = `{
   "additionalProperties": false
 }`
 
+const existingEnvRefSchema = `{
+  "type": "object",
+  "required": ["env", "name", "key"],
+  "properties": {
+    "env": {"type": "string", "minLength": 1},
+    "name": {"type": "string", "minLength": 1},
+    "key": {"type": "string", "minLength": 1},
+    "optional": {"type": "boolean"}
+  },
+  "additionalProperties": false
+}`
+
+const cloudSqlConnSchema = `{
+  "type": "object",
+  "required": ["instance"],
+  "properties": {
+    "instance": {"type": "string", "minLength": 1},
+    "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+  },
+  "additionalProperties": false
+}`
+
+const extraPortSchema = `{
+  "type": "object",
+  "required": ["name", "containerPort"],
+  "properties": {
+    "name": {"type": "string", "minLength": 1},
+    "containerPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "servicePort": {"type": "integer", "minimum": 1, "maximum": 65535}
+  },
+  "additionalProperties": false
+}`
+
 const deploymentSettings = `{
   "type": "object",
   "properties": {
@@ -113,18 +147,29 @@ const deploymentSettings = `{
     "maxReplicas": {"type": "integer", "minimum": 1, "maximum": 1000},
     "targetCPUUtilizationPercentage": {"type": "integer", "minimum": 10, "maximum": 100},
     "minAvailable": {"oneOf": [{"type": "integer", "minimum": 1}, {"type": "string", "pattern": "^[0-9]+%$"}]},
+    "maxUnavailable": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "string", "pattern": "^[0-9]+%$"}]},
     "cpu": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
     "cpuLimit": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)?|[0-9]+m)$"},
     "memory": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
     "memoryLimit": {"type": "string", "pattern": "^[0-9]+(Mi|Gi)$"},
     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "extraPorts": {"type": "array", "items": ` + extraPortSchema + `},
     "hostname": {"type": "string", "minLength": 1},
+    "pathPrefixes": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
+    "securityPolicy": {"type": "string", "minLength": 1},
     "runtimeClassName": {"type": "string", "minLength": 1},
     "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
     "tolerations": {"type": "array", "items": ` + tolerationSchema + `},
     "readOnlyRootFilesystem": {"type": "boolean"},
+    "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
+    "existingGsaEmail": {"type": "string", "minLength": 1},
+    "existingWorkloadIdentity": {"type": "boolean"},
     "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
     "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+    "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
+    "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
+    "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},
     "rbac": {"type": "array", "items": ` + rbacRuleSchema + `},
     "clusterRbac": {"type": "array", "items": ` + rbacRuleSchema + `}
   },
@@ -142,10 +187,17 @@ const backgroundSettings = `{
     "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
     "tolerations": {"type": "array", "items": ` + tolerationSchema + `},
     "readOnlyRootFilesystem": {"type": "boolean"},
+    "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1, "maximum": 7200},
+    "existingGsaEmail": {"type": "string", "minLength": 1},
+    "existingWorkloadIdentity": {"type": "boolean"},
     "serviceAccountAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
     "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+    "existingSecrets": {"type": "array", "items": ` + existingEnvRefSchema + `},
+    "existingConfigMaps": {"type": "array", "items": ` + existingEnvRefSchema + `},
+    "cloudSqlConnections": {"type": "array", "items": ` + cloudSqlConnSchema + `},
     "rbac": {"type": "array", "items": ` + rbacRuleSchema + `},
-    "clusterRbac": {"type": "array", "additionalProperties": false, "items": ` + rbacRuleSchema + `}
+    "clusterRbac": {"type": "array", "items": ` + rbacRuleSchema + `}
   },
   "additionalProperties": false
 }`
