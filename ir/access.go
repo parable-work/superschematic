@@ -28,7 +28,7 @@ import (
 
 // AudienceDef is the @audience declaration of a DB table (D156).
 //
-// In TypeScript: @audience<T>({ owner?, inheritFrom?, default?, agents?, queue?, levels?, sharePermission?, operationLevels? })
+// In TypeScript: @audience<T>({ owner?, inheritFrom?, default?, agents?, queue?, levels?, sharePermission?, operationLevels?, public?, links? })
 type AudienceDef struct {
 	// Owner is the field that holds the row's owner, the one principal a
 	// private row is visible to and a named row always is: a field that
@@ -78,6 +78,32 @@ type AudienceDef struct {
 	// that differ from the ones their declarations give, on a table with
 	// Levels, by Behavior.operation (Comments.pin).
 	OperationLevels map[string]string `json:"operationLevels,omitempty" yaml:"operationLevels,omitempty"`
+
+	// Public lets a row's audience be AudiencePublic, which anyone may
+	// read, signed in or not, and makes everyone mean every signed-in
+	// caller who is no guest (#1360). The table then has levels, and one it
+	// inherits from or that inherits from it says the same.
+	Public bool `json:"public,omitempty" yaml:"public,omitempty"`
+
+	// Links is the schema's @shareLinks class, by its name: a row may be
+	// opened by a link, and one that inherits its audience adds the
+	// principals its own lists name to its parent's (#1360). The table then
+	// has levels, and one it inherits from or that inherits from it names
+	// the same.
+	Links string `json:"links,omitempty" yaml:"links,omitempty"`
+}
+
+// Values are the audiences a row of the table may have, in order: those of
+// Audiences the table takes, and AudiencePublic on one with Public.
+func (a *AudienceDef) Values() []string {
+	values := []string{AudienceEveryone, AudiencePrivate, AudienceNamed}
+	if a.InheritFrom != "" {
+		values = append(values, AudienceInherit)
+	}
+	if a.Public {
+		values = append(values, AudiencePublic)
+	}
+	return values
 }
 
 // The levels an @audience may list (#1324).
@@ -191,9 +217,13 @@ const (
 	// AudienceInherit is the parent's effective audience, through the
 	// table's inheritFrom; everyone for a row with no parent.
 	AudienceInherit = "inherit"
+	// AudiencePublic is anyone, signed in or not, who may read the row
+	// (#1360), on a table whose @audience has Public.
+	AudiencePublic = "public"
 )
 
-// Audiences are the values of the audience column, in order.
+// Audiences are the values of the audience column of a table without
+// Public, in order.
 var Audiences = []string{AudienceEveryone, AudiencePrivate, AudienceNamed, AudienceInherit}
 
 // What an agent run may do with a row (AudienceDef.Agents, the agentAccess
@@ -444,7 +474,11 @@ func validateAudience(td *TypeDef) []error {
 		return nil
 	}
 	var errs []error
-	if a.Default != "" && !slices.Contains(Audiences, a.Default) {
+	if a.Default == AudiencePublic {
+		if !a.Public {
+			errs = append(errs, fmt.Errorf("%s: @audience default public needs public: true, which lets a row be public (#1360)", td.Name))
+		}
+	} else if a.Default != "" && !slices.Contains(Audiences, a.Default) {
 		errs = append(errs, fmt.Errorf("%s: @audience default %q is none of %v", td.Name, a.Default, Audiences))
 	}
 	if a.Default == AudienceInherit && a.InheritFrom == "" {
@@ -469,6 +503,12 @@ func validateAudience(td *TypeDef) []error {
 func validateLevels(name string, a *AudienceDef) []error {
 	var errs []error
 	if len(a.Levels) == 0 {
+		if a.Public {
+			errs = append(errs, fmt.Errorf("%s: @audience public opens a row to be read and not changed, which needs levels; add levels: [%q, %q], or leave public out (#1360)", name, LevelRead, LevelEdit))
+		}
+		if a.Links != "" {
+			errs = append(errs, fmt.Errorf("%s: @audience links opens a row at a level, and %s lists none; add levels, or leave links out (#1360)", name, name))
+		}
 		if a.SharePermission != "" {
 			errs = append(errs, fmt.Errorf("%s: @audience sharePermission says who beside its owner shares a row of a table with levels, and %s lists none; add levels, or leave sharePermission out", name, name))
 		}

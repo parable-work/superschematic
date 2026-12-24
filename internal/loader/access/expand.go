@@ -30,7 +30,8 @@ const (
 
 // Expand adds the fields of schema's access declarations: the audience
 // columns of each @audience table that does not hold them yet, and the
-// fields of an @accessGrants or @accessLog class that declares none. A
+// fields of an @accessGrants, @accessLog, @shareLinks or @invitations class
+// that declares none. A
 // field the author declared under a name the expansion would add is left
 // for the verification pass to refuse. It returns the scalar names the
 // added fields use, so the caller can hydrate any the schema did not
@@ -56,10 +57,22 @@ func Expand(schema *ir.Schema) []string {
 		fillTeamMembers(td, schema.TeamTable())
 		used = true
 	}
+	if td := schema.ShareLinksTable(); td != nil && len(td.Fields) == 0 {
+		fillShareLinks(td)
+		used = true
+	}
+	var emails bool
+	if td := schema.InvitationsTable(); td != nil && len(td.Fields) == 0 {
+		fillInvitations(td)
+		used, emails = true, true
+	}
 	if !used {
 		return nil
 	}
 	scalars := []string{uuidScalar, dateTimeScalar, sha256Scalar}
+	if emails {
+		scalars = append(scalars, ir.EmailScalar)
+	}
 	for _, name := range scalars {
 		if schema.Scalars[name] == nil {
 			schema.Scalars[name] = &ir.ScalarDef{Name: name}
@@ -109,6 +122,12 @@ func addAudience(td *ir.TypeDef) bool {
 			Default:  &followRole,
 		},
 	}
+	if a.Public {
+		// NULL is the public here, and everyone is the reserved id of the
+		// members (#1360).
+		fields[0].Comment = "Who may see the row: public (anyone, signed in or not), everyone (every signed-in caller who is no guest), private (its owner alone), named (its owner and those its lists name) or inherit (what its parent sees) (#1360)."
+		fields[3].Comment = "The principals the row is visible to, by their ids, or null for the public: the audience resolved, which a trigger keeps. " + ir.MembersPrincipal + " is every signed-in caller who is no guest (#1360)."
+	}
 	fields = append(fields, levelFields(a)...)
 	added := false
 	for _, fd := range fields {
@@ -146,11 +165,20 @@ func levelFields(a *ir.AudienceDef) []*ir.FieldDef {
 			},
 			&ir.FieldDef{
 				Name:    ir.EffectiveField(level),
-				Comment: "The principals who may " + level + " the row, by their ids, or null for everyone: the level resolved, which a trigger keeps.",
+				Comment: resolvedComment(a, level),
 				TypeRef: ir.TypeRef{Name: uuidScalar, IsArray: true},
 			})
 	}
 	return fields
+}
+
+// resolvedComment says what the resolved list of level holds. No row of a
+// table with Public lets everyone, the signed-out among them, past read.
+func resolvedComment(a *ir.AudienceDef, level string) string {
+	if a.Public {
+		return "The principals who may " + level + " the row, by their ids: the level resolved, which a trigger keeps. " + ir.MembersPrincipal + " is every signed-in caller who is no guest (#1360)."
+	}
+	return "The principals who may " + level + " the row, by their ids, or null for everyone: the level resolved, which a trigger keeps."
 }
 
 // AudienceIndexName is the purpose of the index over an @audience table's
@@ -277,6 +305,66 @@ func fillLog(td *ir.TypeDef) {
 	)
 }
 
+// fillShareLinks fills a @shareLinks class's fields (#1360): one row per
+// link to a row, which a request finds by its token's hash and a row's
+// owner by its target.
+func fillShareLinks(td *ir.TypeDef) {
+	td.Fields = []*ir.FieldDef{
+		fielddef.Key(),
+		fielddef.Required(ir.ShareLinkTargetTypeField, "string", "The table of the row the link opens, by its type's name."),
+		fielddef.Required(ir.ShareLinkTargetIDField, uuidScalar, "The row's key."),
+		fielddef.Required(ir.ShareLinkLevelField, "string", "What the link lets its bearer do with the row: one of its table's levels."),
+		fielddef.Optional(ir.ShareLinkEndsAtField, dateTimeScalar, "When the link ends; null for no date."),
+		fielddef.Optional(ir.ShareLinkRevokedAtField, dateTimeScalar, "When the link was revoked."),
+		{
+			Name:     ir.ShareLinkTokenHashField,
+			Comment:  "The SHA-256 of the link's token, which only its bearers have.",
+			TypeRef:  ir.TypeRef{Name: sha256Scalar},
+			Required: true,
+			Unique:   true,
+		},
+		fielddef.Required(ir.ShareLinkCreatedByField, uuidScalar, "Who made the link."),
+		fielddef.Required(ir.ShareLinkCreatedAtField, dateTimeScalar, "When it was made."),
+	}
+	for _, fd := range td.Fields {
+		fd.Origin = ir.OriginAccess
+	}
+	td.Indexes = append(td.Indexes,
+		ir.IndexDef{Keys: []string{ir.ShareLinkTargetTypeField, ir.ShareLinkTargetIDField}, Name: "target", Origin: ir.OriginAccess},
+	)
+}
+
+// fillInvitations fills an @invitations class's fields (#1360): one row per
+// address invited to a row. A row and an address have one invitation open
+// at a time, so two people who invite one address at once make one.
+func fillInvitations(td *ir.TypeDef) {
+	td.Fields = []*ir.FieldDef{
+		fielddef.Key(),
+		fielddef.Required(ir.InvitationEmailField, ir.EmailScalar, "The invited address, normalized as a login is."),
+		fielddef.Required(ir.InvitationTargetTypeField, "string", "The table of the row shared, by its type's name."),
+		fielddef.Required(ir.InvitationTargetIDField, uuidScalar, "The row's key."),
+		fielddef.Required(ir.InvitationLevelField, "string", "What the person may do with the row: one of its table's levels."),
+		fielddef.Required(ir.InvitationInvitedByField, uuidScalar, "Who invited them."),
+		fielddef.Required(ir.InvitationCreatedAtField, dateTimeScalar, "When they were invited."),
+		fielddef.Optional(ir.InvitationEndsAtField, dateTimeScalar, "When the invitation can no longer be claimed; null for no date."),
+		fielddef.Optional(ir.InvitationAcceptedAtField, dateTimeScalar, "When the person claimed it."),
+		fielddef.Optional(ir.InvitationAcceptedByField, uuidScalar, "The user who claimed it."),
+		fielddef.Optional(ir.InvitationRevokedAtField, dateTimeScalar, "When the invitation was revoked."),
+	}
+	for _, fd := range td.Fields {
+		fd.Origin = ir.OriginAccess
+	}
+	column := codegen.ToSnakeCase
+	td.Indexes = append(td.Indexes,
+		ir.IndexDef{
+			Keys: []string{ir.InvitationTargetTypeField, ir.InvitationTargetIDField, ir.InvitationEmailField}, Name: "open", Unique: true,
+			Where: column(ir.InvitationAcceptedAtField) + " IS NULL AND " + column(ir.InvitationRevokedAtField) + " IS NULL", Origin: ir.OriginAccess,
+		},
+		ir.IndexDef{Keys: []string{ir.InvitationTargetTypeField, ir.InvitationTargetIDField}, Name: "target", Origin: ir.OriginAccess},
+		ir.IndexDef{Keys: []string{ir.InvitationEmailField}, Name: "email", Origin: ir.OriginAccess},
+	)
+}
+
 // fillTeamMembers fills a @teamMembers class's fields (#735, #809): one row
 // per member of a team, a user or another team. team is a required to-one
 // relation to the @team table with ON DELETE CASCADE whose SQL column stays
@@ -347,6 +435,12 @@ func ExpandExternal(types map[string]*ir.TypeDef, databases ...*ir.Schema) {
 		}
 		if td.AccessLog != nil && len(td.Fields) == 0 {
 			fillLog(td)
+		}
+		if td.ShareLinks != nil && len(td.Fields) == 0 {
+			fillShareLinks(td)
+		}
+		if td.Invitations != nil && len(td.Fields) == 0 {
+			fillInvitations(td)
 		}
 		if td.TeamMembers != nil && len(td.Fields) == 0 {
 			team := externalTeamTable(key, types, databases)

@@ -166,8 +166,9 @@ func (s *OperationSet) IsGraphOperations() bool {
 // (@auth, @requirePermission, @publicRoute), which each operation the
 // loader adds takes as its own: a @behaviorOperations set (D103), a
 // @graphOperations set (D138), a @rowFeatureOperations set (#723), a
-// @triageOperations set (#746), an @accessGrantsOperations set (#735),
+// @triageOperations set (#746), an @accessGrantsOperations set (#735), a
+// @shareLinkOperations and an @invitationOperations set (#1360),
 // an @erasureOperations set (#926) and an @importer class (#820).
 func (s *OperationSet) TakesSetClause() bool {
-	return s.IsBehaviorOperations() || s.IsGraphOperations() || s.IsRowFeatureOperations() || s.IsTriageOperations() || s.IsAccessGrantsOperations() || s.IsErasureOperations() || s.IsImporter()
+	return s.IsBehaviorOperations() || s.IsGraphOperations() || s.IsRowFeatureOperations() || s.IsTriageOperations() || s.IsAccessGrantsOperations() || s.IsShareLinkOperations() || s.IsInvitationOperations() || s.IsErasureOperations() || s.IsImporter()
 }

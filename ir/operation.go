@@ -88,6 +88,15 @@ type OperationSet struct {
 	// [AccessGrantsOperationsConfig].
 	AccessGrantsOperations *AccessGrantsOperationsConfig `json:"accessGrantsOperations,omitempty" yaml:"accessGrantsOperations,omitempty"`
 
+	// ShareLinkOperations is @shareLinkOperations(Type, { path? }), and
+	// InvitationOperations @invitationOperations(Type, { path? }), each on a
+	// class with no methods (#1360): the loader fills Operations with the
+	// routes of the table's share links, or of its invitations. Nil for
+	// every other set. See [ShareLinkOperationsConfig] and
+	// [InvitationOperationsConfig].
+	ShareLinkOperations  *ShareLinkOperationsConfig  `json:"shareLinkOperations,omitempty" yaml:"shareLinkOperations,omitempty"`
+	InvitationOperations *InvitationOperationsConfig `json:"invitationOperations,omitempty" yaml:"invitationOperations,omitempty"`
+
 	// ErasureOperations is @erasureOperations(Root) on a class with no
 	// methods (#926): the loader fills Operations with the operator routes
 	// of the root's erasures. Nil for every other set. See

@@ -1098,7 +1098,8 @@ export type RowFeatureOperationName =
   | "download"
   | "captionAttachment"
   | "fileAttachment"
-  | "removeAttachment";
+  | "removeAttachment"
+  | "mentions";
 
 /** The options of a @rowFeatureOperations set (#723). */
 export type RowFeatureOperationsOptions = {
@@ -1131,7 +1132,8 @@ export type RowFeatureOperationsOptions = {
  * the implementation has no method for them. A @references table offers its
  * references, one a reference may point at its backlinks, and an
  * @attachments table its files, which a browser uploads straight to the
- * bucket through a URL the begin signs. The table is a class of the API's
+ * bucket through a URL the begin signs; a @mentions table lists the people
+ * its documents mention, to whoever may edit the row (#1348). The table is a class of the API's
  * database, imported from that service's package, and an API serves a table
  * from one such class. The class's @auth, @requirePermission and
  * @publicRoute, its service clause, rate limit, body limit and timeout apply
@@ -1221,6 +1223,73 @@ export type AccessGrantsOperationsOptions = {
  */
 export function accessGrantsOperations(_options?: AccessGrantsOperationsOptions): ClassDecorator {
   return noopClassDecorator;
+}
+
+/** The options of a @shareLinkOperations and an @invitationOperations set (#1360). */
+export type ShareOperationsOptions = {
+  /** The one segment the set's routes are under below the row's, in kebab case: links or invitations unless set. */
+  readonly path?: string;
+};
+
+/**
+ * Serves the share links of a table's rows (#1360), on a class with no
+ * members. superschematic adds create (POST /api/page/{id}/links), which
+ * answers the link and, once, its token; list (GET), an MCP tool too; revoke
+ * (POST /api/page/{id}/links/{link}/revoke); and accept (POST
+ * /api/page/links/accept), with which a signed-in person who holds a link
+ * joins the row's list. The first three are for whoever may change whom the
+ * row is shared with: its owner, or an editor with the @audience's
+ * sharePermission. The table is one of the API's database whose @audience has
+ * links. The class needs @auth or @requirePermission; its service clause,
+ * rate limit and timeout apply to every route.
+ *
+ * ```ts
+ * @shareLinkOperations(Page)
+ * @auth
+ * export abstract class PageLinks {}
+ * ```
+ */
+export function shareLinkOperations(
+  _table: abstract new (...args: never[]) => unknown,
+  _options?: ShareOperationsOptions
+): ClassDecorator {
+  return noopClassDecorator;
+}
+
+/**
+ * Serves the invitations to a table's rows (#1360), on a class with no
+ * members. superschematic adds invite (POST /api/page/{id}/invitations),
+ * which never says whether the address has an account; list (GET), an MCP
+ * tool too; and revoke (POST
+ * /api/page/{id}/invitations/{invitation}/revoke), each for whoever may
+ * change whom the row is shared with. The table is one of the API's database
+ * whose @audience has levels, and links too when its rows inherit their
+ * audience; the database has an @invitations class. The class needs @auth or
+ * @requirePermission.
+ *
+ * ```ts
+ * @invitationOperations(Page)
+ * @auth
+ * export abstract class PageInvitations {}
+ * ```
+ */
+export function invitationOperations(
+  _table: abstract new (...args: never[]) => unknown,
+  _options?: ShareOperationsOptions
+): ClassDecorator {
+  return noopClassDecorator;
+}
+
+/**
+ * Lets a request that carries a share link and no other credential reach a
+ * hand-written operation (#1360), which otherwise answers it 401. The
+ * caller's kind is then link, it holds no permission, and the repositories
+ * give it the rows the link opens and no others. Reads of a table whose
+ * @audience has links need no mark. Refused beside @publicRoute,
+ * @requirePermission and @requireService.
+ */
+export function linkAccess(): MethodDecorator {
+  return noopMethodDecorator;
 }
 
 /**

@@ -14,7 +14,8 @@ package ir
 // (Schema.Database), and fills the set with one operation for each of
 // [RowFeatureOperationNames] the table offers: those of a @references
 // table's references, the backlinks of a table a reference may point at,
-// and those of an @attachments table's files. Each has Origin
+// those of an @attachments table's files, and the mentions of a @mentions
+// table's documents (#1348). Each has Origin
 // OriginRowFeatures and FieldDef.RowFeatureOperation set, and the loader
 // adds the types and enums they take and return, each named Row...,
 // with the same Origin. The OpenAPI document, the SDKs, the permission
@@ -73,6 +74,9 @@ const (
 	// RowOpRemoveAttachment removes one of the row's files, whose object
 	// is released once no file names it.
 	RowOpRemoveAttachment = "removeAttachment"
+	// RowOpMentions lists the people the row's documents mention, each with
+	// whether they may read the row (#1348).
+	RowOpMentions = "mentions"
 )
 
 // RowFeatureOperationNames are the operations a @rowFeatureOperations set
@@ -82,6 +86,7 @@ var RowFeatureOperationNames = []string{
 	RowOpReferences, RowOpAddReference, RowOpRemoveReference, RowOpBacklinks,
 	RowOpAttachments, RowOpBeginUpload, RowOpCompleteUpload, RowOpDownload,
 	RowOpCaptionAttachment, RowOpFileAttachment, RowOpRemoveAttachment,
+	RowOpMentions,
 }
 
 // The features a row feature operation runs on.
@@ -92,6 +97,9 @@ const (
 	RowFeatureBacklinks = "backlinks"
 	// RowFeatureAttachments is an @attachments table's files.
 	RowFeatureAttachments = "attachments"
+	// RowFeatureMentions is the people a @mentions table's documents
+	// mention.
+	RowFeatureMentions = "mentions"
 )
 
 // RowFeatureOf is the feature the operation op runs on, "" for none.
@@ -103,6 +111,8 @@ func RowFeatureOf(op string) string {
 		return RowFeatureBacklinks
 	case RowOpAttachments, RowOpBeginUpload, RowOpCompleteUpload, RowOpDownload, RowOpCaptionAttachment, RowOpFileAttachment, RowOpRemoveAttachment:
 		return RowFeatureAttachments
+	case RowOpMentions:
+		return RowFeatureMentions
 	}
 	return ""
 }
@@ -176,7 +186,7 @@ type RowFeatureOperation struct {
 }
 
 // Feature is the feature the operation runs on: RowFeatureReferences,
-// RowFeatureBacklinks or RowFeatureAttachments.
+// RowFeatureBacklinks, RowFeatureAttachments or RowFeatureMentions.
 func (o *RowFeatureOperation) Feature() string {
 	if o == nil {
 		return ""

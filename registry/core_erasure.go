@@ -178,6 +178,10 @@ func applyErasureOperations(args []any, set *ir.OperationSet) error {
 		return fmt.Errorf("@erasureOperations contradicts @triageOperations on the same class: a class takes one of them")
 	case set.AccessGrantsOperations != nil:
 		return fmt.Errorf("@erasureOperations contradicts @accessGrantsOperations on the same class: a class takes one of them")
+	case set.ShareLinkOperations != nil:
+		return fmt.Errorf("@erasureOperations contradicts @shareLinkOperations on the same class: a class takes one of them")
+	case set.InvitationOperations != nil:
+		return fmt.Errorf("@erasureOperations contradicts @invitationOperations on the same class: a class takes one of them")
 	case set.UserSessions != nil:
 		return fmt.Errorf("@erasureOperations contradicts @userSessions on the same class: a class takes one of them")
 	case set.UserAdministration != nil:

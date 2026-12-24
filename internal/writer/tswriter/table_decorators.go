@@ -75,6 +75,15 @@ func (e *emitter) emitTableFeatureDecorators(def *ir.TypeDef) {
 	if def.AccessLog != nil {
 		e.decorator("accessLog", "", "")
 	}
+	if def.ShareLinks != nil {
+		e.decorator("shareLinks", "", "")
+	}
+	if def.Invitations != nil {
+		e.decorator("invitations", "", "")
+	}
+	if mentions := def.Mentions; mentions != nil {
+		e.decorator("mentions", def.Name, "{ people: "+e.classValue(mentions.People)+", queue: "+e.classValue(mentions.Queue)+" }")
+	}
 	if def.Team != nil {
 		e.decorator("team", "", "")
 	}
@@ -88,8 +97,12 @@ func (e *emitter) emitTableFeatureDecorators(def *ir.TypeDef) {
 		}
 		e.decorator("tenant", "", optionalObject(parts))
 	}
-	if def.TenantMembers != nil {
-		e.decorator("tenantMembers", "", "")
+	if members := def.TenantMembers; members != nil {
+		var parts []string
+		if members.Guests {
+			parts = append(parts, "guests: true")
+		}
+		e.decorator("tenantMembers", "", optionalObject(parts))
 	}
 	if def.TenantScoped {
 		e.decorator("tenantScoped", "", "")
@@ -362,6 +375,12 @@ func (e *emitter) audienceArgs(audience *ir.AudienceDef) string {
 		}
 		parts = append(parts, "operationLevels: "+objectLiteral(levels))
 	}
+	if audience.Public {
+		parts = append(parts, "public: true")
+	}
+	if audience.Links != "" {
+		parts = append(parts, "links: "+e.classValue(audience.Links))
+	}
 	return optionalObject(parts)
 }
 
@@ -406,6 +425,12 @@ func tableFeatureClassRefs(def *ir.TypeDef) []string {
 	}
 	if def.Audience != nil && def.Audience.Queue != "" {
 		refs = append(refs, def.Audience.Queue)
+	}
+	if def.Audience != nil && def.Audience.Links != "" {
+		refs = append(refs, def.Audience.Links)
+	}
+	if def.Mentions != nil {
+		refs = append(refs, def.Mentions.People, def.Mentions.Queue)
 	}
 	return refs
 }

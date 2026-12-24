@@ -43,6 +43,10 @@ func applyBehaviorOperations(args []any, set *ir.OperationSet, invocation ToolIn
 		return fmt.Errorf("@behaviorOperations contradicts @triageOperations on the same class: a class takes one of them")
 	case set.AccessGrantsOperations != nil:
 		return fmt.Errorf("@behaviorOperations contradicts @accessGrantsOperations on the same class: a class takes one of them")
+	case set.ShareLinkOperations != nil:
+		return fmt.Errorf("@behaviorOperations contradicts @shareLinkOperations on the same class: a class takes one of them")
+	case set.InvitationOperations != nil:
+		return fmt.Errorf("@behaviorOperations contradicts @invitationOperations on the same class: a class takes one of them")
 	case set.ErasureOperations != nil:
 		return fmt.Errorf("@behaviorOperations contradicts @erasureOperations on the same class: a class takes one of them")
 	case set.ModerationOperations != nil:

@@ -68,6 +68,7 @@ const (
 	DownloadType        = "RowAttachmentDownload"
 	CaptionInputType    = "RowAttachmentCaptionInput"
 	FileInputType       = "RowAttachmentFileInput"
+	MentionType         = "RowMention"
 )
 
 // route is where one operation is served: its method and its path below
@@ -89,6 +90,7 @@ var routes = map[string]route{
 	ir.RowOpCaptionAttachment: {"PATCH", "/files/{" + ir.RowFeatureFileParam + "}/caption"},
 	ir.RowOpFileAttachment:    {"POST", "/files/{" + ir.RowFeatureFileParam + "}/file"},
 	ir.RowOpRemoveAttachment:  {"DELETE", "/files/{" + ir.RowFeatureFileParam + "}"},
+	ir.RowOpMentions:          {"GET", "/mentions"},
 }
 
 // RowPath is the route every operation of the table's row sits under,
@@ -136,10 +138,11 @@ func Title(typeName, op string) string {
 }
 
 // IsTool reports whether op is a tool: the reads of a row's references,
-// backlinks and files, and the add of a reference. The rest stay routes.
+// backlinks, files and mentions, and the add of a reference. The rest stay
+// routes.
 func IsTool(op string) bool {
 	switch op {
-	case ir.RowOpReferences, ir.RowOpAddReference, ir.RowOpBacklinks, ir.RowOpAttachments:
+	case ir.RowOpReferences, ir.RowOpAddReference, ir.RowOpBacklinks, ir.RowOpAttachments, ir.RowOpMentions:
 		return true
 	}
 	return false
@@ -176,6 +179,7 @@ var descriptions = map[string]string{
 	ir.RowOpCaptionAttachment: "Sets or clears the caption of one of the row's files.",
 	ir.RowOpFileAttachment:    "Files one of the row's files onto another row, which may be of another table, with no second upload: a copy that names the same object, or with move the file itself. When the table keeps references that may point at the other row, the row then points at it with the role (filed unless given), so the other row lists it among its backlinks.",
 	ir.RowOpRemoveAttachment:  "Removes one of the row's files; its object is released once no file names it.",
+	ir.RowOpMentions:          "Lists the people the row's documents mention, each with whether they may read the row: one who may not hears of no mention. Whoever may edit the row may call it.",
 }
 
 // Permissions are the permissions the operation op of set needs: the list
@@ -189,8 +193,8 @@ func Permissions(set *ir.OperationSet, op string) []string {
 
 // Offers reports whether td, a table of db, offers op: a reference's
 // operations on a @references table, the backlinks on a table a reference
-// may point at in a database that keeps references, and a file's on an
-// @attachments table.
+// may point at in a database that keeps references, a file's on an
+// @attachments table, and the people mentioned on a @mentions table.
 func Offers(db *ir.Schema, td *ir.TypeDef, op string) bool {
 	switch ir.RowFeatureOf(op) {
 	case ir.RowFeatureReferences:
@@ -199,6 +203,8 @@ func Offers(db *ir.Schema, td *ir.TypeDef, op string) bool {
 		return db.KeepsReferences() && td.IsReferenceTarget()
 	case ir.RowFeatureAttachments:
 		return td.Attachments != nil
+	case ir.RowFeatureMentions:
+		return td.Mentions != nil
 	}
 	return false
 }
@@ -391,6 +397,9 @@ func (b *builder) operationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDe
 		out.TypeRef = b.attachment()
 	case ir.RowOpRemoveAttachment:
 		out.TypeRef = ir.TypeRef{Name: "boolean"}
+	case ir.RowOpMentions:
+		out.TypeRef = b.mention()
+		out.TypeRef.IsArray = true
 	}
 	return out
 }
@@ -667,6 +676,14 @@ func (b *builder) download() ir.TypeRef {
 		b.field("expiresAt", dateTimeScalar, true, "When the URL expires."),
 		b.fieldOf("attachment", b.attachment(), true, "The file."),
 		b.field("variant", "string", false, "The derivative variant signed by url, when ?variant= was requested (#933)."),
+	)
+}
+
+// mention is a person a row's documents mention (#1348).
+func (b *builder) mention() ir.TypeRef {
+	return b.addType(MentionType, "A person a row's documents mention.", ir.RoleEmbeddedStruct,
+		b.field("id", "string", true, "The person's id."),
+		b.field("reads", "boolean", true, "Whether they may read the row. One who may not is told of no mention, now or later."),
 	)
 }
 

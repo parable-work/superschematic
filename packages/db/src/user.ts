@@ -13,7 +13,9 @@ export interface IdentityTableNaming {
  * with: a @unique field typed by a case-insensitive scalar, such as
  * Contact.Email or Identity.Slug. `name` names the field a user's display
  * name comes from, a string or a scalar whose values are strings; the login
- * when absent. `session`, `credential`, `apiKey`, `oauthClient`,
+ * when absent. `guest` names a required boolean, false by default: the
+ * caller who is such a user is a guest, who sees what names them and what is
+ * public, and nothing shared with everyone (#1360). `session`, `credential`, `apiKey`, `oauthClient`,
  * `oauthGrant`, `oauthCode` and `oauthToken` override the SQL table and
  * column names of the added `Session`, `UserCredential`, `UserApiKey`,
  * `OAuthClient`, `OAuthGrant`, `OAuthCode` and `OAuthToken` tables (#661).
@@ -23,6 +25,7 @@ export interface IdentityTableNaming {
 export interface UserConfig {
   readonly login: string;
   readonly name?: string;
+  readonly guest?: string;
   readonly session?: IdentityTableNaming;
   readonly credential?: IdentityTableNaming;
   readonly apiKey?: IdentityTableNaming;
