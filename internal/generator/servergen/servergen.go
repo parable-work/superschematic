@@ -1339,7 +1339,7 @@ func Plan(in Input) (*Server, error) {
 			if table := o.Moderation.TenantTable; table != "" {
 				// The Go runtime's service names no tenant in what it writes,
 				// and would hold no read to one (#923).
-				return nil, fmt.Errorf("stack %s: server %s serves %s in Go, whose moderation operations (#931) moderate %s, and its table %s is a tenant's: the Go runtime's moderation service keeps to no tenant; serve the API in TypeScript, or in Rust over SQLite", in.Stack, in.Server, o.SchemaName, api.Database.Service, table)
+				return nil, fmt.Errorf("stack %s: server %s serves %s in Go, whose moderation operations (#931) moderate %s, and its table %s is a tenant's: the Go runtime's moderation service keeps to no tenant; serve the API in TypeScript or Rust", in.Stack, in.Server, o.SchemaName, api.Database.Service, table)
 			}
 			api.Database.Moderation = true
 		}

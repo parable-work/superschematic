@@ -4,19 +4,19 @@
 //! `@moderationOperations` and dispatched through `Implementations.moderation`.
 
 {{ if .HasModerationService -}}
-use std::sync::{Arc, Mutex};
+use std::sync::{{ if .Deps.SQLite }}{Arc, Mutex}{{ else }}Arc{{ end }};
 
 {{ end -}}
 {{ .ModerationInterfacesUse }}
 use crate::runtime;
 {{- if .HasModerationService }}
-use crate::runtime::moderation::sqlite::{read_as_caller, SqliteServiceOptions};
+use crate::runtime::moderation::{{ .ModerationDialect }}::{read_as_caller, {{ .ModerationOptions }}};
 {{- end }}
 use crate::runtime::moderation::{
     recode, wire_text, ActInput, ModerationHandler, QueueQuery, ReportInput,{{ if .HasModerationService }} TargetConfig,{{ end }}
 };
 {{- if .HasModerationService }}
-use crate::runtime::orm::sqlite::Tables;
+use crate::runtime::orm::{{ .ModerationDialect }}::Tables;
 {{- end }}
 use crate::runtime::{ApiError,{{ if .HasModerationService }} BoxError,{{ end }} Principal};
 use crate::types;
@@ -24,11 +24,12 @@ use crate::types;
 
 /// The options of the API's moderation service over `tables`, its
 /// database's: the tables {{ .Deps.Database }} keeps its moderation in and
-/// those {{ .SchemaName }} moderates, as the schema names them, on a
-/// connection of its own. A report reads its target as its caller, who gets
+/// those {{ .SchemaName }} moderates, as the schema names them, on {{ if .Deps.SQLite }}a
+/// connection of its own{{ else }}the
+/// tables' pool{{ end }}. A report reads its target as its caller, who gets
 /// a 404 of a row they may not see. What the schema does not say is the
 /// implementation's `Wire::moderation`'s to set.
-pub fn service_options(tables: &Tables) -> Result<SqliteServiceOptions, BoxError> {
+pub fn service_options(tables: &Tables) -> Result<{{ .ModerationOptions }}, BoxError> {
     let targets = [
 {{- range .Deps.Moderation.Targets }}
         TargetConfig {
@@ -38,8 +39,12 @@ pub fn service_options(tables: &Tables) -> Result<SqliteServiceOptions, BoxError
         },
 {{- end }}
     ];
-    Ok(SqliteServiceOptions {
+    Ok({{ .ModerationOptions }} {
+{{- if .Deps.SQLite }}
         connection: Arc::new(Mutex::new(tables.database().connect()?)),
+{{- else }}
+        pool: tables.pool().clone(),
+{{- end }}
         reports_table: {{ rustString .Deps.Moderation.Reports }}.to_owned(),
         restrictions_table: {{ rustString .Deps.Moderation.Restrictions }}.to_owned(),
         audit_table: {{ rustString .Deps.Moderation.Audit }}.to_owned(),

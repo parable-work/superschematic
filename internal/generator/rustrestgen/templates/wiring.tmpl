@@ -132,8 +132,21 @@ use crate::runtime::access::{access_log_of, Logged};
 use crate::runtime::access::{PostgresTeams, TeamAuthenticator};
 {{ end -}}
 {{ if $w.ModerationRestrictionsTable -}}
+{{ if and .HasModerationService .Identity -}}
+use crate::runtime::identity::Store;
+{{ end -}}
+{{ if .HasModerationService -}}
+use crate::runtime::moderation::postgres::{
+    PostgresModerationService, PostgresRestrictions, PostgresServiceOptions,
+};
+use crate::runtime::moderation::{
+    {{ if .Identity }}identity_permissions, {{ end }}AuthenticatorOptions as ModerationAuthenticatorOptions, ModerationAuthenticator,
+    ModerationHandler,
+};
+{{ else -}}
 use crate::runtime::moderation::postgres::PostgresRestrictions;
 use crate::runtime::moderation::{AuthenticatorOptions as ModerationAuthenticatorOptions, ModerationAuthenticator};
+{{ end -}}
 {{ end -}}
 {{ end -}}
 {{ end -}}
@@ -357,7 +370,7 @@ pub trait Wire: Send + Sync {
     /// `permissions_of` no one is known to hold them, and a moderator may
     /// restrict a peer.
 {{- end }}
-    fn moderation(&self, options: SqliteServiceOptions) -> Result<SqliteServiceOptions, BoxError> {
+    fn moderation(&self, options: {{ .ModerationOptions }}) -> Result<{{ .ModerationOptions }}, BoxError> {
         Ok(options)
     }
 {{- $gap = "\n" }}
@@ -607,14 +620,14 @@ impl Wired {
 {{- end }}
     pub fn moderation(&self{{ if .Identity }}, users: Arc<dyn Store>{{ end }}) -> Result<Arc<dyn ModerationHandler>, BoxError> {
 {{- if .Identity }}
-        let options = SqliteServiceOptions {
+        let options = {{ .ModerationOptions }} {
             permissions_of: Some(identity_permissions(users)),
             ..crate::moderation::service_options(&self.tables)?
         };
 {{- else }}
         let options = crate::moderation::service_options(&self.tables)?;
 {{- end }}
-        let service = SqliteModerationService::new(self.wire.moderation(options)?);
+        let service = {{ .ModerationService }}::new(self.wire.moderation(options)?);
         Ok(Arc::new(service))
     }
 {{- end }}

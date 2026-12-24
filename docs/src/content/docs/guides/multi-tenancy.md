@@ -377,6 +377,8 @@ of active grants run in that tenant too, and refuse a request with none.
 `SqliteModerationService` runs a report, the queue and a decision in the
 tenant `TenantLayer` or `scope_tenant` set, and answers 403 with none; it
 tells a tenant's table by its `tenant_id` column.
+`PostgresModerationService` does the same on Postgres, where its statements
+name the tenant beside the policies.
 
 ### Fail-closed ORM operations and explicit scoping
 

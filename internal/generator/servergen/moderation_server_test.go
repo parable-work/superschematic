@@ -297,9 +297,7 @@ func TestTypeScriptServerModerates(t *testing.T) {
 	})
 }
 
-// TestRustServerModerates is TestGoServerModerates for the Rust server, on
-// a SQLite file: the Rust runtime's moderation service runs on SQLite
-// alone.
+// TestRustServerModerates is TestGoServerModerates for the Rust server.
 func TestRustServerModerates(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping cargo build in -short mode")
@@ -311,19 +309,32 @@ func TestRustServerModerates(t *testing.T) {
 	for name, m := range map[string]moderationFixture{"sqlite": moderatedForum, "user model": moderatedGuild} {
 		t.Run(name, func(t *testing.T) {
 			repoRoot := testpaths.TempDir(t)
-			binary := m.rustServer(t, cargo, repoRoot)
+			binary := m.rustServer(t, cargo, repoRoot, "sqlite", "postgres")
 			database, sql := m.sqlite(t, moderationBun(t), repoRoot)
 			m.moderates(t, start(t, binary, database, m.identityEnv()), sql)
 		})
 	}
+	t.Run("postgres", func(t *testing.T) {
+		postgres := moderationPostgres(t)
+		m, repoRoot := moderatedForum, testpaths.TempDir(t)
+		binary := m.rustServer(t, cargo, repoRoot, "postgres")
+		createSQL := filepath.Join(generator.SQLDir(filepath.Join(repoRoot, "schemas", "dist"), m.database), "create.sql")
+		database := identitySchemaTS(t, moderationBun(t), testpaths.Local(t).HTTPRuntimeTypeScript, postgres, createSQL)
+		// tokio-postgres reads a + in the URL as it is, not as a space.
+		forumModerates(t, start(t, binary, m.databaseEnv()+"="+strings.ReplaceAll(database, "+", "%20")))
+	})
 }
 
-// rustServer builds the fixture's Rust server over a SQLite file under
-// repoRoot, and returns its binary.
-func (m moderationFixture) rustServer(t *testing.T, cargo, repoRoot string) string {
+// rustServer builds the fixture's Rust server under repoRoot, over the first
+// of dialects, and returns its binary.
+func (m moderationFixture) rustServer(t *testing.T, cargo, repoRoot string, dialects ...any) string {
 	t.Helper()
 	paths := testpaths.Local(t)
-	f := m.load(t, "RUST", "sqlite", "postgres")
+	options := "runtime::moderation::sqlite::SqliteServiceOptions"
+	if dialects[0] == "postgres" {
+		options = "runtime::moderation::postgres::PostgresServiceOptions"
+	}
+	f := m.load(t, "RUST", dialects...)
 	f.build(t, repoRoot, paths, m.order()...)
 	if m == moderatedForum {
 		moderationImplementation(t, filepath.Join(naming.Default().RustImplementationDir(repoRoot, m.api), rustrestgen.ImplementationLib),
@@ -337,8 +348,8 @@ func (m moderationFixture) rustServer(t *testing.T, cargo, repoRoot string) stri
 			"impl Wire for FixtureModerationApiWiring {}", `impl Wire for FixtureModerationApiWiring {
     fn moderation(
         &self,
-        mut options: runtime::moderation::sqlite::SqliteServiceOptions,
-    ) -> Result<runtime::moderation::sqlite::SqliteServiceOptions, BoxError> {
+        mut options: `+options+`,
+    ) -> Result<`+options+`, BoxError> {
         options.permissions_of = Some(Arc::new(|principal, _| {
             let peer = principal == "`+moderationPeer+`";
             Box::pin(async move { Ok(peer.then(|| "moderation.act".to_owned()).into_iter().collect()) })
@@ -361,29 +372,20 @@ func (m moderationFixture) identityEnv() string {
 	return strings.ToUpper(strings.ReplaceAll(m.api, "-", "_")) + `_IDENTITY={"cookie": {"secure": false}, "password": {"argon2": {"memoryKiB": 64, "iterations": 1, "parallelism": 1}}}`
 }
 
-// TestStackRefusesAModerationServiceItsRuntimeHasNot: a stack whose server
-// would serve @moderationOperations (#931) through a service its language's
-// runtime does not have is refused as it is generated, naming what to do:
-// Rust's runs on SQLite alone, and Go's keeps to no tenant.
-func TestStackRefusesAModerationServiceItsRuntimeHasNot(t *testing.T) {
-	for name, refused := range map[string]struct {
-		language, dialect string
-		tenant            bool
-		want              string
-	}{
-		"Rust on Postgres":         {"RUST", "postgres", false, "run on fixture-moderation-db, a Postgres database: the Rust runtime has a moderation service for SQLite alone; list sqlite first in the outputs.sql.dialects of fixture-moderation-db, or serve the API in TypeScript or Go"},
-		"Go over a tenant's table": {"GO", "postgres", true, "the Go runtime's moderation service keeps to no tenant; serve the API in TypeScript, or in Rust over SQLite"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			m, repoRoot := moderatedForum, testpaths.TempDir(t)
-			f, paths := m.load(t, refused.language, refused.dialect), testpaths.Local(t)
-			f.build(t, repoRoot, paths, m.database, m.api)
-			f.schemas[m.database].Types["Post"].TenantScoped = refused.tenant
-			_, err := generator.Run(f.schemas[m.stack], f.configs[m.stack], f.options(repoRoot, paths))
-			if err == nil || !strings.Contains(err.Error(), "stack moderation-stack: server fixture-moderation-api") || !strings.Contains(err.Error(), refused.want) {
-				t.Fatalf("build %s = %v, want it refused saying %q", m.stack, err, refused.want)
-			}
-		})
+// TestStackRefusesGoModerationOfATenantsTable: a stack whose Go server would
+// serve @moderationOperations (#931) over a tenant's table is refused as it
+// is generated, naming what to do: the Go runtime's service keeps to no
+// tenant.
+func TestStackRefusesGoModerationOfATenantsTable(t *testing.T) {
+	m, repoRoot := moderatedForum, testpaths.TempDir(t)
+	f, paths := m.load(t, "GO", "postgres"), testpaths.Local(t)
+	f.build(t, repoRoot, paths, m.database, m.api)
+	f.schemas[m.database].Types["Post"].TenantScoped = true
+	_, err := generator.Run(f.schemas[m.stack], f.configs[m.stack], f.options(repoRoot, paths))
+	for _, want := range []string{"stack moderation-stack: server fixture-moderation-api", "its table Post is a tenant's: the Go runtime's moderation service keeps to no tenant; serve the API in TypeScript or Rust"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("build %s = %v, want it refused saying %q", m.stack, err, want)
+		}
 	}
 }
 

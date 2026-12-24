@@ -1267,7 +1267,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 		}
 		if o.HasModerationOperations() && !background {
 			if !o.HasModerationService() || api.Database == nil {
-				return nil, fmt.Errorf("stack %s: server %s serves %s in Rust, whose moderation operations (#931) run on %s, a Postgres database: the Rust runtime has a moderation service for SQLite alone; list sqlite first in the outputs.sql.dialects of %s, or serve the API in TypeScript or Go", in.Stack, in.Server, o.SchemaName, o.ModerationDatabase(), o.ModerationDatabase())
+				return nil, fmt.Errorf("stack %s: server %s serves %s, whose moderation operations (#931) run on %s, and opens no connection to it", in.Stack, in.Server, o.SchemaName, o.ModerationDatabase())
 			}
 			api.Moderation = true
 		}

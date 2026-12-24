@@ -137,11 +137,15 @@ the row whether or not the moderator sees it.
 | --- | --- |
 | TypeScript | Postgres, SQLite and D1 |
 | Go | Postgres and SQLite, for tables that are not `@tenantScoped`: the Go service does not separate tenants |
-| Rust | SQLite only |
+| Rust | Postgres and SQLite |
 
-The stack's build refuses the other cases with an error that says what to
-change: a Rust API on Postgres, and a Go API that moderates
-`@tenantScoped` tables.
+The stack's build refuses a Go API that moderates `@tenantScoped` tables,
+with an error that says what to change.
+
+In Rust, where the moderation tables are `@tenantScoped`, each operation reads
+and writes the rows of the tenant the request resolved, and is refused with
+`403` when it resolved none. On Postgres the service also names the tenant to
+row-level security.
 
 #### Say who else moderates
 
@@ -181,14 +185,15 @@ return api.Implementations{
 ```
 
 In Rust, implement `moderation` of the `Wire` trait, which gets the options
-as the server built them:
+as the server built them: `PostgresServiceOptions`, or
+`SqliteServiceOptions` where the database lists `sqlite` first:
 
 ```rust
 impl Wire for ForumApiWiring {
     fn moderation(
         &self,
-        mut options: SqliteServiceOptions,
-    ) -> Result<SqliteServiceOptions, BoxError> {
+        mut options: PostgresServiceOptions,
+    ) -> Result<PostgresServiceOptions, BoxError> {
         options.permissions_of = Some(Arc::new(|principal, _| {
             let principal = principal.to_owned();
             Box::pin(async move { permissions_in(&principal).await })
@@ -213,10 +218,11 @@ A host you write, without a stack, passes the service itself:
   identity store, after `handle`. Or
   `moderation.NewService(moderation.ServiceOptions{...})`, where a caller
   sees every row unless `ReadTarget` reads the target as the caller.
-- Rust: `SqliteModerationService::new(SqliteServiceOptions { ... })`, as the
-  last argument of `Implementations::new`. A caller sees every row unless
-  `read_target` reads the target as the caller, as `read_as_caller(tables)`
-  does. For Postgres, implement `ModerationHandler`.
+- Rust: `PostgresModerationService::new(PostgresServiceOptions { pool, ... })`
+  over the server's pool, or `SqliteModerationService::new(SqliteServiceOptions
+  { connection, ... })`, as the last argument of `Implementations::new`. A
+  caller sees every row unless `read_target` reads the target as the caller,
+  as each module's `read_as_caller(tables)` does.
 
 #### What the service refuses and sends
 

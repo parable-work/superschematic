@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -58,11 +59,28 @@ func (o *APIOutput) HasModerationOperations() bool {
 
 // HasModerationService reports whether the crate builds the moderation
 // service its routes run through, which Wired::moderation answers: the
-// runtime's, which runs on SQLite alone, over an API's database that lists
-// sqlite first. On Postgres the host hands Implementations a
-// ModerationHandler of its own.
+// runtime's, over the API's database.
 func (o *APIOutput) HasModerationService() bool {
-	return o.HasModerationOperations() && o.Deps != nil && o.Deps.Moderation != nil && o.Deps.SQLite && o.WiringAuthenticates()
+	return o.HasModerationOperations() && o.Deps != nil && o.Deps.Moderation != nil && o.WiringAuthenticates()
+}
+
+// ModerationDialect is the runtime's module of the moderation service over
+// the API's database: sqlite for one that lists it first, or postgres.
+func (o *APIOutput) ModerationDialect() string {
+	if o.Deps.SQLite {
+		return "sqlite"
+	}
+	return "postgres"
+}
+
+// ModerationOptions is the type of that service's options.
+func (o *APIOutput) ModerationOptions() string {
+	return codegen.TitleCase(o.ModerationDialect()) + "ServiceOptions"
+}
+
+// ModerationService is the type of that service.
+func (o *APIOutput) ModerationService() string {
+	return codegen.TitleCase(o.ModerationDialect()) + "ModerationService"
 }
 
 // ModerationTargetLines are the fields of t's TargetConfig, as rustfmt lays
