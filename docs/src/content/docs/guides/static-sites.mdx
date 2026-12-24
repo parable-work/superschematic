@@ -443,8 +443,10 @@ const [selected, setSelected] = useState<unknown>();
 ```
 
 A view shows an action, the New button and the Edit button only to a
-caller who holds the permissions the operation's route requires. When the
-API serves [`@userSessions`](/superschematic/guides/users-and-sessions/),
+caller whom the operation's route would let in: one who holds any one of
+its permissions, or one that covers it, as `tickets` covers
+`tickets.read`. When the API serves
+[`@userSessions`](/superschematic/guides/users-and-sessions/),
 the package's `callerPermissions` asks `GET auth/me` for them, and each
 resource names it, so each view asks when it has a client. A site that
 holds the permissions already, or loads them once for every view, gives
@@ -526,7 +528,7 @@ the pages a Topcoat app has over them:
   a Deny.
 
 A page shows only what the API serves, and an action only to a caller
-who holds the permissions its route requires, as the resource views do.
+its route would let in, by the rule the resource views follow.
 As they do, the pages have no router: a site places each on a page of
 its own and moves between them through `onDone`, `onSelect`, `onCreate`,
 `onSignOut` and `onDecision`:

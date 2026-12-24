@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
-import { behaviorCaller, behaviorOperation, behaviorParams, behaviorPreconditions } from './behavior-routes';
+import { behaviorCaller, behaviorOperation, behaviorParams, behaviorPreconditions, coreOperation } from './behavior-routes';
 import { mountOperation } from './hono';
 import { HttpProblem, hasAnyPermission, type OperationSpec, type RequestContext } from './index';
-import { NotFoundError } from './orm';
+import { NotFoundError, ParentNotFoundError, VersionConflictError } from './orm';
 import { RulesRefusal, type CoreRefusal } from './rules';
 
 // The helpers a generated router's behavior operations run through (D103):
@@ -169,12 +169,32 @@ describe('behaviorOperation', () => {
     expect(await thrown(error)).toMatchObject({ status: 404, code: 'not_found', message: 'Order 7 does not exist' });
   });
 
-  test("the repository's NotFoundError over no refusal is rethrown as it is, for the caller to answer", async () => {
-    // A table operation's route answers it in its own words (D106). A
-    // behavior's operation never throws one: a row its caller is kept
-    // from is a NotFoundError over the core's not_found (D156, D201).
-    const error = new NotFoundError('Order 7 not found');
-    expect(await thrown(error)).toBe(error);
+  test("a repository's own errors a caller can cause are the problems a handler would throw for them", async () => {
+    expect(await thrown(new NotFoundError('Order 7 not found'))).toMatchObject({ name: 'HttpProblem', status: 404, code: 'not_found', message: 'Order 7 not found' });
+    // As the Rust server answers it: the row's type, and not the key the caller gave.
+    expect(await thrown(new ParentNotFoundError('orderId', 'Order', 7))).toMatchObject({ name: 'HttpProblem', status: 404, code: 'not_found', message: 'Order not found' });
+    const stale = new VersionConflictError('Order 7 is at version 3, not 2');
+    expect(await thrown(stale)).toMatchObject({ name: 'HttpProblem', status: 409, code: 'conflict', message: 'Order 7 is at version 3, not 2', cause: stale });
+  });
+
+  test("another library's error of a repository error's name is rethrown as it is", async () => {
+    for (const error of [
+      new DOMException('no such node', 'NotFoundError'),
+      Object.assign(new Error('ours'), { name: 'NotFoundError' }),
+      Object.assign(new Error('ours'), { name: 'VersionConflictError' }),
+    ]) {
+      expect(await thrown(error)).toBe(error);
+    }
+  });
+
+  test("coreOperation rethrows a repository's own errors as they are, for a table operation's route to answer", async () => {
+    // A table operation's route answers them in its own words (D106).
+    for (const error of [new NotFoundError('Order 7 not found'), new VersionConflictError()]) {
+      const caught = await coreOperation(async () => {
+        throw error;
+      }).catch((e: unknown) => e);
+      expect(caught).toBe(error);
+    }
   });
 
   test("a refusal is recognized by its shape, whichever copy of the runtime threw it", async () => {
@@ -216,11 +236,11 @@ describe('a route that runs a behavior operation', () => {
   };
 
   /** The answer of a route whose operation throws error. */
-  async function answer(error: CoreRefusal): Promise<{ status: number; body: Record<string, unknown> }> {
+  async function answer(error: CoreRefusal | Error): Promise<{ status: number; body: Record<string, unknown> }> {
     const app = new Hono();
     mountOperation(app, spec, () =>
       behaviorOperation(async () => {
-        throw new RulesRefusal(error);
+        throw error instanceof Error ? error : new RulesRefusal(error);
       })
     );
     const response = await app.request('/api/order/7/status/transition', { method: 'POST' });
@@ -239,6 +259,14 @@ describe('a route that runs a behavior operation', () => {
     expect(status).toBe(500);
     expect(body).toMatchObject({ status: 500, code: 'internal_error' });
     expect(JSON.stringify(body)).not.toContain('secret state');
+  });
+
+  test("answers a hand-written handler's missing row 404 and stale version 409, and an unexpected error 500", async () => {
+    expect(await answer(new NotFoundError('Order 7 not found'))).toMatchObject({ status: 404, body: { code: 'not_found', detail: 'Order 7 not found' } });
+    expect(await answer(new VersionConflictError('Order 7 is at another version'))).toMatchObject({ status: 409, body: { code: 'conflict', detail: 'Order 7 is at another version' } });
+    const unexpected = await answer(new Error('connection refused'));
+    expect(unexpected).toMatchObject({ status: 500, body: { code: 'internal_error' } });
+    expect(JSON.stringify(unexpected.body)).not.toContain('connection refused');
   });
 
   test("a mounted route's caller holds the permissions its custom permissionMatcher grants, by name", async () => {

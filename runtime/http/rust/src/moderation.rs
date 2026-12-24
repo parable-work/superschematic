@@ -9,7 +9,7 @@
 //! - `timeout` allows read-only methods (`GET`/`HEAD`/`OPTIONS`) and rejects
 //!   mutating HTTP methods, mutating behavior ops, and mutating MCP tools with
 //!   `403 account_timed_out` `{ reason, expiresAt }`.
-//! - Hierarchy guardrails ([`check_restriction_hierarchy`]) prevent moderating
+//! - Hierarchy guardrails ([`check_restriction_hierarchy`]) prevent restricting
 //!   peers or owners without an explicit `owner_permission`.
 //! - Best-effort post-commit `MemoryStore` ban revocation publication and
 //!   `@notifier` closed-loop notices never block or roll back enforcement.
@@ -357,7 +357,8 @@ pub fn has_permission(held: &[String], required: &str) -> bool {
 
 /// Enforces moderator hierarchy guardrails (#931):
 /// - Cannot restrict yourself.
-/// - Cannot restrict an owner unless you also hold `owner_permission`.
+/// - Cannot restrict an owner unless you hold `owner_permission`. An owner
+///   holds `owner_permission` or the bare permission `owner`.
 /// - Cannot restrict a peer moderator unless you hold `owner_permission`.
 pub fn check_restriction_hierarchy(
     actor_id: &str,
@@ -376,14 +377,17 @@ pub fn check_restriction_hierarchy(
         ));
     }
     let actor_is_owner = owner_permission.is_some_and(|p| has_permission(actor_permissions, p));
-    let target_is_owner = owner_permission.is_some_and(|p| has_permission(target_permissions, p));
-    if target_is_owner && !actor_is_owner {
+    if actor_is_owner {
+        return Ok(());
+    }
+    let target_is_owner = owner_permission.is_some_and(|p| has_permission(target_permissions, p))
+        || has_permission(target_permissions, "owner");
+    if target_is_owner {
         return Err(cannot_restrict_peer_or_owner(
-            "Cannot restrict an account with owner permission",
+            "Cannot restrict an owner without owner permission",
         ));
     }
-    let target_is_mod = has_permission(target_permissions, moderator_permission);
-    if target_is_mod && !actor_is_owner {
+    if has_permission(target_permissions, moderator_permission) {
         return Err(cannot_restrict_peer_or_owner(
             "Cannot restrict a peer moderator without owner permission",
         ));
@@ -708,7 +712,25 @@ fn validate_action_input(
     actor: &Principal,
     target: &TargetConfig,
     input: &ActInput,
+    escalations_table: Option<&str>,
 ) -> Result<(), ApiError> {
+    // Escalating takes the escalate permission too, and a queue.
+    let escalate = input.action == "escalate";
+    let escalate_permission = target
+        .escalate_permission
+        .as_ref()
+        .filter(|_| escalate)
+        .unwrap_or(&target.moderator_permission);
+    for required in [&target.moderator_permission, escalate_permission] {
+        if !has_permission(&actor.permissions, required) {
+            return Err(ApiError::forbidden("Insufficient moderation permission"));
+        }
+    }
+    if escalate && escalations_table.is_none() {
+        return Err(ApiError::internal(
+            "Platform escalation queue is not configured in this database",
+        ));
+    }
     if !matches!(
         input.action.as_str(),
         "dismiss" | "remove" | "timeout" | "ban" | "escalate"
@@ -720,17 +742,6 @@ fn validate_action_input(
     }
     if input.sanitized_reason.trim().is_empty() {
         return Err(ApiError::bad_request("sanitizedReason is required"));
-    }
-    let required_perm = if input.action == "escalate" {
-        target
-            .escalate_permission
-            .as_deref()
-            .unwrap_or(&target.moderator_permission)
-    } else {
-        &target.moderator_permission
-    };
-    if !has_permission(&actor.permissions, required_perm) {
-        return Err(ApiError::forbidden("Insufficient moderation permission"));
     }
     if input.action == "timeout" {
         match input.duration_seconds {
@@ -1334,7 +1345,9 @@ pub mod sqlite {
     };
     use serde_json::{Map, Value};
 
-    use super::service::{report_row, Decision, Host, InTenant, Insert, Resolved, TENANT_COLUMN};
+    use super::service::{
+        report_row, restricts, Decision, Host, InTenant, Insert, Resolved, TENANT_COLUMN,
+    };
     use super::{
         duplicate_report, extract_author_id, format_rfc3339, queue_page, quote_ident, stored_forms,
         validate_action_input, ActInput, ActResult, ActiveRestriction, BestEffortErrorFn, ClockFn,
@@ -1387,8 +1400,9 @@ pub mod sqlite {
         pub targets: BTreeMap<String, TargetConfig>,
         /// Reads the row a report names as its caller sees it, none for one
         /// they may not see ([`read_as_caller`]). For none the row is read
-        /// from its table, whoever sees it. A row it answers without its
-        /// author has the stored row's.
+        /// from its table, whoever sees it, as a moderator's decision always
+        /// reads it. A row it answers without its author has the stored
+        /// row's.
         pub read_target: Option<ReadTargetFn>,
         pub permissions_of: Option<PermissionsOfFn>,
         pub memory_store: Option<Arc<dyn MemoryStore>>,
@@ -1647,6 +1661,14 @@ pub mod sqlite {
         host: Host,
     }
 
+    /// An open report a decision is about.
+    struct Decided {
+        id: String,
+        reporter: String,
+        /// The target's author as the report found it.
+        author: Option<String>,
+    }
+
     fn failed(doing: &str) -> impl Fn(rusqlite::Error) -> ApiError + '_ {
         move |err| ApiError::internal(format!("{doing}: {err}"))
     }
@@ -1884,13 +1906,21 @@ pub mod sqlite {
         /// Executes an atomic moderation action (`POST /api/moderation/act`).
         pub async fn act(&self, actor: &Principal, input: ActInput) -> Result<ActResult, ApiError> {
             let target = self.host.target(&input.target_type)?;
-            validate_action_input(actor, target, &input)?;
+            validate_action_input(actor, target, &input, self.escalations_table.as_deref())?;
 
-            // A moderator acts on a row whether or not they see it.
-            let target_row = self.read_row(target, &input.target_id)?;
-            let author = target_row
-                .as_ref()
-                .and_then(|row| extract_author_id(row, target));
+            let (target_row, author) = {
+                let conn = self.locked()?;
+                let tenant = in_tenant(&conn, &target.sql_table)?;
+                let row = target_row(&conn, target, &input.target_id, &tenant)
+                    .map_err(failed("read moderation target"))?;
+                let mut author = row.as_ref().and_then(|row| extract_author_id(row, target));
+                if author.is_none() && restricts(&input.action) {
+                    author = self.reported_author(&conn, &input)?;
+                }
+                (row, author)
+            };
+            // The connection is unlocked, which the host may read the
+            // author's permissions through.
             self.host
                 .restrictable(actor, target, &input, author.as_deref())
                 .await?;
@@ -1907,6 +1937,21 @@ pub mod sqlite {
                 .host
                 .decided(input, decision, author.as_deref(), resolved)
                 .await)
+        }
+
+        /// The author a report the decision resolves names, for a target
+        /// whose row is gone.
+        fn reported_author(
+            &self,
+            conn: &Connection,
+            input: &ActInput,
+        ) -> Result<Option<String>, ApiError> {
+            let tenant = in_tenant(conn, &self.reports_table)?;
+            let reports = self
+                .open_reports(conn, input, &tenant)
+                .map_err(failed("read moderation reports"))?;
+            let mut authors = reports.into_iter().filter_map(|report| report.author);
+            Ok(authors.find(|author| !author.is_empty()))
         }
 
         /// Writes `decision` in one transaction: the open reports it
@@ -1927,12 +1972,16 @@ pub mod sqlite {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(failed("begin moderation tx"))?;
             let reports_tenant = in_tenant(&tx, &self.reports_table)?;
-            let resolved = self
+            let mut resolved = Resolved::default();
+            for report in self
                 .open_reports(&tx, input, &reports_tenant)
-                .map_err(failed("read moderation reports"))?;
+                .map_err(failed("read moderation reports"))?
+            {
+                resolved.add(report.id, report.reporter);
+            }
 
-            match input.action.as_str() {
-                "remove" => {
+            match (input.action.as_str(), &self.escalations_table) {
+                ("remove", _) => {
                     let tenant = in_tenant(&tx, &target.sql_table)?;
                     // None is a row that is gone, whose reports resolve.
                     let key = target_key(&tx, target, &input.target_id, &tenant)
@@ -1952,18 +2001,13 @@ pub mod sqlite {
                     tx.execute(&q, &*params(&tenant, bind))
                         .map_err(failed("tombstone target"))?;
                 }
-                "timeout" | "ban" => {
+                ("timeout" | "ban", _) => {
                     let table = &self.restrictions_table;
                     let row = decision.restriction_row(actor, input, author);
                     insert(&tx, in_tenant(&tx, table)?.insert(table, row))
                         .map_err(failed("insert restriction"))?;
                 }
-                "escalate" => {
-                    let table = self.escalations_table.as_deref().ok_or_else(|| {
-                        ApiError::bad_request(
-                            "Platform escalation queue is not configured in this database",
-                        )
-                    })?;
+                ("escalate", Some(table)) => {
                     let snapshot = Value::Object(target_row.unwrap_or_default()).to_string();
                     let row = decision.escalation_row(actor, input, &resolved, snapshot);
                     insert(&tx, in_tenant(&tx, table)?.insert(table, row))
@@ -1991,36 +2035,40 @@ pub mod sqlite {
             Ok(resolved)
         }
 
-        /// The open reports a decision resolves. A report holds the target's
-        /// id as its reporter gave it, and a decision names a report in
-        /// either form of its id.
+        /// The open reports a decision resolves, oldest first. A report
+        /// holds the target's id as its reporter gave it, and a decision
+        /// names a report in either form of its id.
         fn open_reports(
             &self,
             conn: &Connection,
             input: &ActInput,
             tenant: &InTenant,
-        ) -> Result<Resolved, rusqlite::Error> {
+        ) -> Result<Vec<Decided>, rusqlite::Error> {
             let named = stored_forms(&input.report_ids);
             let mut bind = vec![input.scope_id.clone(), input.target_type.clone()];
             let targets = stored_forms(&[&input.target_id]);
             let sql = format!(
-                "SELECT id, reporter_id FROM {} WHERE scope_id = ? AND target_type = ? AND target_id IN ({}) AND status = 'open'{}",
+                "SELECT id, reporter_id, target_author_id FROM {} \
+                 WHERE scope_id = ? AND target_type = ? AND target_id IN ({}) AND status = 'open'{} \
+                 ORDER BY created_at, id",
                 quote_ident(&self.reports_table),
                 vec!["?"; targets.len()].join(", "),
                 tenant.condition(2 + targets.len())
             );
             bind.extend(targets);
             bind.extend(tenant.id.clone());
-            let mut resolved = Resolved::default();
-            let mut statement = conn.prepare(&sql)?;
-            let mut rows = statement.query(params_from_iter(bind))?;
-            while let Some(row) = rows.next()? {
-                let id: String = row.get(0)?;
-                if named.is_empty() || named.contains(&id) {
-                    resolved.add(id, row.get(1)?);
-                }
-            }
-            Ok(resolved)
+            let mut reports = conn
+                .prepare(&sql)?
+                .query_map(params_from_iter(bind), |row| {
+                    Ok(Decided {
+                        id: row.get(0)?,
+                        reporter: row.get(1)?,
+                        author: row.get(2)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            reports.retain(|report| named.is_empty() || named.contains(&report.id));
+            Ok(reports)
         }
     }
 
@@ -2066,11 +2114,11 @@ pub mod postgres {
         report_row, restricts, Decision, Host, InTenant, Insert, Resolved, TENANT_COLUMN,
     };
     use super::{
-        duplicate_report, extract_author_id, format_rfc3339, has_permission, queue_page,
-        quote_ident, stored_forms, validate_action_input, ActInput, ActResult, ActiveRestriction,
-        BestEffortErrorFn, ClockFn, ModerationHandler, ModerationNotifier, OpenReport,
-        PermissionsOfFn, QueueItem, QueueQuery, QueueReport, ReadTargetFn, ReportInput,
-        ReportReceipt, RestrictionKind, RestrictionReader, TargetConfig,
+        duplicate_report, extract_author_id, format_rfc3339, queue_page, quote_ident, stored_forms,
+        validate_action_input, ActInput, ActResult, ActiveRestriction, BestEffortErrorFn, ClockFn,
+        ModerationHandler, ModerationNotifier, OpenReport, PermissionsOfFn, QueueItem, QueueQuery,
+        QueueReport, ReadTargetFn, ReportInput, ReportReceipt, RestrictionKind, RestrictionReader,
+        TargetConfig,
     };
     use crate::auth::Principal;
     use crate::memorystore::MemoryStore;
@@ -2653,16 +2701,7 @@ pub mod postgres {
 
         async fn act(&self, actor: &Principal, input: ActInput) -> Result<ActResult, ApiError> {
             let target = self.host.target(&input.target_type)?;
-            // Escalating takes the escalate permission too.
-            if !has_permission(&actor.permissions, &target.moderator_permission) {
-                return Err(ApiError::forbidden("Insufficient moderation permission"));
-            }
-            validate_action_input(actor, target, &input)?;
-            if input.action == "escalate" && self.escalations_table.is_none() {
-                return Err(ApiError::internal(
-                    "Platform escalation queue is not configured in this database",
-                ));
-            }
+            validate_action_input(actor, target, &input, self.escalations_table.as_deref())?;
 
             let (keyed, row, author) = {
                 let mut client = connection(&self.pool).await?;

@@ -232,7 +232,7 @@ export interface OperationModel<Client = any, Result = unknown> {
   readonly operation: string;
   readonly title: string;
   readonly method: string;
-  /** The permissions the route requires; an action shows only to a caller who holds them. */
+  /** The permissions the route accepts, any one of them; an action shows only to a caller who holds one (mayTake). */
   readonly permissions: readonly string[];
   readonly fields: readonly FieldModel[];
   readonly input?: FormModel;
@@ -758,7 +758,16 @@ export function readOperation(op: OperationModel, state: FormState): { readonly 
   return { value: { args: args.value, input, files }, errors };
 }
 
-/** Whether a caller who holds permissions may take op: it holds every permission the route requires. */
+/** Whether a granted permission covers a required one: they are equal, or the required one is nested under it (`tickets` covers `tickets.read`). */
+function covers(granted: string, required: string): boolean {
+  return granted === required || required.startsWith(`${granted}.`);
+}
+
+/**
+ * Whether a caller who holds permissions may take op, as the servers decide
+ * it: the route requires none, or a permission the caller holds covers any
+ * one of those it lists.
+ */
 export function mayTake(op: Pick<OperationModel, 'permissions'>, permissions: readonly string[] | ReadonlySet<string> | undefined): boolean {
   if (op.permissions.length === 0) {
     return true;
@@ -766,8 +775,8 @@ export function mayTake(op: Pick<OperationModel, 'permissions'>, permissions: re
   if (permissions === undefined) {
     return false;
   }
-  const held = permissions instanceof Set ? permissions : new Set(permissions as readonly string[]);
-  return op.permissions.every(permission => held.has(permission));
+  const held = [...permissions];
+  return op.permissions.some(required => held.some(granted => covers(granted, required)));
 }
 
 // ---------------------------------------------------------------------------
@@ -1287,7 +1296,7 @@ export type PermissionsState =
 /**
  * Whether a view shows op as one the caller may take: true while the
  * permissions are unknown, false while they load, and else whether the
- * caller holds every permission its route requires.
+ * permissions the caller holds let it (mayTake).
  */
 export function allows(state: PermissionsState, op: Pick<OperationModel, 'permissions'> | undefined): boolean {
   if (op === undefined) {
@@ -1312,7 +1321,7 @@ export function allows(state: PermissionsState, op: Pick<OperationModel, 'permis
  * OAuth consent and connected apps (#695) and its email confirmation
  * (#815), and @userAdministration's users, roles and role proposals
  * (#625), each present when the API serves it. react.tsx's identity pages take it, and show an action only to a
- * caller who holds the permissions its route requires, by permissions.
+ * caller whom its route would let in (mayTake), by permissions.
  */
 export interface IdentityModel<Client = any> {
   readonly login?: OperationModel<Client, unknown>;

@@ -1,4 +1,4 @@
-import { Contact, Temporal } from "superscalar";
+import { Contact, Network, Temporal } from "superscalar";
 import { Nullable, Secret, Validate } from "@superschematic/schema";
 import { envVars } from "@superschematic/schema-config";
 import { job } from "@superschematic/api";
@@ -11,7 +11,7 @@ export abstract class DeskApiConfig {
 
   // Where the old helpdesk serves its export. Unset, ImportHelpdesk does
   // nothing.
-  HELPDESK_EXPORT_URL: Nullable<string>;
+  HELPDESK_EXPORT_URL: Nullable<Network.Uri>;
 }
 
 // The old helpdesk's export. Declared like any other type, so the build

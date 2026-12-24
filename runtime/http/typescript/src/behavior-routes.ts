@@ -1,6 +1,6 @@
 import { hasAnyPermission, matchedPermissions, type Assurance, type PermissionMatcher, type Principal, type PrincipalKind } from './auth.js';
 import type { RequestContext } from './operation.js';
-import { HttpProblem, forbidden } from './problem.js';
+import { HttpProblem, conflict, forbidden, notFound } from './problem.js';
 
 /*
 The handlers of a generated router's behavior operations (D103): the routes
@@ -195,6 +195,47 @@ function accessRefusal(error: unknown): HttpProblem | undefined {
   return typeof needs === 'string' ? forbidden(error.message, { cause: error, details: { needs } }) : undefined;
 }
 
+/** The registered symbol the repositories mark their own errors with (./orm, REPOSITORY_ERROR). */
+const REPOSITORY_ERROR = Symbol.for('superschematic.orm.error');
+
+/**
+ * The problem of a repository's own error that a caller can cause, as the
+ * Rust server's conversion of it answers: 404 for a row that is not there
+ * (NotFoundError), or whose parent is not (ParentNotFoundError, by the
+ * parent's type), and 409 for a write fenced on a version the row has moved
+ * from (VersionConflictError); undefined for any other error, one of
+ * another library with such a name among them.
+ */
+function repositoryRefusal(error: unknown): HttpProblem | undefined {
+  if (!(error instanceof Error)) return undefined;
+  switch ((error as { [REPOSITORY_ERROR]?: unknown })[REPOSITORY_ERROR]) {
+    case 'not_found': {
+      const { member, type } = error as { member?: unknown; type?: unknown };
+      const parent = typeof member === 'string' && typeof type === 'string';
+      return notFound(parent ? `${type} not found` : error.message, { cause: error });
+    }
+    case 'version_conflict':
+      return conflict(error.message, { cause: error });
+  }
+  return undefined;
+}
+
+/**
+ * Runs a behavior operation, or a handler's work over the repositories, and
+ * resolves to its result. An error is answered as coreOperation says, and
+ * a repository's own NotFoundError, ParentNotFoundError or
+ * VersionConflictError as the 404 or the 409 it stands for
+ * (repositoryRefusal). Any other error is rethrown as it is, which the route
+ * answers 500.
+ */
+export async function behaviorOperation<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await coreOperation(run);
+  } catch (error) {
+    throw repositoryRefusal(error) ?? error;
+  }
+}
+
 /**
  * Runs a generated route's behavior operation and resolves to its result.
  * The core's refusal, or the repository's NotFoundError over one, is thrown
@@ -203,9 +244,10 @@ function accessRefusal(error: unknown): HttpProblem | undefined {
  * of the server's own, which the route answers as its internal error, with
  * none of the core's words, as it answers any error it did not expect. A row
  * the caller reads and may not write so is 403 forbidden (accessRefusal).
- * Any other error is rethrown as it is.
+ * Any other error is rethrown as it is, a repository's own among them: a
+ * table operation's route answers those in its own words (./table-routes).
  */
-export async function behaviorOperation<T>(run: () => Promise<T>): Promise<T> {
+export async function coreOperation<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (error) {

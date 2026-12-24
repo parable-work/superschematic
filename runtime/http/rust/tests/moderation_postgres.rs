@@ -12,14 +12,10 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use http::StatusCode;
-use serde_json::{json, Map, Value};
 use superschematic_http_runtime::moderation::postgres::{
     PostgresModerationService, PostgresRestrictions, PostgresServiceOptions,
 };
-use superschematic_http_runtime::moderation::{
-    ActInput, ModerationHandler, PermissionsOfFn, ReadTargetFn, RestrictionReader,
-};
+use superschematic_http_runtime::moderation::{ModerationHandler, RestrictionReader};
 use superschematic_http_runtime::orm::postgres::Tables;
 use superschematic_http_runtime::postgres::{deadpool_postgres, tokio_postgres, Pool};
 use superschematic_http_runtime::Principal;
@@ -130,6 +126,12 @@ impl Store {
         rows(&self.owner, sql).await
     }
 
+    /// As `rows`, through the service's own pool, whose one connection the
+    /// service must not hold while it calls its host.
+    pub async fn served_rows(&self, sql: &str) -> Vec<Vec<Option<String>>> {
+        rows(&self.served, sql).await
+    }
+
     /// The service `options` asks for, and each reader of its restrictions:
     /// its own, and the generated servers'.
     pub fn service(
@@ -217,6 +219,24 @@ async fn a_timeout_past_the_last_date_is_refused() {
 }
 
 #[tokio::test]
+async fn a_decision_reads_the_row_or_else_its_reports() {
+    let case = moderation_cases::a_decision_reads_the_row_or_else_its_reports;
+    on(SCHEMA, false, case).await;
+}
+
+#[tokio::test]
+async fn an_escalation_takes_both_permissions_and_a_queue() {
+    let case = moderation_cases::an_escalation_takes_both_permissions_and_a_queue;
+    on(SCHEMA, false, case).await;
+}
+
+#[tokio::test]
+async fn an_owner_is_restricted_by_the_owner_permission() {
+    let case = moderation_cases::an_owner_is_restricted_by_the_owner_permission;
+    on(SCHEMA, false, case).await;
+}
+
+#[tokio::test]
 async fn the_queue_is_the_tenants() {
     for held in [false, true] {
         on(tenancy::SCHEMA, held, tenancy::the_queue_is_the_tenants).await;
@@ -275,97 +295,6 @@ async fn a_text_key_is_matched_as_it_is() {
         assert_eq!(done.resolved_report_ids, [reports[0].clone()]);
         let removed = "SELECT slug FROM topic WHERE moderation_removed_at IS NOT NULL";
         assert_eq!(store.rows(removed).await, [[Some("7".to_owned())]]);
-    })
-    .await;
-}
-
-/// A decision reads the target from its table, whatever its moderator sees
-/// through `read_target`, and takes the author of a row that is gone from
-/// its reports. The host's callbacks read through the service's own pool,
-/// whose one connection the service must not hold.
-#[tokio::test]
-async fn a_decision_reads_the_row_or_else_its_reports() {
-    on(SCHEMA, false, |store| async move {
-        let pool = store.served.clone();
-        let read_target: ReadTargetFn = Arc::new(move |actor, _, id| {
-            let pool = pool.clone();
-            let hidden = actor.subject == "mod-1";
-            let sql = format!("SELECT created_by FROM post WHERE id = '{id}'");
-            Box::pin(async move {
-                let found = rows(&pool, &sql).await.into_iter().next();
-                Ok(found
-                    .filter(|_| !hidden)
-                    .map(|row| Map::from_iter([("createdBy".to_owned(), json!(row[0]))])))
-            })
-        });
-        let pool = store.served.clone();
-        let permissions_of: PermissionsOfFn = Arc::new(move |_, _| {
-            let pool = pool.clone();
-            Box::pin(async move {
-                rows(&pool, "SELECT 1").await;
-                Ok(Vec::new())
-            })
-        });
-        let (service, _) = store.service(Options {
-            targets: BTreeMap::from([("Post".to_owned(), target("post", "id"))]),
-            escalations_table: Some("platform_escalation_queue".to_owned()),
-            read_target: Some(read_target),
-            permissions_of: Some(permissions_of),
-            ..Options::default()
-        });
-        let reporter = Principal::new("ben", ["posts.read"]);
-        let moderator = Principal::new("mod-1", ["moderation.act"]);
-
-        let input = report_input("Post", "post-1");
-        let report = service.report(&reporter, input).await.unwrap().report_id;
-        let input = act_input("Post", "post-1", "escalate");
-        let done = service.act(&moderator, input).await.unwrap();
-        assert_eq!(done.resolved_report_ids, [report]);
-        let snapshots = store
-            .rows("SELECT target_snapshot FROM platform_escalation_queue")
-            .await;
-        let snapshot: Value = serde_json::from_str(snapshots[0][0].as_deref().unwrap()).unwrap();
-        assert_eq!(snapshot["body"], json!("bad text"));
-
-        let input = report_input("Post", "post-1");
-        let report = service.report(&reporter, input).await.unwrap().report_id;
-        store.execute("DELETE FROM post WHERE id = 'post-1'").await;
-        // No report it names has an author.
-        let mut input = act_input("Post", "post-1", "ban");
-        input.report_ids = vec![uuid::Uuid::new_v4().to_string()];
-        let err = service.act(&moderator, input).await.unwrap_err();
-        assert_eq!(err.status, StatusCode::BAD_REQUEST);
-        let input = act_input("Post", "post-1", "ban");
-        let done = service.act(&moderator, input).await.unwrap();
-        assert_eq!(done.resolved_report_ids, [report]);
-        let banned = "SELECT principal_id FROM moderation_restriction";
-        assert_eq!(store.rows(banned).await, [[Some("user-bad".to_owned())]]);
-    })
-    .await;
-}
-
-/// As the Go and TypeScript services: an escalation takes the moderator's
-/// permission beside its own, and a queue.
-#[tokio::test]
-async fn an_escalation_takes_both_permissions_and_a_queue() {
-    on(SCHEMA, false, |store| async move {
-        let mut post = target("post", "id");
-        post.escalate_permission = Some("moderation.escalate".to_owned());
-        let (service, _) = store.service(Options {
-            targets: BTreeMap::from([("Post".to_owned(), post)]),
-            ..Options::default()
-        });
-        let input = || -> ActInput { act_input("Post", "post-1", "escalate") };
-        for permission in ["moderation.act", "moderation.escalate"] {
-            let one = Principal::new("mod-1", [permission]);
-            let err = service.act(&one, input()).await.unwrap_err();
-            assert_eq!(err.status, StatusCode::FORBIDDEN, "{permission}");
-        }
-        let both = Principal::new("mod-1", ["moderation.act", "moderation.escalate"]);
-        let err = service.act(&both, input()).await.unwrap_err();
-        assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
-        let decisions = "SELECT id FROM moderation_decision";
-        assert!(store.rows(decisions).await.is_empty());
     })
     .await;
 }

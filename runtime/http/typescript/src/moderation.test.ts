@@ -7,6 +7,7 @@ import { mountMcp } from './mcp.js';
 import { InProcessMemoryStore } from './memorystore.js';
 import {
   ModerationErrorCode,
+  checkRestrictionHierarchy,
   createModeration,
   moderationAuthenticator,
   subscribeBanRevocations,
@@ -791,4 +792,40 @@ describe('moderation runtime and auth seam (#931)', () => {
     expect(decision.resolvedReportIds).toEqual([reportId]);
     expect(db.query('SELECT moderation_tombstone_reason AS reason FROM post').all()).toEqual([{ reason: 'Spam' }]);
   });
+});
+
+// The table the Go and Rust runtimes run: an owner holds the target's
+// ownerPermission or the bare owner, and only a holder of ownerPermission
+// restricts one.
+describe('checkRestrictionHierarchy', () => {
+  const owner = 'moderation.owner';
+  for (const [ownerPermission, actor, author, allowed] of [
+    [owner, 'moderation.owner', 'moderation.owner', true],
+    [owner, 'moderation.owner', 'owner', true],
+    [owner, 'moderation.owner', 'moderation.act', true],
+    [owner, 'posts.read', 'moderation.owner', false],
+    [owner, 'posts.read', 'owner', false],
+    [owner, 'posts.read', 'moderation.act', false],
+    [owner, 'posts.read', 'posts.read', true],
+    // The bare permission makes an owner, and gives no right over one.
+    [owner, 'owner', 'owner', false],
+    [undefined, 'moderation.owner', 'owner', false],
+    [undefined, 'moderation.owner', 'moderation.act', false],
+  ] as const) {
+    it(`${allowed ? 'lets' : 'refuses'} ${actor} over ${author}, the owner permission ${ownerPermission ?? 'unset'}`, () => {
+      let refused: unknown;
+      try {
+        checkRestrictionHierarchy({
+          actor: { subject: 'mod-1', permissions: ['moderation.act', actor] },
+          targetPrincipalId: 'user-bad',
+          targetPermissions: [author],
+          moderatorPermission: 'moderation.act',
+          ownerPermission,
+        });
+      } catch (e) {
+        refused = (e as HttpProblem).code;
+      }
+      expect(refused).toBe(allowed ? undefined : ModerationErrorCode.CANNOT_RESTRICT_PEER_OR_OWNER);
+    });
+  }
 });

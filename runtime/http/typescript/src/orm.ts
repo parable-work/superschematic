@@ -1153,8 +1153,19 @@ export interface OrmQueryResult<R> {
   readonly rowCount: number | null;
 }
 
+/**
+ * Marks the repositories' own errors a caller can cause, for a handler's
+ * behaviorOperation (./behavior-routes) to know one by: a registered
+ * symbol, since a bundle may hold the class twice, and not the error's
+ * name, which another library's error may have (a DOMException's
+ * NotFoundError).
+ */
+const REPOSITORY_ERROR = Symbol.for('superschematic.orm.error');
+
 /** The error of a read or a write that names no row: getOne, updateOne, deleteOne of a key no live row holds. */
 export class NotFoundError extends Error {
+  /** @internal */
+  readonly [REPOSITORY_ERROR] = 'not_found';
   constructor(message = 'record not found') {
     super(message);
     this.name = 'NotFoundError';
@@ -1179,6 +1190,8 @@ export class ParentNotFoundError extends NotFoundError {
 
 /** The error of a write fenced on a @fenced counter or version the row has moved from (D119). */
 export class VersionConflictError extends Error {
+  /** @internal */
+  readonly [REPOSITORY_ERROR] = 'version_conflict';
   constructor(message = 'record is at another version') {
     super(message);
     this.name = 'VersionConflictError';

@@ -119,7 +119,7 @@ Go, Python, Rust), and the TypeScript, Go, and Rust servers:
   it, a UUID hyphenated.
 - `POST /api/moderation/act` -- atomic transaction supporting `dismiss`,
   `remove`, `timeout`, `ban`, and `escalate` (the last requiring
-  `escalatePermission`).
+  `escalatePermission` beside `moderatorPermission`).
 
 A target's id is its key as its own routes carry it: base62 for a UUID.
 Both forms of a UUID name the row, and its open reports.
@@ -220,9 +220,18 @@ A host you write, without a stack, passes the service itself:
 
 #### What the service refuses and sends
 
-Hierarchy guardrails refuse restricting yourself, a peer moderator, or an
-owner unless the actor holds explicit `ownerPermission`
-(`403 cannot_restrict_peer_or_owner`).
+Hierarchy guardrails refuse with `403 cannot_restrict_peer_or_owner`:
+
+- Nobody can restrict themselves.
+- Only a holder of `ownerPermission` can restrict a peer moderator or an
+  owner. A table that names no `ownerPermission` lets nobody do either.
+
+An owner holds the table's `ownerPermission` or the bare permission `owner`,
+which marks its holder as an owner and does not let them restrict another.
+
+A decision reads the target from its table, whatever the moderator can see.
+When the row is gone, `timeout` and `ban` take the author from the open
+reports the decision resolves.
 
 After the database transaction commits, the runtime performs best-effort
 side effects that never roll back or block enforcement on failure:
