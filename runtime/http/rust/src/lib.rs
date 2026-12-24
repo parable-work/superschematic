@@ -168,6 +168,8 @@ pub mod tls;
 // middleware (#923).
 pub mod conformance;
 pub mod tenancy;
+#[cfg(all(test, any(feature = "logging", feature = "sqlite")))]
+mod test_log;
 mod token_source;
 // Multipart file uploads (D81): extraction, per-field constraints, and JSON
 // field parsing with upload fields set aside.

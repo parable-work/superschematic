@@ -4935,7 +4935,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        tracing::subscriber::with_default(capture, || {
+        crate::test_log::with_default(capture, || {
             rt.block_on(async {
                 let mut client = store.client().await.unwrap();
                 let tx = client.transaction().await.unwrap();
@@ -5154,7 +5154,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        tracing::subscriber::with_default(capture, || {
+        crate::test_log::with_default(capture, || {
             rt.block_on(async {
                 let mut client = store.client().await.unwrap();
                 let tx = client.transaction().await.unwrap();
