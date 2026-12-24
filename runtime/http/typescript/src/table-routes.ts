@@ -1,5 +1,5 @@
 import { covers, type Principal } from './auth.js';
-import { behaviorCaller, behaviorOperation } from './behavior-routes.js';
+import { behaviorCaller, coreOperation } from './behavior-routes.js';
 import type { FieldFilter, FieldFilters, RequestFilter } from './filter.js';
 import type { RequestContext } from './operation.js';
 import type { MergeableRepository, PlainRepository } from './orm.js';
@@ -603,7 +603,7 @@ function refusalOf(
  * and as the behaviors' caller the route gives, on the operation's
  * repository. It resolves to what the work answers. An error is mapped once the transaction has rolled
  * back: a refusal of the behaviors' core as a behavior operation answers
- * it (behaviorOperation), and any other as refusalOf says.
+ * it (coreOperation), and any other as refusalOf says.
  */
 async function inTransaction<T>(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest, work: (repository: RepositoryShape, tx: TxShape) => Promise<T>): Promise<T> {
   let columns: readonly ColumnShape[] = [];
@@ -612,7 +612,7 @@ async function inTransaction<T>(orm: object, operation: TableOperation, ctx: Req
   let tenantColumn: string | undefined;
   const acting = ctx.principal && uuidValue(ctx.principal.subject) !== undefined ? ctx.principal : null;
   try {
-    return await behaviorOperation(() =>
+    return await coreOperation(() =>
       (orm as OrmShape)
         .as(acting)
         .withBehaviorCaller(behaviorCaller(ctx))

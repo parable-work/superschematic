@@ -253,8 +253,16 @@ describe('an operation’s form', () => {
   });
 
   test('an action shows only to a caller who holds its permissions', () => {
-    expect(mayTake(orderCancelOrderOperation, ['orders.write'])).toBe(false);
-    expect(mayTake(orderCancelOrderOperation, ['orders.write', 'orders.cancel'])).toBe(true);
+    // As the servers decide it: any one permission the route names is
+    // enough, and a permission covers the ones nested under it.
+    expect(orderCancelOrderOperation.permissions).toEqual(['orders.write', 'orders.cancel']);
+    expect(mayTake(orderCancelOrderOperation, ['orders.read'])).toBe(false);
+    expect(mayTake(orderCancelOrderOperation, ['orders.write'])).toBe(true);
+    expect(mayTake(orderCancelOrderOperation, new Set(['orders.cancel']))).toBe(true);
+    expect(mayTake(orderCancelOrderOperation, ['orders'])).toBe(true);
+    expect(mayTake(orderCancelOrderOperation, ['order', 'orders.write.all', 'orders.', ''])).toBe(false);
+    expect(mayTake(orderCancelOrderOperation, [])).toBe(false);
+    expect(mayTake(orderCancelOrderOperation, undefined)).toBe(false);
     expect(mayTake(profileUploadAvatarOperation, undefined)).toBe(true);
     expect(Object.keys(operations).sort()).toEqual([
       'account.approveOAuthRequest',
@@ -1038,6 +1046,19 @@ describe('the users and roles pages', () => {
     expect(hosts(view, 'button', { className: 'sf-select' }).length).toBe(1);
     const reader = renderToStaticMarkup(<UIProvider permissions={['identity.users.read']}><NewUser identity={identity} /></UIProvider>);
     expect(reader).toBe('');
+  });
+
+  test('an administrator of firstUser’s permissions, identity alone, sees both pages and their New buttons', async () => {
+    const { sdk } = identityClient();
+    const view = await mount(
+      <UIProvider client={sdk} permissions={['identity']}>
+        <Users identity={identity} onCreate={() => undefined} />
+        <Roles identity={identity} onCreate={() => undefined} />
+      </UIProvider>
+    );
+    expect(textOf(view)).toContain('New user');
+    expect(textOf(view)).toContain('New role');
+    expect(textOf(view)).toContain('Clerk');
   });
 
   test('a user’s page approves them and grants a role', async () => {

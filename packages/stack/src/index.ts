@@ -178,8 +178,26 @@ type SettableField<C> = {
   [K in keyof C]-?: IsSecret<NonNullable<C[K]>> extends true ? never : K;
 }[keyof C];
 
-/** What one field takes: its unwrapped type, a string enum's values included, or a peer endpoint for strings. */
-type EnvValueOf<F> = (F extends string ? F | `${F}` | PeerRef : F) | Parameter;
+/**
+ * The literals a field of type F takes. A scalar of superscalar's, such as
+ * `Network.Uri`, is a string or a number with a brand (`__brand`) no
+ * literal has, so it takes any literal of the type it brands, which the
+ * server checks as it reads its config. A string enum takes its values.
+ */
+type LiteralOf<F> = F extends { readonly __brand: string }
+  ? F extends string
+    ? string
+    : F extends number
+      ? number
+      : F extends boolean
+        ? boolean
+        : F
+  : F extends string
+    ? F | `${F}`
+    : F;
+
+/** What one field takes: a literal of its unwrapped type, a peer endpoint for strings, or a parameter. */
+type EnvValueOf<F> = LiteralOf<F> | (F extends string ? PeerRef : never) | Parameter;
 
 /**
  * The `env` of a server whose config, its `@envVars` class, is C: each
