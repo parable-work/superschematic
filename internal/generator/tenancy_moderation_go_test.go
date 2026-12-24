@@ -18,10 +18,14 @@ import (
 //go:embed testdata/tenancy_moderation_go.go
 var tenancyModerationGoTest string
 
+//go:embed testdata/tenancy_teams_go.go
+var tenancyTeamsGoTest string
+
 // TestGoTenantScopedModerationEndToEnd holds the Go moderation service, and
 // the restrictions the generated servers read through the ORM while they
-// authenticate a request (#931), to the request's tenant (#923), over
-// tenant-requests-db: its Go ORM runs testdata/tenancy_moderation_go.go on
+// authenticate a request (#931), to the request's tenant (#923), and a
+// caller's teams (#735) with them, over tenant-requests-db: its Go ORM runs
+// testdata/tenancy_moderation_go.go and testdata/tenancy_teams_go.go on
 // SQLite, and on the Postgres behaviorServerDatabaseEnv names as a role that
 // bypasses row-level security and as one the generated policies hold. It
 // skips without the database and in -short mode.
@@ -34,7 +38,7 @@ func TestGoTenantScopedModerationEndToEnd(t *testing.T) {
 		t.Skip("set " + behaviorServerDatabaseEnv + " to run the Go moderation of a tenant's rows against Postgres")
 	}
 	outputRoot := testpaths.TempDir(t)
-	schema, cfg, err := loader.LoadServiceWithConfig(writeTenantRequestsDB(t))
+	schema, cfg, err := loader.LoadServiceWithConfig(writeTenantDB(t, tenantRequestsDB, tenantRequestsConfig, tenantRequestsSchema))
 	if err != nil {
 		t.Fatalf("load %s: %v", tenantRequestsDB, err)
 	}
@@ -61,6 +65,7 @@ func TestGoTenantScopedModerationEndToEnd(t *testing.T) {
 	for name, content := range map[string]string{
 		filepath.Join("testdata", "sqlite.sql"): string(sqlite),
 		"tenancy_moderation_test.go":            tenancyModerationGoTest,
+		"tenancy_teams_test.go":                 tenancyTeamsGoTest,
 	} {
 		if err := os.WriteFile(filepath.Join(ormDir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
@@ -71,7 +76,7 @@ func TestGoTenantScopedModerationEndToEnd(t *testing.T) {
 		"TENANCY_TEST_DATABASE_URL=" + dsn,
 		"TENANCY_TEST_SCHEMA=tenancy_moderation_go_" + securityRandomHex(t),
 	}
-	for _, args := range [][]string{{"mod", "tidy"}, {"vet", "./..."}, {"test", "-count=1", "-run", "^TestTenantModeration$", "./..."}} {
+	for _, args := range [][]string{{"mod", "tidy"}, {"vet", "./..."}, {"test", "-count=1", "-run", "^TestTenant(Moderation|Teams)$", "./..."}} {
 		goIn(t, ormDir, env, args...)
 	}
 }

@@ -379,6 +379,15 @@ CREATE POLICY "project_tenant_isolation" ON "project"
   `WithinTenant`, a method of the generated `*orm.Database`: it opens a
   transaction that names the tenant to the policies, which `Query`, on the
   pool, does not.
+- In Go, `session.TeamAuthenticator` puts on a caller the teams of that same
+  tenant, and none with no tenant or with only a system bypass. The generated
+  `Teams` method it calls names the tenant in its statement and to the
+  policies, and so does the read of a webhook subscriber's teams by the MCP
+  event bridge. A cache, with `TeamAuthenticatorWithTTL` or
+  `TeamAuthenticatorWithCache`, keeps each tenant's teams apart: it goes by
+  the tenant of the request's context, or by what `TeamsTenant` answers for a
+  `TeamAuthority` that implements `access.TenantTeamAuthority`, as the
+  generated databases do.
 
 SQLite has no Row Level Security, so there the predicates are all that keeps
 one tenant's rows from another. On a SQLite file the Rust runtime's own
@@ -391,6 +400,9 @@ tenant `TenantLayer` or `scope_tenant` set, and answers 403 with none; it
 tells a tenant's table by its `tenant_id` column.
 `PostgresModerationService` does the same on Postgres, where its statements
 name the tenant beside the policies.
+
+The Go ORM's `Teams` and `moderation.NewORMRestrictions` name the tenant on
+SQLite too, with the same answers.
 
 Go's `moderation.Service` runs a report, the queue and a decision in the tenant
 of its `context.Context`, on SQLite and on Postgres, and answers 403 with none,

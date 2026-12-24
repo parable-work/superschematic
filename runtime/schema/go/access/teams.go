@@ -12,6 +12,16 @@ type TeamAuthority interface {
 	Teams(ctx context.Context, ids []string) ([]string, error)
 }
 
+// TenantTeamAuthority is a TeamAuthority whose teams are a tenant's (#923):
+// Teams reads those of the tenant TeamsTenant names, and none for "".
+type TenantTeamAuthority interface {
+	TeamAuthority
+
+	// TeamsTenant is the id of the tenant Teams reads in ctx: ctx's own, or
+	// the one the database is bound to; "" for none.
+	TeamsTenant(ctx context.Context) string
+}
+
 // TeamSubjects are the ids p's teams are read from: its own and, for an
 // agent run, whom it acts for, whose audience it sees too. None for the
 // anonymous caller.
