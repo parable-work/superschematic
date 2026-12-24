@@ -211,7 +211,7 @@ export const CONTRACT = {
     rowRequest,
     { kind: 'hasRows', type: 'Order' },
     { kind: 'spec', type: 'Order' },
-    { kind: 'subRows', type: 'Order', key: 'o1', useId: 'Approvals', table: 'signOffs', where: { signedAt: { gt: 1000 } } },
+    { kind: 'subRows', type: 'Order', key: 'o1', useId: 'Approvals', table: 'signOffs', where: { signedAt: { gt: 1000 } }, after: 's1', descending: true, limit: 50, without: ['note'] },
     { kind: 'count', type: 'Order', key: 'o1', useId: 'Approvals', table: 'signOffs', where: { signedAt: { gt: 1000 } } },
     { kind: 'linked', type: 'Task', field: 'projectId', key: 'p1', after: 't1', limit: 500, asCaller: true },
     { kind: 'holding', type: 'Job', useId: 'Lease', field: 'holder', value: 'alice', after: 'j1', limit: 500 },

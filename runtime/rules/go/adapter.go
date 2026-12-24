@@ -1245,7 +1245,8 @@ func sameRequest(a, b ReadRequest) bool {
 		// A row read as deleted, or as the caller may write it, is another
 		// read than the live row's of the same key (#1360).
 		a.AsCaller != b.AsCaller || a.Write != b.Write || a.Deleted != b.Deleted || a.Depth != b.Depth || !sameCursor(a.Cursor, b.Cursor) ||
-		a.Side != b.Side || !slices.Equal(a.Except, b.Except) {
+		a.Side != b.Side || !slices.Equal(a.Except, b.Except) ||
+		a.Descending != b.Descending || !slices.Equal(a.Without, b.Without) {
 		return false
 	}
 	for name, value := range a.Equal {
@@ -1344,7 +1345,7 @@ func answerOf(ctx context.Context, host Host, request ReadRequest) (Answer, *raw
 		if table == nil {
 			return Answer{Kind: ReadKindSubRows, SubRows: []SubRow{}}, nil, nil
 		}
-		rows, raw, err := readSubRowsRaw(ctx, host.Store, table, request.Key, request.UseID, request.Table, request.Where)
+		rows, raw, err := readSubRowsRaw(ctx, host.Store, table, request)
 		if err != nil {
 			return Answer{}, nil, err
 		}
@@ -1549,7 +1550,7 @@ func fencesOf(ctx context.Context, host Host, reads []Answered) ([]Statement, er
 						return nil, err
 					}
 				}
-				subFences, err := subRowFences(dialect, table, sub, read.Request.Key, rawRows, read.Request.Where)
+				subFences, err := subRowFences(dialect, table, sub, rawRows, read.Request)
 				if err != nil {
 					return nil, err
 				}
@@ -1724,7 +1725,7 @@ func fencesOf(ctx context.Context, host Host, reads []Answered) ([]Statement, er
 							return nil, err
 						}
 					}
-					subFences, err := subRowFences(dialect, table, sub, keyed.Key, rawRows, nil)
+					subFences, err := subRowFences(dialect, table, sub, rawRows, ReadRequest{Kind: ReadKindSubRows, Type: table.Type, Key: keyed.Key, UseID: ref.UseID, Table: ref.Table})
 					if err != nil {
 						return nil, err
 					}
@@ -1861,14 +1862,17 @@ func pageFences(dialect Dialect, table *Table, baseConditions []string, baseValu
 // subRowFences is the checks under a lock of a read of a sub-table's rows
 // of a row a beside-writing use made: that the rows that meet the read's
 // condition (#588), every row without one, are as many as it read, and
-// each as it read it.
-func subRowFences(dialect Dialect, table *Table, sub *SubTable, rowKey string, rawRows []rawSubRow, where Condition) ([]Statement, error) {
-	boundRow, err := keyValue(table, rowKey)
+// each as it read it. A page (#1360) is held the same way over the rows it
+// covers: those past its After and, when it is full, up to its last row, so
+// a row past the page moves nothing; a field it is without was not read and
+// is not held.
+func subRowFences(dialect Dialect, table *Table, sub *SubTable, rawRows []rawSubRow, read ReadRequest) ([]Statement, error) {
+	boundRow, err := keyValue(table, read.Key)
 	if err != nil {
 		return nil, err
 	}
 	if len(rawRows) == 0 {
-		clauses, binds, err := conditionClauses(dialect, table, sub, where, 2)
+		clauses, binds, _, err := pageClauses(dialect, table, sub, read, 2)
 		if err != nil {
 			return nil, err
 		}
@@ -1878,9 +1882,17 @@ func subRowFences(dialect Dialect, table *Table, sub *SubTable, rowKey string, r
 			Check:  true,
 		}}, nil
 	}
-	clauses, binds, err := conditionClauses(dialect, table, sub, where, 3)
+	clauses, binds, limit, err := pageClauses(dialect, table, sub, read, 3)
 	if err != nil {
 		return nil, err
+	}
+	if limit > 0 && len(rawRows) >= limit {
+		through := "<="
+		if read.Descending {
+			through = ">="
+		}
+		binds = append(binds, fenceRawCell(dialect, rawRows[len(rawRows)-1].key))
+		clauses = append(clauses, fmt.Sprintf("%s %s %s", subKeyOrder(dialect, sub), through, placeholder(dialect, 2+len(binds))))
 	}
 	fences := []Statement{{
 		Text:   fmt.Sprintf("(SELECT COUNT(*) FROM %s WHERE %s = %s%s) = %s", quote(sub.Table), quote(sub.Row), placeholder(dialect, 1), andClauses(clauses), placeholder(dialect, 2)),
@@ -1894,6 +1906,9 @@ func subRowFences(dialect Dialect, table *Table, sub *SubTable, rowKey string, r
 			quote(sub.Key.Column.Column) + " = " + placeholder(dialect, 2),
 		}
 		for i, field := range sub.Fields {
+			if slices.Contains(read.Without, field.Name) {
+				continue
+			}
 			var cell any
 			if i < len(raw.fields) {
 				cell = raw.fields[i]

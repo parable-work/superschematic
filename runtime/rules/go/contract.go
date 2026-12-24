@@ -623,14 +623,15 @@ const LinkedPage = 500
 
 // ReadRequest is what the core asks the host to read: a row of a type by
 // its key, whether a type has rows, a type's spec, the rows of one
-// sub-table of one use on one row (UseID and Table name it), one page of
-// the rows of a type whose own field Field holds Key, one page of the rows
-// of a type whose use UseID's owned field Field holds Value, or one page of
-// the live rows of a type whose own fields Equal names hold its values,
-// each with the sub-table rows Tables names (D104); a page in key order, at
-// most Limit, after the key After when it is not ""; or the one row next
-// before or after Value in the order of use UseID's owned field Field
-// (#1316). A request holds a map and a list, so two compare by sameRequest.
+// sub-table of one use on one row (UseID and Table name it) or one page of
+// them (After, Descending, Limit and Without, #1360), one page of the rows
+// of a type whose own field Field holds Key, one page of the rows of a type
+// whose use UseID's owned field Field holds Value, or one page of the live
+// rows of a type whose own fields Equal names hold its values, each with
+// the sub-table rows Tables names (D104); a page in key order, at most
+// Limit, after the key After when it is not ""; or the one row next before
+// or after Value in the order of use UseID's owned field Field (#1316). A
+// request holds a map and a list, so two compare by sameRequest.
 type ReadRequest struct {
 	Kind  ReadKind `json:"kind"`
 	Type  string   `json:"type"`
@@ -656,10 +657,20 @@ type ReadRequest struct {
 	// core keeps those alone; a count read's (#587), which the adapter
 	// applies whole; nil for every rows of the sub-table, and for every
 	// other kind.
-	Where    Condition `json:"where,omitempty"`
-	After    string    `json:"after,omitempty"`
-	Limit    int       `json:"limit,omitempty"`
-	AsCaller bool      `json:"asCaller,omitempty"`
+	Where Condition `json:"where,omitempty"`
+	// After is the key a page comes after, "" for the first: of the rows of
+	// a type, or of a sub-table read (#1360), whose After keeps the rows
+	// past that key in the order asked.
+	After string `json:"after,omitempty"`
+	// Descending turns a sub-table read's key order round (#1360).
+	Descending bool `json:"descending,omitempty"`
+	// Limit is how many rows a page holds at most; 0 for a sub-table read
+	// that asks for every row (#1360).
+	Limit int `json:"limit,omitempty"`
+	// Without are the declared fields a sub-table read neither reads nor
+	// answers (#1360); nil for none, and for every other kind.
+	Without  []string `json:"without,omitempty"`
+	AsCaller bool     `json:"asCaller,omitempty"`
 	// Write keeps a row read, or a walk below a row, of the command's
 	// caller to the rows it may write (#1360); it comes with AsCaller.
 	Write bool `json:"write,omitempty"`
