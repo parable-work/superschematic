@@ -363,7 +363,12 @@ CREATE POLICY "project_tenant_isolation" ON "project"
   `GrantAuthenticator` do the same, in the tenant on the request's `Parts`: a
   grant's token is refused in any tenant but the grant's. The access log's
   entry, the calendar's routes and its MCP tool run in that tenant too, so a
-  calendar feed's URL is one of its own tenant's host. A `TeamReader` or
+  calendar feed's URL is one of its own tenant's host. So do the search
+  routes and MCP tools, over a database and over an environment's index that
+  is a tenant's, and the list of active grants, each of which refuses a
+  request with no tenant. An agent run's token is the run's in its own tenant
+  alone, and the notifier reads whether a principal reads a row in the
+  tenant of the dispatch message or the request. A `TeamReader` or
   `RestrictionReader` of your own that reads a tenant's rows implements
   `teams_in` or `active_restriction_in`, which take the tenant; the default
   of each calls the method without it.

@@ -757,13 +757,22 @@ mod grants {
         filter: &ActiveGrantsFilter,
     ) -> Result<Vec<Values>, Error> {
         let system = Repositories::new(client, definition)?.as_system();
-        let grants = system.table(grants_of(definition)?)?;
+        active_grants_as(&system, filter).await
+    }
+
+    /// The active grants `filter` reads through `system`, the system's
+    /// repositories, in the tenant they are kept to (#923).
+    pub(crate) async fn active_grants_as<C: GenericClient + Sync>(
+        system: &Repositories<'_, C>,
+        filter: &ActiveGrantsFilter,
+    ) -> Result<Vec<Values>, Error> {
+        let grants = system.table(grants_of(system.definition())?)?;
         let now = filter.now.unwrap_or_else(SystemTime::now);
         let (wanted, options) = active_filter(filter, now);
         let found = grants.find_many(Some(&wanted), &options).await?;
         let mut active = Vec::new();
         for row in found.rows {
-            if grant_ended(client, definition, &row, now).await?.is_none() {
+            if grant_ended_as(system, &row, now).await?.is_none() {
                 active.push(row);
             }
         }

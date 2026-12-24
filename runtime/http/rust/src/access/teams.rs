@@ -222,6 +222,38 @@ mod postgres {
             .collect())
     }
 
+    /// [`teams_of`] in `tenant` (#923), on a transaction that may name
+    /// another tenant, or bypass row-level security for what it read as the
+    /// system: the settings it had stand again after the read.
+    pub(crate) async fn teams_of_tenant<C: GenericClient + Sync>(
+        client: &C,
+        definition: &Definition,
+        tenant: &TenantContext,
+        ids: &[uuid::Uuid],
+    ) -> Result<Vec<String>, Error> {
+        let failed =
+            |err: tokio_postgres::Error| Error::Database(format!("read the caller's teams: {err}"));
+        let row = client
+            .query_one(
+                "SELECT COALESCE(current_setting('app.tenant_id', true), ''), COALESCE(current_setting('app.tenant_bypass', true), '')",
+                &[],
+            )
+            .await
+            .map_err(failed)?;
+        let (named, bypass): (String, String) = (row.get(0), row.get(1));
+        let set = "SELECT set_config('app.tenant_id', $1, true), set_config('app.tenant_bypass', $2, true)";
+        client
+            .execute(set, &[&tenant.tenant_id(), &""])
+            .await
+            .map_err(failed)?;
+        let teams = teams_of(client, definition, ids).await?;
+        client
+            .execute(set, &[&named, &bypass])
+            .await
+            .map_err(failed)?;
+        Ok(teams)
+    }
+
     /// The teams of the database `tables` reaches, read on a connection of
     /// the pool for each call: what [`super::TeamAuthenticator`] takes on
     /// Postgres. Where they are a tenant's, a call reads the request's
