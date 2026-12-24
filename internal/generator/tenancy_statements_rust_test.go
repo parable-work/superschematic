@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,13 @@ var tenancyStatementsRustCases = []string{
 	"a run's token is the run's principal in the run's tenant alone",
 	"a reader reads a row through its teams, grants and roles in the task's tenant alone",
 	"a routed event's reader is held to the teams, grants and roles of the event's tenant",
+	"an event is routed, delivered and answered in its tenant alone, and what its hook wrote is kept",
+	"an address is added, verified by its code and resolved in its tenant alone",
+	"a push device is registered, woken, pulled for and revoked in its tenant alone",
+	"an agent's run starts in its tenant alone, and the grants of one that did not start are revoked",
+	"a party's message asks for a run in the party's tenant, and waits as a stranger's in another",
+	"a row, its reach and its tombstone are copied to a tenant's environment index in the row's tenant",
+	"a reindex copies every tenant's rows to a tenant's environment index, each in its tenant, and deletes what is gone",
 }
 
 // tenancyStatementsRustSQLiteCases are the cases
@@ -154,6 +162,11 @@ const (
     "Notice": { "name": "Notice", "role": "DBTable", "notifier": { "part": "inbox" } },
     "Delivery": { "name": "Delivery", "role": "DBTable", "notifier": { "part": "deliveries" } },
     "NoticeRoute": { "name": "NoticeRoute", "role": "DBTable", "notifier": { "part": "routes" } },
+    "NoticePreference": { "name": "NoticePreference", "role": "DBTable", "notifier": { "part": "preferences" } },
+    "ChannelTrust": { "name": "ChannelTrust", "role": "DBTable", "notifier": { "part": "channelTrust" } },
+    "Reply": { "name": "Reply", "role": "DBTable", "notifier": { "part": "replies" } },
+    "PushDevice": { "name": "PushDevice", "role": "DBTable", "notifier": { "part": "pushDevices" } },
+    "ChannelIdentity": { "name": "ChannelIdentity", "role": "DBTable", "channelIdentities": {} },
     "NoticeWork": { "name": "NoticeWork", "role": "EmbeddedStruct", "queue": {}, "notifier": { "part": "dispatch" } },
     "ModerationReport": { "name": "ModerationReport", "role": "DBTable", "moderation": { "part": "reports" } },
     "ModerationRestriction": { "name": "ModerationRestriction", "role": "DBTable", "moderation": { "part": "restrictions" } },
@@ -221,7 +234,10 @@ const (
 // tools find, there and over tenant-index-db, whose environment's index is a
 // tenant's; what the active grants' route lists; the principal a run's token
 // is, over fixture-agent-runs-db with each table a Workspace's (D158); and
-// whom the notifier says reads a row (D153).
+// whom the notifier says reads a row (D153). Then it holds two tenants' rows
+// of the notifier's, the inbound path's (D157, over fixture-parties-db) and
+// the agent dispatcher's own tables apart, and each row of a tenant's
+// environment index to its tenant.
 //
 // The test needs cargo, which it skips without, the database, and runs
 // outside -short.
@@ -253,6 +269,7 @@ func TestRustTenantScopedStatementsEndToEnd(t *testing.T) {
 		{"source", searchEnvSourceFixture, true},
 		{"index", searchEnvIndexFixture, false},
 		{"agents", "fixture-agent-runs-db", true},
+		{"parties", "fixture-parties-db", true},
 		// Their configs scope their tables.
 		{"requests", tenantRequestsDB, false},
 		{"tenant_index", tenantIndexDB, false},
@@ -367,8 +384,67 @@ func TestRustTenantScopedOccurrencesOnSQLite(t *testing.T) {
 	}, nil, false)
 }
 
-// scopeToWorkspaces makes each table of schema a Workspace's.
-func scopeToWorkspaces(schema *ir.Schema) {
+// TestRustTenantScopedRuntimeEndToEnd runs the notifier's, the inbound
+// path's and the agent dispatcher's own suites (D153, D157, D158, #602) over
+// databases whose tables are a Workspace's (#923), their own among them: on
+// Postgres in a workspace's scope, as a role row-level security holds, which
+// sees no row and writes none in a statement that does not name its tenant,
+// and on a SQLite file, whose statements name the tenant themselves. The two
+// databases' answers are held equal, as they are over tables that are no
+// tenant's.
+//
+// The test needs cargo, which it skips without, the database, and runs
+// outside -short.
+func TestRustTenantScopedRuntimeEndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the Rust notifier, inbound path and agent dispatcher over a tenant's tables in -short mode")
+	}
+	dsn := os.Getenv(behaviorServerDatabaseEnv)
+	if dsn == "" {
+		t.Skip("set " + behaviorServerDatabaseEnv + " to run the Rust notifier, inbound path and agent dispatcher over a tenant's tables")
+	}
+	cargo, err := exec.LookPath("cargo")
+	if err != nil {
+		t.Skip("cargo not found, skipping the Rust notifier, inbound path and agent dispatcher over a tenant's tables")
+	}
+	target := testpaths.TempDir(t)
+	for _, suite := range []struct {
+		name, db, manifest, source string
+		cases                      []string
+		// The tables that stay the deployment's: a seeded one is no tenant's.
+		global []string
+		// The cases, by how they begin, that do not run: the identity store
+		// writes a login's channel identity in no tenant.
+		without []string
+	}{
+		{"notifications", "fixture-notifications-db", notificationsRustManifest, notificationsRustTest, notificationsRustCases, []string{"NoticeRoute", "NoticePreference", "ChannelTrust"}, []string{"password reset ", "a person who registers "}},
+		{"parties", "fixture-parties-db", partiesRustManifest, partiesRustTest, partiesRustCases, nil, nil},
+		{"agents", "fixture-agent-runs-db", agentsRustManifestOf(t), agentsRustTest, agentsRustCases, nil, nil},
+		{"reply_interpreter", "fixture-agent-runs-db", agentsRustManifestOf(t), replyInterpreterRustTest, replyInterpreterRustCases, nil, nil},
+	} {
+		t.Run(suite.name, func(t *testing.T) {
+			run := writeRustRuntimeCrate(t, cargo, suite.db, suite.name, suite.manifest, suite.source, func(schema *ir.Schema) {
+				scopeToWorkspaces(schema, suite.global...)
+			}, target)
+			onSQLite := run([]string{"RUST_E2E_STORE=tenant-sqlite"}, "test", "--quiet", "--", "--nocapture")
+			onPostgres := run([]string{"RUST_E2E_STORE=tenant", "RUST_E2E_DATABASE_URL=" + dsn}, "test", "--quiet", "--", "--nocapture")
+			cases := slices.DeleteFunc(slices.Clone(suite.cases), func(name string) bool {
+				return slices.ContainsFunc(suite.without, func(start string) bool { return strings.HasPrefix(name, start) })
+			})
+			if len(cases) != len(suite.cases)-len(suite.without) {
+				t.Fatalf("%q name not one case each", suite.without)
+			}
+			checkRustRuns(t, suite.name, cases, onSQLite, onPostgres)
+		})
+	}
+}
+
+// scopeToWorkspaces makes each table of schema a Workspace's, but those
+// global names.
+func scopeToWorkspaces(schema *ir.Schema, global ...string) {
+	for _, name := range global {
+		schema.Types[name].TenantGlobal = true
+	}
 	schema.Types["Workspace"] = &ir.TypeDef{
 		Name:   "Workspace",
 		Role:   ir.RoleDBTable,

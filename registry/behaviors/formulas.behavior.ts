@@ -6,14 +6,44 @@ import { computed, declaresBehavior, volatile, type Hears, type Integer, type Js
 /** A string that is not empty. */
 type Named = JsonSchema<string, { minLength: 1 }>;
 
+/** The name an input is read by that is no field: no path. */
+type InputName = JsonSchema<string, { pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$" }>;
+
+/**
+ * What an instance of a set holds, by own field or by a field of the
+ * instance a to-one relation of it reaches (product.category): the value the
+ * field equals, or the tests of the field, every one of which it passes. A
+ * date is tested against the text of a date and a date-time against that of
+ * a date-time with its zone, by the day and by the instant.
+ */
+type SetCondition = JsonSchema<Record<string, string | number | boolean | JsonSchema<{
+  /** The field has a value equal to this one; numbers compare by value. */
+  eq?: string | number | boolean;
+  /** The field has no value equal to this one: a field with no value passes. */
+  ne?: string | number | boolean;
+  /** The field has a value after this one: numbers by value, strings by code point. */
+  gt?: string | number;
+  /** The field has a value equal to this one or after it. */
+  gte?: string | number;
+  /** The field has a value before this one: numbers by value, strings by code point. */
+  lt?: string | number;
+  /** The field has a value equal to this one or before it. */
+  lte?: string | number;
+  /** The field has a value equal to one of these; an empty list filters nothing. */
+  in?: JsonSchema<(string | number | boolean)[], { maxItems: 64 }>;
+  /** The field has no value (true), or has one (false). */
+  isNull?: boolean;
+}, { minProperties: 1 }>>, { minProperties: 1; maxProperties: 8 }>;
+
 interface FormulasConfig {
   /** The formula fields, by own top-level field. */
   fields: JsonSchema<Record<JsonSchema<string, { minLength: 1; maxLength: 64 }>, {
     /**
      * What the function reads, never the field itself: own top-level
      * fields, other formula fields among them; a field of a row a path of
-     * to-one relations reaches (customer.tier); and a set of the config, by
-     * its name.
+     * to-one relations reaches (customer.tier); a set of the config, by
+     * its name; and a field of a lookup's instance or of the row before, by
+     * the name the config gives it (price.unit, previous.balance).
      */
     from: JsonSchema<Named[], { minItems: 1; maxItems: 16; uniqueItems: true }>;
     /**
@@ -45,34 +75,21 @@ interface FormulasConfig {
    * that point at the instance through a to-one relation, folded to one
    * number or handed as the fields named of each.
    */
-  sets?: JsonSchema<Record<JsonSchema<string, { pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$" }>, Hears<{
+  sets?: JsonSchema<Record<InputName, Hears<{
     /** The schema whose instances point at this type's. */
     schema: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
     /** That schema's to-one relation to this type, by its name. */
     link: Named;
     /**
-     * What an instance holds to be in the set, by own field: the value the
-     * field equals, or the tests of the field, every one of which it
-     * passes; every instance that points here when absent.
+     * What an instance holds to be in the set; every instance that points
+     * here when absent.
      */
-    where?: JsonSchema<Record<string, string | number | boolean | JsonSchema<{
-      /** The field has a value equal to this one; numbers compare by value. */
-      eq?: string | number | boolean;
-      /** The field has no value equal to this one: a field with no value passes. */
-      ne?: string | number | boolean;
-      /** The field has a value after this one: numbers by value, strings by code point. */
-      gt?: string | number;
-      /** The field has a value equal to this one or after it. */
-      gte?: string | number;
-      /** The field has a value before this one: numbers by value, strings by code point. */
-      lt?: string | number;
-      /** The field has a value equal to this one or before it. */
-      lte?: string | number;
-      /** The field has a value equal to one of these; an empty list filters nothing. */
-      in?: JsonSchema<(string | number | boolean)[], { maxItems: 64 }>;
-      /** The field has no value (true), or has one (false). */
-      isNull?: boolean;
-    }, { minProperties: 1 }>>, { minProperties: 1; maxProperties: 8 }>;
+    where?: SetCondition;
+    /**
+     * Conditions of which an instance meets one to be in the set, beside
+     * its where when it has one: each as where is.
+     */
+    or?: JsonSchema<SetCondition[], { minItems: 1; maxItems: 8 }>;
     /**
      * What the set is folded to: how many instances it has, or the sum, the
      * least or the greatest of field over those that hold a number. A set
@@ -87,6 +104,24 @@ interface FormulasConfig {
      */
     fields?: JsonSchema<Named[], { minItems: 1; maxItems: 16; uniqueItems: true }>;
   }>>, { maxProperties: 16 }>;
+  /**
+   * The lookups a formula reads, by name: the one instance of another schema
+   * whose unique key holds what fields of this instance hold.
+   */
+  lookups?: JsonSchema<Record<InputName, {
+    /** The schema the instance is of. */
+    schema: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+    /**
+     * The fields of one unique key of that schema, each with the own field
+     * that holds its value; a formula field holds none.
+     */
+    key: JsonSchema<Record<string, Named>, { minProperties: 1; maxProperties: 8 }>;
+  }>, { maxProperties: 16 }>;
+  /**
+   * The rows before this one a formula reads, by name: each the own field
+   * that carries Ordered, in whose order and group the row before is.
+   */
+  before?: JsonSchema<Record<InputName, Named>, { maxProperties: 4 }>;
   /** The permission a caller needs to read what is pending and to settle. */
   permission: Named;
 }
@@ -101,15 +136,20 @@ interface PendingItem {
   revision?: string;
   /**
    * The inputs that hold a value, by the name from gives each: a field's
-   * name, a path, a set's name. An input named in awaits holds the value it
+   * name, a path, a set's name, a field of a lookup or of the row before. An input named in awaits holds the value it
    * had before; the caller replaces it with the one it computes.
    */
   inputs: object;
-  /** The formula fields among its inputs that are stale too, and listed before it. */
+  /**
+   * The formula fields among its inputs that are stale too, and listed
+   * before it, and those of the row before that are not settled there yet,
+   * which no value of this row gives: the field is settled once they are.
+   */
   awaits: string[];
   /**
    * The inputs that give it no value: the formula fields whose function
-   * failed, and the sets with more instances than a formula reads.
+   * failed, on this row or the row before, and the sets with more instances
+   * than a formula reads.
    */
   failed: string[];
   /** The field's JSON Schema: what the value must be. */
@@ -197,8 +237,9 @@ enum FormulasVeto {
 
 /**
  * Own fields a function computes from other own fields of the row, formula
- * fields among them, from fields of the rows its to-one relations reach, and
- * from sets of the rows that point at it. The core runs no function: it hashes each field's
+ * fields among them, from fields of the rows its to-one relations reach, of
+ * a row a lookup finds by a unique key and of the row before it in an
+ * Ordered field's order, and from sets of the rows that point at it. The core runs no function: it hashes each field's
  * function name or source, revision, output and inputs, holds the field stale while
  * that hash differs from the one it was settled under, and takes the values
  * a host computed through settle. A field that reads another formula field
@@ -214,7 +255,8 @@ enum FormulasVeto {
 export abstract class Formulas<C extends FormulasConfig> {
   /**
    * What each formula field was last settled under, by field: { hash, at },
-   * and error: { class?, message, input? } when its function failed. A
+   * error: { class?, message, input? } when its function failed, and of, the
+   * hash of the formula, when a formula reads the field on the row before. A
    * field a caller wrote over its function holds { overridden: { by, at } }
    * instead.
    */
@@ -266,8 +308,9 @@ export abstract class Formulas<C extends FormulasConfig> {
   abstract recompute(params: RecomputeParams): RecomputeResult;
 
   /**
-   * Lists the rows that hold a stale formula field, in key order, each as
-   * pending answers it. A write of a row a path reaches flags no row, so
+   * Lists the rows that hold a stale formula field that can be settled, in
+   * key order, each as pending answers it: a row that only waits for the row
+   * before is not listed. A write of a row a path reaches flags no row, so
    * with a path in the config it reads every row. Needs the config's
    * permission.
    * @scope schema

@@ -86,7 +86,7 @@
 //!   bounds of its host loop: `{"namespace", "behaviors": [{"name",
 //!   "storageKey", "rowTables", "tables": [{"name", "shared"}],
 //!   "armsDeadlines", "hearsChanges"}], "maxAttempts", "maxReadRounds",
-//!   "maxRuns", "heartbeat"}`. A behavior with `rowTables` keeps sub-table
+//!   "maxRuns", "changesInTurn", "heartbeat"}`. A behavior with `rowTables` keeps sub-table
 //!   rows per row, in its shared sub-table.
 //!
 //! An input the operation cannot read is an error document, `{"error":
@@ -117,7 +117,8 @@ use superschematic_rules_handler::http::{self, Answer, HttpRequest, HttpResponse
 use superschematic_rules_handler::values::uuid_of;
 use superschematic_rules_handler::{
     tools, Bridge, Context, Declarations, Done, Handler, HandlerStep, InvocationPolicy, Policy,
-    QueuedEvent, Ran, Reading, Request, StoreAnswers, MAX_ATTEMPTS, MAX_READ_ROUNDS, MAX_RUNS,
+    QueuedEvent, Ran, Reading, Request, StoreAnswers, CHANGES_IN_TURN, MAX_ATTEMPTS,
+    MAX_READ_ROUNDS, MAX_RUNS,
 };
 
 // The core every operation runs on, each behavior ported so far and each
@@ -781,6 +782,7 @@ fn layout(op: Op, input: &[u8]) -> Result<Value, Failure> {
         "maxAttempts": MAX_ATTEMPTS,
         "maxReadRounds": MAX_READ_ROUNDS,
         "maxRuns": MAX_RUNS,
+        "changesInTurn": CHANGES_IN_TURN,
         "heartbeat": events::HEARTBEAT,
     }))
 }

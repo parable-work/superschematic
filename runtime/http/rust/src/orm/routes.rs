@@ -177,6 +177,16 @@ pub struct TableOperation {
     /// other kind keeps only the rows of the request's tenant.
     #[serde(default)]
     pub tenant: Option<String>,
+    /// Members of the row and what each must hold (#820), for a read, an
+    /// update and a list of a table several uses share: a row that holds
+    /// something else is not there.
+    #[serde(default)]
+    pub fixed: BTreeMap<String, Value>,
+    /// The members of the view only the caller `by` names sees (#820): one
+    /// whom `override_permission` lets read the row gets null. `by` then
+    /// names one member, which holds text.
+    #[serde(default)]
+    pub own: Vec<String>,
     /// The members of the result's view, each the row's member of the
     /// same name.
     pub view: Vec<String>,
@@ -1143,12 +1153,15 @@ fn view_of(
 }
 
 /// The conditions the operation's parents are: the row's member holds the
-/// path's.
+/// path's; and those its fixed members are.
 fn parents_of(operation: &TableOperation, request: &TableRequest) -> Values {
     let mut parents = Values::new();
     for parent in &operation.parents {
         let value = request.path.get(parent).cloned().unwrap_or(Value::Null);
         parents.extend(condition(parent, "eq", value));
+    }
+    for (member, value) in &operation.fixed {
+        parents.extend(condition(member, "eq", value.clone()));
     }
     parents
 }
@@ -1467,6 +1480,7 @@ impl<C: Client> Routes<'_, C> {
             let mut opened = Vec::new();
             let mut view = view_of(operation, row, self.principal, &mut opened);
             self.computed(row, &mut view).await?;
+            self.others(row, &mut view);
             views.push(view);
             for reveal in opened {
                 records.push(self.reveal_entry(reveal));
@@ -1495,6 +1509,28 @@ impl<C: Client> Routes<'_, C> {
             runner.create_one(record).await?;
         }
         Ok(views)
+    }
+
+    /// Empties the members the operation keeps to the caller its row rule
+    /// names (#820), for any other.
+    fn others(&self, row: &Values, view: &mut Value) {
+        let operation = self.operation;
+        if operation.own.is_empty() {
+            return;
+        }
+        let named = operation
+            .by
+            .first()
+            .and_then(|member| row.get(member))
+            .and_then(Value::as_str);
+        if named.is_some() && named == self.principal.map(|principal| principal.subject.as_str()) {
+            return;
+        }
+        if let Value::Object(members) = view {
+            for member in &operation.own {
+                members.insert(member.clone(), Value::Null);
+            }
+        }
     }
 
     /// The access log's row of a reveal (D156, #679).

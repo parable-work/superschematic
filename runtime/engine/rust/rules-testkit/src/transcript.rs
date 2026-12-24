@@ -794,6 +794,11 @@ impl Recorded {
         });
     }
 
+    /// The types a version was published of, in the order of their first.
+    pub(crate) fn type_names(&self) -> Vec<String> {
+        self.types.iter().map(|known| known.name.clone()).collect()
+    }
+
     /// A version published, with its own fields.
     pub(crate) fn published(&mut self, spec: TypeSpec, fields: &[FieldDef]) {
         let at = match self.types.iter().position(|known| known.name == spec.name) {

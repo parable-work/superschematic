@@ -8,7 +8,7 @@
 //! [`Dev::call_tool`] for MCP's tools.
 
 use serde_json::{Map, Value};
-use superschematic_rules::{Caller, Refusal};
+use superschematic_rules::{Caller, Code, Refusal};
 use superschematic_rules_handler::events::EventsQuery;
 use superschematic_rules_handler::http::{
     caller_with_acting_for, refusal_problem, respond, route, unauthorized, HttpRequest,
@@ -67,15 +67,7 @@ impl<S: Store> Dev<S> {
             uuid::Uuid::new_v4().as_u128(),
         )
         .with_namespace(namespace);
-        let handler = {
-            let h = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
-            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
-            let h = match &self.jit {
-                Some(jit) => h.with_jit_cache(jit.clone()),
-                None => h,
-            };
-            h
-        };
+        let handler = crate::handler_of!(self);
         let published = serve_publishing(&handler, &mut self.store, request, &context)?;
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         if matches!(request, Request::Publish { .. }) && published.response.is_ok() {
@@ -84,6 +76,16 @@ impl<S: Store> Dev<S> {
         // The unit committed: its signals reach the streams open on them,
         // and its writes wake the event streams.
         self.committed(published.wrote, &published.signals);
+        if let (Request::Publish { type_name, .. }, true, Ok(_)) =
+            (request, self.formulas.is_some(), &published.response)
+        {
+            // The publish stands whatever the policy lets the runner read:
+            // a row it may not is left stale.
+            match self.recalculate(context.namespace(), type_name) {
+                Err(refusal) if refusal.code == Code::Internal => return Err(refusal),
+                _ => {}
+            }
+        }
         if self.drain == crate::Drain::AfterEachRequest {
             self.run_due_in(context.namespace())?;
         }

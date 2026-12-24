@@ -1,6 +1,6 @@
 {
  "name": "core-formulas",
- "description": "Formulas' computed fields on a type, #1312 and #1313: a new row stale down its chain, pending's items in dependency order with what each awaits and the basis, a settle that takes the chain in one call, a value for a field that awaits another skipped, a caller's write of a formula field refused, a basis that moved vetoed, a field whose input settled to the value it held left fresh, a failed function failing the field that reads it, staleFormulas a page at a time and with all, a list filtered on hasStale, the permission, and the define refusals. An override, #1319: a write over an overridable field held and named in overridden, a settle skipping it, what reads it computed from the written value, a write of no value an override too, recompute giving the field back, and a write over a field not marked refused. Inputs beyond the row, #1315: a path through a to-one relation, a folded set, a set handed as rows and a set with a condition, its tests ne and gt beside a bare equality; a line's write that crosses a test heard by the order it points at when the runner runs the line's change, one that stays on its side flagging nothing, a row a path reaches judged at the next read, a deleted line heard, an order with no customer and no lines, and the define refusals of a where's tests. Cases written by hand in the recorded format, since no engine implements Formulas. Each answer holds what the replayer compares: a record's id, data and behaviors, an operation's result, and a refusal whole, in the core's words.",
+ "description": "Formulas' computed fields on a type, #1312 and #1313: a new row stale down its chain, pending's items in dependency order with what each awaits and the basis, a settle that takes the chain in one call, a value for a field that awaits another skipped, a caller's write of a formula field refused, a basis that moved vetoed, a field whose input settled to the value it held left fresh, a failed function failing the field that reads it, staleFormulas a page at a time and with all, a list filtered on hasStale, the permission, and the define refusals. An override, #1319: a write over an overridable field held and named in overridden, a settle skipping it, what reads it computed from the written value, a write of no value an override too, recompute giving the field back, and a write over a field not marked refused. Inputs beyond the row, #1315: a path through a to-one relation, a folded set, a set handed as rows and a set with a condition, its tests ne and gt beside a bare equality; a line's write that crosses a test heard by the order it points at when the runner runs the line's change, one that stays on its side flagging nothing, a row a path reaches judged at the next read, a deleted line heard, an order with no customer and no lines, and the define refusals of a where's tests. A lookup, #1315: a row of another type found by its unique key, no key and no row read as none, the row's create, write, move to another key and delete heard by the rows that hold the key when the runner runs its change, and the define refusals. The row before, #1315: a running total over an Ordered field, in its order and within its group, a row that waits left out of staleFormulas until the row before is settled, a settle, a move and a delete heard by the row after, an error passed on, and the define refusals. A set's or, a where's path through a to-one relation, and tests of a date and of a date-time, #1315, a write of the row reached judged at the next read, with the define refusals. Cases written by hand in the recorded format, since no engine implements Formulas. Each answer holds what the replayer compares: a record's id, data and behaviors, an operation's result, and a refusal whole, in the core's words.",
  "source": "written by hand (#1312, #1315, #1319): runtime/engine/testdata/rules/scenarios/core-formulas.json",
  "shared": {},
  "scenarios": [
@@ -4144,6 +4144,5116 @@
       }
      },
      "now": 1772323800000
+    }
+   ]
+  },
+  {
+   "name": "Formulas > a lookup finds the row of another table by its unique key and what it holds is an input; a write of the row, a move of its key and its delete are heard by the rows that hold the key, and no key is no row; with each define refusal",
+   "behaviors": [
+    "Formulas"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    },
+    "host": {
+     "subject": "host",
+     "permissions": [
+      "orders.compute"
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "now": 1772323200000,
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ]
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Price",
+       "types": {
+        "Price": {
+         "name": "Price",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "sku",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true,
+           "unique": true
+          },
+          {
+           "name": "unit",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": []
+        }
+       }
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "name": "Price",
+      "version": null,
+      "instanceType": "Price"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Price"
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "name": "Price",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Line",
+       "types": {
+        "Line": {
+         "name": "Line",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "sku",
+           "typeRef": {
+            "name": "string"
+           }
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "amount": {
+              "from": [
+               "quantity",
+               "price.unit"
+              ],
+              "function": "lines.amount"
+             }
+            },
+            "lookups": {
+             "price": {
+              "schema": "Price",
+              "key": {
+               "sku": "sku"
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "name": "Line",
+      "version": null,
+      "instanceType": "Line"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Line"
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "name": "Line",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Line",
+      {
+       "sku": "A",
+       "quantity": 2
+      },
+      {
+       "id": "l1"
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "sku": "A",
+       "quantity": 2
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {},
+        "hasStale": true,
+        "hasError": false,
+        "stale": [
+         "amount"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Line",
+      {
+       "quantity": 3
+      },
+      {
+       "id": "l2"
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l2",
+      "data": {
+       "quantity": 3
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {},
+        "hasStale": true,
+        "hasError": false,
+        "stale": [
+         "amount"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "pending",
+      {}
+     ],
+     "now": 1772323260000,
+     "expect": {
+      "basis": "8bc238dd299a8fee513832fcd4923c235cd73236ff0815baf591df3c82055c17",
+      "items": [
+       {
+        "field": "amount",
+        "function": "lines.amount",
+        "inputs": {
+         "quantity": 2
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "settle",
+      {
+       "basis": "8bc238dd299a8fee513832fcd4923c235cd73236ff0815baf591df3c82055c17",
+       "values": {
+        "amount": null
+       }
+      }
+     ],
+     "now": 1772323260000,
+     "expect": {
+      "settled": [
+       "amount"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l2",
+      "pending",
+      {}
+     ],
+     "now": 1772323260000,
+     "expect": {
+      "basis": "ec8920756f6975d9d8d698a6091dff18bc174abe1a1be53faa3b6b5be33ec1e6",
+      "items": [
+       {
+        "field": "amount",
+        "function": "lines.amount",
+        "inputs": {
+         "quantity": 3
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l2",
+      "settle",
+      {
+       "basis": "ec8920756f6975d9d8d698a6091dff18bc174abe1a1be53faa3b6b5be33ec1e6",
+       "values": {
+        "amount": null
+       }
+      }
+     ],
+     "now": 1772323260000,
+     "expect": {
+      "settled": [
+       "amount"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Price",
+      {
+       "sku": "A",
+       "unit": 5
+      },
+      {
+       "id": "p1"
+      }
+     ],
+     "now": 1772323320000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Price",
+      "id": "p1",
+      "data": {
+       "sku": "A",
+       "unit": 5
+      },
+      "behaviors": {}
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1"
+     ],
+     "now": 1772323320000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "sku": "A",
+       "quantity": 2
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "amount": {
+          "hash": "477098fcb70860c77428d53cd5a0a987edf08161b002f8bc66f08b23bf04d613",
+          "at": 1772323260000
+         }
+        },
+        "hasStale": false,
+        "hasError": false,
+        "stale": [
+         "amount"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323321000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1"
+     ],
+     "now": 1772323321000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "sku": "A",
+       "quantity": 2
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "amount": {
+          "hash": "477098fcb70860c77428d53cd5a0a987edf08161b002f8bc66f08b23bf04d613",
+          "at": 1772323260000
+         }
+        },
+        "hasStale": true,
+        "hasError": false,
+        "stale": [
+         "amount"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l2"
+     ],
+     "now": 1772323321000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l2",
+      "data": {
+       "quantity": 3
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "amount": {
+          "hash": "e4a90f892cc9f840a396ece30579b2765441b4aafe3df2de3c6eaff0c34740c1",
+          "at": 1772323260000
+         }
+        },
+        "hasStale": false,
+        "hasError": false,
+        "stale": [],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "pending",
+      {}
+     ],
+     "now": 1772323321000,
+     "expect": {
+      "basis": "7379c2d886dd72529b0d11ada3a3839df57be35b338ae7e29f2012873a145751",
+      "items": [
+       {
+        "field": "amount",
+        "function": "lines.amount",
+        "inputs": {
+         "quantity": 2,
+         "price.unit": 5
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "settle",
+      {
+       "basis": "7379c2d886dd72529b0d11ada3a3839df57be35b338ae7e29f2012873a145751",
+       "values": {
+        "amount": 10
+       }
+      }
+     ],
+     "now": 1772323321000,
+     "expect": {
+      "settled": [
+       "amount"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Price",
+      "p1",
+      {
+       "unit": 6
+      }
+     ],
+     "now": 1772323381000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Price",
+      "id": "p1",
+      "data": {
+       "sku": "A",
+       "unit": 6
+      },
+      "behaviors": {}
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323382000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "pending",
+      {}
+     ],
+     "now": 1772323382000,
+     "expect": {
+      "basis": "bee3d4134ab04243b3fff0d7ae39000c254181c76bb1376a2b2a7ea53e58bd5c",
+      "items": [
+       {
+        "field": "amount",
+        "function": "lines.amount",
+        "inputs": {
+         "quantity": 2,
+         "price.unit": 6
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "settle",
+      {
+       "basis": "bee3d4134ab04243b3fff0d7ae39000c254181c76bb1376a2b2a7ea53e58bd5c",
+       "values": {
+        "amount": 12
+       }
+      }
+     ],
+     "now": 1772323382000,
+     "expect": {
+      "settled": [
+       "amount"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l2",
+      {
+       "sku": "A"
+      }
+     ],
+     "now": 1772323442000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l2",
+      "data": {
+       "quantity": 3,
+       "sku": "A"
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "amount": {
+          "hash": "e4a90f892cc9f840a396ece30579b2765441b4aafe3df2de3c6eaff0c34740c1",
+          "at": 1772323260000
+         }
+        },
+        "hasStale": true,
+        "hasError": false,
+        "stale": [
+         "amount"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l2",
+      "pending",
+      {}
+     ],
+     "now": 1772323442000,
+     "expect": {
+      "basis": "aad936bb2e7f05a1903cfcc9e44456e112ccc11d6dd9e652ab0e5737577a4885",
+      "items": [
+       {
+        "field": "amount",
+        "function": "lines.amount",
+        "inputs": {
+         "quantity": 3,
+         "price.unit": 6
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l2",
+      "settle",
+      {
+       "basis": "aad936bb2e7f05a1903cfcc9e44456e112ccc11d6dd9e652ab0e5737577a4885",
+       "values": {
+        "amount": 18
+       }
+      }
+     ],
+     "now": 1772323442000,
+     "expect": {
+      "settled": [
+       "amount"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Price",
+      "p1",
+      {
+       "sku": "B"
+      }
+     ],
+     "now": 1772323502000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Price",
+      "id": "p1",
+      "data": {
+       "sku": "B",
+       "unit": 6
+      },
+      "behaviors": {}
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323503000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "pending",
+      {}
+     ],
+     "now": 1772323503000,
+     "expect": {
+      "basis": "8bc238dd299a8fee513832fcd4923c235cd73236ff0815baf591df3c82055c17",
+      "items": [
+       {
+        "field": "amount",
+        "function": "lines.amount",
+        "inputs": {
+         "quantity": 2
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "pending",
+      {}
+     ],
+     "now": 1772323503000,
+     "expect": {
+      "basis": "8bc238dd299a8fee513832fcd4923c235cd73236ff0815baf591df3c82055c17",
+      "items": [
+       {
+        "field": "amount",
+        "function": "lines.amount",
+        "inputs": {
+         "quantity": 2
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "settle",
+      {
+       "basis": "8bc238dd299a8fee513832fcd4923c235cd73236ff0815baf591df3c82055c17",
+       "values": {
+        "amount": null
+       }
+      }
+     ],
+     "now": 1772323503000,
+     "expect": {
+      "settled": [
+       "amount"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l2",
+      "pending",
+      {}
+     ],
+     "now": 1772323503000,
+     "expect": {
+      "basis": "ec8920756f6975d9d8d698a6091dff18bc174abe1a1be53faa3b6b5be33ec1e6",
+      "items": [
+       {
+        "field": "amount",
+        "function": "lines.amount",
+        "inputs": {
+         "quantity": 3
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l2",
+      "settle",
+      {
+       "basis": "ec8920756f6975d9d8d698a6091dff18bc174abe1a1be53faa3b6b5be33ec1e6",
+       "values": {
+        "amount": null
+       }
+      }
+     ],
+     "now": 1772323503000,
+     "expect": {
+      "settled": [
+       "amount"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1",
+      {
+       "sku": "B"
+      }
+     ],
+     "now": 1772323563000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "sku": "B",
+       "quantity": 2
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "amount": {
+          "hash": "477098fcb70860c77428d53cd5a0a987edf08161b002f8bc66f08b23bf04d613",
+          "at": 1772323503000
+         }
+        },
+        "hasStale": true,
+        "hasError": false,
+        "stale": [
+         "amount"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "pending",
+      {}
+     ],
+     "now": 1772323563000,
+     "expect": {
+      "basis": "bee3d4134ab04243b3fff0d7ae39000c254181c76bb1376a2b2a7ea53e58bd5c",
+      "items": [
+       {
+        "field": "amount",
+        "function": "lines.amount",
+        "inputs": {
+         "quantity": 2,
+         "price.unit": 6
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Line",
+      "l1",
+      "settle",
+      {
+       "basis": "bee3d4134ab04243b3fff0d7ae39000c254181c76bb1376a2b2a7ea53e58bd5c",
+       "values": {
+        "amount": 12
+       }
+      }
+     ],
+     "now": 1772323563000,
+     "expect": {
+      "settled": [
+       "amount"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.delete",
+     "principal": "alice",
+     "args": [
+      "Price",
+      "p1"
+     ],
+     "now": 1772323623000,
+     "expect": true
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323624000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l1"
+     ],
+     "now": 1772323624000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l1",
+      "data": {
+       "sku": "B",
+       "quantity": 2,
+       "amount": 12
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "amount": {
+          "hash": "dd0e9853dd57a103e41640e9ddf05c782b31ffb183937d3146990fe7d167c580",
+          "at": 1772323563000
+         }
+        },
+        "hasStale": true,
+        "hasError": false,
+        "stale": [
+         "amount"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Line",
+      "l2"
+     ],
+     "now": 1772323624000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Line",
+      "id": "l2",
+      "data": {
+       "quantity": 3,
+       "sku": "A"
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "amount": {
+          "hash": "e4a90f892cc9f840a396ece30579b2765441b4aafe3df2de3c6eaff0c34740c1",
+          "at": 1772323503000
+         }
+        },
+        "hasStale": false,
+        "hasError": false,
+        "stale": [],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad1",
+       "types": {
+        "Bad1": {
+         "name": "Bad1",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "sku",
+           "typeRef": {
+            "name": "string"
+           }
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "amount": {
+              "from": [
+               "quantity",
+               "price.unit"
+              ],
+              "function": "lines.amount"
+             }
+            },
+            "lookups": {
+             "price": {
+              "schema": "Price",
+              "key": {
+               "sku": "sku"
+              }
+             },
+             "other": {
+              "schema": "Price",
+              "key": {
+               "sku": "sku"
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323624000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad1/behaviors/0/config: type Bad1: behavior Formulas config: lookups: other is read by no formula",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad1/behaviors/0/config",
+         "message": "type Bad1: behavior Formulas config: lookups: other is read by no formula"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad2",
+       "types": {
+        "Bad2": {
+         "name": "Bad2",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "sku",
+           "typeRef": {
+            "name": "string"
+           }
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "amount": {
+              "from": [
+               "quantity.unit"
+              ],
+              "function": "f"
+             }
+            },
+            "lookups": {
+             "quantity": {
+              "schema": "Price",
+              "key": {
+               "sku": "sku"
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323624000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad2/behaviors/0/config: type Bad2: behavior Formulas config: lookups: quantity is a field of Bad2 too, and an input's name is one or the other",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad2/behaviors/0/config",
+         "message": "type Bad2: behavior Formulas config: lookups: quantity is a field of Bad2 too, and an input's name is one or the other"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad3",
+       "types": {
+        "Bad3": {
+         "name": "Bad3",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "sku",
+           "typeRef": {
+            "name": "string"
+           }
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "amount": {
+              "from": [
+               "quantity",
+               "price.unit"
+              ],
+              "function": "lines.amount"
+             }
+            },
+            "lookups": {
+             "price": {
+              "schema": "Price",
+              "key": {
+               "sku": "code"
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323624000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad3/behaviors/0/config: type Bad3: behavior Formulas config: lookups: price takes its key's sku from code, which Bad3 does not have",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad3/behaviors/0/config",
+         "message": "type Bad3: behavior Formulas config: lookups: price takes its key's sku from code, which Bad3 does not have"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad4",
+       "types": {
+        "Bad4": {
+         "name": "Bad4",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "sku",
+           "typeRef": {
+            "name": "string"
+           }
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "amount": {
+              "from": [
+               "quantity",
+               "price.unit"
+              ],
+              "function": "lines.amount"
+             }
+            },
+            "lookups": {
+             "price": {
+              "schema": "Price",
+              "key": {
+               "sku": "amount"
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323624000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad4/behaviors/0/config: type Bad4: behavior Formulas config: lookups: price takes its key's sku from amount, a formula: a key is what the row holds, and not what a function gives it",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad4/behaviors/0/config",
+         "message": "type Bad4: behavior Formulas config: lookups: price takes its key's sku from amount, a formula: a key is what the row holds, and not what a function gives it"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad5",
+       "types": {
+        "Bad5": {
+         "name": "Bad5",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "sku",
+           "typeRef": {
+            "name": "string"
+           }
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "amount": {
+              "from": [
+               "price"
+              ],
+              "function": "f"
+             }
+            },
+            "lookups": {
+             "price": {
+              "schema": "Price",
+              "key": {
+               "sku": "sku"
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323624000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad5/behaviors/0/config: type Bad5: behavior Formulas config: fields: amount reads price: price is a row, read by one of its fields (price.<field>)",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad5/behaviors/0/config",
+         "message": "type Bad5: behavior Formulas config: fields: amount reads price: price is a row, read by one of its fields (price.<field>)"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad6",
+       "types": {
+        "Bad6": {
+         "name": "Bad6",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "sku",
+           "typeRef": {
+            "name": "string"
+           }
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "amount": {
+              "from": [
+               "price.unit.of"
+              ],
+              "function": "f"
+             }
+            },
+            "lookups": {
+             "price": {
+              "schema": "Price",
+              "key": {
+               "sku": "sku"
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323624000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad6/behaviors/0/config: type Bad6: behavior Formulas config: fields: amount reads price.unit.of: price is a row, read by one of its fields (price.<field>)",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad6/behaviors/0/config",
+         "message": "type Bad6: behavior Formulas config: fields: amount reads price.unit.of: price is a row, read by one of its fields (price.<field>)"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad7",
+       "types": {
+        "Bad7": {
+         "name": "Bad7",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "sku",
+           "typeRef": {
+            "name": "string"
+           }
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "amount": {
+              "from": [
+               "quantity",
+               "price.unit"
+              ],
+              "function": "lines.amount"
+             }
+            },
+            "lookups": {
+             "price": {
+              "schema": "Price",
+              "key": {}
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323624000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad7/behaviors/0: must match \"then\" schema; /types/Bad7/behaviors/0/config/lookups/price/key: must NOT have fewer than 1 properties",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad7/behaviors/0",
+         "message": "must match \"then\" schema"
+        },
+        {
+         "path": "/types/Bad7/behaviors/0/config/lookups/price/key",
+         "message": "must NOT have fewer than 1 properties"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad8",
+       "types": {
+        "Bad8": {
+         "name": "Bad8",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "sku",
+           "typeRef": {
+            "name": "string"
+           }
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "amount": {
+              "from": [
+               "quantity",
+               "price.unit"
+              ],
+              "function": "lines.amount"
+             }
+            },
+            "lookups": {
+             "price": {
+              "schema": "Price"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323624000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad8/behaviors/0: must match \"then\" schema; /types/Bad8/behaviors/0/config/lookups/price: must have required property 'key'",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad8/behaviors/0",
+         "message": "must match \"then\" schema"
+        },
+        {
+         "path": "/types/Bad8/behaviors/0/config/lookups/price",
+         "message": "must have required property 'key'"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad9",
+       "types": {
+        "Bad9": {
+         "name": "Bad9",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "sku",
+           "typeRef": {
+            "name": "string"
+           }
+          },
+          {
+           "name": "quantity",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "amount": {
+              "from": [
+               "quantity",
+               "price.unit"
+              ],
+              "function": "lines.amount"
+             }
+            },
+            "lookups": {
+             "price": {
+              "schema": "Price",
+              "key": {
+               "sku": "sku"
+              }
+             }
+            },
+            "sets": {
+             "price": {
+              "schema": "Price",
+              "link": "line",
+              "fold": "count"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323624000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad9/behaviors/0/config: type Bad9: behavior Formulas config: lookups: price is one of sets too, and an input's name is one or the other",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad9/behaviors/0/config",
+         "message": "type Bad9: behavior Formulas config: lookups: price is one of sets too, and an input's name is one or the other"
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "Formulas > a running total reads the row before in an Ordered field's order and group: a row waits until the row before is settled, a settle, a move and a delete are heard by the row after, and an error passes on; with each define refusal",
+   "behaviors": [
+    "Formulas",
+    "Ordered"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    },
+    "host": {
+     "subject": "host",
+     "permissions": [
+      "orders.compute"
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "now": 1772323200000,
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ]
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Entry",
+       "types": {
+        "Entry": {
+         "name": "Entry",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "sheet",
+           "typeRef": {
+            "name": "string"
+           }
+          },
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "balance",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Ordered",
+           "field": "rank",
+           "config": {
+            "within": "sheet"
+           }
+          },
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "balance": {
+              "from": [
+               "amount",
+               "previous.balance"
+              ],
+              "function": "entries.balance"
+             }
+            },
+            "before": {
+             "previous": "rank"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "name": "Entry",
+      "version": null,
+      "instanceType": "Entry"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Entry"
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "name": "Entry",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Entry",
+      {
+       "sheet": "a",
+       "amount": 10
+      },
+      {
+       "id": "r1"
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Entry",
+      "id": "r1",
+      "data": {
+       "sheet": "a",
+       "amount": 10
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V"
+       },
+       "Formulas": {
+        "settled": {},
+        "hasStale": true,
+        "hasError": false,
+        "stale": [
+         "balance"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Entry",
+      {
+       "sheet": "a",
+       "amount": 5
+      },
+      {
+       "id": "r2"
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Entry",
+      "id": "r2",
+      "data": {
+       "sheet": "a",
+       "amount": 5
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0001"
+       },
+       "Formulas": {
+        "settled": {},
+        "hasStale": true,
+        "hasError": false,
+        "stale": [
+         "balance"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Entry",
+      {
+       "sheet": "b",
+       "amount": 100
+      },
+      {
+       "id": "s1"
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Entry",
+      "id": "s1",
+      "data": {
+       "sheet": "b",
+       "amount": 100
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V"
+       },
+       "Formulas": {
+        "settled": {},
+        "hasStale": true,
+        "hasError": false,
+        "stale": [
+         "balance"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Entry",
+      {
+       "sheet": "a",
+       "amount": 1
+      },
+      {
+       "id": "r3"
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Entry",
+      "id": "r3",
+      "data": {
+       "sheet": "a",
+       "amount": 1
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0002"
+       },
+       "Formulas": {
+        "settled": {},
+        "hasStale": true,
+        "hasError": false,
+        "stale": [
+         "balance"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323201000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "staleFormulas",
+      {}
+     ],
+     "now": 1772323201000,
+     "expect": {
+      "items": [
+       {
+        "id": "r1",
+        "basis": "7aaca98fa0ce01a63f75bda439d5d9aa1166d0958253fb14a66d4a96d7404f8c",
+        "items": [
+         {
+          "field": "balance",
+          "function": "entries.balance",
+          "inputs": {
+           "amount": 10
+          },
+          "awaits": [],
+          "failed": [],
+          "output": {
+           "description": "A numeric value",
+           "type": [
+            "number",
+            "null"
+           ]
+          }
+         }
+        ]
+       },
+       {
+        "id": "s1",
+        "basis": "6bbf345a66f1f43fba41d4cb0558611b766ce5551040c3358e1a176e2a6a97ff",
+        "items": [
+         {
+          "field": "balance",
+          "function": "entries.balance",
+          "inputs": {
+           "amount": 100
+          },
+          "awaits": [],
+          "failed": [],
+          "output": {
+           "description": "A numeric value",
+           "type": [
+            "number",
+            "null"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "next": null
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r2",
+      "pending",
+      {}
+     ],
+     "now": 1772323201000,
+     "expect": {
+      "basis": "0d93fb2d480ee17da5e10b05ab9b9e8f17f6796a7e26edaa9e4454fcbfb74395",
+      "items": [
+       {
+        "field": "balance",
+        "function": "entries.balance",
+        "inputs": {
+         "amount": 5
+        },
+        "awaits": [
+         "previous.balance"
+        ],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r2",
+      "settle",
+      {
+       "basis": "0d93fb2d480ee17da5e10b05ab9b9e8f17f6796a7e26edaa9e4454fcbfb74395",
+       "values": {
+        "balance": 15
+       }
+      }
+     ],
+     "now": 1772323201000,
+     "expect": {
+      "settled": [],
+      "failed": [],
+      "skipped": [
+       {
+        "field": "balance",
+        "reason": "awaits",
+        "awaits": [
+         "previous.balance"
+        ]
+       }
+      ],
+      "stale": [
+       "balance"
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r1",
+      "pending",
+      {}
+     ],
+     "now": 1772323261000,
+     "expect": {
+      "basis": "7aaca98fa0ce01a63f75bda439d5d9aa1166d0958253fb14a66d4a96d7404f8c",
+      "items": [
+       {
+        "field": "balance",
+        "function": "entries.balance",
+        "inputs": {
+         "amount": 10
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r1",
+      "settle",
+      {
+       "basis": "7aaca98fa0ce01a63f75bda439d5d9aa1166d0958253fb14a66d4a96d7404f8c",
+       "values": {
+        "balance": 10
+       }
+      }
+     ],
+     "now": 1772323261000,
+     "expect": {
+      "settled": [
+       "balance"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Entry",
+      "r1"
+     ],
+     "now": 1772323261000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Entry",
+      "id": "r1",
+      "data": {
+       "sheet": "a",
+       "amount": 10,
+       "balance": 10
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V"
+       },
+       "Formulas": {
+        "settled": {
+         "balance": {
+          "hash": "fad42dff3ea02a16631a5653a1e2dacec47e47582942bda2f2881ef6922109ff",
+          "at": 1772323261000,
+          "of": "252108809ebb7e61497dc782a89ff1d7a3338d1e506396568ac375f14487d29a"
+         }
+        },
+        "hasStale": false,
+        "hasError": false,
+        "stale": [],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "s1",
+      "pending",
+      {}
+     ],
+     "now": 1772323261000,
+     "expect": {
+      "basis": "6bbf345a66f1f43fba41d4cb0558611b766ce5551040c3358e1a176e2a6a97ff",
+      "items": [
+       {
+        "field": "balance",
+        "function": "entries.balance",
+        "inputs": {
+         "amount": 100
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "s1",
+      "settle",
+      {
+       "basis": "6bbf345a66f1f43fba41d4cb0558611b766ce5551040c3358e1a176e2a6a97ff",
+       "values": {
+        "balance": 100
+       }
+      }
+     ],
+     "now": 1772323261000,
+     "expect": {
+      "settled": [
+       "balance"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323262000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "staleFormulas",
+      {}
+     ],
+     "now": 1772323262000,
+     "expect": {
+      "items": [
+       {
+        "id": "r2",
+        "basis": "7e9080a1e6829a03be9c17db65487e1836e1d72d74b775b30ae9ceead0bcd51d",
+        "items": [
+         {
+          "field": "balance",
+          "function": "entries.balance",
+          "inputs": {
+           "amount": 5,
+           "previous.balance": 10
+          },
+          "awaits": [],
+          "failed": [],
+          "output": {
+           "description": "A numeric value",
+           "type": [
+            "number",
+            "null"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "next": null
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r2",
+      "pending",
+      {}
+     ],
+     "now": 1772323262000,
+     "expect": {
+      "basis": "7e9080a1e6829a03be9c17db65487e1836e1d72d74b775b30ae9ceead0bcd51d",
+      "items": [
+       {
+        "field": "balance",
+        "function": "entries.balance",
+        "inputs": {
+         "amount": 5,
+         "previous.balance": 10
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r2",
+      "settle",
+      {
+       "basis": "7e9080a1e6829a03be9c17db65487e1836e1d72d74b775b30ae9ceead0bcd51d",
+       "values": {
+        "balance": 15
+       }
+      }
+     ],
+     "now": 1772323262000,
+     "expect": {
+      "settled": [
+       "balance"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323263000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r3",
+      "pending",
+      {}
+     ],
+     "now": 1772323263000,
+     "expect": {
+      "basis": "34e139f47e6ee4c86310f8055204f78fc98f1097685ed1b579d8560e4e5649a3",
+      "items": [
+       {
+        "field": "balance",
+        "function": "entries.balance",
+        "inputs": {
+         "amount": 1,
+         "previous.balance": 15
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r3",
+      "settle",
+      {
+       "basis": "34e139f47e6ee4c86310f8055204f78fc98f1097685ed1b579d8560e4e5649a3",
+       "values": {
+        "balance": 16
+       }
+      }
+     ],
+     "now": 1772323263000,
+     "expect": {
+      "settled": [
+       "balance"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323264000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "staleFormulas",
+      {}
+     ],
+     "now": 1772323264000,
+     "expect": {
+      "items": [],
+      "next": null
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Entry",
+      "r3",
+      "moveBefore",
+      {
+       "id": "r1"
+      }
+     ],
+     "now": 1772323324000,
+     "expect": {
+      "position": "F"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Entry",
+      "r3"
+     ],
+     "now": 1772323324000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Entry",
+      "id": "r3",
+      "data": {
+       "sheet": "a",
+       "amount": 1,
+       "balance": 16
+      },
+      "behaviors": {
+       "rank": {
+        "position": "F"
+       },
+       "Formulas": {
+        "settled": {
+         "balance": {
+          "hash": "e4a84a3de87ae34f18a86b4758e7246f02d727a138abb76fd89425af074c72cf",
+          "at": 1772323263000,
+          "of": "252108809ebb7e61497dc782a89ff1d7a3338d1e506396568ac375f14487d29a"
+         }
+        },
+        "hasStale": true,
+        "hasError": false,
+        "stale": [
+         "balance"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Entry",
+      "r1"
+     ],
+     "now": 1772323324000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Entry",
+      "id": "r1",
+      "data": {
+       "sheet": "a",
+       "amount": 10,
+       "balance": 10
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V"
+       },
+       "Formulas": {
+        "settled": {
+         "balance": {
+          "hash": "fad42dff3ea02a16631a5653a1e2dacec47e47582942bda2f2881ef6922109ff",
+          "at": 1772323261000,
+          "of": "252108809ebb7e61497dc782a89ff1d7a3338d1e506396568ac375f14487d29a"
+         }
+        },
+        "hasStale": false,
+        "hasError": false,
+        "stale": [
+         "balance"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323325000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "staleFormulas",
+      {}
+     ],
+     "now": 1772323325000,
+     "expect": {
+      "items": [
+       {
+        "id": "r3",
+        "basis": "291fd745d27265288e4bab09e6e34783aaaf7ea338fa1c58c726de7f462c5a68",
+        "items": [
+         {
+          "field": "balance",
+          "function": "entries.balance",
+          "inputs": {
+           "amount": 1
+          },
+          "awaits": [],
+          "failed": [],
+          "output": {
+           "description": "A numeric value",
+           "type": [
+            "number",
+            "null"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "next": null
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r3",
+      "pending",
+      {}
+     ],
+     "now": 1772323325000,
+     "expect": {
+      "basis": "291fd745d27265288e4bab09e6e34783aaaf7ea338fa1c58c726de7f462c5a68",
+      "items": [
+       {
+        "field": "balance",
+        "function": "entries.balance",
+        "inputs": {
+         "amount": 1
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r3",
+      "settle",
+      {
+       "basis": "291fd745d27265288e4bab09e6e34783aaaf7ea338fa1c58c726de7f462c5a68",
+       "values": {
+        "balance": 1
+       }
+      }
+     ],
+     "now": 1772323325000,
+     "expect": {
+      "settled": [
+       "balance"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323326000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r1",
+      "pending",
+      {}
+     ],
+     "now": 1772323326000,
+     "expect": {
+      "basis": "df61e880384c8a147e051cc0d26fdc7354740733dac614af6e5d933b1853cc64",
+      "items": [
+       {
+        "field": "balance",
+        "function": "entries.balance",
+        "inputs": {
+         "amount": 10,
+         "previous.balance": 1
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r1",
+      "settle",
+      {
+       "basis": "df61e880384c8a147e051cc0d26fdc7354740733dac614af6e5d933b1853cc64",
+       "values": {
+        "balance": 11
+       }
+      }
+     ],
+     "now": 1772323326000,
+     "expect": {
+      "settled": [
+       "balance"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323327000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r2",
+      "pending",
+      {}
+     ],
+     "now": 1772323327000,
+     "expect": {
+      "basis": "afa2acf57de584369778af2c5e7e5680d8dc840d1ecfa0138861686b2d2a4b54",
+      "items": [
+       {
+        "field": "balance",
+        "function": "entries.balance",
+        "inputs": {
+         "amount": 5,
+         "previous.balance": 11
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r2",
+      "settle",
+      {
+       "basis": "afa2acf57de584369778af2c5e7e5680d8dc840d1ecfa0138861686b2d2a4b54",
+       "values": {
+        "balance": 16
+       }
+      }
+     ],
+     "now": 1772323327000,
+     "expect": {
+      "settled": [
+       "balance"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323328000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "staleFormulas",
+      {}
+     ],
+     "now": 1772323328000,
+     "expect": {
+      "items": [],
+      "next": null
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.delete",
+     "principal": "alice",
+     "args": [
+      "Entry",
+      "r1"
+     ],
+     "now": 1772323388000,
+     "expect": true
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323389000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Entry",
+      "r2"
+     ],
+     "now": 1772323389000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Entry",
+      "id": "r2",
+      "data": {
+       "sheet": "a",
+       "amount": 5,
+       "balance": 16
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0001"
+       },
+       "Formulas": {
+        "settled": {
+         "balance": {
+          "hash": "6acaffa30865017b48d7102c2511fed65bb8cd5da7b90223f6c23c91c2491ef9",
+          "at": 1772323327000,
+          "of": "252108809ebb7e61497dc782a89ff1d7a3338d1e506396568ac375f14487d29a"
+         }
+        },
+        "hasStale": true,
+        "hasError": false,
+        "stale": [
+         "balance"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r2",
+      "pending",
+      {}
+     ],
+     "now": 1772323389000,
+     "expect": {
+      "basis": "823dcb2b9275d6f4563c9eb1a39f027d041da90b45790210aaef79154b9104c9",
+      "items": [
+       {
+        "field": "balance",
+        "function": "entries.balance",
+        "inputs": {
+         "amount": 5,
+         "previous.balance": 1
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r2",
+      "settle",
+      {
+       "basis": "823dcb2b9275d6f4563c9eb1a39f027d041da90b45790210aaef79154b9104c9",
+       "values": {
+        "balance": 6
+       }
+      }
+     ],
+     "now": 1772323389000,
+     "expect": {
+      "settled": [
+       "balance"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Entry",
+      "r3",
+      {
+       "amount": 0
+      }
+     ],
+     "now": 1772323449000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Entry",
+      "id": "r3",
+      "data": {
+       "sheet": "a",
+       "amount": 0,
+       "balance": 1
+      },
+      "behaviors": {
+       "rank": {
+        "position": "F"
+       },
+       "Formulas": {
+        "settled": {
+         "balance": {
+          "hash": "544132f1cca088e5b545f33e5c2923705c535c173e055d086ac7e4a0e8641392",
+          "at": 1772323325000,
+          "of": "252108809ebb7e61497dc782a89ff1d7a3338d1e506396568ac375f14487d29a"
+         }
+        },
+        "hasStale": true,
+        "hasError": false,
+        "stale": [
+         "balance"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r3",
+      "pending",
+      {}
+     ],
+     "now": 1772323449000,
+     "expect": {
+      "basis": "5f14a43a33f2a9d66c449a158fbd711a0e2af643b1cfb8cf018b450f85515928",
+      "items": [
+       {
+        "field": "balance",
+        "function": "entries.balance",
+        "inputs": {
+         "amount": 0
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r3",
+      "settle",
+      {
+       "basis": "5f14a43a33f2a9d66c449a158fbd711a0e2af643b1cfb8cf018b450f85515928",
+       "errors": {
+        "balance": {
+         "class": "threw",
+         "message": "no amount"
+        }
+       }
+      }
+     ],
+     "now": 1772323449000,
+     "expect": {
+      "settled": [],
+      "failed": [
+       "balance"
+      ],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323450000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r2",
+      "pending",
+      {}
+     ],
+     "now": 1772323450000,
+     "expect": {
+      "basis": "29168686a2284d4a1ea45b7fc1b59daf4919840e2ce43721e5af3074a8fd7690",
+      "items": [
+       {
+        "field": "balance",
+        "function": "entries.balance",
+        "inputs": {
+         "amount": 5
+        },
+        "awaits": [],
+        "failed": [
+         "previous.balance"
+        ],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r2",
+      "pending",
+      {}
+     ],
+     "now": 1772323450000,
+     "expect": {
+      "basis": "29168686a2284d4a1ea45b7fc1b59daf4919840e2ce43721e5af3074a8fd7690",
+      "items": [
+       {
+        "field": "balance",
+        "function": "entries.balance",
+        "inputs": {
+         "amount": 5
+        },
+        "awaits": [],
+        "failed": [
+         "previous.balance"
+        ],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r2",
+      "settle",
+      {
+       "basis": "29168686a2284d4a1ea45b7fc1b59daf4919840e2ce43721e5af3074a8fd7690",
+       "values": {
+        "balance": 7
+       }
+      }
+     ],
+     "now": 1772323450000,
+     "expect": {
+      "settled": [],
+      "failed": [
+       "balance"
+      ],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Entry",
+      "r2"
+     ],
+     "now": 1772323450000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Entry",
+      "id": "r2",
+      "data": {
+       "sheet": "a",
+       "amount": 5
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0001"
+       },
+       "Formulas": {
+        "settled": {
+         "balance": {
+          "hash": "3dc4cfda1cca22832cb11ef0f7e0cbc0982757c1cfcfbe3f261084244570d00d",
+          "at": 1772323450000,
+          "of": "252108809ebb7e61497dc782a89ff1d7a3338d1e506396568ac375f14487d29a",
+          "error": {
+           "class": "input",
+           "message": "previous.balance, which it reads, failed",
+           "input": "previous.balance"
+          }
+         }
+        },
+        "hasStale": false,
+        "hasError": true,
+        "stale": [],
+        "errors": {
+         "balance": {
+          "class": "input",
+          "message": "previous.balance, which it reads, failed",
+          "input": "previous.balance"
+         }
+        },
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Entry",
+      "r2",
+      {
+       "sheet": "b"
+      }
+     ],
+     "now": 1772323510000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Entry",
+      "id": "r2",
+      "data": {
+       "sheet": "b",
+       "amount": 5
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0001"
+       },
+       "Formulas": {
+        "settled": {
+         "balance": {
+          "hash": "3dc4cfda1cca22832cb11ef0f7e0cbc0982757c1cfcfbe3f261084244570d00d",
+          "at": 1772323450000,
+          "of": "252108809ebb7e61497dc782a89ff1d7a3338d1e506396568ac375f14487d29a",
+          "error": {
+           "class": "input",
+           "message": "previous.balance, which it reads, failed",
+           "input": "previous.balance"
+          }
+         }
+        },
+        "hasStale": true,
+        "hasError": true,
+        "stale": [
+         "balance"
+        ],
+        "errors": {
+         "balance": {
+          "class": "input",
+          "message": "previous.balance, which it reads, failed",
+          "input": "previous.balance"
+         }
+        },
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Entry",
+      "r2"
+     ],
+     "now": 1772323510000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Entry",
+      "id": "r2",
+      "data": {
+       "sheet": "b",
+       "amount": 5
+      },
+      "behaviors": {
+       "rank": {
+        "position": "V0001"
+       },
+       "Formulas": {
+        "settled": {
+         "balance": {
+          "hash": "3dc4cfda1cca22832cb11ef0f7e0cbc0982757c1cfcfbe3f261084244570d00d",
+          "at": 1772323450000,
+          "of": "252108809ebb7e61497dc782a89ff1d7a3338d1e506396568ac375f14487d29a",
+          "error": {
+           "class": "input",
+           "message": "previous.balance, which it reads, failed",
+           "input": "previous.balance"
+          }
+         }
+        },
+        "hasStale": true,
+        "hasError": true,
+        "stale": [
+         "balance"
+        ],
+        "errors": {
+         "balance": {
+          "class": "input",
+          "message": "previous.balance, which it reads, failed",
+          "input": "previous.balance"
+         }
+        },
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Entry",
+      "r2",
+      "pending",
+      {}
+     ],
+     "now": 1772323510000,
+     "expect": {
+      "basis": "d3c53ed221cc0515380e55bb59afdd43fc7a03c30ee85404373556f7cbab5abd",
+      "items": [
+       {
+        "field": "balance",
+        "function": "entries.balance",
+        "inputs": {
+         "amount": 5,
+         "previous.balance": 100
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad1",
+       "types": {
+        "Bad1": {
+         "name": "Bad1",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "sheet",
+           "typeRef": {
+            "name": "string"
+           }
+          },
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "balance",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Ordered",
+           "field": "rank",
+           "config": {
+            "within": "sheet"
+           }
+          },
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "balance": {
+              "from": [
+               "previous.balance"
+              ],
+              "function": "f"
+             }
+            },
+            "before": {
+             "previous": "amount"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323510000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad1/behaviors/1/config: type Bad1: behavior Formulas config: before: previous is the row before in the order of amount, which is no Ordered field of Bad1",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad1/behaviors/1/config",
+         "message": "type Bad1: behavior Formulas config: before: previous is the row before in the order of amount, which is no Ordered field of Bad1"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad2",
+       "types": {
+        "Bad2": {
+         "name": "Bad2",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "sheet",
+           "typeRef": {
+            "name": "string"
+           }
+          },
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "balance",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Ordered",
+           "field": "rank",
+           "config": {
+            "within": "sheet"
+           }
+          },
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "balance": {
+              "from": [
+               "amount"
+              ],
+              "function": "f"
+             }
+            },
+            "before": {
+             "previous": "rank"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323510000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad2/behaviors/1/config: type Bad2: behavior Formulas config: before: previous is read by no formula",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad2/behaviors/1/config",
+         "message": "type Bad2: behavior Formulas config: before: previous is read by no formula"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad3",
+       "types": {
+        "Bad3": {
+         "name": "Bad3",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "sheet",
+           "typeRef": {
+            "name": "string"
+           }
+          },
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "balance",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Ordered",
+           "field": "rank",
+           "config": {
+            "within": "sheet"
+           }
+          },
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "balance": {
+              "from": [
+               "amount",
+               "previous.total"
+              ],
+              "function": "f"
+             }
+            },
+            "before": {
+             "previous": "rank"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323510000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad3/behaviors/1/config: type Bad3: behavior Formulas config: fields: balance reads previous.total: Bad3 has no field total",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad3/behaviors/1/config",
+         "message": "type Bad3: behavior Formulas config: fields: balance reads previous.total: Bad3 has no field total"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad4",
+       "types": {
+        "Bad4": {
+         "name": "Bad4",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "sheet",
+           "typeRef": {
+            "name": "string"
+           }
+          },
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "balance",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Ordered",
+           "field": "rank",
+           "config": {
+            "within": "sheet"
+           }
+          },
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "balance": {
+              "from": [
+               "amount.balance"
+              ],
+              "function": "f"
+             }
+            },
+            "before": {
+             "amount": "rank"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323510000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad4/behaviors/1/config: type Bad4: behavior Formulas config: before: amount is a field of Bad4 too, and an input's name is one or the other",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad4/behaviors/1/config",
+         "message": "type Bad4: behavior Formulas config: before: amount is a field of Bad4 too, and an input's name is one or the other"
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "Formulas > a set's rows meet its where and one of its or, by a field of the row a relation reaches, by a date and by a date-time; a write of the row reached is judged at the next read, and staleFormulas reads every row; with each define refusal",
+   "behaviors": [
+    "Formulas"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    },
+    "host": {
+     "subject": "host",
+     "permissions": [
+      "orders.compute"
+     ]
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "now": 1772323200000,
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ]
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Product",
+       "types": {
+        "Product": {
+         "name": "Product",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "category",
+           "typeRef": {
+            "name": "string"
+           }
+          }
+         ],
+         "behaviors": []
+        }
+       }
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "name": "Product",
+      "version": null,
+      "instanceType": "Product"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Product"
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "name": "Product",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Order",
+       "types": {
+        "Order": {
+         "name": "Order",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "nearby",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "dues",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "boths",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "nearby": {
+              "from": [
+               "near"
+              ],
+              "function": "f"
+             },
+             "dues": {
+              "from": [
+               "due"
+              ],
+              "function": "f"
+             },
+             "boths": {
+              "from": [
+               "both"
+              ],
+              "function": "f"
+             }
+            },
+            "sets": {
+             "near": {
+              "schema": "Item",
+              "link": "order",
+              "fold": "count",
+              "where": {
+               "product.category": {
+                "in": [
+                 "food",
+                 "drink"
+                ]
+               }
+              }
+             },
+             "due": {
+              "schema": "Item",
+              "link": "order",
+              "fold": "sum",
+              "field": "amount",
+              "or": [
+               {
+                "day": {
+                 "lt": "2026-03-01"
+                }
+               },
+               {
+                "at": {
+                 "gte": "2026-03-01T12:00:00+02:00"
+                }
+               }
+              ]
+             },
+             "both": {
+              "schema": "Item",
+              "link": "order",
+              "fold": "count",
+              "where": {
+               "amount": {
+                "gt": 1
+               }
+              },
+              "or": [
+               {
+                "product.category": "food"
+               },
+               {
+                "day": {
+                 "eq": "2026-03-02"
+                }
+               }
+              ]
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "name": "Order",
+      "version": null,
+      "instanceType": "Order"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Order"
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "name": "Order",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Item",
+       "types": {
+        "Item": {
+         "name": "Item",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "amount",
+           "typeRef": {
+            "name": "number"
+           }
+          },
+          {
+           "name": "day",
+           "typeRef": {
+            "name": "Temporal.Date"
+           }
+          },
+          {
+           "name": "at",
+           "typeRef": {
+            "name": "Temporal.DateTime"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Links",
+           "config": {
+            "links": {
+             "order": {
+              "schema": "Order"
+             },
+             "product": {
+              "schema": "Product"
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "name": "Item",
+      "version": null,
+      "instanceType": "Item"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Item"
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "name": "Item",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Product",
+      {
+       "category": "food"
+      },
+      {
+       "id": "food"
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Product",
+      "id": "food",
+      "data": {
+       "category": "food"
+      },
+      "behaviors": {}
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Product",
+      {
+       "category": "tool"
+      },
+      {
+       "id": "tool"
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Product",
+      "id": "tool",
+      "data": {
+       "category": "tool"
+      },
+      "behaviors": {}
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Order",
+      {},
+      {
+       "id": "o1"
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Order",
+      "id": "o1",
+      "data": {},
+      "behaviors": {
+       "Formulas": {
+        "settled": {},
+        "hasStale": true,
+        "hasError": false,
+        "stale": [
+         "nearby",
+         "dues",
+         "boths"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Item",
+      {
+       "amount": 1,
+       "day": "2026-02-28",
+       "at": "2026-03-01T09:59:59.999Z"
+      },
+      {
+       "id": "i1",
+       "behaviors": {
+        "Links": {
+         "order": "o1",
+         "product": "food"
+        }
+       }
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Item",
+      "id": "i1",
+      "data": {
+       "amount": 1,
+       "day": "2026-02-28",
+       "at": "2026-03-01T09:59:59.999Z"
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "order": {
+          "schema": "Order",
+          "id": "o1"
+         },
+         "product": {
+          "schema": "Product",
+          "id": "food"
+         }
+        }
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Item",
+      {
+       "amount": 2,
+       "day": "2026-03-01",
+       "at": "2026-03-01T10:00:00.000Z"
+      },
+      {
+       "id": "i2",
+       "behaviors": {
+        "Links": {
+         "order": "o1",
+         "product": "food"
+        }
+       }
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Item",
+      "id": "i2",
+      "data": {
+       "amount": 2,
+       "day": "2026-03-01",
+       "at": "2026-03-01T10:00:00Z"
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "order": {
+          "schema": "Order",
+          "id": "o1"
+         },
+         "product": {
+          "schema": "Product",
+          "id": "food"
+         }
+        }
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Item",
+      {
+       "amount": 4,
+       "day": "2026-03-02"
+      },
+      {
+       "id": "i3",
+       "behaviors": {
+        "Links": {
+         "order": "o1",
+         "product": "tool"
+        }
+       }
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Item",
+      "id": "i3",
+      "data": {
+       "amount": 4,
+       "day": "2026-03-02"
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "order": {
+          "schema": "Order",
+          "id": "o1"
+         },
+         "product": {
+          "schema": "Product",
+          "id": "tool"
+         }
+        }
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Item",
+      {
+       "amount": 8
+      },
+      {
+       "id": "i4",
+       "behaviors": {
+        "Links": {
+         "order": "o1"
+        }
+       }
+      }
+     ],
+     "now": 1772323200000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Item",
+      "id": "i4",
+      "data": {
+       "amount": 8
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "order": {
+          "schema": "Order",
+          "id": "o1"
+         }
+        }
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323201000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Order",
+      "o1",
+      "pending",
+      {}
+     ],
+     "now": 1772323201000,
+     "expect": {
+      "basis": "dfaaeaf7839444327f666f6e2e4a364a833702489f15690af6854700c0aaa36c",
+      "items": [
+       {
+        "field": "nearby",
+        "function": "f",
+        "inputs": {
+         "near": 2
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       },
+       {
+        "field": "dues",
+        "function": "f",
+        "inputs": {
+         "due": 3
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       },
+       {
+        "field": "boths",
+        "function": "f",
+        "inputs": {
+         "both": 2
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Order",
+      "o1",
+      "settle",
+      {
+       "basis": "dfaaeaf7839444327f666f6e2e4a364a833702489f15690af6854700c0aaa36c",
+       "values": {
+        "nearby": 2,
+        "dues": 3,
+        "boths": 2
+       }
+      }
+     ],
+     "now": 1772323201000,
+     "expect": {
+      "settled": [
+       "nearby",
+       "dues",
+       "boths"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Order",
+      "o1"
+     ],
+     "now": 1772323201000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Order",
+      "id": "o1",
+      "data": {
+       "nearby": 2,
+       "dues": 3,
+       "boths": 2
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "nearby": {
+          "hash": "0212071ec7b82d18950f94944452e6ee5224d54a37ca89513113b636085c6274",
+          "at": 1772323201000
+         },
+         "dues": {
+          "hash": "6191968b864417b6c0b50b59795b303514d5da7dab24be1803b3a731ae674df6",
+          "at": 1772323201000
+         },
+         "boths": {
+          "hash": "7b4376a74507900aabd4785a70848166c9061721e5eeca1a3bca5af6534069b9",
+          "at": 1772323201000
+         }
+        },
+        "hasStale": false,
+        "hasError": false,
+        "stale": [],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Product",
+      "tool",
+      {
+       "category": "drink"
+      }
+     ],
+     "now": 1772323261000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Product",
+      "id": "tool",
+      "data": {
+       "category": "drink"
+      },
+      "behaviors": {}
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323262000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Order",
+      "o1"
+     ],
+     "now": 1772323262000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Order",
+      "id": "o1",
+      "data": {
+       "nearby": 2,
+       "dues": 3,
+       "boths": 2
+      },
+      "behaviors": {
+       "Formulas": {
+        "settled": {
+         "nearby": {
+          "hash": "0212071ec7b82d18950f94944452e6ee5224d54a37ca89513113b636085c6274",
+          "at": 1772323201000
+         },
+         "dues": {
+          "hash": "6191968b864417b6c0b50b59795b303514d5da7dab24be1803b3a731ae674df6",
+          "at": 1772323201000
+         },
+         "boths": {
+          "hash": "7b4376a74507900aabd4785a70848166c9061721e5eeca1a3bca5af6534069b9",
+          "at": 1772323201000
+         }
+        },
+        "hasStale": false,
+        "hasError": false,
+        "stale": [
+         "nearby"
+        ],
+        "errors": {},
+        "overridden": {}
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invokeSchema",
+     "principal": "host",
+     "args": [
+      "Order",
+      "staleFormulas",
+      {}
+     ],
+     "now": 1772323262000,
+     "expect": {
+      "items": [
+       {
+        "id": "o1",
+        "basis": "ed70c69ff1be11610ea8a65cd4147091fb605be900aee8510b88d593025da123",
+        "items": [
+         {
+          "field": "nearby",
+          "function": "f",
+          "inputs": {
+           "near": 3
+          },
+          "awaits": [],
+          "failed": [],
+          "output": {
+           "description": "A numeric value",
+           "type": [
+            "number",
+            "null"
+           ]
+          }
+         }
+        ]
+       }
+      ],
+      "next": null
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Order",
+      "o1",
+      "pending",
+      {}
+     ],
+     "now": 1772323262000,
+     "expect": {
+      "basis": "ed70c69ff1be11610ea8a65cd4147091fb605be900aee8510b88d593025da123",
+      "items": [
+       {
+        "field": "nearby",
+        "function": "f",
+        "inputs": {
+         "near": 3
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Order",
+      "o1",
+      "settle",
+      {
+       "basis": "ed70c69ff1be11610ea8a65cd4147091fb605be900aee8510b88d593025da123",
+       "values": {
+        "nearby": 3
+       }
+      }
+     ],
+     "now": 1772323262000,
+     "expect": {
+      "settled": [
+       "nearby"
+      ],
+      "failed": [],
+      "skipped": [],
+      "stale": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Item",
+      "i4",
+      {
+       "at": "2026-03-05T00:00:00.000Z"
+      }
+     ],
+     "now": 1772323322000,
+     "expect": {
+      "namespace": "default",
+      "schema": "Item",
+      "id": "i4",
+      "data": {
+       "amount": 8,
+       "at": "2026-03-05T00:00:00Z"
+      },
+      "behaviors": {
+       "Links": {
+        "targets": {
+         "order": {
+          "schema": "Order",
+          "id": "o1"
+         }
+        }
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1772323323000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "host",
+     "args": [
+      "Order",
+      "o1",
+      "pending",
+      {}
+     ],
+     "now": 1772323323000,
+     "expect": {
+      "basis": "42614886640c286a6fadab0260a3d728c2ff34fc47f983e7b4556974be3219e9",
+      "items": [
+       {
+        "field": "dues",
+        "function": "f",
+        "inputs": {
+         "due": 11
+        },
+        "awaits": [],
+        "failed": [],
+        "output": {
+         "description": "A numeric value",
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad1",
+       "types": {
+        "Bad1": {
+         "name": "Bad1",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "nearby",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "nearby": {
+              "from": [
+               "near"
+              ],
+              "function": "f"
+             }
+            },
+            "sets": {
+             "near": {
+              "schema": "Item",
+              "link": "order",
+              "fold": "count",
+              "or": []
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323323000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad1/behaviors/0: must match \"then\" schema; /types/Bad1/behaviors/0/config/sets/near/or: must NOT have fewer than 1 items",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad1/behaviors/0",
+         "message": "must match \"then\" schema"
+        },
+        {
+         "path": "/types/Bad1/behaviors/0/config/sets/near/or",
+         "message": "must NOT have fewer than 1 items"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad2",
+       "types": {
+        "Bad2": {
+         "name": "Bad2",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "nearby",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "nearby": {
+              "from": [
+               "near"
+              ],
+              "function": "f"
+             }
+            },
+            "sets": {
+             "near": {
+              "schema": "Item",
+              "link": "order",
+              "fold": "count",
+              "or": [
+               {}
+              ]
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323323000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad2/behaviors/0: must match \"then\" schema; /types/Bad2/behaviors/0/config/sets/near/or/0: must NOT have fewer than 1 properties",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad2/behaviors/0",
+         "message": "must match \"then\" schema"
+        },
+        {
+         "path": "/types/Bad2/behaviors/0/config/sets/near/or/0",
+         "message": "must NOT have fewer than 1 properties"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad3",
+       "types": {
+        "Bad3": {
+         "name": "Bad3",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "nearby",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "nearby": {
+              "from": [
+               "near"
+              ],
+              "function": "f"
+             }
+            },
+            "sets": {
+             "near": {
+              "schema": "Item",
+              "link": "order",
+              "fold": "count",
+              "or": {
+               "amount": 1
+              }
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323323000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad3/behaviors/0: must match \"then\" schema; /types/Bad3/behaviors/0/config/sets/near/or: must be array",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad3/behaviors/0",
+         "message": "must match \"then\" schema"
+        },
+        {
+         "path": "/types/Bad3/behaviors/0/config/sets/near/or",
+         "message": "must be array"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad4",
+       "types": {
+        "Bad4": {
+         "name": "Bad4",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "nearby",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "nearby": {
+              "from": [
+               "near"
+              ],
+              "function": "f"
+             }
+            },
+            "sets": {
+             "near": {
+              "schema": "Item",
+              "link": "order",
+              "fold": "count",
+              "or": [
+               {
+                "amount": null
+               }
+              ]
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323323000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad4/behaviors/0: must match \"then\" schema; /types/Bad4/behaviors/0/config/sets/near/or/0/amount: must match exactly one schema in oneOf; /types/Bad4/behaviors/0/config/sets/near/or/0/amount: must be boolean; /types/Bad4/behaviors/0/config/sets/near/or/0/amount: must be number; /types/Bad4/behaviors/0/config/sets/near/or/0/amount: must be object; /types/Bad4/behaviors/0/config/sets/near/or/0/amount: must be string",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad4/behaviors/0",
+         "message": "must match \"then\" schema"
+        },
+        {
+         "path": "/types/Bad4/behaviors/0/config/sets/near/or/0/amount",
+         "message": "must match exactly one schema in oneOf"
+        },
+        {
+         "path": "/types/Bad4/behaviors/0/config/sets/near/or/0/amount",
+         "message": "must be boolean"
+        },
+        {
+         "path": "/types/Bad4/behaviors/0/config/sets/near/or/0/amount",
+         "message": "must be number"
+        },
+        {
+         "path": "/types/Bad4/behaviors/0/config/sets/near/or/0/amount",
+         "message": "must be object"
+        },
+        {
+         "path": "/types/Bad4/behaviors/0/config/sets/near/or/0/amount",
+         "message": "must be string"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Bad5",
+       "types": {
+        "Bad5": {
+         "name": "Bad5",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "nearby",
+           "typeRef": {
+            "name": "number"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Formulas",
+           "config": {
+            "permission": "orders.compute",
+            "fields": {
+             "nearby": {
+              "from": [
+               "near"
+              ],
+              "function": "f"
+             }
+            },
+            "sets": {
+             "near": {
+              "schema": "Item",
+              "link": "order",
+              "fold": "count",
+              "or": [
+               {
+                "amount": 1
+               },
+               {
+                "amount": 1
+               },
+               {
+                "amount": 1
+               },
+               {
+                "amount": 1
+               },
+               {
+                "amount": 1
+               },
+               {
+                "amount": 1
+               },
+               {
+                "amount": 1
+               },
+               {
+                "amount": 1
+               },
+               {
+                "amount": 1
+               }
+              ]
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "now": 1772323323000,
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Bad5/behaviors/0: must match \"then\" schema; /types/Bad5/behaviors/0/config/sets/near/or: must NOT have more than 8 items",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Bad5/behaviors/0",
+         "message": "must match \"then\" schema"
+        },
+        {
+         "path": "/types/Bad5/behaviors/0/config/sets/near/or",
+         "message": "must NOT have more than 8 items"
+        }
+       ]
+      }
+     }
     }
    ]
   }

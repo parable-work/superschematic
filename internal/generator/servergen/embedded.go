@@ -650,6 +650,9 @@ func PlanEmbedded(in EmbeddedInput) (*EmbeddedCrate, error) {
 		if a.Wiring != nil {
 			return nil, fmt.Errorf("%s, and %s's database %s has runtime parts (the notifier, the agent dispatcher, the inbound path, search, the calendar, grants or an access log), which the binary does not build yet (#725); deploy it to a target with a server per API", where, a.Service, a.Database.Service)
 		}
+		if a.Imports != "" {
+			return nil, fmt.Errorf("%s, and %s declares @importer classes (#820), whose files and queue the binary does not run yet; deploy it to a target with a server per API", where, a.Service)
+		}
 		stem := rustStem(a.Service)
 		api := &EmbeddedAPI{
 			RustAPI:      a,

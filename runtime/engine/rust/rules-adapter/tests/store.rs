@@ -2336,6 +2336,73 @@ async fn a_change_of_a_row_that_is_gone_clears_its_deadlines_and_a_soft_deleted_
     );
 }
 
+/// A change that concerns more rows than one command judges (#1315): its
+/// claim's unit puts the message back, ready, with where it left off, and
+/// the claim that takes it goes on from there and spends it. Without a
+/// claim every command of it runs in the call.
+async fn a_change_of_many_rows_goes_on_from_where_its_last_command_left_off(mut db: Db) {
+    let core = common::core();
+    let mut layout = common::store_layout();
+    if let Some(probe) = layout.types.get_mut("Probe") {
+        probe
+            .spec
+            .uses
+            .push(superschematic_rules::UseSpec::on_type("Crowd", json!({})));
+        probe.spec.heard_by = vec!["Probe".into()];
+        let mut crowd = probe.uses[0].clone();
+        crowd.id = "Crowd".into();
+        crowd.behavior = "Crowd".into();
+        crowd.member = "crowd".into();
+        crowd.fields.clear();
+        probe.uses.push(crowd);
+    }
+    let host = Host::new(&core, &layout).with_clock(|| 9_000_000);
+    let postgres = db.postgres();
+    db.create(&host, "Probe", json!({"title": "Desk"}), Some(P1))
+        .await
+        .expect("created");
+    let message = db.written(P1).await.remove(0);
+    let claim = db.claim_change(&message.id).await;
+    let ChangeRun::Ran(first) = db
+        .run_change(&host, &message.change(postgres), Some(&claim))
+        .await
+        .expect("ran")
+    else {
+        panic!("not run");
+    };
+    let resume = json!({"type": 0, "use": 2, "after": "100"});
+    assert_eq!(first.result, json!({ "resume": resume }));
+
+    let back = db.written(P1).await;
+    let back = back
+        .iter()
+        .find(|written| written.id == message.id)
+        .expect("the message is there");
+    assert_eq!(back.state, "ready");
+    let image: Value =
+        serde_json::from_str(back.after.as_deref().expect("an image")).expect("an image of JSON");
+    assert_eq!(image["$resume"], resume);
+    let claim = db.claim_change(&back.id).await;
+    let ChangeRun::Ran(last) = db
+        .run_change(&host, &back.change(postgres), Some(&claim))
+        .await
+        .expect("ran")
+    else {
+        panic!("not run");
+    };
+    assert_eq!(last.result, Value::Null);
+    assert_eq!(db.change_state(&back.id).await, None);
+
+    let ChangeRun::Ran(whole) = db
+        .run_change(&host, &message.change(postgres), None)
+        .await
+        .expect("ran")
+    else {
+        panic!("not run");
+    };
+    assert_eq!(whole.result, Value::Null);
+}
+
 /// A change the adapter refuses rolls its transaction back and leaves its
 /// message claimed, for the claim loop to fail and retry (D103).
 async fn a_refused_change_leaves_its_message_claimed(mut db: Db) {
@@ -2373,6 +2440,7 @@ on_each_dialect!(
     a_raw_write_is_heard_through_the_change_queue_its_images_converted_as_its_dialect_wrote_them
 );
 on_each_dialect!(a_change_of_a_row_that_is_gone_clears_its_deadlines_and_a_soft_deleted_row_keeps_its_sub_table_rows);
+on_each_dialect!(a_change_of_many_rows_goes_on_from_where_its_last_command_left_off);
 on_each_dialect!(a_refused_change_leaves_its_message_claimed);
 on_each_dialect!(a_deadline_runs_on_its_claim_and_a_lost_claim_runs_nothing);
 on_each_dialect!(a_deadline_armed_again_survives_its_spend_and_a_rows_go_with_it);

@@ -259,6 +259,13 @@ type RustServer struct {
 	// service clause (docs/stack-model.md, section 9.9).
 	Loopback *Loopback
 
+	// FormulasSubject is who the process settles the sources of formulas as
+	// (#1314), the first API's whose database has a Formulas field that
+	// gives its source: the entrypoint starts the evaluator, and the crate
+	// depends on it and on the behaviors' adapter, which settles with it.
+	// Empty for a process with no such database.
+	FormulasSubject string
+
 	// Buckets are the buckets main.rs opens once, for every API that lists
 	// them (D54).
 	Buckets []*RustBucket
@@ -295,6 +302,11 @@ type RustServer struct {
 	// served APIs (#927). Zero closes subscriptions immediately on shutdown.
 	DrainJitterMs int
 }
+
+// FormulasCrate is the formula evaluator a Rust entrypoint settles formulas'
+// sources with (#1314), an unpublished crate it depends on by path ([paths]
+// formulas_rust).
+const FormulasCrate = "superschematic-formulas"
 
 // CargoDependency is a Cargo.toml dependency line: the crate's name and
 // its table's inside, `version = ...` or `path = ...` with its features.
@@ -580,6 +592,12 @@ type RustAPI struct {
 	// build_router_with_manual_routes mounts (D51); empty when it has none,
 	// and for a job or a worker, which mounts no routes.
 	ManualRoutes string
+
+	// Imports is the variable of the API's importers (#820), which the API
+	// crate's importers::importers builds of Deps and Handlers: a server's
+	// Implementations::new takes them, and a worker of the @imports("work")
+	// queue runs them. Empty for an API with none.
+	Imports string
 
 	// Providers is true when Deps holds the runtime providers the API's
 	// config names (D159, D185), which the API crate's providers::from_config
@@ -1070,7 +1088,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			Runtime:      w.Runtime,
 			TenantScoped: tenantScoped,
 		}
-		if w.Runtime != "" {
+		if w.Runtime != "" && w.Runtime != rustrestgen.RuntimeImports {
 			s.Worker.RunFunc = w.RunFunc()
 		}
 		s.Package = n.RustWorkerCrate(in.Stack, in.Server)
@@ -1222,6 +1240,12 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				}
 			}
 			api.Database = d
+			if source := o.Deps.FormulaSource; source != "" && s.FormulasSubject == "" {
+				if in.Paths.FormulasRust == "" || in.Paths.RulesAdapterRust == "" {
+					return nil, fmt.Errorf("stack %s: %s %s of %s opens %s, whose %s gives its formula's source (#1314), which the %s settles through superschematic-rules-adapter and superschematic-formulas, and the naming file's [paths] rules_adapter_rust or formulas_rust is unset", in.Stack, s.Kind, in.Server, o.SchemaName, db, source, s.Kind)
+				}
+				s.FormulasSubject = ir.BehaviorWorkerSubject(o.SchemaName, formulasBehavior)
+			}
 		}
 		if o.HasBehaviorOperations() {
 			if api.Database == nil || api.Database.Service != o.BehaviorDatabase() {
@@ -1235,6 +1259,9 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			}
 			api.Tables = true
 			api.FieldKeys = o.TableFieldKeys()
+		}
+		if o.HasImporters() && (!background || (s.Worker != nil && s.Worker.Runtime == rustrestgen.RuntimeImports)) {
+			api.Imports = taken.Take(stem + "_imports")
 		}
 		if o.HasGraphOperations() {
 			if api.Database == nil || api.Database.Service != o.GraphDatabase() {
@@ -1487,7 +1514,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				types := api.Alias + "::" + rustrestgen.DatabaseTypesModule + "::"
 				s.Worker.Message, s.Worker.Descriptor = types+s.Worker.Queue, types+s.Worker.QueueConst
 			}
-			if s.Worker.Runtime != "" && api.Wiring == nil {
+			if s.Worker.RunFunc != "" && api.Wiring == nil {
 				return nil, fmt.Errorf("stack %s: worker %s of %s runs %s through a runtime part of %s, which the API's crate builds none of", in.Stack, in.Server, o.SchemaName, s.Worker.Queue, o.Deps.Database)
 			}
 		}
@@ -1748,6 +1775,14 @@ func (s *RustServer) planManifest(in RustInput, dir string) error {
 			return fmt.Errorf("stack %s: app %s: its crate, at %s, is named %s, like a crate the entrypoint depends on beside it; rename it in its Cargo.toml", in.Stack, in.Server, in.App.Implementation.Dir, s.App.Crate)
 		}
 		if local[s.App.Crate], err = pathDep(AppMirrorDir(in.OutputRoot, in.APIs[0].Output.SchemaName, in.App.Name)); err != nil {
+			return err
+		}
+	}
+	if s.FormulasSubject != "" {
+		if local[rustrestgen.RulesAdapterCrate], err = pathDep(in.Paths.RulesAdapterRust); err != nil {
+			return err
+		}
+		if local[FormulasCrate], err = pathDep(in.Paths.FormulasRust); err != nil {
 			return err
 		}
 	}
@@ -2675,6 +2710,9 @@ func (a *RustAPI) ImplementationsArgs() []string {
 	if a.Triage && a.Wiring != nil {
 		args = append(args, a.Wiring.Wired+".inbound.clone()")
 	}
+	if a.Imports != "" {
+		args = append(args, a.Imports)
+	}
 	if a.HasTenancy {
 		if a.TenancyVar != "" {
 			args = append(args, a.TenancyVar)
@@ -2683,6 +2721,21 @@ func (a *RustAPI) ImplementationsArgs() []string {
 		}
 	}
 	return args
+}
+
+// CreateLet is the statement that builds the API's Handlers through its
+// implementation's create. Its importers read Deps after (#820).
+func (a *RustAPI) CreateLet() string {
+	deps := a.Deps
+	if a.Imports != "" {
+		deps += ".clone()"
+	}
+	return rustLet(a.Handlers, a.ImplAlias+"::create("+deps+")", ".await", "map_err(|err| format!(\"implementation of "+a.Service+": {err}\"))?")
+}
+
+// ImportsLet is the statement that builds the API's importers (#820).
+func (a *RustAPI) ImportsLet() string {
+	return rustLet(a.Imports, a.Alias+"::importers::importers(&"+a.Deps+", &"+a.Handlers+")", "map_err(|err| format!(\"importers of "+a.Service+": {err}\"))?")
 }
 
 // rustCallWidth is the widest a call's arguments run on one line before

@@ -3,6 +3,6 @@
 declare module 'node:fs/promises' {
   export function readFile(path: string): Promise<Uint8Array<ArrayBuffer>>;
 }
-declare module 'node:module' {
-  export function createRequire(from: string): { resolve(specifier: string): string };
+declare module 'node:url' {
+  export function fileURLToPath(url: string): string;
 }

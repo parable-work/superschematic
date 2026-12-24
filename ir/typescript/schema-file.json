@@ -2015,12 +2015,24 @@
               "config": {
                 "additionalProperties": false,
                 "properties": {
+                  "before": {
+                    "additionalProperties": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "description": "The rows before this one a formula reads, by name: each the own field that carries Ordered, in whose order and group the row before is.",
+                    "maxProperties": 4,
+                    "propertyNames": {
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+                    },
+                    "type": "object"
+                  },
                   "fields": {
                     "additionalProperties": {
                       "additionalProperties": false,
                       "properties": {
                         "from": {
-                          "description": "What the function reads, never the field itself: own top-level fields, other formula fields among them; a field of a row a path of to-one relations reaches (customer.tier); and a set of the config, by its name.",
+                          "description": "What the function reads, never the field itself: own top-level fields, other formula fields among them; a field of a row a path of to-one relations reaches (customer.tier); a set of the config, by its name; and a field of a lookup's instance or of the row before, by the name the config gives it (price.unit, previous.balance).",
                           "items": {
                             "minLength": 1,
                             "type": "string"
@@ -2067,6 +2079,39 @@
                     },
                     "type": "object"
                   },
+                  "lookups": {
+                    "additionalProperties": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "key": {
+                          "additionalProperties": {
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "description": "The fields of one unique key of that schema, each with the own field that holds its value; a formula field holds none.",
+                          "maxProperties": 8,
+                          "minProperties": 1,
+                          "type": "object"
+                        },
+                        "schema": {
+                          "description": "The schema the instance is of.",
+                          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "schema",
+                        "key"
+                      ],
+                      "type": "object"
+                    },
+                    "description": "The lookups a formula reads, by name: the one instance of another schema whose unique key holds what fields of this instance hold.",
+                    "maxProperties": 16,
+                    "propertyNames": {
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+                    },
+                    "type": "object"
+                  },
                   "permission": {
                     "description": "The permission a caller needs to read what is pending and to settle.",
                     "minLength": 1,
@@ -2105,6 +2150,131 @@
                           "description": "That schema's to-one relation to this type, by its name.",
                           "minLength": 1,
                           "type": "string"
+                        },
+                        "or": {
+                          "description": "Conditions of which an instance meets one to be in the set, beside its where when it has one: each as where is.",
+                          "items": {
+                            "additionalProperties": {
+                              "oneOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "number"
+                                },
+                                {
+                                  "type": "boolean"
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "minProperties": 1,
+                                  "properties": {
+                                    "eq": {
+                                      "description": "The field has a value equal to this one; numbers compare by value.",
+                                      "oneOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "number"
+                                        },
+                                        {
+                                          "type": "boolean"
+                                        }
+                                      ]
+                                    },
+                                    "gt": {
+                                      "description": "The field has a value after this one: numbers by value, strings by code point.",
+                                      "oneOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "number"
+                                        }
+                                      ]
+                                    },
+                                    "gte": {
+                                      "description": "The field has a value equal to this one or after it.",
+                                      "oneOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "number"
+                                        }
+                                      ]
+                                    },
+                                    "in": {
+                                      "description": "The field has a value equal to one of these; an empty list filters nothing.",
+                                      "items": {
+                                        "oneOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "number"
+                                          },
+                                          {
+                                            "type": "boolean"
+                                          }
+                                        ]
+                                      },
+                                      "maxItems": 64,
+                                      "type": "array"
+                                    },
+                                    "isNull": {
+                                      "description": "The field has no value (true), or has one (false).",
+                                      "type": "boolean"
+                                    },
+                                    "lt": {
+                                      "description": "The field has a value before this one: numbers by value, strings by code point.",
+                                      "oneOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "number"
+                                        }
+                                      ]
+                                    },
+                                    "lte": {
+                                      "description": "The field has a value equal to this one or before it.",
+                                      "oneOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "number"
+                                        }
+                                      ]
+                                    },
+                                    "ne": {
+                                      "description": "The field has no value equal to this one: a field with no value passes.",
+                                      "oneOf": [
+                                        {
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "number"
+                                        },
+                                        {
+                                          "type": "boolean"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "maxProperties": 8,
+                            "minProperties": 1,
+                            "type": "object"
+                          },
+                          "maxItems": 8,
+                          "minItems": 1,
+                          "type": "array"
                         },
                         "schema": {
                           "description": "The schema whose instances point at this type's.",
@@ -2226,7 +2396,7 @@
                               }
                             ]
                           },
-                          "description": "What an instance holds to be in the set, by own field: the value the field equals, or the tests of the field, every one of which it passes; every instance that points here when absent.",
+                          "description": "What an instance holds to be in the set; every instance that points here when absent.",
                           "maxProperties": 8,
                           "minProperties": 1,
                           "type": "object"
@@ -7415,6 +7585,88 @@
       ],
       "type": "object"
     },
+    "ImporterConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "bucket": {
+          "default": "",
+          "type": "string"
+        },
+        "by": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fields": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "key": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "maxBytes": {
+          "default": 0,
+          "type": "integer"
+        },
+        "maxLineBytes": {
+          "default": 0,
+          "type": "integer"
+        },
+        "maxLines": {
+          "default": 0,
+          "type": "integer"
+        },
+        "overridePermission": {
+          "default": "",
+          "type": "string"
+        },
+        "path": {
+          "default": "",
+          "type": "string"
+        },
+        "readPermission": {
+          "default": "",
+          "type": "string"
+        },
+        "retentionSeconds": {
+          "default": 0,
+          "type": "integer"
+        },
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "key",
+        "fields"
+      ],
+      "type": "object"
+    },
+    "ImportsDef": {
+      "additionalProperties": false,
+      "properties": {
+        "part": {
+          "enum": [
+            "runs",
+            "lines",
+            "work"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "part"
+      ],
+      "type": "object"
+    },
     "IndexDef": {
       "additionalProperties": false,
       "properties": {
@@ -8187,6 +8439,9 @@
         "graphOperations": {
           "$ref": "#/$defs/GraphOperationsConfig"
         },
+        "importer": {
+          "$ref": "#/$defs/ImporterConfig"
+        },
         "mcp": {
           "$ref": "#/$defs/OperationSetMCP"
         },
@@ -8280,6 +8535,9 @@
         },
         "graphOperations": {
           "$ref": "#/$defs/GraphOperationsConfig"
+        },
+        "importer": {
+          "$ref": "#/$defs/ImporterConfig"
         },
         "kind": {
           "const": "OperationSet"
@@ -10519,6 +10777,9 @@
             "$ref": "#/$defs/TraitRef"
           },
           "type": "array"
+        },
+        "imports": {
+          "$ref": "#/$defs/ImportsDef"
         },
         "indexes": {
           "default": [],

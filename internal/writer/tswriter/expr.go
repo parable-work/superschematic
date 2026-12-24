@@ -2,6 +2,7 @@ package tswriter
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -54,6 +55,14 @@ func (e *emitter) renderTypeName(name, owner string) string {
 	}
 	if base, ok := e.ctx.DefLocations[name]; ok && base != e.ctx.Base {
 		e.importRelative(relativeModule(e.ctx.Base, base), name)
+		return name
+	}
+	// An enum of a dependency, which a field names as the dependency does.
+	for _, imp := range e.doc.Imports {
+		if slices.Contains(imp.Types, name) {
+			e.importSymbol(imp.Package, name)
+			break
+		}
 	}
 	return name
 }

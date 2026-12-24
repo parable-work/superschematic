@@ -99,10 +99,10 @@ fn operation(
 }
 
 {{- range .TableEndpoints }}
-{{- if .Batched }}
+{{- if .HoldsOperation }}
 
-/// {{ .Namespace }}.{{ .Name }}, which its batch runs too (#819).
-fn {{ .SnakeName }}_operation() -> Result<&'static TableOperation, ApiError> {
+/// {{ .Namespace }}.{{ .Name }}, which its {{ if .Batched }}batch runs too (#819){{ else }}importer answers with too (#820){{ end }}.
+{{ if .Imported }}pub(crate) {{ end }}fn {{ .SnakeName }}_operation() -> Result<&'static TableOperation, ApiError> {
     static OPERATION: OnceLock<Result<TableOperation, String>> = OnceLock::new();
     operation(
         &OPERATION,
@@ -126,7 +126,7 @@ pub(crate) async fn {{ .SnakeName }}(
     raw: Option<Value>,
 {{- end }}
 ) -> Result<{{ if .Table.List }}Page<Value>{{ else }}Value{{ end }}, ApiError> {
-{{- if .Batched }}
+{{- if .HoldsOperation }}
     let operation = {{ .SnakeName }}_operation()?;
 {{- else }}
     static OPERATION: OnceLock<Result<TableOperation, String>> = OnceLock::new();

@@ -103,7 +103,7 @@ var transcriptFiles = []transcriptFile{
 	{"../../engine/testdata/rules/core-schedules.transcript.json", 161},
 	{"../../engine/testdata/rules/core-service-clock.transcript.json", 10},
 	{"../../engine/testdata/rules/core-fulfillment.transcript.json", 22},
-	{"../../engine/testdata/rules/core-formulas.transcript.json", 80},
+	{"../../engine/testdata/rules/core-formulas.transcript.json", 216},
 	{"../../engine/testdata/rules/core-ordered.transcript.json", 63},
 	{"../../engine/testdata/rules/core-pool.transcript.json", poolFloor},
 	{"../../engine/testdata/rules/core-recurrence.transcript.json", 101},

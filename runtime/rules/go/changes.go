@@ -66,6 +66,13 @@ const (
 // failure of the database: the worker fails the message, which falls due
 // again after its backoff (D68). A change whose write is no insert, update
 // or delete, or whose image is no JSON object, is refused as internal.
+//
+// A change that concerns more rows than one command judges (a row many
+// formulas look up, #1315) runs as several, each from where the one before
+// left off. With a claim, this runs one: its unit puts the message back,
+// ready and behind the ones that wait, with where it left off, and the
+// claim that takes it goes on. Without one, this runs them all, and the
+// Result is the last's.
 func RunChange(ctx context.Context, host Host, typeName string, change Change, caller Caller, claim *Claim, opts *ExecuteOptions) (*ChangeRun, error) {
 	if err := host.check(); err != nil {
 		return nil, err
@@ -78,14 +85,22 @@ func RunChange(ctx context.Context, host Host, typeName string, change Change, c
 	if err != nil {
 		return nil, err
 	}
-	result, err := execute(ctx, host, typeName, commandOf(host, caller, action), opts, claim)
-	switch {
-	case err == nil:
-		return &ChangeRun{Ran: true, Result: result}, nil
-	case errors.Is(err, errClaimLost):
-		return &ChangeRun{Why: WhyClaimLost}, nil
+	for {
+		result, err := execute(ctx, host, typeName, commandOf(host, caller, action), opts, claim)
+		switch {
+		case errors.Is(err, errClaimLost):
+			return &ChangeRun{Why: WhyClaimLost}, nil
+		case err != nil:
+			return nil, err
+		}
+		resume := resumeOf(result.Result)
+		if resume == nil || claim != nil {
+			return &ChangeRun{Ran: true, Result: result}, nil
+		}
+		next := *action.Change
+		next.Resume = resume
+		action.Change = &next
 	}
-	return nil, err
 }
 
 // changeAction is a change message as the core's change command takes it:
@@ -113,16 +128,51 @@ func changeAction(table *Table, dialect Dialect, change Change) (Action, error) 
 	if err != nil {
 		return Action{}, err
 	}
-	return Action{Kind: ActionChange, Key: key, Change: &RowChange{Write: change.Write, At: change.At, Before: before, After: after}}, nil
+	resume, err := restOf(table, key, change)
+	if err != nil {
+		return Action{}, err
+	}
+	return Action{Kind: ActionChange, Key: key, Change: &RowChange{Write: change.Write, At: change.At, Before: before, After: after, Resume: resume}}, nil
 }
 
-// imageOf is a write's image as the core reads it: nil for none (absent or
-// null); else each own column of the layout the JSON object holds as
-// own[field], and each use's owned column as owned[use id][declared name],
-// each value converted as a row read converts its column in the dialect,
-// and every other member ignored. A value the conversion makes none, a
-// null among them, is absent, as is a use with none of its fields.
-func imageOf(table *Table, dialect Dialect, key string, raw json.RawMessage) (*RowImage, error) {
+// restMember is the member of a change message's images that says where the
+// command that ran it before left off: no column has the name.
+const restMember = "$resume"
+
+// claimRest is the statement that puts back a claimed message of a change
+// queue whose command left some of the rows it concerns (#1315): ready
+// again and due now, behind the messages that wait, its attempts counted
+// anew, its claim gone, and where the command left off in its images. It is
+// held to change one row, as claimSpend.
+func claimRest(dialect Dialect, queue *Changes, claim *Claim, resume json.RawMessage) Statement {
+	text := `UPDATE %[1]s SET "state" = 'ready', "attempts" = 0, "claim_token" = NULL, "claim_expires_at" = NULL, "due_at" = now(), "updated_at" = now(), %[2]s = jsonb_set(%[2]s, '{$resume}', $3::text::jsonb), %[3]s = jsonb_set(%[3]s, '{$resume}', $3::text::jsonb) WHERE "id" = $1::uuid AND "claim_token" = $2::uuid AND "state" = 'claimed'`
+	if dialect == DialectSQLite {
+		text = `UPDATE %[1]s SET "state" = 'ready', "attempts" = 0, "claim_token" = NULL, "claim_expires_at" = NULL, "due_at" = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'), "updated_at" = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'), %[2]s = json_set(%[2]s, '$."$resume"', json(?3)), %[3]s = json_set(%[3]s, '$."$resume"', json(?3)) WHERE "id" = ?1 AND "claim_token" = ?2 AND "state" = 'claimed'`
+	}
+	return Statement{
+		Text:   fmt.Sprintf(text, quote(queue.Table), quote(queue.Before), quote(queue.After)),
+		Values: []any{claim.ID, claim.Token, string(resume)},
+		Expect: 1,
+	}
+}
+
+// restOf is where the command that ran a change message before left off, as
+// claimRest wrote it in its images; nil for a message none has run.
+func restOf(table *Table, key string, change Change) (json.RawMessage, error) {
+	for _, image := range []json.RawMessage{change.After, change.Before} {
+		members, err := imageMembers(table, key, image)
+		if err != nil {
+			return nil, err
+		}
+		if rest := members[restMember]; !isNull(rest) {
+			return rest, nil
+		}
+	}
+	return nil, nil
+}
+
+// imageMembers are the members of a write's image, by column; nil for none.
+func imageMembers(table *Table, key string, raw json.RawMessage) (map[string]json.RawMessage, error) {
 	if isNull(raw) {
 		return nil, nil
 	}
@@ -138,6 +188,20 @@ func imageOf(table *Table, dialect Dialect, key string, raw json.RawMessage) (*R
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &members); err != nil || members == nil {
 		return nil, Internal("%s's change of %s: its image %s is no JSON object", table.Type, key, compactText(trimmed))
+	}
+	return members, nil
+}
+
+// imageOf is a write's image as the core reads it: nil for none (absent or
+// null); else each own column of the layout the JSON object holds as
+// own[field], and each use's owned column as owned[use id][declared name],
+// each value converted as a row read converts its column in the dialect,
+// and every other member ignored. A value the conversion makes none, a
+// null among them, is absent, as is a use with none of its fields.
+func imageOf(table *Table, dialect Dialect, key string, raw json.RawMessage) (*RowImage, error) {
+	members, err := imageMembers(table, key, raw)
+	if err != nil || members == nil {
+		return nil, err
 	}
 	value := func(column Column) (json.RawMessage, bool, error) {
 		member, ok := members[column.Column]

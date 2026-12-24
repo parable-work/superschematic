@@ -32,8 +32,18 @@ var searchRustCases = []string{
 	"an index row follows its row: an audience change and a delete at once, a change of text once the queue drains",
 	"scope keeps a search to the app's filter",
 	"embeddings re-rank the first hits, are kept while the text holds, and can be switched off",
+	searchAccessParityCase,
 	searchParityCase,
 }
+
+// searchAccessParity are the searches runtime mode answers as the generated
+// repositories do (#1325), which rules-runtime's tests make of it, and
+// searchAccessParityCase the case that makes them.
+//
+//go:embed testdata/search_access_parity.json
+var searchAccessParity string
+
+const searchAccessParityCase = "a search answers what runtime mode answers for the same rows and callers"
 
 // searchParityCase is the case the Rust search tests run of the parity
 // file's searches (#740), which the TypeScript and Go runtimes' search
@@ -126,6 +136,7 @@ func TestRustSearchEndToEnd(t *testing.T) {
 		"src/lib.rs":                "//! fixture-search-db's Rust repositories and search: see tests/.\n",
 		"tests/search.rs":           searchRustTest,
 		"search_tables_parity.json": searchParityJSON(t),
+		"search_access_parity.json": searchAccessParity,
 	} {
 		if err := os.WriteFile(filepath.Join(crateDir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)

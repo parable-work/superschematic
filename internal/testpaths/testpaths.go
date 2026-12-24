@@ -68,6 +68,7 @@ func Local(t *testing.T) naming.LocalPaths {
 		RulesAdapterRust:       filepath.Join(root, "runtime", "engine", "rust", "rules-adapter"),
 		MigrateRust:            filepath.Join(root, "runtime", "migrate", "rust"),
 		RulesBehaviorsRust:     filepath.Join(root, "runtime", "engine", "rust", "rules-behaviors"),
+		FormulasRust:           filepath.Join(root, "runtime", "engine", "rust", "formulas"),
 		VersionGraphPython:     filepath.Join(root, "runtime", "versiongraph", "python"),
 		HTTPRuntimeGo:          filepath.Join(root, "runtime", "http", "go"),
 		HTTPRuntimeRust:        filepath.Join(root, "runtime", "http", "rust"),

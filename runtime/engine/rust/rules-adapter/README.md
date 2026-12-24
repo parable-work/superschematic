@@ -329,6 +329,22 @@ queue of each row written, whose trigger writes the message. A generated
 API's host hands it the HTTP runtime's `wake::enqueued`. A host without
 one wakes nothing.
 
+## Formulas that give their source
+
+`Host::with_formulas(runner, caller)` gives a host an evaluator of
+formulas' sources (#1314), a `FormulaRunner`: `superschematic-formulas`'
+Evaluator, say, which this crate does not depend on. A command that
+leaves a row with a stale formula of a type that gives a source then
+settles the row in the command's own transaction, after its unit, as
+`caller` with the permission the type's config names. A source that fails
+settles its field with the error. A settle the core refuses, and an
+evaluator that cannot run, leave the row stale, and the write stands.
+
+`settle_formulas_with(runner, subject)` gives one to every host the
+process makes from then on: a generated server, job or worker calls it
+once, before it serves. Without one a row stays stale until a host with
+one, or your own code, settles it.
+
 ## Values
 
 A timestamp the core holds as epoch milliseconds (`convert: "epochMillis"`)

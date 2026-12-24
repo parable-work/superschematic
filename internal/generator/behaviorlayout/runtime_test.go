@@ -1,6 +1,7 @@
 package behaviorlayout_test
 
 import (
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -77,18 +78,13 @@ func TestRuntimeLayoutHoldsADeclaredAuditFieldAsOwn(t *testing.T) {
 	}
 }
 
-// A table whose audience a queue resolves has no runtime layout, since a
-// runtime environment runs no worker for the queue; one that resolves in
-// the writer's transaction carries its columns as its own (#1325).
-func TestRuntimeLayoutRefusesAnAudienceAQueueResolves(t *testing.T) {
-	reg := registry.New(naming.Default())
-	schema, err := loader.LoadService("../../loader/tsreader/testdata/services/fixture-audience-queue-db", loader.WithRegistry(reg))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = behaviorlayout.RuntimeOf(schema, reg)
-	if err == nil || !strings.Contains(err.Error(), "declares an audience whose changes the queue AudienceResolving resolves") {
-		t.Errorf("RuntimeOf = %v, want a refusal that names the queue", err)
+// A table whose audience a queue resolves is laid out as any other, and
+// the queue's class is no type of the layout; the audience's columns are
+// the row's own (#1325).
+func TestRuntimeLayoutHoldsAnAudience(t *testing.T) {
+	queued := runtimeLayoutOf(t, "../../loader/tsreader/testdata/services/fixture-audience-queue-db")
+	if got := strings.Join(slices.Sorted(maps.Keys(queued.Types)), ","); got != "Folder,Page" {
+		t.Errorf("the layout's types = %s, want Folder,Page", got)
 	}
 
 	sheet := runtimeLayoutOf(t, "../../loader/tsreader/testdata/services/fixture-audience-levels-db").Types["Sheet"]

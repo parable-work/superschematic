@@ -1238,6 +1238,32 @@ fn a_create_gives_an_aliased_name_and_an_update_cannot() {
     assert_eq!(host.get("Company", &id).expect("read")["name"], "Acme");
 }
 
+/// Development mode keeps no table beside a type's rows, so it takes no
+/// type that asks for one, and says which decorator does.
+#[test]
+fn development_mode_takes_no_search_references_or_files() {
+    let mut host = Host::new();
+    for (member, value, decorator) in [
+        ("searchable", json!({"title": "title"}), "@searchable"),
+        ("rowReferences", json!({}), "@references"),
+        (
+            "attachments",
+            json!({"released": "Released"}),
+            "@attachments",
+        ),
+    ] {
+        let mut document = json!({"name": "Page", "fields": [
+            {"name": "id", "typeRef": {"name": "Identity.UUID"}, "key": true},
+            {"name": "title", "typeRef": {"name": "string"}}
+        ]});
+        document[member] = value;
+        let refused = host.refused(&Request::Define { document });
+        assert_eq!(refused.code, Code::InvalidSchema, "{refused:?}");
+        assert!(refused.message.contains(decorator), "{refused:?}");
+        assert!(refused.message.contains("runtime mode"), "{refused:?}");
+    }
+}
+
 /// Development mode holds no row to an audience, so it takes no type that
 /// declares one, and answers nothing about rows while one an earlier
 /// release published is live.

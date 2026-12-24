@@ -211,6 +211,7 @@ fn heard(
                 at: T0 + 30,
                 before: before.map(image),
                 after: after.map(image),
+                resume: None,
             },
         },
     );

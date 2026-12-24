@@ -119,6 +119,10 @@ impl Db for Conn {
         self.db().query(sql, params)
     }
 
+    fn cells(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, Refusal> {
+        self.db().cells(sql, params)
+    }
+
     fn execute(&mut self, sql: &str, params: &[Value]) -> Result<u64, Refusal> {
         self.db().execute(sql, params)
     }
@@ -328,6 +332,23 @@ impl Db for SqliteConn {
         Ok(out)
     }
 
+    fn cells(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, Refusal> {
+        let mut statement = self.conn.prepare(sql).map_err(sqlite_failed)?;
+        let width = statement.column_count();
+        let bound: Vec<SqlValue> = params.iter().map(sqlite_param).collect();
+        let refs: Vec<&dyn ToSql> = bound.iter().map(|value| value as &dyn ToSql).collect();
+        let mut rows = statement.query(refs.as_slice()).map_err(sqlite_failed)?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().map_err(sqlite_failed)? {
+            let mut cells = Vec::with_capacity(width);
+            for i in 0..width {
+                cells.push(sqlite_value(row.get_ref(i).map_err(sqlite_failed)?));
+            }
+            out.push(cells);
+        }
+        Ok(out)
+    }
+
     fn execute(&mut self, sql: &str, params: &[Value]) -> Result<u64, Refusal> {
         let bound: Vec<SqlValue> = params.iter().map(sqlite_param).collect();
         let refs: Vec<&dyn ToSql> = bound.iter().map(|value| value as &dyn ToSql).collect();
@@ -406,7 +427,7 @@ pub(crate) use pg::PgConn;
 
 #[cfg(feature = "postgres")]
 mod pg {
-    use postgres::types::ToSql;
+    use postgres::types::{FromSql, ToSql, Type};
     use postgres::Client;
     use serde_json::{Map, Value};
     use superschematic_engine_pg::{classify, tls_for, Class};
@@ -468,6 +489,69 @@ mod pg {
         })
     }
 
+    /// A column's value as JSON, read from its type's binary form.
+    struct Cell(Value);
+
+    /// The milliseconds between the Unix epoch and Postgres's, 2000-01-01.
+    const PG_EPOCH_MS: i64 = 946_684_800_000;
+
+    impl<'a> FromSql<'a> for Cell {
+        fn from_sql(
+            ty: &Type,
+            raw: &'a [u8],
+        ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+            Ok(Cell(match *ty {
+                Type::BOOL => Value::Bool(bool::from_sql(ty, raw)?),
+                Type::INT2 => Value::from(i16::from_sql(ty, raw)?),
+                Type::INT4 => Value::from(i32::from_sql(ty, raw)?),
+                Type::INT8 => Value::from(i64::from_sql(ty, raw)?),
+                Type::FLOAT4 => Value::from(f32::from_sql(ty, raw)?),
+                Type::FLOAT8 => Value::from(f64::from_sql(ty, raw)?),
+                Type::UUID => Value::String(crate::values::hyphenate(u128::from_be_bytes(
+                    raw.try_into()?,
+                ))),
+                Type::TIMESTAMPTZ | Type::TIMESTAMP => {
+                    let micros = i64::from_be_bytes(raw.try_into()?);
+                    let ms = micros.div_euclid(1_000) + PG_EPOCH_MS;
+                    superschematic_rules_handler::values::iso_of(ms)
+                        .map_or(Value::Null, Value::String)
+                }
+                Type::JSON => serde_json::from_slice(raw)?,
+                // A JSONB's first byte is the version of its form.
+                Type::JSONB => serde_json::from_slice(raw.get(1..).unwrap_or_default())?,
+                Type::VOID => Value::Null,
+                _ => Value::String(std::str::from_utf8(raw)?.to_owned()),
+            }))
+        }
+
+        fn from_sql_null(_: &Type) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+            Ok(Cell(Value::Null))
+        }
+
+        fn accepts(ty: &Type) -> bool {
+            matches!(
+                *ty,
+                Type::BOOL
+                    | Type::INT2
+                    | Type::INT4
+                    | Type::INT8
+                    | Type::FLOAT4
+                    | Type::FLOAT8
+                    | Type::UUID
+                    | Type::TIMESTAMPTZ
+                    | Type::TIMESTAMP
+                    | Type::JSON
+                    | Type::JSONB
+                    | Type::VOID
+                    | Type::TEXT
+                    | Type::VARCHAR
+                    | Type::BPCHAR
+                    | Type::NAME
+                    | Type::UNKNOWN
+            ) || ty.name() == "citext"
+        }
+    }
+
     impl PgConn {
         /// Connects with the TLS the URL's `sslmode` asks for
         /// ([`superschematic_engine_pg::read_ssl_mode`]); the Go runner
@@ -527,6 +611,22 @@ mod pg {
                 }
             }
             Ok(out)
+        }
+
+        fn cells(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, Refusal> {
+            let texts: Vec<Text> = params.iter().map(text).collect();
+            let refs: Vec<&(dyn ToSql + Sync)> = texts
+                .iter()
+                .map(|value| value as &(dyn ToSql + Sync))
+                .collect();
+            let rows = self.client.query(sql, &refs).map_err(failed)?;
+            rows.iter()
+                .map(|row| {
+                    (0..row.len())
+                        .map(|i| row.try_get::<_, Cell>(i).map(|cell| cell.0).map_err(failed))
+                        .collect()
+                })
+                .collect()
         }
 
         fn execute(&mut self, sql: &str, params: &[Value]) -> Result<u64, Refusal> {

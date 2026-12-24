@@ -31,18 +31,13 @@ import (
 // among its own, and the document the handler serves says the rest: the
 // handler holds each request to a row's audience as a compiled repository
 // does, and the table's triggers, which the plan writes, resolve it in the
-// transaction of the write. One whose cascade a queue resolves is refused:
-// a runtime environment runs no worker that takes the queue's messages, so
-// a parent's change would leave its children's audiences as they were.
+// transaction of the write, or, where the audience names a queue, in the
+// environment's background pass, which takes the queue's messages as a
+// build's worker does (#1325).
 func RuntimeOf(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
 	layout := &Layout{Types: map[string]*Table{}}
 	if schema == nil {
 		return layout, nil
-	}
-	for _, td := range sqlutil.TableTypes(schema) {
-		if td.Audience != nil && td.Audience.Queue != "" {
-			return nil, fmt.Errorf("%s declares an audience whose changes the queue %s resolves (@audience queue), which runtime mode does not serve: it runs no worker for the queue; leave queue out, so each write resolves the rows below it in its own transaction, or serve the table from a compiled build", td.Name, td.Audience.Queue)
-		}
 	}
 	tables, err := sqlutil.TablesOf(schema, nil)
 	if err != nil {

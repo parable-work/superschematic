@@ -111,6 +111,8 @@ export interface Responses {
   lookup: Row;
   create: Row;
   update: Row;
+  /** The row that holds the key, updated or created (#1315). */
+  upsert: Row;
   delete: { deleted: { type: string; id: string }[] };
   list: { items: Row[]; next: string | null };
   /** A page of groups in their keys' order (#1318). */

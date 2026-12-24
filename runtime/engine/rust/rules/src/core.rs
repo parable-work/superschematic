@@ -297,6 +297,46 @@ impl Core {
         Ok(listens)
     }
 
+    /// The types whose rows' writes a type's uses hear on the rows of it
+    /// they concern (#1315): each use's [`Behavior::hears`], in list order,
+    /// each once. A host names the type in the [`TypeSpec::heard_by`] of
+    /// each, and keeps a change queue for it.
+    pub fn hears(&self, spec: &TypeSpec) -> Result<Vec<String>, Refusal> {
+        let mut heard: Vec<String> = Vec::new();
+        for bound in &Run::bind(self, spec)? {
+            let named = bound
+                .registered
+                .behavior
+                .hears(&spec.name, &*bound.config)
+                .ok_or_else(|| Refusal::defect(&bound.spec.behavior, CONFIG_OF_ANOTHER_TYPE))?;
+            for type_name in named {
+                if !heard.contains(&type_name) {
+                    heard.push(type_name);
+                }
+            }
+        }
+        Ok(heard)
+    }
+
+    /// The types of `specs` whose uses hear a type's rows' writes on the
+    /// rows of their own they concern ([`Core::hears`]), in the order given:
+    /// the type's [`TypeSpec::heard_by`]. A type whose configs the core
+    /// refuses hears none.
+    pub fn heard_by<'s>(
+        &self,
+        type_name: &str,
+        specs: impl IntoIterator<Item = &'s TypeSpec>,
+    ) -> Vec<String> {
+        specs
+            .into_iter()
+            .filter(|spec| {
+                self.hears(spec)
+                    .is_ok_and(|heard| heard.iter().any(|name| name == type_name))
+            })
+            .map(|spec| spec.name.clone())
+            .collect()
+    }
+
     /// What a new version of a type makes stale on the rows it holds
     /// (#1320): each use's [`Behavior::config_stale`], in list order, for a
     /// use whose config differs from the published version's (`from`) and

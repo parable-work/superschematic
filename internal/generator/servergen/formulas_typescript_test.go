@@ -316,6 +316,14 @@ func formulasServerServes(t *testing.T, dialects []any, databaseURL func(t *test
 	}
 
 	s := bunServer(t, bun, server, "FIXTURE_FORMULAS_DB_DATABASE_URL="+databaseURL(t, bun, server, f, out))
+	formulasServerSettles(t, s)
+}
+
+// formulasServerSettles reads and writes the lines of the server s, in
+// either language, and stops it: what formulasServerServes says it
+// answers.
+func formulasServerSettles(t *testing.T, s *started) {
+	t.Helper()
 	held := func(what string, line formulasServerLine, subtotal, total, halved string) {
 		t.Helper()
 		if got := []string{formulasServerValue(line.Data.Subtotal), formulasServerValue(line.Data.Total), formulasServerValue(line.Data.Halved)}; !slices.Equal(got, []string{subtotal, total, halved}) {

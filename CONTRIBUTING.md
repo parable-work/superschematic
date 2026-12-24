@@ -84,7 +84,7 @@ By making a contribution to this project, I certify that:
 | [`runtime/dataplane/`](runtime/dataplane/) | The Cranelift data-plane JIT (Rust), with a Go cgo binding behind the `dataplane_cgo` build tag and a Python binding; `make dataplane-archive` stages its static archive |
 | [`runtime/tasks/`](runtime/tasks/) | `superschematic-tasks`, a Rust crate of the task file's and the plan's types, their strict decoders, and the work hash and output digests (#1140) |
 | [`runtime/tasks-runner/`](runtime/tasks-runner/) | `superschematic-tasks-runner`, an optional CI runner that claims a forge's checks and runs Tasks in pods or on its host, and the schemas of the HTTP contracts it calls (#1151); no Go module links it, and its [README](runtime/tasks-runner/README.md) says how to build it |
-| [`runtime/formulas/`](runtime/formulas/) | `@superschematic/formulas`: the sandboxed evaluator a host runs a Formulas field's JavaScript or TypeScript source in (#1314) |
+| [`runtime/formulas/`](runtime/formulas/) | `@superschematic/formulas`: the sandboxed evaluator a host runs a Formulas field's JavaScript or TypeScript source in (#1314). `runtime/engine/rust/formulas` is the same evaluator for a Rust host, over the same engine, which `make formulas-engine` makes |
 | [`runtime/richtext/`](runtime/richtext/) | `@superschematic/richtext`: binds a ProseMirror or Tiptap editor to a RichText field's draft, and renders its document to HTML (#1348) |
 | [`runtime/rules-handler/`](runtime/rules-handler/) | `@superschematic/rules-handler`: development mode's request handler for a TypeScript server (D117) |
 | [`tasks/`](tasks/) | The shape of the task file and of the plan (D203), with their JSON Schemas: what a Tasks service's build writes and `tasks plan` prints, which a forge reads |
@@ -308,6 +308,7 @@ agent or a bot with write access counts.
 | `make catalog-check`  | The committed TypeScript and Python scalar catalogs match the pinned superscalar, and the TypeScript one's value classes match the graph descriptor's rule, and the docs' scalar page matches the pinned superscalar |
 | `make schema-file-types-check` | The committed schema-file JSON Schema and TypeScript types in `ir/typescript` match the IR |
 | `make behaviors-check` | The copies of the core's behavior declarations in the behaviors' core's crate (`runtime/engine/rust/rules-behaviors/declarations`) match the core registry; `make behaviors` rewrites them |
+| `make formulas-engine-check` | `engine/quickjs.wasm`, which the TypeScript and the Rust evaluator of a formula's source both run, is what the crate's tool makes from the module `quickjs-wasi` ships; `make formulas-engine` rewrites it |
 | `make build`          | `go build ./...` in the Go modules, then `bin/superschematic`, the installed binary (`cmd/superschematic`: the core with the official extensions linked) |
 | `make cli`            | `bin/superschematic` and `bin/superschematic-migrate` alone, over superscalar's archive, built or, with no `cargo` on `PATH`, prebuilt ([Without Rust](#without-rust)) |
 | `make cli-smoke`      | `bin/superschematic-core`, the core with no extension linked (`internal/cmd/superschematic-core`, never shipped), builds the DB, API and General fixtures |

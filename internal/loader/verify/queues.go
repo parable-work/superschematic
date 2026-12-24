@@ -250,6 +250,8 @@ func checkWorkers(schema *ir.Schema, in Input, r *Result) {
 		if td := in.Database.Types[worker.Queue]; td == nil || td.Queue == nil {
 			r.errorf("", "worker %s of %s handles %s, which is no @queue class of %s, the database %s connects to (its queues: %s); a worker's queue is a queue of its API's authDb, or of its one DB dependency (D53)",
 				worker.Name, schema.Name, worker.Queue, db, schema.Name, declared)
+		} else if td.Imports != nil && len(schema.Importers()) == 0 {
+			r.errorf("", "worker %s of %s takes %s, the @imports(\"work\") queue of %s, whose handler the build supplies for an API's @importer classes, and %s declares none (#820); declare the worker in the API that does", worker.Name, schema.Name, worker.Queue, db, schema.Name)
 		}
 	}
 }

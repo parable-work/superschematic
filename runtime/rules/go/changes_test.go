@@ -462,3 +462,96 @@ func TestRunChangeSpendsItsClaimAfterTheRowWrites(t *testing.T) {
 		wantRefusal(t, err, rules.Refusal{Code: rules.CodeInternal, Status: 500, Class: "Error", Message: "rules: a change of Ticket ran for a claim of its change queue, and the behaviors' layout gives Ticket no change queue"})
 	})
 }
+
+// A change whose command left some of the rows it concerns (#1315): run for
+// a claim, its message goes back behind the ones that wait with where it
+// left off, and the claim that takes it goes on from there; run without
+// one, every command of it runs.
+func TestRunChangeGoesOnFromWhereItsLastCommandLeftOff(t *testing.T) {
+	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
+		createTickets(t, db)
+		key := "TEXT"
+		if db.Dialect == rules.DialectPostgres {
+			key = "UUID"
+		}
+		for _, ddl := range db.ChangeQueue("ticket_change_queue", key) {
+			db.Exec(t, ddl)
+		}
+		insertTicket(t, db, uuidColumn, "Printer")
+		layout := ticketLayout(false)
+		layout.Types["Ticket"].Changes = &rules.Changes{Queue: "TicketChange", Table: "ticket_change_queue", RowKey: "row_key", Write: "write", At: "at", Before: "before", After: "after"}
+		run := func(core rules.Core, change rules.Change, claim *rules.Claim) *rules.ChangeRun {
+			t.Helper()
+			var out *rules.ChangeRun
+			err := inTx(t, db, changeHost(core, layout), nil, func(host rules.Host, _ *rulestest.Tx) error {
+				var err error
+				out, err = rules.RunChange(context.Background(), host, "Ticket", change, rules.Caller{Subject: "fixture-timers-api/TicketTimers"}, claim, nil)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !out.Ran {
+				t.Fatalf("run = %+v, want run", out)
+			}
+			return out
+		}
+		resumed := func(command rules.Command) string {
+			t.Helper()
+			var asked struct {
+				Action struct {
+					Change struct {
+						Resume json.RawMessage `json:"resume"`
+					} `json:"change"`
+				} `json:"action"`
+			}
+			raw, err := json.Marshal(command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw, &asked); err != nil {
+				t.Fatal(err)
+			}
+			return string(asked.Action.Change.Resume)
+		}
+		left := changed(`{"result":{"resume":{"type":0,"use":0,"after":"k100"}}}`)
+		insertChange(t, db, messageID, uuidColumn, claimToken)
+		db.Exec(t, `UPDATE "ticket_change_queue" SET "attempts" = 3, "after" = '{"title":"Printer"}'`)
+		first := rules.Change{Key: uuidColumn, Write: "update", At: 6000, After: json.RawMessage(`{"title":"Printer"}`)}
+		claim := &rules.Claim{ID: messageID, Token: claimToken}
+
+		run(script(t, left), first, claim)
+		text := func(cell any) string {
+			if raw, ok := cell.([]byte); ok {
+				return string(raw)
+			}
+			return fmt.Sprint(cell)
+		}
+		rows := db.Rows(t, `SELECT CAST("after" AS TEXT), "state", CASE WHEN "claim_token" IS NULL THEN 'free' ELSE 'held' END, "attempts" FROM "ticket_change_queue"`)
+		if len(rows) != 1 {
+			t.Fatalf("the change queue holds %v, want the message", rows)
+		}
+		if state, held, attempts := text(rows[0][1]), text(rows[0][2]), text(rows[0][3]); state != "ready" || held != "free" || attempts != "0" {
+			t.Errorf("the message is %s, %s, tried %s times, want ready, free and 0", state, held, attempts)
+		}
+
+		// The claim that takes it goes on, and its last command spends it.
+		db.Exec(t, fmt.Sprintf(`UPDATE "ticket_change_queue" SET "state" = 'claimed', "claim_token" = %s`, db.P(1)), claimToken)
+		next := first
+		next.After = json.RawMessage(text(rows[0][0]))
+		core := script(t, changed(""))
+		run(core, next, claim)
+		wantJSON(t, "where it goes on", json.RawMessage(resumed(core.commands[0])), `{"type":0,"use":0,"after":"k100"}`)
+		if got := changeStates(t, db); len(got) != 0 {
+			t.Errorf("the change queue holds %v, want the message spent", got)
+		}
+
+		// Without a claim every command of it runs.
+		core = script(t, left, changed(""))
+		run(core, first, nil)
+		if len(core.commands) != 2 || resumed(core.commands[0]) != "" {
+			t.Fatalf("%d commands ran, want two, the first from the start", len(core.commands))
+		}
+		wantJSON(t, "where the second goes on", json.RawMessage(resumed(core.commands[1])), `{"type":0,"use":0,"after":"k100"}`)
+	})
+}

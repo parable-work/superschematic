@@ -21,7 +21,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use backend::{answer, in_tx, rows_of, Backend};
+use backend::{answer, in_tx, rows_of, scoped, Backend};
 use runtime::access::IssueGrant;
 use runtime::bucket::{
     Body, Bucket, BucketError, Bytes, ListOptions, Object, Page, PutOptions, PutResult, Reader,
@@ -468,9 +468,8 @@ impl World {
     }
 
     async fn revoke(&self, grant: &str) {
-        let client = self.store.client().await.unwrap();
         let definition = self.store.definition().unwrap();
-        client.db().revoke_grant(definition, grant, SystemTime::now()).await.unwrap();
+        self.tx(async |r| r.db().revoke_grant(definition, grant, SystemTime::now()).await.unwrap()).await;
     }
 
     async fn rows(&self, table: &str, filter: Value) -> Vec<Values> {
@@ -488,20 +487,12 @@ impl World {
     }
 
     async fn attachments(&self, table: &str, key: &str) -> Vec<runtime::orm::rowfeatures::Attachment> {
-        let client = self.store.client().await.unwrap();
-        let repos = client.db().repositories(self.store.definition().unwrap()).unwrap().as_system();
-        repos.attachments().unwrap().list(&RowRef::new(table, key)).await.unwrap()
+        self.tx(async |r| r.attachments().unwrap().list(&RowRef::new(table, key)).await.unwrap()).await
     }
 
     async fn backlinks(&self, table: &str, key: &str) -> Vec<(String, String)> {
-        let client = self.store.client().await.unwrap();
-        let repos = client.db().repositories(self.store.definition().unwrap()).unwrap().as_system();
-        repos
-            .references()
-            .unwrap()
-            .referenced_by(&RowRef::new(table, key), None)
+        self.tx(async |r| r.references().unwrap().referenced_by(&RowRef::new(table, key), None).await.unwrap())
             .await
-            .unwrap()
             .items
             .into_iter()
             .map(|b| (b.table, b.key))
@@ -526,7 +517,7 @@ impl World {
             let mut client = self.store.client().await.unwrap();
             let tx = client.transaction().await.unwrap();
             let report = {
-                let repos = tx.db().repositories(self.store.definition().unwrap()).unwrap().with_access(AccessCaller::of(Some(&party)));
+                let repos = backend::kept(tx.db().repositories(self.store.definition().unwrap()).unwrap().with_access(AccessCaller::of(Some(&party))));
                 repos
                     .table("Report")
                     .unwrap()
@@ -682,7 +673,7 @@ async fn a_text_with_a_photo_becomes_a_row_on_the_granted_record() {
     let mut client = w.store.client().await.unwrap();
     let tx = client.transaction().await.unwrap();
     let refused = {
-        let repos = tx.db().repositories(w.store.definition().unwrap()).unwrap().with_access(AccessCaller::of(Some(&party)));
+        let repos = backend::kept(tx.db().repositories(w.store.definition().unwrap()).unwrap().with_access(AccessCaller::of(Some(&party))));
         repos.table("Report").unwrap().create_one(&values(json!({ "jobId": other, "body": "not mine" }))).await
     };
     assert!(refused.is_err(), "{refused:?}");
@@ -1177,6 +1168,10 @@ async fn settling_is_held_to_permission_party_and_user_address() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn parties_end_to_end() {
+    scoped(cases()).await;
+}
+
+async fn cases() {
     a_text_with_a_photo_becomes_a_row_on_the_granted_record().await;
     a_text_from_an_unknown_number_lands_in_triage().await;
     a_lapsed_identity_reaches_nothing_until_verified_again().await;

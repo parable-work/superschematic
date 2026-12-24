@@ -17,6 +17,8 @@ that points at a row of any table, and lists what points at it, is
 One ranked search over the rows of every `@searchable` table of a
 database is
 [Search across tables](/superschematic/guides/database-tables/#search-across-tables).
+[Runtime mode](/superschematic/guides/runtime-mode/#search) serves both
+over the types it publishes.
 
 ## `RefersTo`: a value that names an item
 

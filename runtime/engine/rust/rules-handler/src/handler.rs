@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use superschematic_rules::formulas::FormulaRunner;
 use superschematic_rules::{
     Action, Caller, Code, Command, Core, Outcome, Refusal, RowChange, RowWrite, SignalAccess, Step,
     TypeSpec, ValidationIssue,
@@ -112,6 +113,21 @@ pub enum Request {
         preconditions: Map<String, Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_version: Option<i64>,
+    },
+    /// A row by a unique key's values, updated when a row holds them and
+    /// created when none does (#1315): `key` as a lookup's, `data` the row's
+    /// own fields beside it, a merge patch of the row found, and each use's
+    /// create parameters, which a row found leaves unread. It answers the
+    /// row. A batch holds it as an item; it asks the policy to read the
+    /// type and to write it.
+    Upsert {
+        #[serde(rename = "type")]
+        type_name: String,
+        key: Map<String, Value>,
+        #[serde(default)]
+        data: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        params: Map<String, Value>,
     },
     Delete {
         #[serde(rename = "type")]
@@ -237,7 +253,7 @@ pub enum Request {
         #[serde(default)]
         params: Value,
     },
-    /// Several writes as one act (#1317): creates, updates, deletes and
+    /// Several writes as one act (#1317): creates, updates, upserts, deletes and
     /// operations of rows, of one type or several, in order, all of them or
     /// none ([`crate::batch`]). Each item is the request it would be alone.
     /// A host whose store holds a transaction open runs the items one at a
@@ -331,9 +347,20 @@ pub struct Handler<'a> {
     declarations: &'a Declarations,
     policy: &'a Policy,
     reading: Reading,
-    sources: Option<&'a BTreeMap<String, String>>,
+    sources: Sources<'a>,
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
     jit: Option<Arc<crate::jit::JitCache>>,
+}
+
+/// What a handler knows of the sources its host's evaluator takes (#1314).
+#[derive(Clone, Copy)]
+pub(crate) enum Sources<'a> {
+    /// The host has no evaluator.
+    None,
+    /// The host has one, and refused these, each with why.
+    Refused(&'a BTreeMap<String, String>),
+    /// The handler's own host loop runs one ([`crate::serve_publishing`]).
+    Runner(crate::settle::Settling<'a>),
 }
 
 /// The reads a run has and the ones it still needs.
@@ -587,6 +614,14 @@ impl Live {
             .iter()
             .map(|(name, model)| (name.clone(), model.spec()))
             .collect();
+        let heard_by: Vec<Vec<String>> = self
+            .specs
+            .keys()
+            .map(|name| core.heard_by(name, self.specs.values()))
+            .collect();
+        for (spec, heard_by) in self.specs.values_mut().zip(heard_by) {
+            spec.heard_by = heard_by;
+        }
         self.hearing = bridge::hearing(core, &self.specs);
     }
 
@@ -661,7 +696,7 @@ impl<'a> Handler<'a> {
             declarations,
             policy: &ALLOW_ALL,
             reading: Reading::default(),
-            sources: None,
+            sources: Sources::None,
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
             jit: None,
         }
@@ -736,8 +771,28 @@ impl<'a> Handler<'a> {
     /// every field that gives a source.
     #[must_use]
     pub fn with_formula_sources(mut self, refused: &'a BTreeMap<String, String>) -> Self {
-        self.sources = Some(refused);
+        self.sources = Sources::Refused(refused);
         self
+    }
+
+    /// The handler of a host in one process that runs a Formulas field's
+    /// source (#1314) in the host loop ([`crate::serve_publishing`],
+    /// [`crate::run_due`]): a define takes a source the evaluator does not
+    /// refuse, and a request that leaves a row with a stale formula settles
+    /// the row's sources in its own transaction, as `caller`, which a settle
+    /// gives the permission the type's config names.
+    #[must_use]
+    pub fn with_formulas(mut self, runner: &'a dyn FormulaRunner, caller: &'a Caller) -> Self {
+        self.sources = Sources::Runner(crate::settle::Settling { runner, caller });
+        self
+    }
+
+    /// What the host loop settles formulas with, if anything.
+    pub(crate) fn settling(&self) -> Option<crate::settle::Settling<'a>> {
+        match self.sources {
+            Sources::Runner(settling) => Some(settling),
+            Sources::None | Sources::Refused(_) => None,
+        }
     }
 
     /// How the handler asks its store for a list, a unique field and a
@@ -858,6 +913,12 @@ impl<'a> Handler<'a> {
                 context,
                 &mut reads,
             ),
+            Request::Upsert {
+                type_name,
+                key,
+                data,
+                params,
+            } => self.upsert(type_name, key, data, params, context, &mut reads),
             Request::Delete {
                 type_name,
                 id,
@@ -970,7 +1031,7 @@ impl<'a> Handler<'a> {
                 params,
             } => self.namespace_operation(behavior, operation, params, context, &mut reads),
             Request::Batch { .. } => Err(Refusal::invalid_argument(
-                "a batch's item is a create, an update, a delete or an operation, not a batch",
+                "a batch's item is a create, an update, an upsert, a delete or an operation, not a batch",
             )),
         };
         outcome.unwrap_or_else(refused)
@@ -1022,6 +1083,21 @@ impl<'a> Handler<'a> {
                     format!("{}/audience", model.at),
                     "development mode holds no row to an audience, so it takes no type that declares one: take the audience off while the type is developed here, or publish the document in runtime mode, which holds each row to it",
                 )],
+            ));
+        }
+        if self.reading == Reading::Rows && !model.table_features.is_empty() {
+            return Err(document_refusal(
+                &model.name,
+                crate::document::TABLE_FEATURES
+                    .iter()
+                    .filter(|(member, _)| model.table_features.contains(member))
+                    .map(|(member, decorator)| {
+                        superschematic_rules::SchemaIssue::new(
+                            format!("{}/{member}", model.at),
+                            format!("development mode keeps rows in JSON columns and none of the tables {decorator} asks for, so it takes no type that declares it: take the decorator off while the type is developed here, or publish the document in runtime mode, which serves it"),
+                        )
+                    })
+                    .collect(),
             ));
         }
         let command = Command::new(context.caller.clone(), context.now, Action::Define)
@@ -1117,47 +1193,9 @@ impl<'a> Handler<'a> {
         let model = live.model(type_name)?;
         let by = lookup_key(model, key)?;
         let reader = live.reader(&context.caller);
-        let found: Option<&StoredRow> = match &by {
-            LookupBy::Id(id) => {
-                let Some(row) = reads.row(type_name, id) else {
-                    return Ok(take(reads).wait());
-                };
-                row
-            }
-            LookupBy::Fields(fields) => match self.reading {
-                Reading::Rows => {
-                    let Some(rows) = reads.rows(type_name) else {
-                        return Ok(take(reads).wait());
-                    };
-                    rows.iter().find(|row| {
-                        fields.iter().all(|(name, kind, value)| {
-                            row.data
-                                .get(name)
-                                .filter(|held| !held.is_null())
-                                .is_some_and(|held| {
-                                    filter::compare(kind, held, value) == Some(Ordering::Equal)
-                                })
-                        })
-                    })
-                }
-                Reading::Queries => {
-                    let Some(rows) = reads.queried(StoreRead::Holders {
-                        type_name: type_name.to_owned(),
-                        values: fields
-                            .iter()
-                            .map(|(name, _, value)| (name.clone(), value.clone()))
-                            .collect(),
-                        predicate: None,
-                        row: Map::new(),
-                        reader: reader.clone(),
-                    }) else {
-                        return Ok(take(reads).wait());
-                    };
-                    rows.first()
-                }
-            },
+        let Some(found) = self.holder(model, &by, reader.as_ref(), reads) else {
+            return Ok(take(reads).wait());
         };
-        let found = found.filter(|row| audience::reads(model, row, reader.as_ref()));
         let row = found.ok_or_else(|| {
             let shown: Vec<String> = key
                 .iter()
@@ -1173,6 +1211,90 @@ impl<'a> Handler<'a> {
             with_view(filter::render(model, row), view),
             Vec::new(),
         ))
+    }
+
+    /// The row that holds a unique key's values and the caller may read;
+    /// the outer `None` while the store has not answered.
+    fn holder<'r>(
+        &self,
+        model: &Model,
+        by: &LookupBy,
+        reader: Option<&Reader>,
+        reads: &mut Reads<'r>,
+    ) -> Option<Option<&'r StoredRow>> {
+        let type_name = model.name.as_str();
+        let found: Option<&StoredRow> = match by {
+            LookupBy::Id(id) => reads.row(type_name, id)?,
+            LookupBy::Fields(fields) => match self.reading {
+                Reading::Rows => {
+                    let rows = reads.rows(type_name)?;
+                    rows.iter().find(|row| {
+                        fields.iter().all(|(name, kind, value)| {
+                            row.data
+                                .get(name)
+                                .filter(|held| !held.is_null())
+                                .is_some_and(|held| {
+                                    filter::compare(kind, held, value) == Some(Ordering::Equal)
+                                })
+                        })
+                    })
+                }
+                Reading::Queries => {
+                    let rows = reads.queried(StoreRead::Holders {
+                        type_name: type_name.to_owned(),
+                        values: fields
+                            .iter()
+                            .map(|(name, _, value)| (name.clone(), value.clone()))
+                            .collect(),
+                        predicate: None,
+                        row: Map::new(),
+                        reader: reader.cloned(),
+                    })?;
+                    rows.first()
+                }
+            },
+        };
+        Some(found.filter(|row| audience::reads(model, row, reader)))
+    }
+
+    /// Updates the row that holds a unique key's values, and creates one
+    /// that does when there is none (#1315). A row that holds them and that
+    /// the caller may not read is none to it, and its create then meets the
+    /// row's unique key as any create does.
+    fn upsert(
+        &self,
+        type_name: &str,
+        key: &Map<String, Value>,
+        data: &Map<String, Value>,
+        params: &Map<String, Value>,
+        context: &Context,
+        reads: &mut Reads<'_>,
+    ) -> Result<HandlerStep, Refusal> {
+        let Some(live) = self.live(reads)? else {
+            return Ok(take(reads).wait());
+        };
+        let model = live.model(type_name)?;
+        let by = lookup_key(model, key)?;
+        if let Some(name) = key.keys().find(|name| data.contains_key(*name)) {
+            return Err(Refusal::invalid_argument(format!(
+                "upsert of {type_name}: {name} is given by the key, and data names it again"
+            )));
+        }
+        let reader = live.reader(&context.caller);
+        let Some(found) = self.holder(model, &by, reader.as_ref(), reads) else {
+            return Ok(take(reads).wait());
+        };
+        match found {
+            Some(row) => {
+                let id = row.id.clone();
+                self.update(type_name, &id, data, &Map::new(), None, context, reads)
+            }
+            None => {
+                let mut whole = key.clone();
+                whole.extend(data.clone());
+                self.create(type_name, &whole, params, context, reads)
+            }
+        }
     }
 
     /// The key a create writes: the one its data names, in its stored form,
@@ -2319,18 +2441,39 @@ impl<'a> Handler<'a> {
             key: id.to_owned(),
             change: change.clone(),
         };
-        let step = self.run_core(&live, model, action, &Map::new(), &context, reads, |_| {
-            Value::Null
-        })?;
+        let step = self.run_core(
+            &live,
+            model,
+            action,
+            &Map::new(),
+            &context,
+            reads,
+            |changed| changed.changes.result.clone(),
+        )?;
         Ok(match step {
             HandlerStep::Done(Done { response, mut unit }) => {
-                // A change refused is spent as a message gone dead, as the
-                // reference host takes it off.
-                if response.is_err() {
-                    unit.writes.clear();
+                match &response {
+                    // What the command left of a change that concerns more
+                    // rows than one command judges goes back on the queue,
+                    // behind the messages that wait there (#1315).
+                    Ok(result) => {
+                        if let Some(rest) = change.rest(result) {
+                            unit.writes.push(StoreWrite::Change {
+                                type_name: type_name.to_owned(),
+                                id: id.to_owned(),
+                                change: rest,
+                            });
+                        }
+                    }
+                    // A change refused is spent as a message gone dead, as
+                    // the reference host takes it off.
+                    Err(_) => unit.writes.clear(),
                 }
                 unit.writes.extend(dequeue);
-                HandlerStep::Done(Done { response, unit })
+                HandlerStep::Done(Done {
+                    response: response.map(|_| Value::Null),
+                    unit,
+                })
             }
             other => other,
         })
@@ -2748,12 +2891,8 @@ fn held<'r>(
     reader: Option<&Reader>,
     need: &Need,
 ) -> Result<&'r StoredRow, Refusal> {
-    let row = row.ok_or_else(|| not_found(&model.name, id))?;
-    match audience::reach(model, &row.data, reader, need) {
-        Reach::Held => Ok(row),
-        Reach::Lacks(level) => Err(audience::lacks(&model.name, id, &level)),
-        Reach::Hidden => Err(not_found(&model.name, id)),
-    }
+    row.ok_or_else(|| not_found(&model.name, id))
+        .and_then(|row| audience::hold(model, row, reader, need).map(|()| row))
 }
 
 // holds is how a command's reads are held to its caller; none when no live
@@ -2849,7 +2988,7 @@ fn taken(
     }
 }
 
-fn not_found(type_name: &str, id: &str) -> Refusal {
+pub(crate) fn not_found(type_name: &str, id: &str) -> Refusal {
     Refusal::not_found(format!("{type_name} {id} does not exist"))
 }
 

@@ -13,6 +13,10 @@ default = []
 # Opt-in Cranelift JIT acceleration for development-mode validation and list
 # filter evaluation on native hosts.
 jit = ["superschematic-rules-handler/jit", "superschematic-rules-runtime?/jit"]
+# The evaluator a host runs Formulas' sources with (#1314), handed on as
+# rules_dev::formulas: Dev::with_formulas takes one, or any other
+# FormulaRunner without this feature.
+formulas = ["dep:superschematic-formulas", "superschematic-rules-runtime?/formulas"]
 # PgStore: the development layout in a schema of a Postgres database, and
 # with the server feature a move of one to a Postgres runtime database.
 postgres = ["dep:postgres", "dep:superschematic-engine-pg", "superschematic-rules-runtime?/postgres"]
@@ -36,6 +40,8 @@ serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve
 superschematic-rules = { path = "../rules" }
 superschematic-rules-behaviors = { path = "../rules-behaviors" }
 superschematic-rules-handler = { path = "../rules-handler" }
+# QuickJS in a WebAssembly sandbox, the engine of the TypeScript hosts.
+superschematic-formulas = { path = "../formulas", optional = true }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 # The store in a Postgres schema, through the synchronous client the
 # engine's storage uses; off by default.

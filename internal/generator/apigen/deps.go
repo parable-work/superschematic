@@ -23,6 +23,10 @@ import (
 // database, a Go SDK client per API it calls, and a bucket per bucket it
 // lists (D54).
 type DepsInfo struct {
+	// Importers are the plan, the queue and the buckets of the API's
+	// @importer classes (#820); nil for an API with none.
+	Importers *DepsImporters
+
 	// Database is the DB service whose ORM Deps.DB is: the API's authDb,
 	// or its one DB-kind dependency. Empty when the API has neither.
 	Database string

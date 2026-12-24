@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::changes::RowChange;
+use crate::changes::{RowChange, RowImage};
 use crate::context::{ConfigCx, Cx, View};
 use crate::core::Core;
 use crate::reads::{LockKey, ReadRequest, Row, SubRow};
@@ -997,13 +997,64 @@ pub enum Heard<'a> {
         link: &'a str,
         change: &'a RowChange,
     },
+    /// A write of a row of `type_name` by its key, which concerns the row
+    /// the hook runs on, as the use said ([`Behavior::concerns`]).
+    Matched {
+        type_name: &'a str,
+        key: &'a str,
+        change: &'a RowChange,
+    },
 }
+
+/// A write a use is asked which of its type's rows it concerns
+/// ([`Behavior::concerns`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Written<'a> {
+    /// The type of the row written.
+    pub type_name: &'a str,
+    /// The row's key.
+    pub key: &'a str,
+    /// What the write did, with the row before and after it.
+    pub change: &'a RowChange,
+    /// The row as it is now, which may be past the write; `None` for a row
+    /// that is gone.
+    pub now: Option<&'a RowImage>,
+}
+
+impl<'a> Written<'a> {
+    /// The row before the write, after it and as it is now, each that is
+    /// there.
+    pub fn images(&self) -> impl Iterator<Item = &'a RowImage> {
+        [
+            self.change.before.as_ref(),
+            self.change.after.as_ref(),
+            self.now,
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
+/// The rows of a use's type a write concerns, a page of them: at most
+/// [`CONCERNED_PAGE`] keys, and the cursor the next page is asked with,
+/// `None` on the last.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Concerned {
+    pub keys: Vec<String>,
+    pub next: Option<String>,
+}
+
+/// The most rows one change command judges among those a write concerns:
+/// the rest are a next command's ([`crate::RowChange::resume`]).
+pub const CONCERNED_PAGE: usize = 100;
 
 impl<'a> Heard<'a> {
     /// The write heard.
     pub fn change(&self) -> &'a RowChange {
         match self {
-            Heard::Own { change } | Heard::Linked { change, .. } => change,
+            Heard::Own { change }
+            | Heard::Linked { change, .. }
+            | Heard::Matched { change, .. } => change,
         }
     }
 }
@@ -1264,10 +1315,36 @@ pub trait Behavior: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// The types whose rows' writes the use hears on the rows of its own
+    /// type they concern ([`Behavior::concerns`]), which no relation leads
+    /// to: a Formulas lookup's type, and the use's own for the row before
+    /// (#1315). None by default.
+    fn hears(&self, type_name: &str, config: &Self::Config) -> Vec<String> {
+        let _ = (type_name, config);
+        Vec::new()
+    }
+
+    /// The rows of the use's type a write of a type it hears
+    /// ([`Behavior::hears`]) concerns, a page of them after a cursor an
+    /// earlier page gave. The view is of the table as a whole. The hook
+    /// [`Behavior::heard`] then runs on each row there is. The same write
+    /// and answers give the same pages. None by default.
+    fn concerns(
+        &self,
+        view: &View<'_, Self::Config>,
+        written: &Written<'_>,
+        after: Option<&str>,
+    ) -> Hook<Concerned> {
+        let _ = (view, written, after);
+        Ok(Concerned::default())
+    }
+
     /// Runs when the outbox hands the core a write the use hears: of its
     /// own row, for a behavior whose declaration hears changes, on the row
-    /// as it is now; or of a row of a type it listens to
-    /// ([`Behavior::listens`]), on the row the relation holds the key of.
+    /// as it is now; of a row of a type it listens to
+    /// ([`Behavior::listens`]), on the row the relation holds the key of;
+    /// or of a row of a type it hears ([`Behavior::hears`]), on each row it
+    /// said the write concerns.
     /// When it writes that row, the core holds the write to the version it
     /// read and runs the row's after-change hooks ([`Change::Heard`]).
     /// Nothing by default.

@@ -1,15 +1,27 @@
 {
   "name": "Formulas",
-  "description": "Own fields a function computes from other own fields of the row, formula fields among them, from fields of the rows its to-one relations reach, and from sets of the rows that point at it. The core runs no function: it hashes each field's function name or source, revision, output and inputs, holds the field stale while that hash differs from the one it was settled under, and takes the values a host computed through settle. A field that reads another formula field awaits it, the fields are kept in dependency order, and a cycle refuses the config. A value is written with the operation's update(), so the type's validation and every guard judge it; a caller's write of a formula field, and another behavior's, is refused, unless the field is overridable: the write then holds, recorded with who wrote it and when, until recompute gives the field back to its function. A function that fails settles its field with no value and an error, and so does every field that reads it.",
+  "description": "Own fields a function computes from other own fields of the row, formula fields among them, from fields of the rows its to-one relations reach, of a row a lookup finds by a unique key and of the row before it in an Ordered field's order, and from sets of the rows that point at it. The core runs no function: it hashes each field's function name or source, revision, output and inputs, holds the field stale while that hash differs from the one it was settled under, and takes the values a host computed through settle. A field that reads another formula field awaits it, the fields are kept in dependency order, and a cycle refuses the config. A value is written with the operation's update(), so the type's validation and every guard judge it; a caller's write of a formula field, and another behavior's, is refused, unless the field is overridable: the write then holds, recorded with who wrote it and when, until recompute gives the field back to its function. A function that fails settles its field with no value and an error, and so does every field that reads it.",
   "configSchema": {
     "additionalProperties": false,
     "properties": {
+      "before": {
+        "additionalProperties": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "description": "The rows before this one a formula reads, by name: each the own field that carries Ordered, in whose order and group the row before is.",
+        "maxProperties": 4,
+        "propertyNames": {
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+        },
+        "type": "object"
+      },
       "fields": {
         "additionalProperties": {
           "additionalProperties": false,
           "properties": {
             "from": {
-              "description": "What the function reads, never the field itself: own top-level fields, other formula fields among them; a field of a row a path of to-one relations reaches (customer.tier); and a set of the config, by its name.",
+              "description": "What the function reads, never the field itself: own top-level fields, other formula fields among them; a field of a row a path of to-one relations reaches (customer.tier); a set of the config, by its name; and a field of a lookup's instance or of the row before, by the name the config gives it (price.unit, previous.balance).",
               "items": {
                 "minLength": 1,
                 "type": "string"
@@ -56,6 +68,39 @@
         },
         "type": "object"
       },
+      "lookups": {
+        "additionalProperties": {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "additionalProperties": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "description": "The fields of one unique key of that schema, each with the own field that holds its value; a formula field holds none.",
+              "maxProperties": 8,
+              "minProperties": 1,
+              "type": "object"
+            },
+            "schema": {
+              "description": "The schema the instance is of.",
+              "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "schema",
+            "key"
+          ],
+          "type": "object"
+        },
+        "description": "The lookups a formula reads, by name: the one instance of another schema whose unique key holds what fields of this instance hold.",
+        "maxProperties": 16,
+        "propertyNames": {
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+        },
+        "type": "object"
+      },
       "permission": {
         "description": "The permission a caller needs to read what is pending and to settle.",
         "minLength": 1,
@@ -94,6 +139,131 @@
               "description": "That schema's to-one relation to this type, by its name.",
               "minLength": 1,
               "type": "string"
+            },
+            "or": {
+              "description": "Conditions of which an instance meets one to be in the set, beside its where when it has one: each as where is.",
+              "items": {
+                "additionalProperties": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "minProperties": 1,
+                      "properties": {
+                        "eq": {
+                          "description": "The field has a value equal to this one; numbers compare by value.",
+                          "oneOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "boolean"
+                            }
+                          ]
+                        },
+                        "gt": {
+                          "description": "The field has a value after this one: numbers by value, strings by code point.",
+                          "oneOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            }
+                          ]
+                        },
+                        "gte": {
+                          "description": "The field has a value equal to this one or after it.",
+                          "oneOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            }
+                          ]
+                        },
+                        "in": {
+                          "description": "The field has a value equal to one of these; an empty list filters nothing.",
+                          "items": {
+                            "oneOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "boolean"
+                              }
+                            ]
+                          },
+                          "maxItems": 64,
+                          "type": "array"
+                        },
+                        "isNull": {
+                          "description": "The field has no value (true), or has one (false).",
+                          "type": "boolean"
+                        },
+                        "lt": {
+                          "description": "The field has a value before this one: numbers by value, strings by code point.",
+                          "oneOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            }
+                          ]
+                        },
+                        "lte": {
+                          "description": "The field has a value equal to this one or before it.",
+                          "oneOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            }
+                          ]
+                        },
+                        "ne": {
+                          "description": "The field has no value equal to this one: a field with no value passes.",
+                          "oneOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "boolean"
+                            }
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                },
+                "maxProperties": 8,
+                "minProperties": 1,
+                "type": "object"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "type": "array"
             },
             "schema": {
               "description": "The schema whose instances point at this type's.",
@@ -215,7 +385,7 @@
                   }
                 ]
               },
-              "description": "What an instance holds to be in the set, by own field: the value the field equals, or the tests of the field, every one of which it passes; every instance that points here when absent.",
+              "description": "What an instance holds to be in the set; every instance that points here when absent.",
               "maxProperties": 8,
               "minProperties": 1,
               "type": "object"
@@ -250,7 +420,7 @@
   "fields": [
     {
       "name": "settled",
-      "description": "What each formula field was last settled under, by field: { hash, at }, and error: { class?, message, input? } when its function failed. A field a caller wrote over its function holds { overridden: { by, at } } instead.",
+      "description": "What each formula field was last settled under, by field: { hash, at }, error: { class?, message, input? } when its function failed, and of, the hash of the formula, when a formula reads the field on the row before. A field a caller wrote over its function holds { overridden: { by, at } } instead.",
       "type": "Generic.JSON"
     },
     {
@@ -298,14 +468,14 @@
               "additionalProperties": false,
               "properties": {
                 "awaits": {
-                  "description": "The formula fields among its inputs that are stale too, and listed before it.",
+                  "description": "The formula fields among its inputs that are stale too, and listed before it, and those of the row before that are not settled there yet, which no value of this row gives: the field is settled once they are.",
                   "items": {
                     "type": "string"
                   },
                   "type": "array"
                 },
                 "failed": {
-                  "description": "The inputs that give it no value: the formula fields whose function failed, and the sets with more instances than a formula reads.",
+                  "description": "The inputs that give it no value: the formula fields whose function failed, on this row or the row before, and the sets with more instances than a formula reads.",
                   "items": {
                     "type": "string"
                   },
@@ -319,7 +489,7 @@
                   "type": "string"
                 },
                 "inputs": {
-                  "description": "The inputs that hold a value, by the name from gives each: a field's name, a path, a set's name. An input named in awaits holds the value it had before; the caller replaces it with the one it computes.",
+                  "description": "The inputs that hold a value, by the name from gives each: a field's name, a path, a set's name, a field of a lookup or of the row before. An input named in awaits holds the value it had before; the caller replaces it with the one it computes.",
                   "type": "object"
                 },
                 "output": {
@@ -511,7 +681,7 @@
     },
     {
       "name": "staleFormulas",
-      "description": "Lists the rows that hold a stale formula field, in key order, each as pending answers it. A write of a row a path reaches flags no row, so with a path in the config it reads every row. Needs the config's permission.",
+      "description": "Lists the rows that hold a stale formula field that can be settled, in key order, each as pending answers it: a row that only waits for the row before is not listed. A write of a row a path reaches flags no row, so with a path in the config it reads every row. Needs the config's permission.",
       "paramsSchema": {
         "additionalProperties": false,
         "properties": {
@@ -550,14 +720,14 @@
                     "additionalProperties": false,
                     "properties": {
                       "awaits": {
-                        "description": "The formula fields among its inputs that are stale too, and listed before it.",
+                        "description": "The formula fields among its inputs that are stale too, and listed before it, and those of the row before that are not settled there yet, which no value of this row gives: the field is settled once they are.",
                         "items": {
                           "type": "string"
                         },
                         "type": "array"
                       },
                       "failed": {
-                        "description": "The inputs that give it no value: the formula fields whose function failed, and the sets with more instances than a formula reads.",
+                        "description": "The inputs that give it no value: the formula fields whose function failed, on this row or the row before, and the sets with more instances than a formula reads.",
                         "items": {
                           "type": "string"
                         },
@@ -571,7 +741,7 @@
                         "type": "string"
                       },
                       "inputs": {
-                        "description": "The inputs that hold a value, by the name from gives each: a field's name, a path, a set's name. An input named in awaits holds the value it had before; the caller replaces it with the one it computes.",
+                        "description": "The inputs that hold a value, by the name from gives each: a field's name, a path, a set's name, a field of a lookup or of the row before. An input named in awaits holds the value it had before; the caller replaces it with the one it computes.",
                         "type": "object"
                       },
                       "output": {

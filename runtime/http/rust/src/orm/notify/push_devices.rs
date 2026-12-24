@@ -7,7 +7,7 @@ use aws_lc_rs::rand::SecureRandom as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::super::store::PgClient;
+use super::super::store::{in_task_tenant, Db, PgClient};
 use super::super::{FindOptions, OrderBy, Values};
 use super::notifier::{
     at_text, eq, key, new_id, none, number, obj, ordered, refused, string, text, wire_state,
@@ -124,13 +124,12 @@ impl Notifier {
         let Some(trust) = &self.inner.parts.trust else {
             return Ok(());
         };
-        let client = self.store().client().await?;
         let filter = obj(json!({ "channelKind": eq(channel.kind.as_str()) }));
-        let row = self
-            .sys(client.db())?
+        let row = in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
             .table(trust)?
             .find_one(Some(&filter), &FindOptions::default())
-            .await?;
+            .await?);
         if row.is_some() {
             return Err(refused(format!(
                 "wake channel {:?} cannot be listed as a reply-capable channel in ChannelTrust (#932)",
@@ -166,11 +165,25 @@ impl Notifier {
             upd.insert("revokedAt".to_owned(), at_text(self.now()));
             upd.insert("revokedReason".to_owned(), json!("failures"));
         }
-        let client = self.store().client().await?;
-        self.sys(client.db())?
+        in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
             .table(devices_table)?
             .update_one(&key(dev_id), &upd, &none())
-            .await?;
+            .await?);
+        Ok(())
+    }
+
+    async fn update_device(
+        &self,
+        devices_table: &str,
+        id: &str,
+        update: Values,
+    ) -> Result<(), NotifierError> {
+        in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
+            .table(devices_table)?
+            .update_one(&key(id), &update, &none())
+            .await?);
         Ok(())
     }
 
@@ -202,18 +215,15 @@ impl Notifier {
         };
         match channel.adapter.send_wake(&wake).await {
             Ok(result) if result.token_invalid => {
-                let client = self.store().client().await?;
-                self.sys(client.db())?
-                    .table(devices_table)?
-                    .update_one(
-                        &key(&dev_id),
-                        &obj(json!({
-                            "revokedAt": at_text(self.now()),
-                            "revokedReason": "tokenInvalid",
-                        })),
-                        &none(),
-                    )
-                    .await?;
+                self.update_device(
+                    devices_table,
+                    &dev_id,
+                    obj(json!({
+                        "revokedAt": at_text(self.now()),
+                        "revokedReason": "tokenInvalid",
+                    })),
+                )
+                .await?;
                 Ok(Err("push device token invalid".to_owned()))
             }
             Ok(result) if result.state == DeliveryState::Failed => {
@@ -227,15 +237,12 @@ impl Notifier {
             }
             Ok(result) => {
                 if number(device, "failedDeliveries") > 0 {
-                    let client = self.store().client().await?;
-                    self.sys(client.db())?
-                        .table(devices_table)?
-                        .update_one(
-                            &key(&dev_id),
-                            &obj(json!({ "failedDeliveries": 0 })),
-                            &none(),
-                        )
-                        .await?;
+                    self.update_device(
+                        devices_table,
+                        &dev_id,
+                        obj(json!({ "failedDeliveries": 0 })),
+                    )
+                    .await?;
                 }
                 Ok(Ok((result.provider_message_id, wire_state(result.state))))
             }
@@ -266,16 +273,9 @@ impl Notifier {
         if urgency == "urgent" {
             return Ok(false);
         }
-        let client = self.store().client().await?;
-        let pref = self
-            .preference_of(
-                client.db(),
-                recipient,
-                &string(notice, "eventKind"),
-                &urgency,
-            )
-            .await?;
-        drop(client);
+        let pref = in_task_tenant!(self.store(), |db, _tenant| self
+            .preference_of(db, recipient, &string(notice, "eventKind"), &urgency)
+            .await?);
         let delay = quiet_delay_at(
             self.now(),
             &pref.time_zone,
@@ -303,13 +303,12 @@ impl Notifier {
         if self.inner.zero_metadata_wake {
             return Ok(None);
         }
-        let client = self.store().client().await?;
         let filter = obj(json!({
             "recipient": eq(recipient.id.as_str()),
             "state": eq("unread"),
         }));
-        let unread = self
-            .sys(client.db())?
+        let unread = in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
             .table(&self.inner.parts.inbox)?
             .find_many(
                 Some(&filter),
@@ -319,8 +318,8 @@ impl Notifier {
                     ..FindOptions::default()
                 },
             )
-            .await?
-            .rows;
+            .await?)
+        .rows;
         Ok(Some(u32::try_from(unread.len()).unwrap_or(u32::MAX)))
     }
 
@@ -354,16 +353,16 @@ impl Notifier {
         }
         let cap = u32::try_from(self.inner.push_device_cap).unwrap_or(20);
         let devices = {
-            let client = self.store().client().await?;
             let filter = obj(json!({
                 "principal": eq(recipient.id.as_str()),
                 "revokedAt": { "isNull": true },
             }));
-            self.sys(client.db())?
+            in_task_tenant!(self.store(), |db, _tenant| self
+                .sys(db)?
                 .table(devices_table)?
                 .find_many(Some(&filter), &ordered(cap, OrderBy::desc("lastSeenAt")))
-                .await?
-                .rows
+                .await?)
+            .rows
         };
         if devices.is_empty() {
             return self
@@ -437,24 +436,36 @@ impl Notifier {
         recipient: &RecipientRef,
         input: RegisterPushDevice,
     ) -> Result<PushDeviceRegistration, NotifierError> {
-        let devices_table = self.push_devices_table()?.to_owned();
+        self.push_devices_table()?;
         let Some(platform) = PushPlatform::parse(&input.platform) else {
             return Err(refused(format!(
                 "platform must be one of apns, fcm, webpush; got {:?}",
                 input.platform
             )));
         };
-        let token = input.device_token.trim().to_owned();
-        if token.is_empty() {
+        if input.device_token.trim().is_empty() {
             return Err(refused("deviceToken is required"));
         }
-        let token_hash = sha256_hex(&token);
+        // One transaction where the devices are a tenant's (#923).
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .register_on(db, recipient, &input, platform)
+            .await?))
+    }
+
+    async fn register_on<C: PgClient>(
+        &self,
+        client: Db<'_, C>,
+        recipient: &RecipientRef,
+        input: &RegisterPushDevice,
+        platform: PushPlatform,
+    ) -> Result<PushDeviceRegistration, NotifierError> {
+        let devices_table = self.push_devices_table()?;
+        let token = input.device_token.trim();
+        let token_hash = sha256_hex(token);
         let at = at_text(self.now());
         let at_str = at.as_str().unwrap_or_default().to_owned();
-        let client = self.store().client().await?;
-        let db = client.db();
-        let repos = self.sys(db)?;
-        let table = repos.table(&devices_table)?;
+        let repos = self.sys(client)?;
+        let table = repos.table(devices_table)?;
 
         // 1. Rotate an existing device in place when its wakeCapability is presented.
         if let Some(cap_token) = input
@@ -507,10 +518,10 @@ impl Notifier {
                     "lastSeenAt": at,
                     "failedDeliveries": 0,
                 }));
-                if let Some(att) = input.key_attestation {
+                if let Some(att) = input.key_attestation.clone() {
                     upd.insert("keyAttestation".to_owned(), att);
                 }
-                if let Some(session) = input.session {
+                if let Some(session) = &input.session {
                     upd.insert("session".to_owned(), json!(session));
                 }
                 let updated = table.update_one(&key(&existing_id), &upd, &none()).await?;
@@ -564,10 +575,10 @@ impl Notifier {
                 "lastSeenAt": at,
                 "failedDeliveries": 0,
             }));
-            if let Some(att) = input.key_attestation {
+            if let Some(att) = input.key_attestation.clone() {
                 upd.insert("keyAttestation".to_owned(), att);
             }
-            if let Some(session) = input.session {
+            if let Some(session) = &input.session {
                 upd.insert("session".to_owned(), json!(session));
             }
             let updated = table.update_one(&key(&existing_id), &upd, &none()).await?;
@@ -589,8 +600,8 @@ impl Notifier {
                 "deviceToken": token,
                 "deviceTokenHash": token_hash,
                 "wakeCapabilityHash": sha256_hex(&wake_cap),
-                "keyAttestation": input.key_attestation.unwrap_or(Value::Null),
-                "session": input.session.map(Value::String).unwrap_or(Value::Null),
+                "keyAttestation": input.key_attestation.clone().unwrap_or(Value::Null),
+                "session": input.session,
                 "lastSeenAt": at,
                 "failedDeliveries": 0,
                 "createdAt": at,
@@ -648,31 +659,28 @@ impl Notifier {
         reason: Option<&str>,
     ) -> Result<(), NotifierError> {
         let devices_table = self.push_devices_table()?.to_owned();
-        let client = self.store().client().await?;
-        let repos = self.sys(client.db())?;
-        let table = repos.table(&devices_table)?;
         let filter = obj(json!({ "id": eq(id) }));
-        let Some(device) = table
-            .find_one(Some(&filter), &FindOptions::default())
-            .await?
-        else {
-            return Err(refused("no such push device of the caller"));
-        };
-        if same_id(&string(&device, "principal")) != same_id(&recipient.id) {
-            return Err(refused("no such push device of the caller"));
-        }
-        if device.get("revokedAt").is_none_or(Value::is_null) {
-            table
-                .update_one(
-                    &key(&string(&device, "id")),
-                    &obj(json!({
-                        "revokedAt": at_text(self.now()),
-                        "revokedReason": reason.unwrap_or("user"),
-                    })),
-                    &none(),
-                )
-                .await?;
-        }
+        in_task_tenant!(self.store(), |db, _tenant| {
+            let repos = self.sys(db)?;
+            let table = repos.table(&devices_table)?;
+            let device = table
+                .find_one(Some(&filter), &FindOptions::default())
+                .await?
+                .filter(|device| same_id(&string(device, "principal")) == same_id(&recipient.id))
+                .ok_or_else(|| refused("no such push device of the caller"))?;
+            if device.get("revokedAt").is_none_or(Value::is_null) {
+                table
+                    .update_one(
+                        &key(&string(&device, "id")),
+                        &obj(json!({
+                            "revokedAt": at_text(self.now()),
+                            "revokedReason": reason.unwrap_or("user"),
+                        })),
+                        &none(),
+                    )
+                    .await?;
+            }
+        });
         Ok(())
     }
 
@@ -681,41 +689,14 @@ impl Notifier {
         &self,
         session_id: &str,
     ) -> Result<usize, NotifierError> {
-        let Some(devices_table) = self.inner.parts.push_devices.as_deref() else {
-            return Ok(0);
-        };
         if session_id.is_empty() {
             return Ok(0);
         }
-        let client = self.store().client().await?;
-        let repos = self.sys(client.db())?;
-        let table = repos.table(devices_table)?;
         let filter = obj(json!({
             "session": eq(session_id),
             "revokedAt": { "isNull": true },
         }));
-        let active = table
-            .find_many(
-                Some(&filter),
-                &FindOptions {
-                    limit: Some(1000),
-                    skip_count: true,
-                    ..FindOptions::default()
-                },
-            )
-            .await?
-            .rows;
-        let at = at_text(self.now());
-        for row in &active {
-            table
-                .update_one(
-                    &key(&string(row, "id")),
-                    &obj(json!({ "revokedAt": at, "revokedReason": "signout" })),
-                    &none(),
-                )
-                .await?;
-        }
-        Ok(active.len())
+        self.sign_out_devices(&filter, None).await
     }
 
     /// Revokes all active push devices of `principal_id`, keeping those bound
@@ -725,48 +706,58 @@ impl Notifier {
         principal_id: &str,
         keep_session_id: Option<&str>,
     ) -> Result<usize, NotifierError> {
-        let Some(devices_table) = self.inner.parts.push_devices.as_deref() else {
-            return Ok(0);
-        };
         if principal_id.is_empty() {
             return Ok(0);
         }
-        let client = self.store().client().await?;
-        let repos = self.sys(client.db())?;
-        let table = repos.table(devices_table)?;
         let filter = obj(json!({
             "principal": eq(principal_id),
             "revokedAt": { "isNull": true },
         }));
-        let active = table
-            .find_many(
-                Some(&filter),
-                &FindOptions {
-                    limit: Some(1000),
-                    skip_count: true,
-                    ..FindOptions::default()
-                },
-            )
-            .await?
-            .rows;
+        self.sign_out_devices(&filter, keep_session_id.filter(|keep| !keep.is_empty()))
+            .await
+    }
+
+    /// Revokes the devices `filter` finds as signed out, but those of the
+    /// session `keep`, and answers how many.
+    async fn sign_out_devices(
+        &self,
+        filter: &Values,
+        keep: Option<&str>,
+    ) -> Result<usize, NotifierError> {
+        let Some(devices_table) = self.inner.parts.push_devices.as_deref() else {
+            return Ok(0);
+        };
         let at = at_text(self.now());
-        let mut revoked = 0usize;
-        for row in &active {
-            if let Some(keep) = keep_session_id {
-                if !keep.is_empty() && text(row, "session") == Some(keep) {
+        Ok(in_task_tenant!(self.store(), |db, _tenant| {
+            let repos = self.sys(db)?;
+            let table = repos.table(devices_table)?;
+            let active = table
+                .find_many(
+                    Some(filter),
+                    &FindOptions {
+                        limit: Some(1000),
+                        skip_count: true,
+                        ..FindOptions::default()
+                    },
+                )
+                .await?
+                .rows;
+            let mut revoked = 0usize;
+            for row in &active {
+                if keep.is_some() && text(row, "session") == keep {
                     continue;
                 }
+                table
+                    .update_one(
+                        &key(&string(row, "id")),
+                        &obj(json!({ "revokedAt": at, "revokedReason": "signout" })),
+                        &none(),
+                    )
+                    .await?;
+                revoked += 1;
             }
-            table
-                .update_one(
-                    &key(&string(row, "id")),
-                    &obj(json!({ "revokedAt": at, "revokedReason": "signout" })),
-                    &none(),
-                )
-                .await?;
-            revoked += 1;
-        }
-        Ok(revoked)
+            revoked
+        }))
     }
 
     /// Cursor-based inbox pull invoked by a woken client (#932), re-verifying
@@ -794,14 +785,13 @@ impl Notifier {
         let mut last_ref = cursor_ref;
         let mut has_more = false;
         let batch_size = (limit * 2).clamp(50, 200);
-        let client = self.store().client().await?;
         while notices.len() < limit {
             let filter = obj(json!({
                 "recipient": eq(recipient.id.as_str()),
                 "reference": { "gt": last_ref },
             }));
-            let batch = self
-                .sys(client.db())?
+            let batch = in_task_tenant!(self.store(), |db, _tenant| self
+                .sys(db)?
                 .table(&self.inner.parts.inbox)?
                 .find_many(
                     Some(&filter),
@@ -811,7 +801,7 @@ impl Notifier {
                     ),
                 )
                 .await?
-                .rows;
+                .rows);
             if batch.is_empty() {
                 break;
             }
@@ -822,9 +812,9 @@ impl Notifier {
                     text(&candidate, "subjectTable"),
                     text(&candidate, "subjectKey"),
                 ) {
-                    if !self
-                        .reads_as(client.db(), &principal, Some(table), Some(subject))
-                        .await?
+                    if !in_task_tenant!(self.store(), |db, _tenant| self
+                        .reads_as(db, &principal, Some(table), Some(subject))
+                        .await?)
                     {
                         last_ref = ref_num;
                         continue;
@@ -850,7 +840,7 @@ impl Notifier {
 
     pub(super) async fn reads_as<C: PgClient>(
         &self,
-        client: super::super::store::Db<'_, C>,
+        client: Db<'_, C>,
         principal: &Principal,
         table: Option<&str>,
         key_val: Option<&str>,

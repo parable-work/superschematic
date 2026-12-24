@@ -47,7 +47,7 @@ fn line_doc(behaviors: Value) -> Value {
             {"name": "kind", "typeRef": {"name": "string"}},
             {"name": "amount", "typeRef": {"name": "number"}},
             {"name": "billable", "typeRef": {"name": "boolean"}},
-            {"name": "shipBy", "typeRef": {"name": "Temporal.Date"}},
+            {"name": "extra", "typeRef": {"name": "Generic.JSON"}},
             {"name": "token", "typeRef": {"name": "string"}, "secret": true},
             {"name": "tags", "typeRef": {"name": "string", "isArray": true}}
         ],
@@ -342,16 +342,16 @@ fn a_publish_holds_what_the_formulas_read_on_other_types() {
             set(json!({"schema": "Line", "link": "order", "fields": ["token"]})),
             "sets: lines reads Line's token, which is secret: a secret is in no operation's result",
         ),
-        // A where's field holds a string, a number or a boolean, and a
-        // test that orders is of a number or a string field and an operand
-        // of its kind (#1315).
+        // A where's field holds a string, a number, a boolean, a date or a
+        // date-time, and a test that orders is of no boolean and of an
+        // operand of its field's kind (#1315).
         (
-            set(json!({"schema": "Line", "link": "order", "fold": "count", "where": {"shipBy": {"eq": "2026-01-01"}}})),
-            "sets: lines: where holds a string, a number or a boolean, and Line's shipBy holds a Temporal.Date",
+            set(json!({"schema": "Line", "link": "order", "fold": "count", "where": {"extra": {"eq": "2026-01-01"}}})),
+            "sets: lines: where holds a string, a number, a boolean, a date or a date-time, and Line's extra holds any JSON value",
         ),
         (
             set(json!({"schema": "Line", "link": "order", "fold": "count", "where": {"billable": {"gt": 1}}})),
-            "sets: lines: where's gt orders a number or a string field, and Line's billable holds a boolean",
+            "sets: lines: where's gt orders a number, a string, a date or a date-time field, and Line's billable holds a boolean",
         ),
         (
             set(json!({"schema": "Line", "link": "order", "fold": "count", "where": {"amount": {"gte": 1, "lt": "ten"}}})),

@@ -118,6 +118,49 @@ const whereNoTest: FormulaSetOn = { schema: "OrderLine", link: "order", fold: "c
 // @ts-expect-error isNull takes a boolean
 const whereIsNullText: FormulaSetOn = { schema: "OrderLine", link: "order", fold: "count", where: { note: { isNull: "yes" } } };
 
+// An or, a relation's field and the text of a date-time (#1315).
+const whereOr: FormulaSetOn = {
+  schema: "OrderLine",
+  link: "order",
+  fold: "count",
+  where: { "product.category": "tea" },
+  or: [{ billable: true }, { shipped: { gte: "2026-01-31T09:00:00Z" } }],
+};
+// @ts-expect-error or is a list of conditions
+const orOfOne: FormulaSetOn = { schema: "OrderLine", link: "order", fold: "count", or: { billable: true } };
+
+// A row of another table found by a unique key, and the row before this one
+// (#1315), each read by a field under the name the config gives it.
+export abstract class Entry
+  implements
+    Formulas<Entry, {
+      lookups: { rate: { schema: "Rate"; key: { currency: "currency" } } };
+      before: { previous: "position" };
+      fields: { balance: { from: ["previous.balance", "amount", "rate.value"]; function: "ledger.balance" } };
+      permission: "ledger.compute";
+    }>
+{
+  id: string;
+  position: number;
+  currency: string;
+  amount: number;
+  balance?: number;
+}
+
+// @ts-expect-error a lookup's key is taken from a field of the table
+const lookupOfNoField: FormulasOn<Entry, never, "rate"> = { lookups: { rate: { schema: "Rate", key: { currency: "money" } } }, fields: { balance: { from: ["rate.value"], function: "f" } }, permission: "p" };
+// @ts-expect-error a row is read by one of its fields
+const wholeRow: FormulasOn<Entry, never, "previous"> = { before: { previous: "position" }, fields: { balance: { from: ["previous"], function: "f" } }, permission: "p" };
+
+export abstract class Unlisted
+  implements
+    // @ts-expect-error rate is no lookup the config declares
+    Formulas<Unlisted, { fields: { total: { from: ["rate.value"]; function: "f" } }; permission: "p" }>
+{
+  id: string;
+  total?: number;
+}
+
 export abstract class Unread
   implements
     // @ts-expect-error a set a field reads is one the config declares

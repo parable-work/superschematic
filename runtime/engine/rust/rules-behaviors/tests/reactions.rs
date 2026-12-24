@@ -328,6 +328,7 @@ fn write(write: WriteKind, before: Option<Value>, after: Option<Value>) -> RowCh
         at: NOW,
         before: before.map(|image| serde_json::from_value(image).expect("an image")),
         after: after.map(|image| serde_json::from_value(image).expect("an image")),
+        resume: None,
     }
 }
 
