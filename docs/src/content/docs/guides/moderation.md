@@ -143,10 +143,10 @@ structural tables, and each reportable table with the settings of its
   { connection, ... })`, as the last argument of `Implementations::new`. A
   caller sees every row unless `read_target` reads the target as the caller.
 
-In Rust, where the moderation tables are `@tenantScoped`, each operation reads
-and writes the rows of the tenant the request resolved, and is refused with
-`403` when it resolved none. On Postgres the service also names the tenant to
-row-level security.
+In Go and Rust, where the moderation tables are `@tenantScoped`, each operation
+reads and writes the rows of the tenant the request resolved, and is refused
+with `403` when it resolved none. On Postgres the service also names the tenant
+to row-level security.
 
 Hierarchy guardrails refuse restricting yourself, a peer moderator, or an
 owner unless the actor holds explicit `ownerPermission`
