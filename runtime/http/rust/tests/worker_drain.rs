@@ -49,10 +49,7 @@ impl Db {
         let dir = std::env::temp_dir().join(format!(
             "worker-drain-{name}-{}-{}",
             std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("queue.sqlite");

@@ -242,10 +242,7 @@ pub mod sqlite {
             let path = std::env::temp_dir().join(format!(
                 "superschematic-audience-resolve-{}-{}.sqlite",
                 std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
+                uuid::Uuid::new_v4().simple()
             ));
             let setup = Connection::open(&path).expect("create the file");
             setup
