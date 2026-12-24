@@ -652,3 +652,54 @@ func TestE2EAbortInFencedRestoresWritesAndHTTPRoutes(t *testing.T) {
 		t.Fatalf("expected IsRootFenced=false after abort, got (%v, %v)", fenced, err)
 	}
 }
+
+// TestE2EDrainAnswersWhileTheSettleDelayRuns drains an erasure whose root
+// settles for 30 seconds: a drain answers at once in verifying, and one more
+// drain in between, which claims the work lease, does not start the wait
+// again.
+func TestE2EDrainAnswersWhileTheSettleDelayRuns(t *testing.T) {
+	db, _ := openTestPG(t)
+	ctx := context.Background()
+
+	b := bucket.NewMemory("app-uploads")
+	ms := memorystore.NewInProcess("app-cache")
+	defer func() { _ = ms.Close() }()
+	wsID, _, _, _ := seedWorkspace(t, db, b, ms, "settling")
+
+	store, err := erasure.NewPostgresStore(db, erasure.PostgresTables{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Now().UTC()
+	now := func() time.Time { return clock }
+	store.SetClock(now)
+	cfg := workspaceRootConfig(10, erasure.ApprovalOwnerAutomatic)
+	cfg.SettleDelaySeconds = 30
+	exec := erasure.NewExecutor(store, []erasure.RootConfig{cfg}, erasure.WithClock(now), erasure.WithSearchPurger(store))
+
+	reqID := uuid.NewString()
+	if _, _, err := exec.Submit(ctx, reqID, erasure.RootRef{RootType: "Workspace", RootID: wsID}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		after time.Duration
+		stage string
+	}{
+		{0, erasure.StageVerifying},
+		{20 * time.Second, erasure.StageVerifying},
+		{10 * time.Second, erasure.StageDeleted},
+	} {
+		clock = clock.Add(step.after)
+		started := time.Now()
+		res, err := exec.AdvanceAll(ctx, reqID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(started); took > 10*time.Second {
+			t.Errorf("the drain %s after the last took %s: it waited inside the call", step.after, took)
+		}
+		if waiting := step.stage == erasure.StageVerifying; res.Request.Stage != step.stage || res.WaitingSettle != waiting {
+			t.Fatalf("the drain %s after the last = stage %s, waitingSettle %v; want %s, %v", step.after, res.Request.Stage, res.WaitingSettle, step.stage, waiting)
+		}
+	}
+}

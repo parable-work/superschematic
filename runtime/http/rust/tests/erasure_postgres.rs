@@ -74,49 +74,86 @@ async fn count(pool: &Pool, from: &str) -> i64 {
     client.query_one(&sql, &[]).await.unwrap().get(0)
 }
 
-#[tokio::test]
-async fn the_postgres_store_leases_fences_and_purges() {
-    let Some(url) = std::env::var(URL_ENV).ok().filter(|url| !url.is_empty()) else {
-        eprintln!("skipped: {URL_ENV} is unset");
-        return;
-    };
-    let schema = format!("erasure_{}", uuid::Uuid::new_v4().simple());
-    let mut config: tokio_postgres::Config = url.parse().unwrap();
-    config.options(format!("-c search_path={schema}"));
-    let manager = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
-    let pool = Pool::builder(manager).max_size(4).build().unwrap();
-    let execute = |sql: String| {
-        let pool = pool.clone();
-        async move { pool.get().await.unwrap().batch_execute(&sql).await }
-    };
-    execute(format!("CREATE SCHEMA {schema}; {TABLES}"))
-        .await
-        .unwrap();
+/// A schema of its own, with two workspaces that each have a row in every
+/// table.
+struct Fixture {
+    schema: String,
+    pool: Pool,
+    store: Arc<PostgresErasureStore>,
+    /// The workspace a test erases; the other stays.
+    erased: String,
+}
 
-    let (erased, kept) = (id(), id());
-    for root in [&erased, &kept] {
-        execute(format!(
-            "INSERT INTO workspace VALUES ('{root}', 'w');
-             INSERT INTO task VALUES ('{root}', '{root}');
-             UPDATE workspace SET lead_id = '{root}' WHERE id = '{root}';
-             INSERT INTO step VALUES ('{root}', '{root}');
-             INSERT INTO step_history (id) VALUES ('{root}');
-             INSERT INTO receipt VALUES ('{root}', '{root}', 'Ada');
-             INSERT INTO link VALUES ('Task', '{root}'), ('Other', '{root}');"
-        ))
-        .await
-        .unwrap();
+impl Fixture {
+    /// None, for a test to skip, when no variable names a database.
+    async fn new() -> Option<Self> {
+        let Some(url) = std::env::var(URL_ENV).ok().filter(|url| !url.is_empty()) else {
+            eprintln!("skipped: {URL_ENV} is unset");
+            return None;
+        };
+        let schema = format!("erasure_{}", uuid::Uuid::new_v4().simple());
+        let mut config: tokio_postgres::Config = url.parse().unwrap();
+        config.options(format!("-c search_path={schema}"));
+        let manager = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+        let pool = Pool::builder(manager).max_size(4).build().unwrap();
+        let tables = ErasureTables {
+            requests: "erasure_request".to_owned(),
+            manifests: "erasure_manifest_chunk".to_owned(),
+            serving_leases: "serving_write_lease".to_owned(),
+        };
+        let store = Arc::new(PostgresErasureStore::new(pool.clone(), &tables));
+        let erased = id();
+        let fixture = Self {
+            schema,
+            pool,
+            store,
+            erased,
+        };
+        let schema = &fixture.schema;
+        fixture
+            .execute(format!("CREATE SCHEMA {schema}; {TABLES}"))
+            .await
+            .unwrap();
+        for root in [&fixture.erased, &id()] {
+            fixture
+                .execute(format!(
+                    "INSERT INTO workspace VALUES ('{root}', 'w');
+                     INSERT INTO task VALUES ('{root}', '{root}');
+                     UPDATE workspace SET lead_id = '{root}' WHERE id = '{root}';
+                     INSERT INTO step VALUES ('{root}', '{root}');
+                     INSERT INTO step_history (id) VALUES ('{root}');
+                     INSERT INTO receipt VALUES ('{root}', '{root}', 'Ada');
+                     INSERT INTO link VALUES ('Task', '{root}'), ('Other', '{root}');"
+                ))
+                .await
+                .unwrap();
+        }
+        Some(fixture)
     }
 
-    let tables = ErasureTables {
-        requests: "erasure_request".to_owned(),
-        manifests: "erasure_manifest_chunk".to_owned(),
-        serving_leases: "serving_write_lease".to_owned(),
-    };
-    let store = Arc::new(PostgresErasureStore::new(pool.clone(), &tables));
+    async fn execute(&self, sql: String) -> Result<(), tokio_postgres::Error> {
+        self.pool.get().await.unwrap().batch_execute(&sql).await
+    }
+
+    fn root(&self) -> RootRef {
+        RootRef {
+            root_type: "Workspace".to_owned(),
+            root_id: self.erased.clone(),
+        }
+    }
+
+    async fn close(self) {
+        let schema = &self.schema;
+        self.execute(format!("DROP SCHEMA {schema} CASCADE"))
+            .await
+            .unwrap();
+    }
+}
+
+/// The workspace lets go of its lead before the task goes: the cycle's
+/// detach, which the graph puts on a table before the one it refers to.
+fn detached_workspace() -> RootConfig {
     let mut config = workspace();
-    // The workspace lets go of its lead before the task goes: the cycle's
-    // detach, which the graph puts on a table before the one it refers to.
     config.tables.insert(
         0,
         TablePlan {
@@ -125,11 +162,17 @@ async fn the_postgres_store_leases_fences_and_purges() {
             ..plan("Workspace", "id", Vec::new())
         },
     );
-    let executor = ErasureExecutor::new(store.clone(), vec![config]);
-    let root = RootRef {
-        root_type: "Workspace".to_owned(),
-        root_id: erased.clone(),
+    config
+}
+
+#[tokio::test]
+async fn the_postgres_store_leases_fences_and_purges() {
+    let Some(fixture) = Fixture::new().await else {
+        return;
     };
+    let (pool, store) = (fixture.pool.clone(), fixture.store.clone());
+    let (erased, root) = (fixture.erased.clone(), fixture.root());
+    let executor = ErasureExecutor::new(store.clone(), vec![detached_workspace()]);
 
     // One request holds a root; the same one again is the one it made.
     let request = id();
@@ -206,7 +249,9 @@ async fn the_postgres_store_leases_fences_and_purges() {
     assert!(store.is_root_fenced(&root).await.unwrap());
     let fenced = write(leases).await.err();
     assert!(matches!(fenced, Some(ErasureError::RootFenced(_))));
-    let update = execute(format!("UPDATE step SET id = id WHERE id = '{erased}'")).await;
+    let update = fixture
+        .execute(format!("UPDATE step SET id = id WHERE id = '{erased}'"))
+        .await;
     assert_eq!(update.unwrap_err().code().unwrap().code(), "SSE01");
     under_way.release().await.unwrap();
 
@@ -226,7 +271,35 @@ async fn the_postgres_store_leases_fences_and_purges() {
     assert_eq!(count(&pool, anonymized).await, 1);
     assert_eq!(count(&pool, "receipt").await, 2);
 
-    execute(format!("DROP SCHEMA {schema} CASCADE"))
+    fixture.close().await;
+}
+
+/// A drain answers in verifying while the settle delay runs, and another in
+/// between, which claims the work lease, does not start the wait again.
+#[tokio::test]
+async fn a_drain_answers_while_the_settle_delay_runs() {
+    let Some(fixture) = Fixture::new().await else {
+        return;
+    };
+    let mut config = detached_workspace();
+    config.approval = ErasureApproval::OwnerAutomatic;
+    config.settle_delay_seconds = 3;
+    let executor = ErasureExecutor::new(fixture.store.clone(), vec![config]);
+    let request = id();
+    executor
+        .submit(&request, &fixture.root(), None, None)
         .await
         .unwrap();
+    let pause = |ms| tokio::time::sleep(Duration::from_millis(ms));
+
+    let first = executor.advance_all(&request).await.unwrap();
+    assert_eq!(first.request.stage, ErasureStage::Verifying);
+    assert!(first.waiting_settle);
+    pause(1_500).await;
+    let again = executor.advance_all(&request).await.unwrap();
+    assert_eq!(again.request.updated_at_ms, first.request.updated_at_ms);
+    pause(1_600).await;
+    let deleted = executor.advance_all(&request).await.unwrap();
+    assert_eq!(deleted.request.stage, ErasureStage::Deleted);
+    fixture.close().await;
 }

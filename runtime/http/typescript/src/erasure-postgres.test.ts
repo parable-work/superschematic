@@ -54,7 +54,20 @@ const workspace: ErasureRootConfig = {
   ] satisfies ErasureTablePlan[],
 };
 
-test.skipIf(dsn === '')('PostgresErasureStore leases, fences and purges', async () => {
+type Pool = Awaited<ReturnType<typeof connectPostgres>>;
+
+interface Fixture {
+  readonly pool: Pool;
+  readonly count: (from: string) => Promise<number>;
+  /** The store over the database, on the clock now. */
+  readonly store: (now?: () => Date) => PostgresErasureStore;
+  /** Two workspaces, each with a row in every table: the one to erase, and the one to keep. */
+  readonly erased: string;
+  readonly kept: string;
+}
+
+/** Runs fn over a schema of its own, which goes with it. */
+async function onPostgres(fn: (fixture: Fixture) => Promise<void>): Promise<void> {
   const schema = `erasure_${crypto.randomUUID().replaceAll('-', '')}`;
   const pool = await connectPostgres({ url: dsn }, { pool: { max: 2, options: `-c search_path=${schema}` } });
   const transaction = async <T>(fn: (tx: { query: typeof pool.query }) => Promise<T>): Promise<T> => {
@@ -85,10 +98,22 @@ test.skipIf(dsn === '')('PostgresErasureStore leases, fences and purges', async 
         INSERT INTO receipt VALUES ('${root}', '${root}', 'Ada');
         INSERT INTO link VALUES ('Task', '${root}'), ('Other', '${root}')`);
     }
-    const store = new PostgresErasureStore(
-      { asSystem: () => ({ transaction }) },
-      { requests: 'erasure_request', manifests: 'erasure_manifest_chunk', servingLeases: 'serving_write_lease' }
-    );
+    const store = (now?: () => Date): PostgresErasureStore =>
+      new PostgresErasureStore(
+        { asSystem: () => ({ transaction }) },
+        { requests: 'erasure_request', manifests: 'erasure_manifest_chunk', servingLeases: 'serving_write_lease' },
+        { now }
+      );
+    await fn({ pool, count, store, erased, kept });
+  } finally {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await pool.end();
+  }
+}
+
+test.skipIf(dsn === '')('PostgresErasureStore leases, fences and purges', () =>
+  onPostgres(async ({ pool, count, store: open, erased }) => {
+    const store = open();
     const executor = new ErasureExecutor(store, [workspace]);
     const root: ErasureRootRef = { rootType: 'Workspace', rootId: erased };
 
@@ -131,8 +156,18 @@ test.skipIf(dsn === '')('PostgresErasureStore leases, fences and purges', async 
     expect(await count('link')).toBe(3);
     expect(await count('receipt WHERE workspace_id IS NULL AND payer IS NULL')).toBe(1);
     expect(await count('receipt')).toBe(2);
-  } finally {
-    await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
-    await pool.end();
-  }
-});
+  }));
+
+test.skipIf(dsn === '')('a drain answers while the settle delay runs, and does not start it again', () =>
+  onPostgres(async ({ store, erased }) => {
+    let time = Date.now();
+    const now = () => new Date(time);
+    const executor = new ErasureExecutor(store(now), [{ ...workspace, approval: 'owner-automatic', settleDelaySeconds: 30 }], { now });
+    const request = crypto.randomUUID();
+    await executor.submit(request, { rootType: 'Workspace', rootId: erased });
+    for (const [after, stage] of [[0, 'verifying'], [20_000, 'verifying'], [10_000, 'deleted']] as const) {
+      time += after;
+      const drained = await executor.advanceAll(request);
+      expect([after, drained.request.stage, drained.waitingSettle ?? false]).toEqual([after, stage, stage === 'verifying']);
+    }
+  }));

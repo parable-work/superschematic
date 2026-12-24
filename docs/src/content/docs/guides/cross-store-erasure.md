@@ -28,10 +28,10 @@ Import `erasureRoot` and `erasure` from `@superschematic/db`:
 ```ts
 // schemas/services/app-db/src/models.schema.ts
 import { Identity } from "superscalar";
+import { Nullable } from "@superschematic/schema";
 import {
   AutoGenerate,
   Relation,
-  accessLog,
   attachments,
   erasure,
   erasureRoot,
@@ -39,21 +39,24 @@ import {
   queue,
   searchable,
   tenant,
+  tenantGlobal,
   tenantScoped,
 } from "@superschematic/db";
 
-@accessLog()
-export abstract class AuditAccessLog {}
-
-@queue()
-export abstract class ReleasedAttachment {
-  objectKey: string;
+// Outlives the workspace it was for.
+@tenantGlobal()
+export abstract class Receipt {
+  @key id: AutoGenerate<Identity.UUID>;
+  workspace: Nullable<Relation<Workspace>>;
+  payer: Nullable<string>;
+  total: number;
 }
 
 @queue()
-export abstract class SearchIndexQueue {
-  rowId: Identity.UUID;
-}
+export abstract class ReleasedAttachment {}
+
+@queue()
+export abstract class SearchIndexQueue {}
 
 @tenant()
 @erasureRoot({
@@ -61,8 +64,8 @@ export abstract class SearchIndexQueue {
   settleDelaySeconds: 30,
   retentionExempt: [
     {
-      table: AuditAccessLog,
-      anonymize: ["principal"],
+      table: Receipt,
+      anonymize: ["payer"],
     },
   ],
 })
@@ -109,6 +112,14 @@ export abstract class ErasureWork {}
     declaring every reachable retention-bound table that must keep rows rather
     than delete them. During `purging` a kept row lets go of its parent, and the
     fields `anonymize` lists are set to null, so each of them is nullable.
+    `check` refuses a kept table whose rows could not let go, since they would
+    stop the purge for good: its relation to its parent is
+    `Nullable<Relation<...>>`, and so is a relation to any other table the
+    erasure deletes, which `anonymize` lists too unless it is
+    `onDelete: "SET NULL"`. When the root is the `@tenant` table, a kept table is
+    `@tenantGlobal()`, as `Receipt` is above: a tenant-scoped row always names
+    its tenant. An `@accessLog` of such a database is `@tenantGlobal()` too, and
+    then the erasure does not reach it.
 - **`@erasure("requests" | "manifests" | "servingLeases" | "work")`** marks the
   four control tables of the pipeline. Leave each class empty; the loader fills
   all columns and indexes:
@@ -156,7 +167,7 @@ OpenAPI and SDK types:
 | `erasureInventory` | `GET /api/erasure/<root>/{request}/inventory` | Read chunk summary and `inventoryDigest` |
 | `approveErasure` | `POST /api/erasure/<root>/{request}/approve` | Approve an `inventoried` request bound to `inventoryDigest` |
 | `abortErasure` | `POST /api/erasure/<root>/{request}/abort` | Abort while reversible (`submitted` through `fenced`) |
-| `drainErasure` | `POST /api/erasure/<root>/{request}/drain` | Advance staged execution and report current status |
+| `drainErasure` | `POST /api/erasure/<root>/{request}/drain` | Advance as many stages as can proceed now and report the current status; call it again until the stage is `deleted` |
 
 `@publicRoute` is refused on `@erasureOperations`. Use `@requirePermission`
 (and optional per-operation `permissions` overrides) to restrict callers. A
@@ -372,10 +383,13 @@ submitted -> inventoried -> approved -> fenced -> drained -> purging -> verifyin
    Each chunk records `purged_at` once complete. If the executor crashes
    mid-`purging`, restarting resumes from the next chunk with `purged_at IS NULL`
    without repeating completed chunks.
-7. **`verifying`**: Waits `settleDelaySeconds`, then re-scans every store
-   (bucket prefix, search index, memory store prefix, database tables) to verify
-   zero remaining rows, objects, search entries or keys. Any stragglers are
-   retried before finalizing.
+7. **`verifying`**: Once `settleDelaySeconds` have passed since the purge ended,
+   re-scans every store (bucket prefix, search index, memory store prefix,
+   database tables) to verify zero remaining rows, objects, search entries or
+   keys. Any stragglers are purged, and the delay runs again before the next
+   scan. A drain does not wait for the delay: until it has passed,
+   `drainErasure` answers at once with the stage `verifying`, so call it again
+   later to finish. Calling it early does not start the delay again.
 8. **`deleted`**: Marks `completed_at` and leaves a permanent tombstone record
    while sibling roots remain completely untouched.
 

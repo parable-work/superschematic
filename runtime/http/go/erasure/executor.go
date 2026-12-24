@@ -48,15 +48,6 @@ func WithClock(now func() time.Time) ExecutorOption {
 	}
 }
 
-// WithSleep overrides the executor's sleep function (used for settleDelaySeconds).
-func WithSleep(sleep func(ctx context.Context, d time.Duration) error) ExecutorOption {
-	return func(e *Executor) {
-		if sleep != nil {
-			e.sleep = sleep
-		}
-	}
-}
-
 // WithObjectPurger attaches a Bucket ObjectPurger.
 func WithObjectPurger(p ObjectPurger) ExecutorOption {
 	return func(e *Executor) { e.objects = p }
@@ -101,7 +92,6 @@ type Executor struct {
 	holder       string
 	workLeaseTTL time.Duration
 	now          func() time.Time
-	sleep        func(ctx context.Context, d time.Duration) error
 	afterChunk   func(chunk ManifestChunk) error
 }
 
@@ -117,19 +107,6 @@ func NewExecutor(store DeletionStore, roots []RootConfig, opts ...ExecutorOption
 		holder:       fmt.Sprintf("%s:%d", host, os.Getpid()),
 		workLeaseTTL: DefaultWorkLeaseTTL,
 		now:          func() time.Time { return time.Now().UTC() },
-		sleep: func(ctx context.Context, d time.Duration) error {
-			if d <= 0 {
-				return nil
-			}
-			t := time.NewTimer(d)
-			defer t.Stop()
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-t.C:
-				return nil
-			}
-		},
 	}
 	for _, r := range roots {
 		e.roots[r.RootType] = r
@@ -256,7 +233,8 @@ func (e *Executor) Step(ctx context.Context, requestID string) (StepResult, erro
 }
 
 // AdvanceAll drives requestID through as many stages as can proceed without
-// external approval or waiting on live serving leases.
+// external approval or waiting on live serving leases or the root's settle
+// delay. It never waits itself: call it again to go on.
 func (e *Executor) AdvanceAll(ctx context.Context, requestID string) (StepResult, error) {
 	var last StepResult
 	for i := 0; i < 32; i++ {
@@ -522,13 +500,11 @@ func (e *Executor) stepPurge(ctx context.Context, lease WorkLease, req Request, 
 }
 
 func (e *Executor) stepVerify(ctx context.Context, lease WorkLease, req Request, cfg RootConfig) (StepResult, error) {
-	if cfg.SettleDelaySeconds > 0 {
-		settleUntil := req.UpdatedAt.Add(time.Duration(cfg.SettleDelaySeconds) * time.Second)
-		if wait := settleUntil.Sub(e.now()); wait > 0 {
-			if err := e.sleep(ctx, wait); err != nil {
-				return StepResult{}, err
-			}
-		}
+	// The request was last updated when the purge ended, or when a
+	// verification last purged stragglers: a lease claim leaves that time.
+	settled := req.UpdatedAt.Add(time.Duration(cfg.SettleDelaySeconds) * time.Second)
+	if e.now().Before(settled) {
+		return StepResult{Request: req, Advanced: false, WaitingSettle: true}, nil
 	}
 
 	root := RootRef{RootType: req.RootType, RootID: req.RootID}

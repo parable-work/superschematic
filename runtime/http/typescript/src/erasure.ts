@@ -228,6 +228,7 @@ export interface LeaseStore {
 export interface DeletionStore extends LeaseStore {
   submitRequest(requestId: string, root: ErasureRootRef, requestedBy?: string, mediatingActor?: string): Promise<{ request: ErasureRequest; created: boolean }>;
   getRequest(requestId: string): Promise<ErasureRequest | undefined>;
+  /** Leaves the request's updatedAt, which the settle delay is measured from. */
   claimWorkLease(requestId: string, holder: string, ttlMs: number): Promise<WorkLease>;
   transitionStage(lease: WorkLease, fromStage: ErasureStage, toStage: ErasureStage, opts?: { inventoryDigest?: string; diagnostic?: string }): Promise<ErasureRequest>;
   writeManifestChunks(lease: WorkLease, chunks: readonly ErasureManifestChunk[]): Promise<void>;
@@ -509,7 +510,6 @@ export interface ErasureExecutorOptions {
   readonly holder?: string;
   readonly workLeaseTtlMs?: number;
   readonly now?: () => Date;
-  readonly sleep?: (ms: number) => Promise<void>;
   readonly afterChunk?: (chunk: ErasureManifestChunk) => Promise<void> | void;
 }
 
@@ -531,7 +531,6 @@ export class ErasureExecutor {
   private readonly holder: string;
   private readonly workLeaseTtlMs: number;
   private readonly now: () => Date;
-  private readonly sleep: (ms: number) => Promise<void>;
   private readonly afterChunk?: (chunk: ErasureManifestChunk) => Promise<void> | void;
 
   constructor(store: DeletionStore, roots: readonly ErasureRootConfig[], opts: ErasureExecutorOptions = {}) {
@@ -543,7 +542,6 @@ export class ErasureExecutor {
     this.holder = opts.holder ?? `executor:${crypto.randomUUID().slice(0, 8)}`;
     this.workLeaseTtlMs = opts.workLeaseTtlMs ?? ERASURE_DEFAULT_WORK_LEASE_TTL_MS;
     this.now = opts.now ?? (() => new Date());
-    this.sleep = opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.afterChunk = opts.afterChunk;
   }
 
@@ -621,6 +619,10 @@ export class ErasureExecutor {
     }
   }
 
+  /**
+   * Takes a request through the stages that need no approval and wait for no
+   * serving lease or settle delay. It never waits itself: call it again to go on.
+   */
   async advanceAll(requestId: string): Promise<StepResult> {
     let last: StepResult | undefined;
     for (let i = 0; i < 32; i++) {
@@ -766,11 +768,10 @@ export class ErasureExecutor {
   }
 
   private async stepVerify(lease: WorkLease, req: ErasureRequest, cfg: ErasureRootConfig): Promise<StepResult> {
-    const settleSec = cfg.settleDelaySeconds ?? 30;
-    if (settleSec > 0) {
-      const remaining = req.updatedAt.getTime() + settleSec * 1000 - this.now().getTime();
-      if (remaining > 0) await this.sleep(remaining);
-    }
+    // The request was last updated when the purge ended, or when a
+    // verification last purged stragglers: a lease claim leaves that time.
+    const settled = req.updatedAt.getTime() + (cfg.settleDelaySeconds ?? 30) * 1000;
+    if (this.now().getTime() < settled) return { request: req, advanced: false, waitingSettle: true };
 
     const root: ErasureRootRef = { rootType: req.rootType, rootId: req.rootId };
     const stragglers: string[] = [];

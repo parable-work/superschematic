@@ -299,8 +299,7 @@ func (s *PostgresStore) ClaimWorkLease(ctx context.Context, requestID, holder st
 	q := fmt.Sprintf(`UPDATE %s
 		SET lease_holder = $1,
 		    lease_generation = lease_generation + 1,
-		    lease_expires_at = $2,
-		    updated_at = $3
+		    lease_expires_at = $2
 		WHERE id = $4
 		  AND (lease_expires_at IS NULL OR lease_expires_at <= $3 OR lease_holder = $1)
 		RETURNING lease_generation`, s.requests)

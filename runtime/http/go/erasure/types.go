@@ -328,7 +328,8 @@ type DeletionStore interface {
 	// GetRequest loads one request by ID, returning ErrNotFound when absent.
 	GetRequest(ctx context.Context, requestID string) (Request, error)
 	// ClaimWorkLease claims or reclaims a generation-fenced work lease on the
-	// request, returning ErrWorkLeaseLost if another live holder owns it.
+	// request, returning ErrWorkLeaseLost if another live holder owns it. It
+	// leaves the request's UpdatedAt, which the settle delay is measured from.
 	ClaimWorkLease(ctx context.Context, requestID, holder string, ttl time.Duration) (WorkLease, error)
 	// TransitionStage advances the request's stage guarded by lease generation
 	// and expected current stage.

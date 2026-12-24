@@ -236,7 +236,7 @@ export class PostgresErasureStore implements DeletionStore {
     const now = this.now();
     const expiresAt = new Date(now.getTime() + ttlMs);
     const [row] = await this.rows(
-      `UPDATE ${this.requests} SET lease_holder = $1, lease_generation = lease_generation + 1, lease_expires_at = $2::timestamptz, updated_at = $3::timestamptz WHERE id = $4::uuid AND (lease_expires_at IS NULL OR lease_expires_at <= $3::timestamptz OR lease_holder = $1) RETURNING lease_generation`,
+      `UPDATE ${this.requests} SET lease_holder = $1, lease_generation = lease_generation + 1, lease_expires_at = $2::timestamptz WHERE id = $4::uuid AND (lease_expires_at IS NULL OR lease_expires_at <= $3::timestamptz OR lease_holder = $1) RETURNING lease_generation`,
       [holder, expiresAt.toISOString(), now.toISOString(), requestId]
     );
     if (row === undefined) throw workLeaseLost();

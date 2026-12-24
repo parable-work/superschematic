@@ -447,6 +447,8 @@ pub trait DeletionStore: LeaseStore {
 
     async fn get_request(&self, request_id: &str) -> Result<ErasureRequest, ErasureError>;
 
+    /// Leaves the request's `updated_at_ms`, which the settle delay is
+    /// measured from.
     async fn claim_work_lease(
         &self,
         request_id: &str,
@@ -1159,6 +1161,9 @@ impl<S: DeletionStore> ErasureExecutor<S> {
         }
     }
 
+    /// Takes a request through the stages that need no approval and wait for
+    /// no serving lease or settle delay. It never waits itself: call it again
+    /// to go on.
     pub async fn advance_all(&self, request_id: &str) -> Result<StepResult, ErasureError> {
         let mut last = None;
         for _ in 0..32 {
@@ -1466,15 +1471,19 @@ impl<S: DeletionStore> ErasureExecutor<S> {
         req: &ErasureRequest,
         cfg: &RootConfig,
     ) -> Result<StepResult, ErasureError> {
-        #[cfg(feature = "server")]
-        if cfg.settle_delay_seconds > 0 {
-            let settle_until = req
-                .updated_at_ms
-                .saturating_add(cfg.settle_delay_seconds.saturating_mul(1000));
-            let now = now_ms();
-            if settle_until > now {
-                tokio::time::sleep(Duration::from_millis(settle_until - now)).await;
-            }
+        // The request was last updated when the purge ended, or when a
+        // verification last purged stragglers: a lease claim leaves that time.
+        let settled = req
+            .updated_at_ms
+            .saturating_add(cfg.settle_delay_seconds.saturating_mul(1000));
+        if now_ms() < settled {
+            return Ok(StepResult {
+                request: req.clone(),
+                advanced: false,
+                waiting_drain: false,
+                active_leases: 0,
+                waiting_settle: true,
+            });
         }
 
         let root = RootRef {
@@ -2350,7 +2359,7 @@ pub mod postgres {
             let expires_at_ms = now + ttl.as_millis() as u64;
             let sql = format!(
                 "UPDATE {} SET lease_holder = $1, lease_generation = lease_generation + 1, \
-                 lease_expires_at = $2::timestamptz, updated_at = $3::timestamptz \
+                 lease_expires_at = $2::timestamptz \
                  WHERE id = $4::uuid AND (lease_expires_at IS NULL \
                  OR lease_expires_at <= $3::timestamptz OR lease_holder = $1) \
                  RETURNING lease_generation::bigint",

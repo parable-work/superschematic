@@ -145,7 +145,7 @@ class InMemoryDeletionStore implements DeletionStore {
     if (!req) throw new ErasureError('not_found', 404, 'not found');
     const gen = req.leaseGeneration + 1;
     const expiresAt = new Date(Date.now() + ttlMs);
-    this.requests.set(requestId, { ...req, leaseHolder: holder, leaseGeneration: gen, leaseExpiresAt: expiresAt, updatedAt: new Date() });
+    this.requests.set(requestId, { ...req, leaseHolder: holder, leaseGeneration: gen, leaseExpiresAt: expiresAt });
     return { requestId, holder, generation: gen, expiresAt };
   }
 

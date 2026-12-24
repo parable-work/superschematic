@@ -113,6 +113,17 @@ func BuildGraph(schema *ir.Schema, root *ir.TypeDef) (*ir.ErasureGraph, error) {
 		}
 	}
 
+	for _, name := range names {
+		if info := reached[name]; info != nil && info.node.Retain {
+			if err := checkRetainedLinks(root, info.td, info.node, func(table string) bool {
+				target := reached[table]
+				return target != nil && !target.node.Retain
+			}); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	// Build leaf-to-root dependency graph over all reached tables.
 	// Edge child -> parent means child MUST be deleted/anonymized BEFORE parent.
 	reachedNames := slices.Sorted(maps.Keys(reached))
@@ -240,6 +251,32 @@ func BuildGraph(schema *ir.Schema, root *ir.TypeDef) (*ir.ErasureGraph, error) {
 		Nodes:      ordered,
 		References: references,
 	}, nil
+}
+
+// checkRetainedLinks refuses a retained table with a link to an erased row
+// that nothing sets to null: the purge clears node's first hop and its
+// anonymize fields, and the database a link that is ON DELETE SET NULL. The
+// row another link names could not be deleted, and an erasure that has begun
+// to purge cannot be aborted.
+func checkRetainedLinks(root, td *ir.TypeDef, node *ir.ErasureNode, erased func(table string) bool) error {
+	keeps := fmt.Sprintf("%s: @erasureRoot retentionExempt keeps the rows of %s", root.Name, td.Name)
+	if len(node.Path) > 0 && node.Path[0].Tenant {
+		return fmt.Errorf("%s, which is @tenantScoped: its %s cannot be null, and the purge deletes the %s it names; mark %s @tenantGlobal() (#926)", keeps, ir.TenantIDColumn, root.Name, td.Name)
+	}
+	for _, fd := range td.Fields {
+		if fd == nil || fd.Relation == nil || fd.TypeRef.IsArray || !erased(fd.Relation.Type) {
+			continue
+		}
+		target := fd.Relation.Type
+		if fd.Required {
+			return fmt.Errorf("%s, whose %s is required: the purge sets it to null before it deletes the %s it names; make it Nullable<Relation<%s>> (#926)", keeps, fd.Name, target, target)
+		}
+		first := len(node.Path) > 0 && node.Path[0].Field == fd.Name
+		if !first && fd.Relation.OnDelete != "SET NULL" && !slices.Contains(node.Anonymize, fd.Name) {
+			return fmt.Errorf("%s, whose %s names a %s the purge deletes: list %s in its anonymize, so the purge sets it to null first (#926)", keeps, fd.Name, target, fd.Name)
+		}
+	}
+	return nil
 }
 
 func isErasableTable(td *ir.TypeDef, bases map[string]bool) bool {
