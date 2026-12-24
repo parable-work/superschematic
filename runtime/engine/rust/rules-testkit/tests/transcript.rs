@@ -78,11 +78,11 @@ const ORDERED_FLOOR: usize = 63;
 const TREE_FLOOR: usize = 43;
 
 /// The steps `core-revisions-fold.transcript.json` holds, of
-/// `core-revisions-fold.json`'s 58 (#1360): the 4 define and publish checks
-/// and 50 commands, the lists, the refused ones and the runner's deletes of
-/// `keep` among them. The 4 left out are the opens and the reads of the
-/// host's.
-const REVISIONS_FOLD_FLOOR: usize = 54;
+/// `core-revisions-fold.json`'s 60 (#1360): the 4 define and publish checks
+/// and 51 commands, the lists, the refused ones and the runner's deletes of
+/// `keep` among them. The 5 left out are the opens, the reads of the host's
+/// and the run that finds nothing due.
+const REVISIONS_FOLD_FLOOR: usize = 55;
 
 /// The steps `core-workflow.transcript.json` holds, of `core-workflow.json`'s
 /// 159: each one the reference host maps onto the core (61 define and

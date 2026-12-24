@@ -25,9 +25,10 @@ interface RevisionsConfig {
     quietMinutes: JsonSchema<Integer, { minimum: 1; maximum: 60 }>;
   };
   /**
-   * Deletes a revision without a name this long after its last change. The
-   * latest one stays, and so does one a proposal of the row was made against,
-   * made or cites. Every revision stays when absent.
+   * Deletes a revision without a name this long after the next one replaced
+   * it, so what a row held until a change stays this long after the change.
+   * The latest one stays, and so does one a proposal of the row was made
+   * against, made or cites. Every revision stays when absent.
    */
   keep?: {
     /** How many days a revision without a name stays. */

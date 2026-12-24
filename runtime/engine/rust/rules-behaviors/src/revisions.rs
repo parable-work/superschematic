@@ -29,13 +29,17 @@
 //! under their own rules, and one of them asked for by name is refused
 //! (`not_restorable`).
 //!
-//! With `keep: { days }` a revision with no name is deleted so long after its
-//! last change, by the deadline `expire`. There is one a row, armed at the end
-//! of its oldest revision with no name when a revision is recorded, a name is
-//! taken away or the row is restored from a soft delete, which cleared it.
-//! The latest revision stays, and so does one a proposal of the row has as
-//! its `base` or its `revision`, or cites. A run deletes [`EXPIRES_MOST`] at
-//! most and arms itself again.
+//! With `keep: { days }` a revision with no name is deleted so long after the
+//! next one replaced it, by the deadline `expire`. Its own age would not do: a
+//! page nobody touched for a year and then edits would lose the text it had
+//! until that edit. When a revision was replaced is the `createdAt` of the
+//! next number. When keep has deleted that one too, this one's days are over
+//! with it, for it was replaced earlier, and its own last change stands in.
+//! There is one deadline a row, armed at the end of its oldest revision with
+//! no name when a revision is recorded, a name is taken away or the row is
+//! restored from a soft delete, which cleared it. The latest revision stays,
+//! and so does one a proposal of the row has as its `base` or its `revision`,
+//! or cites. A run deletes [`EXPIRES_MOST`] at most and arms itself again.
 //!
 //! With `review: { permission }` in its config, a change can go through a
 //! reviewer. `propose` keeps a JSON merge patch of the own fields as a
@@ -522,21 +526,60 @@ fn arm_expiry(cx: &Cx<'_, RevisionsConfig>, unnaming: Option<&SubRow>) -> Hook<(
     let Some(days) = cx.config().keep_days else {
         return Ok(());
     };
-    let page = SubRowsPage {
-        limit: Some(1),
+    let mut rows = cx.sub_rows_page(REVISIONS, &unnamed_page(2))?;
+    rows.extend(unnaming.cloned());
+    rows.sort_by(|one, other| one.key.cmp(&other.key));
+    let Some(oldest) = rows
+        .first()
+        .filter(|row| number_of(row) != Some(latest(cx)))
+    else {
+        return Ok(());
+    };
+    let end = replaced_at(cx, oldest, rows.get(1))? + days * DAY_MS;
+    // One whose days are over is about to go, or a proposal holds it. Held,
+    // it would have every change arm a run that deletes nothing, so the
+    // deadline is for the first that is not. Past so many proposals the run
+    // is left to find that out, and not the change.
+    if end <= cx.now() && unnaming.is_none() {
+        if let Some(held) = held_by_proposals(cx, Some(EXPIRES_MOST))? {
+            let ending = ending(cx, days, &held, 0)?;
+            return match ending.next {
+                Some(at) => cx.arm(EXPIRE, at, Value::Null),
+                None => Ok(()),
+            };
+        }
+    }
+    cx.arm(EXPIRE, end, Value::Null)
+}
+
+// unnamed_page is the row's first revisions with no name, with what says
+// when each ends.
+fn unnamed_page(limit: usize) -> SubRowsPage {
+    SubRowsPage {
+        limit: Some(limit),
         ..SubRowsPage::new()
     }
     .meeting(unnamed())
-    .without(NOT_FOR_EXPIRY);
-    let found = cx.sub_rows_page(REVISIONS, &page)?.into_iter().next();
-    let oldest = found
-        .into_iter()
-        .chain(unnaming.cloned())
-        .min_by(|one, other| one.key.cmp(&other.key));
-    if let Some(oldest) = oldest.filter(|row| number_of(row) != Some(latest(cx))) {
-        cx.arm(EXPIRE, last_change(&oldest) + days * DAY_MS, Value::Null)?;
-    }
-    Ok(())
+    .without(NOT_FOR_EXPIRY)
+}
+
+// replaced_at is when the next revision was recorded, which is when a
+// revision's days start (#1360). after is the row read next, which is that
+// revision unless one with a name stands between, and then it is read by its
+// key. One that is gone was replaced after this one and its days are over, so
+// this one's are, and its own last change, which is earlier, says so.
+fn replaced_at(
+    view: &View<'_, RevisionsConfig>,
+    row: &SubRow,
+    after: Option<&SubRow>,
+) -> Hook<i64> {
+    let next = number_of(row).unwrap_or_default() + 1;
+    let made = |row: &SubRow| row.value("createdAt").and_then(whole);
+    let at = match after.filter(|after| number_of(after) == Some(next)) {
+        Some(after) => made(after),
+        None => revision_row(view, next, false)?.as_ref().and_then(made),
+    };
+    Ok(at.unwrap_or_else(|| last_change(row)))
 }
 
 // What a revision holds that says nothing of when it ends.
@@ -551,59 +594,85 @@ const NOT_FOR_EXPIRY: [&str; 6] = [
 
 // expire deletes the revisions whose days are over, the oldest first, and
 // arms itself at the end of the next one, or now when more are due than one
-// run deletes. One it may not delete is passed over, and a run looks at the
-// revisions with no name alone, so what it reads is what it deletes and what
-// the row's proposals hold.
+// run deletes.
 fn expire(cx: &Cx<'_, RevisionsConfig>) -> Hook<()> {
     let Some(days) = cx.config().keep_days else {
         return Ok(());
     };
-    let current = latest(cx);
-    let held = held_by_proposals(cx)?;
-    let mut due: Vec<String> = Vec::new();
-    let mut page = SubRowsPage {
-        limit: Some(EXPIRES_MOST + 1),
-        ..SubRowsPage::new()
-    }
-    .meeting(unnamed())
-    .without(NOT_FOR_EXPIRY);
-    let next = 'pages: loop {
-        let rows = cx.sub_rows_page(REVISIONS, &page)?;
-        for row in &rows {
-            let number = number_of(row).unwrap_or_default();
-            let end = last_change(row) + days * DAY_MS;
-            if number >= current {
-                break 'pages None;
-            }
-            if held.contains(&number) {
-                continue;
-            }
-            if end > cx.now() {
-                break 'pages Some(end);
-            }
-            if due.len() == EXPIRES_MOST {
-                break 'pages Some(cx.now());
-            }
-            due.push(row.key.clone());
-        }
-        match rows.last() {
-            Some(last) if rows.len() > EXPIRES_MOST => page = page.after(&last.key),
-            _ => break None,
-        }
-    };
-    for key in &due {
+    let held = held_by_proposals(cx, None)?.unwrap_or_default();
+    let ending = ending(cx, days, &held, EXPIRES_MOST)?;
+    for key in &ending.due {
         cx.delete_row(REVISIONS, key)?;
     }
-    if let Some(at) = next {
+    if let Some(at) = ending.next {
         cx.arm(EXPIRE, at, Value::Null)?;
     }
     Ok(())
 }
 
+// The keys of the revisions whose days are over, and when the next one's are:
+// now when more are over than were asked for, none when none is left that
+// ever goes.
+struct Ending {
+    due: Vec<String>,
+    next: Option<i64>,
+}
+
+// ending finds the first revisions whose days are over, at most so many. One
+// a proposal holds is passed over, and it looks at the revisions with no name
+// alone, so what it reads is what it finds, what the row's proposals hold and
+// the revision after each.
+fn ending(
+    cx: &Cx<'_, RevisionsConfig>,
+    days: i64,
+    held: &BTreeSet<i64>,
+    most: usize,
+) -> Hook<Ending> {
+    let current = latest(cx);
+    let mut due: Vec<String> = Vec::new();
+    // Those to find, the one after them and its next, or as many as are held.
+    let limit = (most.max(held.len()) + 2).min(EXPIRES_MOST + 2);
+    let mut page = unnamed_page(limit);
+    loop {
+        let rows = cx.sub_rows_page(REVISIONS, &page)?;
+        for (i, row) in rows.iter().enumerate() {
+            let number = number_of(row).unwrap_or_default();
+            if number >= current {
+                return Ok(Ending { due, next: None });
+            }
+            if held.contains(&number) {
+                continue;
+            }
+            let end = replaced_at(cx, row, rows.get(i + 1))? + days * DAY_MS;
+            if end > cx.now() {
+                let next = Some(end);
+                return Ok(Ending { due, next });
+            }
+            if due.len() == most {
+                let next = Some(cx.now());
+                return Ok(Ending { due, next });
+            }
+            due.push(row.key.clone());
+        }
+        match rows.last() {
+            Some(last) if rows.len() == limit => page = page.after(&last.key),
+            _ => return Ok(Ending { due, next: None }),
+        }
+    }
+}
+
 // held_by_proposals are the numbers of the revisions the row's proposals
-// were made against, made or cite.
-fn held_by_proposals(cx: &Cx<'_, RevisionsConfig>) -> Hook<BTreeSet<i64>> {
-    let page = SubRowsPage::new().without([
+// were made against, made or cite; none when the row has more proposals than
+// the most to read.
+fn held_by_proposals(
+    cx: &Cx<'_, RevisionsConfig>,
+    most: Option<usize>,
+) -> Hook<Option<BTreeSet<i64>>> {
+    let page = SubRowsPage {
+        limit: most.map(|most| most + 1),
+        ..SubRowsPage::new()
+    }
+    .without([
         "patch",
         "note",
         "reason",
@@ -613,8 +682,12 @@ fn held_by_proposals(cx: &Cx<'_, RevisionsConfig>) -> Hook<BTreeSet<i64>> {
         "reviewedAt",
         "reviewedBy",
     ]);
+    let proposals = cx.sub_rows_page(PROPOSALS, &page)?;
+    if most.is_some_and(|most| proposals.len() > most) {
+        return Ok(None);
+    }
     let mut held = BTreeSet::new();
-    for proposal in cx.sub_rows_page(PROPOSALS, &page)? {
+    for proposal in proposals {
         for member in ["base", "revision"] {
             held.extend(proposal.value(member).and_then(whole));
         }
@@ -625,7 +698,7 @@ fn held_by_proposals(cx: &Cx<'_, RevisionsConfig>) -> Hook<BTreeSet<i64>> {
             }
         }
     }
-    Ok(held)
+    Ok(Some(held))
 }
 
 // is_own is whether an entry of evidence cites the row the proposal is on.

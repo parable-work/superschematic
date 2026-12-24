@@ -124,7 +124,7 @@ const TRANSCRIPTS: [(&str, usize); 49] = [
     ("core-numbering", NUMBERING_FLOOR),
     ("core-lease-numbering", LEASE_NUMBERING_FLOOR),
     ("core-revisions", REVISIONS_FLOOR),
-    ("core-revisions-fold", 54),
+    ("core-revisions-fold", 55),
     ("core-comments", COMMENTS_FLOOR),
     ("core-comments-beside", COMMENTS_BESIDE_FLOOR),
     ("core-derived-provenance", DERIVED_PROVENANCE_FLOOR),

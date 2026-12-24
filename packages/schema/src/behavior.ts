@@ -159,7 +159,7 @@ export interface RevisionsConfig {
     /** How many minutes without a change end a revision, 1 to 60. */
     readonly quietMinutes: number;
   };
-  /** Deletes a revision without a name some days after its last change (#1360); every revision stays when absent. */
+  /** Deletes a revision without a name some days after the next one replaced it (#1360); every revision stays when absent. */
   readonly keep?: {
     /** How many days a revision without a name stays, 1 to 3650. */
     readonly days: number;

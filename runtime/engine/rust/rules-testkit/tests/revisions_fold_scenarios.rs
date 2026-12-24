@@ -12,7 +12,7 @@ use superschematic_rules_testkit::{hand_written_path, ported, replay_path};
 /// The steps of `core-revisions-fold.json` the replayer maps and compares:
 /// every one of its 2 scenarios', the 2 `open` steps among them, which count
 /// and compare nothing.
-const FLOOR: usize = 58;
+const FLOOR: usize = 60;
 
 #[test]
 fn revisions_fold_scenarios_replay_on_the_core() {

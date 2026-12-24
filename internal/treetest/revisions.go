@@ -377,8 +377,9 @@ func keeps(t *testing.T, m *memos) {
 	if n := m.count(t, queue); n != "1" {
 		t.Fatalf("the memo has %s deadlines, want 1", n)
 	}
-	// Thirty-one days pass for all but revisions 4 and 5.
-	m.exec(t, "UPDATE memo_revisions_revisions SET created_at = "+m.earlier(31*24*60)+" WHERE CAST(memo_id AS TEXT) = '"+uuid(id)+"' AND revision <= '0000000003'")
+	// Thirty-one days pass for all but revision 5, so 4 is as old as the
+	// others and was replaced just now: its days start there.
+	m.exec(t, "UPDATE memo_revisions_revisions SET created_at = "+m.earlier(31*24*60)+" WHERE CAST(memo_id AS TEXT) = '"+uuid(id)+"' AND revision <= '0000000004'")
 	due := func() {
 		// A deadline fires no earlier than the time it was armed for, so
 		// that moves the thirty-one days too.
