@@ -207,9 +207,8 @@ mod pg {
         audience_conditions, AccessCaller, Audience, Bound, Definition, Dialect, Error,
         FindOptions, OrderBy, Session, Values, ACCESS_GRANTS, ACCESS_ROLES,
     };
-    use super::super::pg::{
-        bound, index_as_system, param, rank_index, scope_forms, RankInput, RankedIndex,
-    };
+    use super::super::pg::{index_as_system, PgRows};
+    use super::super::ranking::{bound, param, rank_index, scope_forms, RankInput, RankedIndex};
     #[cfg(feature = "server")]
     use super::super::shared::query_pairs;
     use super::super::shared::{source_is_tenant_scoped, text_of};
@@ -1136,7 +1135,7 @@ mod pg {
             apply_tenant_local(index.client, &session).await?;
         }
         let ranked = rank_index(
-            index.client,
+            &PgRows(index.client),
             &RankedIndex {
                 index: &env_def.index,
                 document: &env_def.document,

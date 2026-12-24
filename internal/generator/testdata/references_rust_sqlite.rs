@@ -458,4 +458,115 @@ fn references_and_attachments_on_sqlite() {
         assert!(!db.bucket.has(&file.object_key));
         case("an upload's bytes are held to what it declared, and an object is deleted once no file names it");
     }
+
+    {
+        let table: Value = serde_json::from_str(include_str!("../rowfeatures_access_parity.json")).unwrap();
+        let mut names: std::collections::BTreeMap<String, String> =
+            table["callers"].as_object().unwrap().iter().map(|(name, n)| (name.clone(), uuid(n.as_u64().unwrap().into()))).collect();
+        let named = |value: &Value, names: &std::collections::BTreeMap<String, String>| -> Value {
+            let text = names.iter().fold(value.to_string(), |text, (name, id)| text.replace(&format!("\"${name}\""), &json!(id).to_string()));
+            serde_json::from_str(&text).unwrap()
+        };
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        for given in table["steps"].as_array().unwrap() {
+            let step = named(given, &names);
+            let who = match step["as"].as_str().unwrap() {
+                "system" => Who::System,
+                name => Who::User(names[name].clone()),
+            };
+            let pointed = |member: &str| RowRef::new(text(&step[member][0]), text(&step[member][1]));
+            let (row, to) = (pointed("row"), pointed("to"));
+            let file = FileRef::new(&row.table, text(&step["file"]));
+            let role = text(&step["role"]);
+            let answer: Result<Value, Error> = match step["do"].as_str().unwrap() {
+                "create" => db.tx(&who, |r| {
+                    let made = r.untyped().table(&text(&step["table"]))?.create_one(&values(step["row"].clone()))?;
+                    Ok(made["id"].clone())
+                }),
+                "delete" => db.tx(&who, |r| {
+                    r.untyped().table(&row.table)?.delete_one(&json!(row.key), &WriteOptions::default())?;
+                    Ok(Value::Null)
+                }),
+                "addReference" => db.tx(&who, |r| {
+                    let made = r.references()?.add(&row, &to, &role)?;
+                    Ok(json!([made.to.table, made.to.key, made.role]))
+                }),
+                "removeReference" => db.tx(&who, |r| Ok(json!(r.references()?.remove(&row, &to, step["role"].as_str())?))),
+                "references" => db.tx(&who, |r| {
+                    let held = r.references()?.of(&row)?;
+                    Ok(held.iter().map(|one| json!([one.to.table, one.to.key, one.role])).collect())
+                }),
+                "backlinks" => db.tx(&who, |r| {
+                    let back = r.references()?.referenced_by(&row, None)?;
+                    let items: Vec<Value> = back.items.iter().map(|one| json!([one.table, one.key])).collect();
+                    Ok(json!({ "items": items, "hidden": back.hidden }))
+                }),
+                "upload" => {
+                    let bytes = text(&step["text"]);
+                    let declared = step["declares"].as_str().unwrap_or(&bytes);
+                    let input = begin(&row.table, &row.key, &text(&step["name"]), &text(&step["mediaType"]), bytes.len() as u64, &hex(declared.as_bytes()));
+                    match db.tx(&who, |r| ready(r.attachments()?.begin(&input, bucket.as_ref(), None))) {
+                        Err(err) => Err(err),
+                        Ok((file, upload)) => {
+                            let upload = upload.unwrap();
+                            assert_eq!(bucket.put_signed(&upload.url, &upload.headers, bytes.as_bytes()), 200);
+                            db.complete(&who, &row.table, &file.id).map(|file| json!([file.name, file.id]))
+                        }
+                    }
+                }
+                "files" => db.tx(&who, |r| Ok(r.attachments()?.list(&row)?.iter().map(|file| json!(file.name)).collect())),
+                "download" => db.tx(&who, |r| Ok(json!(ready(r.attachments()?.download(&file, bucket.as_ref(), None))?.attachment.name))),
+                "caption" => db.tx(&who, |r| Ok(json!(r.attachments()?.caption(&file, step["caption"].as_str())?.name))),
+                "fileOnto" => db.tx(&who, |r| {
+                    let filed = r.attachments()?.file(&FileOnto { file: file.clone(), to: to.clone(), r#move: false, role: None })?;
+                    Ok(json!([filed.name, filed.id]))
+                }),
+                "detach" => db.tx(&who, |r| {
+                    r.attachments()?.detach(&file)?;
+                    Ok(Value::Null)
+                }),
+                other => panic!("no step does {other}"),
+            };
+            let wanted = &step["answer"];
+            match (&step["refused"], answer) {
+                (Value::Null, Ok(mut answer)) => {
+                    let sorted = |value: &Value| {
+                        let mut items = value.as_array().unwrap().clone();
+                        items.sort_by_key(Value::to_string);
+                        Value::Array(items)
+                    };
+                    let kept = match step["do"].as_str().unwrap() {
+                        "backlinks" => {
+                            answer["items"] = sorted(&answer["items"]);
+                            json!({ "items": sorted(wanted), "hidden": step["hidden"] })
+                        }
+                        "references" => {
+                            answer = sorted(&answer);
+                            sorted(wanted)
+                        }
+                        _ => wanted.clone(),
+                    };
+                    if step["do"] == "create" {
+                        names.insert(text(&step["name"]), text(&answer));
+                    } else if let Some([name, id]) = answer.as_array().map(Vec::as_slice).filter(|_| ["upload", "fileOnto"].contains(&step["do"].as_str().unwrap())) {
+                        assert_eq!(name, wanted, "{given}");
+                        let known = if step["do"] == "upload" { text(&step["file"]) } else { text(&step["as_file"]) };
+                        names.insert(known, text(id));
+                    } else {
+                        assert_eq!(answer, kept, "{given}");
+                    }
+                }
+                (Value::String(refused), Err(err)) => {
+                    let said = match &err {
+                        Error::NotFound(_) => "not_found",
+                        Error::Refused(refusal) => refusal.code.as_str(),
+                        other => panic!("{given}: {other}"),
+                    };
+                    assert_eq!(said, refused, "{given}");
+                }
+                (_, answer) => panic!("{given}: {answer:?}"),
+            }
+        }
+    }
+    case("a row's references and files answer what runtime mode answers for the same rows and callers");
 }

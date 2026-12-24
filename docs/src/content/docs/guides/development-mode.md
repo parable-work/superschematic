@@ -98,6 +98,9 @@ or its only type. A document may also be the type itself, with `name`,
   does, so add the decorator when you publish there. A store in which an
   earlier release published such a type answers no request about rows
   until a version without it is published.
+- A type that declares `@searchable`, `@references` or `@attachments` is
+  refused at define, since each keeps tables of its own beside the rows.
+  Add the decorator when you publish to runtime mode.
 - The field marked `key` is the row's key. With none, the key is `id`, a
   UUID the host makes.
 - A field with `relation` holds its target's key under `<field>Id`

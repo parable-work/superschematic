@@ -33,6 +33,8 @@ use superschematic_rules::Caller;
 use superschematic_rules_handler::events::{self, EventsQuery};
 use superschematic_rules_handler::http::{refusal_problem, HttpRequest, HttpResponse};
 
+use crate::http::{asked, Serving};
+use crate::requests::{problem_of, FeatureRequest};
 use crate::{Runtime, Served};
 
 /// The runtime host shared by every request: one store, one writer at a time.
@@ -202,11 +204,26 @@ async fn serve(State(routes): State<Routes>, request: AxumRequest) -> Response {
             .collect(),
         body: (!bytes.is_empty()).then(|| bytes.to_vec()),
     };
-    let id = request_id.clone();
-    let served = blocking(&routes.runtime, move |runtime| {
-        runtime.http(caller.as_ref(), &http_request, &id)
-    })
-    .await;
+    // The bucket is asked between two steps, while the runtime serves other
+    // requests.
+    let asks = Arc::new((caller, http_request, request_id.clone()));
+    let mut read = None;
+    let served = loop {
+        let asks = Arc::clone(&asks);
+        let held = read.take();
+        let step = blocking(&routes.runtime, move |runtime| {
+            let (caller, request, id) = &*asks;
+            runtime.http_step(caller.as_ref(), request, id, held.as_ref())
+        })
+        .await;
+        match step {
+            Serving::Done(served) => break *served,
+            Serving::Bucket(call) => match asked(call.run().await, &request_id) {
+                Ok(bytes) => read = Some(bytes),
+                Err(response) => break Served::Response(response),
+            },
+        }
+    };
     match served {
         Served::Response(answer) => response_of(answer),
         Served::Stream { query, caller } => stream(routes, query, caller).await,
@@ -433,13 +450,15 @@ impl ToolSet for RuntimeTools {
         if entry["confirm"] != true {
             return Ok(None);
         }
-        Ok(
-            superschematic_rules_handler::tools::request_of(&entry["call"], arguments)
-                .err()
-                .map(|refusal| {
-                    CallOutcome::Problem(refusal_problem(&refusal, &self.request_id).json())
-                }),
-        )
+        let read = match FeatureRequest::called(&entry["call"], arguments) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => superschematic_rules_handler::tools::request_of(&entry["call"], arguments)
+                .map(|_| ()),
+            Err(refusal) => Err(refusal),
+        };
+        Ok(read
+            .err()
+            .map(|refusal| CallOutcome::Problem(problem_of(&refusal, &self.request_id).json())))
     }
 
     async fn call(
@@ -464,7 +483,7 @@ impl ToolSet for RuntimeTools {
             ))),
             Some(Ok(value)) => Ok(CallOutcome::Result(value)),
             Some(Err(refusal)) => Ok(CallOutcome::Problem(
-                refusal_problem(&refusal, &self.request_id).json(),
+                problem_of(&refusal, &self.request_id).json(),
             )),
         }
     }

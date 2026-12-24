@@ -43,23 +43,23 @@ const RELEASE_GRACE_SECONDS: u64 = 60 * 60;
 /// Default maximum byte size eligible for synchronous inline sanitization (#933): 10 MiB.
 const DEFAULT_INLINE_SANITIZE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
-/// The words of a statement that differ between Postgres and SQLite.
+/// The words of a statement that differ between Postgres and SQLite: a
+/// feature's statements are written once in Postgres's words and
+/// parameters, and run in the database's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Sql {
+pub struct Sql {
     sqlite: bool,
 }
 
 impl Sql {
     /// Postgres's words.
-    #[cfg(feature = "postgres")]
-    pub(crate) const POSTGRES: Sql = Sql { sqlite: false };
+    pub const POSTGRES: Sql = Sql { sqlite: false };
     /// SQLite's words.
-    #[cfg(feature = "sqlite")]
-    pub(crate) const SQLITE: Sql = Sql { sqlite: true };
+    pub const SQLITE: Sql = Sql { sqlite: true };
 
     /// `text` with each `$n` a parameter of the dialect: `?n` on SQLite.
     /// A `$` that no digit follows, a JSON path's, is left as it is.
-    pub(crate) fn statement(self, text: &str) -> String {
+    pub fn statement(self, text: &str) -> String {
         if !self.sqlite {
             return text.to_owned();
         }
@@ -76,7 +76,7 @@ impl Sql {
     }
 
     /// `expr` as text, as a key or an id compares.
-    pub(crate) fn text(self, expr: &str) -> String {
+    pub fn text(self, expr: &str) -> String {
         if self.sqlite {
             format!("CAST({expr} AS TEXT)")
         } else {
@@ -85,7 +85,7 @@ impl Sql {
     }
 
     /// `expr` as an integer, as a count reads.
-    pub(crate) fn int(self, expr: &str) -> String {
+    pub fn int(self, expr: &str) -> String {
         if self.sqlite {
             format!("CAST({expr} AS INTEGER)")
         } else {
@@ -95,7 +95,7 @@ impl Sql {
 
     /// The database's clock: on SQLite the RFC 3339 text to the
     /// millisecond its schema's defaults write, which orders as text.
-    pub(crate) fn now(self) -> &'static str {
+    pub fn now(self) -> &'static str {
         if self.sqlite {
             "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
         } else {
@@ -104,7 +104,7 @@ impl Sql {
     }
 
     /// A share lock of the rows a read reads, none on SQLite.
-    pub(crate) fn for_share(self) -> &'static str {
+    pub fn for_share(self) -> &'static str {
         if self.sqlite {
             ""
         } else {
@@ -114,19 +114,21 @@ impl Sql {
 
     /// Whether a statement may take an advisory lock: on SQLite the
     /// transaction holds the database's write lock already.
-    pub(crate) fn locks(self) -> bool {
+    pub fn locks(self) -> bool {
         !self.sqlite
     }
 }
 
-/// What the members run their statements through, a dialect's
-/// repositories: their client, their definition, their session and the
-/// readers of each table.
-pub(crate) trait RowHost {
+/// What the members run their statements through: a dialect's
+/// repositories, or the store of a runtime environment, with their client,
+/// their session and the readers of each table.
+pub trait RowHost {
     /// The words the host's statements are written in.
     fn sql(&self) -> Sql;
-    /// The database's definition.
-    fn definition(&self) -> &Definition;
+    /// Whether the table type `table` keeps its rows by tenant (#923).
+    fn tenant_scoped(&self, table: &str) -> bool;
+    /// The database's references, when it keeps any.
+    fn references(&self) -> Option<&RowReferencesDefinition>;
     /// Runs a statement written in the host's words, and reads each row's
     /// cells in order as JSON: text a string, a number a number, a
     /// Postgres boolean a boolean and SQLite's 1 or 0, NULL null.
@@ -139,17 +141,18 @@ pub(crate) trait RowHost {
     fn execute(&self, sql: &str, args: &[Value]) -> impl Future<Output = Result<u64, Error>>;
     /// Whether the host's statements run in a transaction.
     fn in_transaction(&self) -> bool;
-    /// The live rows of the table type `table` that `filter` finds and its
-    /// reader sees, at most `limit`, through the table's own repository.
-    fn find(
+    /// The keys of `keys` of the table type `table` whose rows are live and
+    /// the reader sees, each in its wire form, as `keys` holds them.
+    fn visible_keys(
         &self,
         table: &str,
-        filter: &Values,
-        limit: u32,
-    ) -> impl Future<Output = Result<Vec<Values>, Error>>;
-    /// How many live rows of the table type `table` `filter` finds that its
-    /// reader sees.
-    fn count(&self, table: &str, filter: &Values) -> impl Future<Output = Result<u64, Error>>;
+        keys: &[String],
+    ) -> impl Future<Output = Result<HashSet<String>, Error>>;
+    /// Whether the row of the table type `table` whose key, in its wire
+    /// form, is `key` is live and the reader sees it.
+    fn sees(&self, table: &str, key: &str) -> impl Future<Output = Result<bool, Error>>;
+    /// Told that the ready files of the table type `table` changed.
+    fn files_changed(&self, _table: &str) {}
     /// The acting user the writes record.
     fn user(&self) -> Option<&str>;
     /// The subject of the caller the reads keep to, when they keep to one.
@@ -161,6 +164,50 @@ pub(crate) trait RowHost {
     /// Whether `system_bypass` is active on the session (#923).
     fn system_bypass(&self) -> bool {
         false
+    }
+}
+
+/// The filter of the rows of a table whose key is one of a batch of `keys`,
+/// and the most it finds, for each batch.
+pub(super) fn key_batches<'k>(
+    key: &'k str,
+    keys: &'k [String],
+) -> impl Iterator<Item = (Values, u32)> + 'k {
+    keys.chunks(BATCH).map(move |batch| {
+        (
+            Values::from_iter([(key.to_owned(), json!({ "in": batch }))]),
+            u32::try_from(batch.len()).unwrap_or(u32::MAX),
+        )
+    })
+}
+
+/// The keys of rows a repository found, in their wire form.
+pub(super) fn keys_of<'r>(key: &'r str, rows: &'r [Values]) -> impl Iterator<Item = String> + 'r {
+    rows.iter().filter_map(move |row| row.get(key).map(text))
+}
+
+/// The column of the key of the table type `table`.
+pub(super) fn key_field<'d>(definition: &'d Definition, table: &str) -> Result<&'d str, Error> {
+    Ok(&definition.table(table)?.key_column().name)
+}
+
+/// The definition's table type `table` keeps its rows by tenant.
+pub(super) fn scoped_by_tenant(definition: &Definition, table: &str) -> bool {
+    definition.table(table).is_ok_and(|t| t.tenant_scoped)
+}
+
+/// Wakes the worker of the search queue of `table`, when its files are
+/// searched with it.
+pub(super) fn wake_files_search(definition: &Definition, table: &str) {
+    let queue = definition
+        .table(table)
+        .ok()
+        .and_then(|table| table.searchable.as_ref())
+        .filter(|searchable| searchable.files.is_some())
+        .and_then(|searchable| searchable.queue.as_deref())
+        .filter(|queue| !queue.is_empty());
+    if queue.is_some() {
+        crate::orm::wake_search_queue(definition, queue);
     }
 }
 
@@ -272,12 +319,7 @@ impl<H: RowHost> Host<H> {
     }
 
     fn tenant_scoped(&self, table: &str, holder_flag: bool) -> bool {
-        holder_flag
-            || self
-                .inner
-                .definition()
-                .table(table)
-                .is_ok_and(|t| t.tenant_scoped)
+        holder_flag || self.inner.tenant_scoped(table)
     }
 
     fn require_tenant(
@@ -342,48 +384,17 @@ impl<H: RowHost> Host<H> {
         .map(|_| ())
     }
 
-    /// The keys of `keys` of the table type `table` the reader sees, in
-    /// their wire form, through the table's own repository.
-    async fn visible_keys(&self, table: &str, keys: &[String]) -> Result<HashSet<String>, Error> {
-        let key = self
-            .inner
-            .definition()
-            .table(table)?
-            .key_column()
-            .name
-            .clone();
-        let mut seen = HashSet::new();
-        for batch in keys.chunks(BATCH) {
-            let filter = Values::from_iter([(key.clone(), json!({ "in": batch }))]);
-            let limit = u32::try_from(batch.len()).unwrap_or(u32::MAX);
-            for row in self.inner.find(table, &filter, limit).await? {
-                if let Some(value) = row.get(&key) {
-                    seen.insert(text(value));
-                }
-            }
-        }
-        Ok(seen)
-    }
-
     /// Not found unless the reader sees the row, as a read of a row it
     /// does not see answers.
     async fn must_see(&self, row: &RowRef, uuid: bool) -> Result<(), Error> {
         let key = wire_key(uuid, &db_key(uuid, &row.key)?);
-        let column = self
-            .inner
-            .definition()
-            .table(&row.table)?
-            .key_column()
-            .name
-            .clone();
-        let filter = Values::from_iter([(column, json!({ "eq": key }))]);
-        if self.inner.count(&row.table, &filter).await? == 0 {
-            return Err(Error::NotFound(format!(
-                "{} {} is not there",
-                row.table, row.key
-            )));
+        if self.inner.sees(&row.table, &key).await? {
+            return Ok(());
         }
-        Ok(())
+        Err(Error::NotFound(format!(
+            "{} {} is not there",
+            row.table, row.key
+        )))
     }
 
     /// The acting user the writes record, hyphenated, or null.
@@ -399,16 +410,15 @@ impl<H: RowHost> Host<H> {
 
 /// The reference operations over a host: what `References` of each
 /// dialect runs.
-pub(super) struct ReferencesIn<'d, H> {
+pub struct ReferencesIn<'d, H> {
     host: Host<H>,
     definition: &'d RowReferencesDefinition,
 }
 
 impl<'d, H: RowHost> ReferencesIn<'d, H> {
-    pub(super) fn new(
-        inner: H,
-        definition: Option<&'d RowReferencesDefinition>,
-    ) -> Result<Self, Error> {
+    /// The operations over a host whose database keeps `definition`'s
+    /// references, or the refusal of one that keeps none.
+    pub fn new(inner: H, definition: Option<&'d RowReferencesDefinition>) -> Result<Self, Error> {
         let definition = definition.ok_or_else(|| {
             Error::Invalid("the database keeps no references: no table declares @references or Comments (D154)".into())
         })?;
@@ -416,6 +426,14 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
             host: Host { inner },
             definition,
         })
+    }
+
+    /// Whether `row` is there for the reader: one of a table a reference
+    /// may point at, live and seen by them.
+    pub async fn sees(&self, row: &RowRef) -> Result<bool, Error> {
+        let target = self.target(&row.table)?;
+        let key = wire_key(target.uuid, &db_key(target.uuid, &row.key)?);
+        self.host.inner.sees(&row.table, &key).await
     }
 
     fn columns(&self) -> String {
@@ -482,12 +500,8 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
         RowRef::new(row.table.clone(), wire_key(uuid, &row.key))
     }
 
-    pub(super) async fn add(
-        &self,
-        from: &RowRef,
-        to: &RowRef,
-        role: &str,
-    ) -> Result<Reference, Error> {
+    /// Makes `from` point at `to` with `role`, once per target and role.
+    pub async fn add(&self, from: &RowRef, to: &RowRef, role: &str) -> Result<Reference, Error> {
         let holder = self.holder(&from.table)?;
         let target = self.target(&to.table)?;
         if let Some(tables) = &holder.tables {
@@ -615,7 +629,8 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
         Ok(self.reference(&self.wire(from, holder.uuid), &inserted))
     }
 
-    pub(super) async fn remove(
+    /// Stops `from` pointing at `to`: how many references went.
+    pub async fn remove(
         &self,
         from: &RowRef,
         to: &RowRef,
@@ -658,7 +673,9 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
             .await
     }
 
-    pub(super) async fn of(&self, row: &RowRef) -> Result<Vec<Reference>, Error> {
+    /// The references `row` holds, oldest first, each to a row the reader
+    /// sees.
+    pub async fn of(&self, row: &RowRef) -> Result<Vec<Reference>, Error> {
         let holder = self.holder(&row.table)?;
         let from_key = db_key(holder.uuid, &row.key)?;
         self.host.must_see(row, holder.uuid).await?;
@@ -696,7 +713,7 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
         let mut seen: BTreeMap<String, HashSet<String>> = BTreeMap::new();
         for (table, keys) in by_table {
             let keep = if self.definition.targets.contains_key(table) {
-                self.host.visible_keys(table, &keys).await?
+                self.host.inner.visible_keys(table, &keys).await?
             } else {
                 HashSet::new()
             };
@@ -711,7 +728,9 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
             .collect())
     }
 
-    pub(super) async fn referenced_by(
+    /// The rows that point at `row`, each one the reader sees, most recent
+    /// first.
+    pub async fn referenced_by(
         &self,
         row: &RowRef,
         limit: Option<u32>,
@@ -850,7 +869,7 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
         let (mut holders, mut visible) = (0u64, 0u64);
         for (table, keys) in by_table {
             let keys: Vec<String> = keys.into_iter().collect();
-            let keep = h.visible_keys(&table, &keys).await?;
+            let keep = h.inner.visible_keys(&table, &keys).await?;
             holders += keys.len() as u64;
             visible += keys.iter().filter(|k| keep.contains(*k)).count() as u64;
             seen.insert(table, keep);
@@ -1025,7 +1044,7 @@ fn hyphenated(id: &str) -> String {
 
 /// The attachment operations over a host: what `Attachments` of each
 /// dialect runs.
-pub(super) struct AttachmentsIn<'d, H> {
+pub struct AttachmentsIn<'d, H> {
     host: Host<H>,
     definition: &'d AttachmentsDefinition,
 }
@@ -1042,10 +1061,8 @@ pub(super) struct PreparedBegin<'d> {
 }
 
 impl<'d, H: RowHost> AttachmentsIn<'d, H> {
-    pub(super) fn new(
-        inner: H,
-        definition: Option<&'d AttachmentsDefinition>,
-    ) -> Result<Self, Error> {
+    /// The members over a host whose database keeps files.
+    pub fn new(inner: H, definition: Option<&'d AttachmentsDefinition>) -> Result<Self, Error> {
         let definition = definition.ok_or_else(|| {
             Error::Invalid(
                 "the database holds no files: no table declares @attachments (D154)".into(),
@@ -1075,7 +1092,9 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         self.definition.holders.get(table)
     }
 
-    pub(super) fn all_derivative_keys(&self, object_key: &str) -> Vec<String> {
+    /// The objects kept for a file's: its own, its preview and what a
+    /// processor derives of it.
+    pub fn objects_of(&self, object_key: &str) -> Vec<String> {
         let mut keys = BTreeSet::new();
         keys.insert(object_key.to_owned());
         keys.insert(preview_object_of(object_key));
@@ -1173,6 +1192,7 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         let found = Self::attachment(&file.table, holder, &row);
         if !self
             .host
+            .inner
             .visible_keys(&file.table, std::slice::from_ref(&found.key))
             .await?
             .contains(&found.key)
@@ -1708,7 +1728,7 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             )
         })?;
         let attachment = Self::attachment(&file.table, holder, &row);
-        self.wake_search(&file.table);
+        self.host.inner.files_changed(&file.table);
         Ok(attachment)
     }
 
@@ -1795,7 +1815,7 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             })?;
         let attachment = Self::attachment(&input.table, holder, &row);
         if input.state == FileState::Ready {
-            self.wake_search(&input.table);
+            self.host.inner.files_changed(&input.table);
         }
         Ok(attachment)
     }
@@ -1831,7 +1851,8 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         Ok(completed)
     }
 
-    pub(super) async fn list(&self, row: &RowRef) -> Result<Vec<Attachment>, Error> {
+    /// The ready files of a row, oldest first.
+    pub async fn list(&self, row: &RowRef) -> Result<Vec<Attachment>, Error> {
         let holder = self.holder(&row.table)?;
         self.host.must_see(row, holder.uuid).await?;
         let tenant_id = self
@@ -1862,7 +1883,8 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             .collect())
     }
 
-    pub(super) async fn get(&self, file: &FileRef) -> Result<Attachment, Error> {
+    /// One file, whatever its state.
+    pub async fn get(&self, file: &FileRef) -> Result<Attachment, Error> {
         Ok(self.read(file, "").await?.1)
     }
 
@@ -1951,7 +1973,8 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         })
     }
 
-    pub(super) async fn caption(
+    /// Sets a file's caption, or removes it.
+    pub async fn caption(
         &self,
         file: &FileRef,
         caption: Option<&str>,
@@ -1990,7 +2013,8 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         Ok(Self::attachment(&file.table, holder, &row))
     }
 
-    pub(super) async fn detach(&self, file: &FileRef) -> Result<(), Error> {
+    /// Removes a file from its row, which releases its object.
+    pub async fn detach(&self, file: &FileRef) -> Result<(), Error> {
         let (holder, found) = self.read(file, "").await?;
         let tenant_id = self
             .host
@@ -2010,12 +2034,13 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             )
             .await?;
         if removed > 0 {
-            self.wake_search(&file.table);
+            self.host.inner.files_changed(&file.table);
         }
         Ok(())
     }
 
-    pub(super) async fn file(&self, input: &FileOnto) -> Result<Attachment, Error> {
+    /// Files a ready file onto another row, a copy or the file itself.
+    pub async fn file(&self, input: &FileOnto) -> Result<Attachment, Error> {
         if let Some(role) = &input.role {
             app_role(role)?;
         }
@@ -2108,7 +2133,7 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         }
         // The row the file was posted on points at the row it went to, so
         // that row lists it in its backlinks.
-        let references = self.host.inner.definition().references.as_ref();
+        let references = self.host.inner.references();
         let holder = references.and_then(|r| r.holders.get(&input.file.table));
         let target = references.and_then(|r| r.targets.get(&input.to.table));
         if let (Some(holder), Some(target)) = (holder, target) {
@@ -2174,16 +2199,16 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             }
         }
         let attachment = Self::attachment(&input.to.table, to, &row);
-        self.wake_search(&input.to.table);
+        self.host.inner.files_changed(&input.to.table);
         if input.r#move && input.file.table != input.to.table {
-            self.wake_search(&input.file.table);
+            self.host.inner.files_changed(&input.file.table);
         }
         Ok(attachment)
     }
 
     /// The database's half of `release`: the uploads never completed that
     /// named the object removed, and whether no file names it now.
-    pub(super) async fn release_rows(&self, object_key: &str) -> Result<bool, Error> {
+    pub async fn release_rows(&self, object_key: &str) -> Result<bool, Error> {
         if object_key.is_empty() {
             return Err(invalid("a released message names its object"));
         }
@@ -2229,7 +2254,7 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         if !self.release_rows(object_key).await? {
             return Ok(false);
         }
-        let keys = self.all_derivative_keys(object_key);
+        let keys = self.objects_of(object_key);
         delete_object_keys(bucket, &keys).await?;
         Ok(true)
     }
@@ -2324,7 +2349,6 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             return Ok(0);
         }
         let mut n = 0;
-        let mut woken: Vec<String> = Vec::new();
         for (table, holder) in &self.definition.holders {
             let tenant_id = match in_tenant {
                 Some(tid) if self.host.tenant_scoped(table, holder.tenant_scoped) => {
@@ -2368,28 +2392,10 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
                 .await?;
             n += touched;
             if touched > 0 {
-                if let Some(queue) = self.search_queue_for(table) {
-                    if !woken.iter().any(|q| q == queue) {
-                        woken.push(queue.to_owned());
-                        crate::orm::wake_search_queue(self.host.inner.definition(), Some(queue));
-                    }
-                }
+                self.host.inner.files_changed(table);
             }
         }
         Ok(n)
-    }
-
-    fn search_queue_for(&self, table: &str) -> Option<&str> {
-        let def = self.host.inner.definition();
-        let searchable = def.table(table).ok()?.searchable.as_ref()?;
-        searchable.files.as_ref()?;
-        searchable.queue.as_deref().filter(|q| !q.is_empty())
-    }
-
-    fn wake_search(&self, table: &str) {
-        if let Some(queue) = self.search_queue_for(table) {
-            crate::orm::wake_search_queue(self.host.inner.definition(), Some(queue));
-        }
     }
 }
 

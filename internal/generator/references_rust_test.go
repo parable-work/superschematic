@@ -30,7 +30,17 @@ var referencesRustCases = []string{
 	"a caller who cannot read a referenced row sees neither the reference nor a count, and its owner sees a count",
 	"a target's delete clears the references to it and tells each row that held one",
 	"an upload's bytes are held to what it declared, a row to its bounds, and an object is deleted once no file names it",
+	rowFeaturesAccessParityCase,
 }
+
+// rowFeaturesAccessParity are the references and the files runtime mode
+// answers as the generated repositories do (#1325), which rules-runtime's
+// tests ask of it, and rowFeaturesAccessParityCase the case that asks them.
+//
+//go:embed testdata/rowfeatures_access_parity.json
+var rowFeaturesAccessParity string
+
+const rowFeaturesAccessParityCase = "a row's references and files answer what runtime mode answers for the same rows and callers"
 
 // TestRustReferencesEndToEnd builds fixture-references-db's Rust types
 // (D154, D185) and runs testdata/references_rust.rs over its generated
@@ -93,10 +103,11 @@ func TestRustReferencesEndToEnd(t *testing.T) {
 		t.Fatalf("the HTTP runtime's lockfile: %v", err)
 	}
 	for name, content := range map[string]string{
-		"Cargo.toml":          fmt.Sprintf(referencesRustManifest, naming.Default().RustTypesCrate(db), filepath.ToSlash(typesDir), filepath.ToSlash(paths.HTTPRuntimeRust)),
-		"Cargo.lock":          string(lock),
-		"src/lib.rs":          "//! fixture-references-db's Rust repositories: see tests/.\n",
-		"tests/references.rs": referencesRustTest,
+		"Cargo.toml":                     fmt.Sprintf(referencesRustManifest, naming.Default().RustTypesCrate(db), filepath.ToSlash(typesDir), filepath.ToSlash(paths.HTTPRuntimeRust)),
+		"Cargo.lock":                     string(lock),
+		"src/lib.rs":                     "//! fixture-references-db's Rust repositories: see tests/.\n",
+		"tests/references.rs":            referencesRustTest,
+		"rowfeatures_access_parity.json": rowFeaturesAccessParity,
 	} {
 		if err := os.WriteFile(filepath.Join(crateDir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
