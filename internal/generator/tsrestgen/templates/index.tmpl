@@ -33,6 +33,9 @@ export * from './apps';
 {{- if .HasFilterCopies }}
 export * from './filters';
 {{- end }}
+{{- if .HasModerationService }}
+export * from './moderation';
+{{- end }}
 {{- range .AuthProviderExports }}
 export * from '{{ . }}';
 {{- end }}

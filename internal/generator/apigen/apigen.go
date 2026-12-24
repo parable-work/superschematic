@@ -20,6 +20,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/goutil"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/permcatalog"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -519,6 +520,11 @@ type APIOutput struct {
 	// ModerationEndpoints are the operations of the API's @moderationOperations
 	// sets (#931), which moderation.go serves through Config.Moderation.
 	ModerationEndpoints []EndpointInfo
+	// Moderation is what the moderation service those routes run through is
+	// built on, the database's tables and the API's reportable ones: nil for
+	// an API with no moderation operation, and for one generated without its
+	// database's schema.
+	Moderation *sqlutil.Moderation
 
 	// RepeatedEndpoints are the API's batches (#819) and exports (#820)
 	// whose handlers run what serves the operation they repeat:
@@ -1347,6 +1353,20 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 			output.Deps.Wiring = WiringOf(opts.Dependencies[db], false)
 		}
 		output.setTableDeps()
+	}
+
+	// The moderation operations run through a service over the tables of the
+	// API's database (#931), which Deps holds too.
+	if operations := moderationOperations(output.Endpoints); len(operations) > 0 {
+		db := operations[0].Database
+		if output.Deps.Database == "" {
+			output.Deps = DepsInfo{Database: db, ORMModule: opts.Naming.GoORMModule(db), Rules: DeclaresTableBehaviors(opts.Dependencies[db])}
+		}
+		moderation, err := sqlutil.ModerationOf(opts.Dependencies[db], operations)
+		if err != nil {
+			return nil, fmt.Errorf("apigen: %s: %w", schema.Name, err)
+		}
+		output.Moderation = moderation
 	}
 
 	output.populateTenancy(schema, opts)

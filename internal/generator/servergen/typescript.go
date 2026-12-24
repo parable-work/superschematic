@@ -705,6 +705,10 @@ type TypeScriptAPI struct {
 	// enforcing active bans and timeouts at the identity seam (#931).
 	Moderation bool
 
+	// ModerationService gives the router the API package's moderation
+	// service, which its @moderationOperations routes run through (#931).
+	ModerationService bool
+
 	// CallerKeys is true when a provider the API's config lists calls the
 	// app with its key (#744): the router's authenticator is the API
 	// package's callerAuthenticator, outermost, around the grants' or the
@@ -1598,6 +1602,9 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			// (#723).
 			api.AttachmentsBucket = o.RowFeatureBucketField()
 		}
+		// The moderation operations run through the API package's
+		// moderation service, over the repositories (#931).
+		api.ModerationService = o.HasModerationService() && needsRouter
 		if o.HasImporters() && needsRouter {
 			if in.Workers {
 				return nil, fmt.Errorf("stack %s: server %s serves %s, whose @importer classes (#820) keep a file and its import in one interactive transaction, which a server on Cloudflare Workers does not run yet; run the server in a container", in.Stack, in.Server, o.SchemaName)
@@ -1919,6 +1926,18 @@ func (a *TypeScriptAPI) routerOptions(workers bool) []string {
 		// decides its routes' permissions, and the behaviors' core's
 		// (D103, #587).
 		out = append(out, "..."+a.Module+".matcherOptionsOf("+a.Impl+")")
+	}
+	if a.ModerationService {
+		// Its @moderationOperations routes run through the API package's
+		// service, over Deps' repositories, with what the implementation's
+		// moderationOptions sets (#931).
+		arg := ""
+		if a.Identity != "" && a.Database != nil && a.Database.Store != "" {
+			// Whether someone is a peer moderator or an owner is their
+			// roles' to say.
+			arg = ", { store: " + a.Database.Store + " }"
+		}
+		out = append(out, "moderation: "+a.Module+".moderationService("+a.Impl+", "+a.Deps+arg+")")
 	}
 	if a.RateLimitStore != nil {
 		// Its @rateLimit routes count in the store, and in process while

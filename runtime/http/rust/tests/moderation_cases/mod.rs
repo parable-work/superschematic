@@ -832,6 +832,42 @@ pub async fn restrictions_hold_an_author_whose_field_is_a_uuid(database: Store) 
     assert_eq!(err.code, CODE_CANNOT_RESTRICT_PEER_OR_OWNER);
 }
 
+/// A report reads its target as its caller, and the author from the stored
+/// row where the caller's leaves it out, as a generated repository's does a
+/// relation's key. An act reads the stored row alone, which the moderator
+/// may not see.
+pub async fn a_report_reads_as_its_caller_and_a_decision_does_not(database: Store) {
+    database
+        .execute(&format!(
+            "INSERT INTO note (id, created_by) VALUES ('{AUTHOR}', '{AUTHOR}')"
+        ))
+        .await;
+    let read_target: ReadTargetFn = Arc::new(|caller: &Principal, _: &str, _: &str| {
+        let seen = caller.subject == "reader";
+        Box::pin(async move { Ok(seen.then(Map::new)) })
+    });
+    let (svc, _) = database.service(Options {
+        targets: BTreeMap::from([("Note".to_owned(), target("note", "id"))]),
+        read_target: Some(read_target),
+        ..Options::default()
+    });
+    let report = report_input("Note", AUTHOR_SUBJECT);
+    let stranger = Principal::new("stranger", ["posts.read"]);
+    let err = svc.report(&stranger, report.clone()).await.unwrap_err();
+    assert_eq!(err.status, StatusCode::NOT_FOUND);
+    let reader = Principal::new("reader", ["posts.read"]);
+    svc.report(&reader, report).await.unwrap();
+    let reported = "SELECT target_author_id FROM moderation_report";
+    assert_eq!(database.rows(reported).await, [[Some(AUTHOR.to_owned())]]);
+
+    let moderator = Principal::new("mod-1", ["moderation.act"]);
+    svc.act(&moderator, act_input("Note", AUTHOR_SUBJECT, "ban"))
+        .await
+        .unwrap();
+    let banned = "SELECT principal_id FROM moderation_restriction";
+    assert_eq!(database.rows(banned).await, [[Some(AUTHOR.to_owned())]]);
+}
+
 /// A route carries a UUID in base62, and a row holds it hyphenated: both
 /// name the row and its open reports. A text key is matched as it is.
 pub async fn a_target_is_found_by_either_form_of_its_key(database: Store) {

@@ -602,6 +602,55 @@ impl Tables {
         run_on_pool(&self.pool, &batch, &rows).await
     }
 
+    /// Whether `principal` may see the live row of `table` whose key is
+    /// `id` (D156), in `tenant` or the tables' own: not when there is none.
+    pub async fn sees(
+        &self,
+        principal: &Principal,
+        tenant: Option<TenantContext>,
+        table: &str,
+        id: &Value,
+    ) -> Result<bool, Error> {
+        let mut client = self.pool.get().await.map_err(|err| {
+            tracing::error!(error = %err, "database unreachable");
+            Error::Database(format!("the database is unreachable: {err}"))
+        })?;
+        let transaction = client
+            .transaction()
+            .await
+            .map_err(|err| failure("BEGIN", &err))?;
+        let repositories = self.repositories(&transaction, Some(principal), tenant)?;
+        apply_tenant_local(&transaction, repositories.session()).await?;
+        match repositories.table(table)?.get_one(id).await {
+            Ok(_) => Ok(true),
+            Err(Error::NotFound(_)) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// The repositories in `transaction`, which act as `principal` and see
+    /// what it sees (D156), in `tenant` or the tables' own.
+    fn repositories<'a, 't>(
+        &'a self,
+        transaction: &'a deadpool_postgres::Transaction<'t>,
+        principal: Option<&Principal>,
+        tenant: Option<TenantContext>,
+    ) -> Result<Repositories<'a, deadpool_postgres::Transaction<'t>>, Error> {
+        let mut repositories = Repositories::new(transaction, (self.definition)()?)?
+            .acting(routes::acting(principal))
+            .with_access(AccessCaller::of(principal));
+        if let Some(tenant) = tenant.or_else(|| self.tenant.clone()) {
+            repositories = repositories.with_tenant(tenant);
+        }
+        if let Some(keys) = self.keys.as_deref() {
+            repositories = repositories.with_keys(keys);
+        }
+        if let Some(rules) = self.rules.as_deref() {
+            repositories = repositories.with_rules(rules);
+        }
+        Ok(repositories)
+    }
+
     /// Runs `operation` for `principal` in `transaction`.
     pub(crate) async fn serve_on(
         &self,
@@ -614,19 +663,9 @@ impl Tables {
         // permissions it holds, as the TypeScript server's table routes
         // bind it. Every read and write keeps to what the caller sees
         // (D156), the anonymous caller's for a route with no principal.
-        let mut repositories = Repositories::new(transaction, (self.definition)()?)?
-            .acting(routes::acting(principal))
-            .with_caller(routes::caller(principal, request.service_caller.as_ref()))
-            .with_access(AccessCaller::of(principal));
-        if let Some(tenant) = request.tenant.clone().or_else(|| self.tenant.clone()) {
-            repositories = repositories.with_tenant(tenant);
-        }
-        if let Some(keys) = self.keys.as_deref() {
-            repositories = repositories.with_keys(keys);
-        }
-        if let Some(rules) = self.rules.as_deref() {
-            repositories = repositories.with_rules(rules);
-        }
+        let repositories = self
+            .repositories(transaction, principal, request.tenant.clone())?
+            .with_caller(routes::caller(principal, request.service_caller.as_ref()));
         apply_tenant_local(transaction, repositories.session()).await?;
         repositories
             .table_operation(operation, principal, request)

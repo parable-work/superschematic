@@ -819,6 +819,9 @@ type APIOutput struct {
 	// databases are the DB schemas the API reads, by name, which SetDeps
 	// reads the wiring of its database from (wiringOf).
 	databases map[string]*ir.Schema
+	// moderationOperations are the API's moderation operations (#931), by
+	// which SetDeps reads what their service runs on.
+	moderationOperations []*ir.ModerationOperation
 
 	// Multi-tenancy metadata from schema.Tenancy and dependent DBs (#923).
 	HasTenancy              bool
@@ -1442,6 +1445,9 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 			if info.Moderation, err = moderationInfo(endpoint, info); err != nil {
 				return nil, err
 			}
+			if info.Moderation != nil {
+				output.moderationOperations = append(output.moderationOperations, endpoint.ModerationOperation())
+			}
 		}
 		if !info.RouterServed() {
 			namespaceSet[info.Namespace] = struct{}{}
@@ -1886,16 +1892,18 @@ func generateFile(templateName, outputPath string, data any) error {
 
 func templateFuncs() template.FuncMap {
 	return rustapigen.TemplateFuncs(template.FuncMap{
-		"isGetMethod":         func(m string) bool { return strings.EqualFold(m, "get") },
-		"join":                strings.Join,
-		"toUpper":             strings.ToUpper,
-		"rustString":          rustString,
-		"tracingVersion":      func() string { return TracingVersion },
-		"databaseTypesModule": func() string { return DatabaseTypesModule },
-		"rulesAdapterCrate":   func() string { return RulesAdapterCrate },
-		"rulesBehaviorsCrate": func() string { return RulesBehaviorsCrate },
-		"rulesSerdeVersion":   func() string { return RulesSerdeVersion },
-		"graphInput":          graphInput,
+		"isGetMethod": func(m string) bool { return strings.EqualFold(m, "get") },
+		"join":        strings.Join,
+		"toUpper":     strings.ToUpper,
+		"rustString":  rustString,
+		// moderationTargetLines is a reportable table's config (#931).
+		"moderationTargetLines": ModerationTargetLines,
+		"tracingVersion":        func() string { return TracingVersion },
+		"databaseTypesModule":   func() string { return DatabaseTypesModule },
+		"rulesAdapterCrate":     func() string { return RulesAdapterCrate },
+		"rulesBehaviorsCrate":   func() string { return RulesBehaviorsCrate },
+		"rulesSerdeVersion":     func() string { return RulesSerdeVersion },
+		"graphInput":            graphInput,
 	})
 }
 

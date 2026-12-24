@@ -104,8 +104,21 @@ use crate::runtime::access::Logged;
 use crate::runtime::access::TeamAuthenticator;
 {{ end -}}
 {{ if $w.ModerationRestrictionsTable -}}
+{{ if and .HasModerationService .Identity -}}
+use crate::runtime::identity::Store;
+{{ end -}}
+{{ if .HasModerationService -}}
+use crate::runtime::moderation::sqlite::{
+    SqliteModerationService, SqliteServiceOptions, SqliteTableRestrictions,
+};
+use crate::runtime::moderation::{
+    {{ if .Identity }}identity_permissions, {{ end }}AuthenticatorOptions as ModerationAuthenticatorOptions, ModerationAuthenticator,
+    ModerationHandler,
+};
+{{ else -}}
 use crate::runtime::moderation::sqlite::SqliteTableRestrictions;
 use crate::runtime::moderation::{AuthenticatorOptions as ModerationAuthenticatorOptions, ModerationAuthenticator};
+{{ end -}}
 {{ end -}}
 {{ else -}}
 {{ if and $w.Grants (not $w.Agents) $w.AccessLog -}}
@@ -119,8 +132,21 @@ use crate::runtime::access::{access_log_of, Logged};
 use crate::runtime::access::{PostgresTeams, TeamAuthenticator};
 {{ end -}}
 {{ if $w.ModerationRestrictionsTable -}}
+{{ if and .HasModerationService .Identity -}}
+use crate::runtime::identity::Store;
+{{ end -}}
+{{ if .HasModerationService -}}
+use crate::runtime::moderation::postgres::{
+    PostgresModerationService, PostgresRestrictions, PostgresServiceOptions,
+};
+use crate::runtime::moderation::{
+    {{ if .Identity }}identity_permissions, {{ end }}AuthenticatorOptions as ModerationAuthenticatorOptions, ModerationAuthenticator,
+    ModerationHandler,
+};
+{{ else -}}
 use crate::runtime::moderation::postgres::PostgresRestrictions;
 use crate::runtime::moderation::{AuthenticatorOptions as ModerationAuthenticatorOptions, ModerationAuthenticator};
+{{ end -}}
 {{ end -}}
 {{ end -}}
 {{ end -}}
@@ -332,6 +358,20 @@ pub trait Wire: Send + Sync {
     ) -> Arc<dyn Authenticator> {
         let _ = implementation;
         wired
+    }
+{{- $gap = "\n" }}
+{{- end }}
+{{- if .HasModerationService }}
+{{ $gap }}    /// The options of the moderation service the API's
+    /// `@moderationOperations` run through (#931), built over the database:
+    /// set who else holds a moderator's permissions (`permissions_of`), its
+    /// notifier, or the memory store a ban is published on.
+{{- if not .Identity }} Without
+    /// `permissions_of` no one is known to hold them, and a moderator may
+    /// restrict a peer.
+{{- end }}
+    fn moderation(&self, options: {{ .ModerationOptions }}) -> Result<{{ .ModerationOptions }}, BoxError> {
+        Ok(options)
     }
 {{- $gap = "\n" }}
 {{- end }}
@@ -568,6 +608,27 @@ impl Wired {
     pub fn with_environment_search(mut self, environment_search: EnvironmentSearchWiring) -> Self {
         self.environment_search = Some(environment_search);
         self
+    }
+{{- end }}
+{{- if .HasModerationService }}
+
+    /// The service the API's `@moderationOperations` run through (#931), as
+    /// `Wire::moderation` answers its options, which `Implementations::new`
+    /// takes.
+{{- if .Identity }} Whether a restriction's target is a peer moderator or
+    /// an owner is their roles' in `users` to say.
+{{- end }}
+    pub fn moderation(&self{{ if .Identity }}, users: Arc<dyn Store>{{ end }}) -> Result<Arc<dyn ModerationHandler>, BoxError> {
+{{- if .Identity }}
+        let options = {{ .ModerationOptions }} {
+            permissions_of: Some(identity_permissions(users)),
+            ..crate::moderation::service_options(&self.tables)?
+        };
+{{- else }}
+        let options = crate::moderation::service_options(&self.tables)?;
+{{- end }}
+        let service = {{ .ModerationService }}::new(self.wire.moderation(options)?);
+        Ok(Arc::new(service))
     }
 {{- end }}
 {{- if .WiringAuthenticates }}

@@ -8,6 +8,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/rustgen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -367,12 +368,17 @@ func (o *APIOutput) RoutesAuthenticator() string {
 // SQLite file (#725), into deps, and moves the @worker classes of the
 // queues the runtime handles out of Workers into RuntimeWorkers.
 func (o *APIOutput) setWiring(deps *DepsInfo) error {
-	deps.Wiring = nil
+	deps.Wiring, deps.Moderation = nil, nil
 	workers := append(slices.Clone(o.Workers), o.RuntimeWorkers...)
 	slices.SortFunc(workers, func(a, b WorkerInfo) int { return strings.Compare(a.Name, b.Name) })
 	o.Workers, o.RuntimeWorkers = nil, nil
 	if deps.Database != "" {
 		deps.Wiring = wiringOf(o.databases[deps.Database], deps.SQLite)
+		moderation, err := sqlutil.ModerationOf(o.databases[deps.Database], o.moderationOperations)
+		if err != nil {
+			return fmt.Errorf("rustrestgen: %s: %w", o.SchemaName, err)
+		}
+		deps.Moderation = moderation
 	}
 	for _, w := range workers {
 		runtime := deps.Wiring.RuntimeOf(w.Queue)

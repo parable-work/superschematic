@@ -3,8 +3,10 @@ package tsrestgen
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -43,6 +45,70 @@ func (o *APIOutput) ModerationRoutes() []*ModerationRoute {
 // HasModeration reports whether the API serves @moderationOperations routes (#931).
 func (o *APIOutput) HasModeration() bool {
 	return len(o.ModerationRoutes()) > 0
+}
+
+// ModerationFile is the module of the API package that builds the moderation
+// service its @moderationOperations routes run through, which index.ts
+// exports.
+const ModerationFile = "moderation.ts"
+
+// HasModerationService reports whether the API package writes moderation.ts,
+// whose moderationService a server's entrypoint gives the router as
+// RouterOptions.moderation: the API serves @moderationOperations, and Deps
+// holds the repositories the service runs over.
+func (o *APIOutput) HasModerationService() bool {
+	return o.moderation != nil && depsORM(o.Deps)
+}
+
+// Moderation is what the moderation service runs on: the database's tables
+// and the API's reportable ones. Nil for an API with no moderation
+// operation.
+func (o *APIOutput) Moderation() *sqlutil.Moderation { return o.moderation }
+
+// ModerationTargetLiteral is t as moderation.ts's moderationTargets holds
+// it, a ModerationTargetConfig.
+func ModerationTargetLiteral(t sqlutil.ModerationTarget) string {
+	members := []string{
+		"table: " + tsString(t.Table),
+		"sqlTable: " + tsString(t.SQLTable),
+		"keyColumn: " + tsString(t.KeyColumn),
+		"reasons: " + tsStrings(t.Reasons),
+		"moderatorPermission: " + tsString(t.ModeratorPermission),
+		"escalatePermission: " + tsString(t.EscalatePermission),
+	}
+	if t.OwnerPermission != "" {
+		members = append(members, "ownerPermission: "+tsString(t.OwnerPermission))
+	}
+	members = append(members,
+		"tombstoneField: "+tsString(t.TombstoneField),
+		"tombstoneColumn: "+tsString(t.TombstoneColumn),
+		"authorField: "+tsString(t.AuthorField),
+		"authorColumn: "+tsString(t.AuthorColumn),
+	)
+	return "{\n    " + strings.Join(members, ",\n    ") + ",\n  }"
+}
+
+// tsStrings is values as a TypeScript array of strings.
+func tsStrings(values []string) string {
+	quoted := make([]string, len(values))
+	for i, v := range values {
+		quoted[i] = tsString(v)
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
+}
+
+// setModeration reads what the moderation service runs on out of the
+// database's schema.
+func (b *builder) setModeration(output *APIOutput, operations []*ir.ModerationOperation) error {
+	if len(operations) == 0 {
+		return nil
+	}
+	moderation, err := sqlutil.ModerationOf(b.databaseSchema(operations[0].Database), operations)
+	if err != nil {
+		return fmt.Errorf("tsrestgen: %s: %w", b.schema.Name, err)
+	}
+	output.moderation = moderation
+	return nil
 }
 
 // moderationEndpoint is a moderation operation (#931) as the router mounts it:

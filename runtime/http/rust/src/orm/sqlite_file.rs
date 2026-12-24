@@ -93,6 +93,19 @@ pub fn connect(database: &crate::stackconfig::Database) -> Result<Arc<Database>,
     Database::open(path).map(Arc::new)
 }
 
+/// Opens a connection to the file at `path`, whose statements wait
+/// `busy_timeout` for another's write lock.
+fn connection(path: &Path, flags: OpenFlags, busy_timeout: Duration) -> Result<Connection, Error> {
+    let context = format!("open {}", path.display());
+    let connection = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .map_err(|err| failure(&context, &err))?;
+    connection
+        .busy_timeout(busy_timeout)
+        .and_then(|()| connection.execute_batch("PRAGMA foreign_keys = ON"))
+        .map_err(|err| failure(&context, &err))?;
+    Ok(connection)
+}
+
 /// A connection, whoever panicked holding it: a transaction a panic
 /// unwound was rolled back as its guard dropped.
 fn held(connection: &Mutex<Connection>) -> MutexGuard<'_, Connection> {
@@ -110,16 +123,7 @@ impl Database {
     pub fn open_with(path: impl AsRef<Path>, options: DatabaseOptions) -> Result<Self, Error> {
         let path = path.as_ref().to_path_buf();
         let context = format!("open {}", path.display());
-        let connect = |flags: OpenFlags| -> Result<Connection, Error> {
-            let connection =
-                Connection::open_with_flags(&path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)
-                    .map_err(|err| failure(&context, &err))?;
-            connection
-                .busy_timeout(options.busy_timeout)
-                .and_then(|()| connection.execute_batch("PRAGMA foreign_keys = ON"))
-                .map_err(|err| failure(&context, &err))?;
-            Ok(connection)
-        };
+        let connect = |flags| connection(&path, flags, options.busy_timeout);
         let writer = connect(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         // WAL lets the readers read beside the writer; the mode is the
         // file's, so the readers find it set.
@@ -151,6 +155,17 @@ impl Database {
     /// table a behavior hears among them, so the worker runs it at once.
     pub fn wake(&self) -> &Arc<Wake> {
         &self.wake
+    }
+
+    /// Opens a further connection to the file, which reads and writes it
+    /// beside these and waits as long for their write lock: for a service
+    /// that keeps a connection of its own.
+    pub fn connect(&self) -> Result<Connection, Error> {
+        connection(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+            self.busy_timeout,
+        )
     }
 
     /// The file.

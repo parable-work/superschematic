@@ -1,0 +1,18 @@
+# fixture-guild-api on the local target, in the language the test generates
+# it in: its default server's moderation service tells a peer moderator by
+# the roles of the user model's own users (#931, D50).
+kind: Stack
+types:
+  Guild:
+    name: Guild
+    role: EmbeddedStruct
+    stack:
+      deploy:
+        - { name: fixture-guild-api, kind: API }
+      expose:
+        - service: { name: fixture-guild-api, kind: API }
+  Local:
+    name: Local
+    role: EmbeddedStruct
+    environment:
+      target: local

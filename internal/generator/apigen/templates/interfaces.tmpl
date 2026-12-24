@@ -162,6 +162,12 @@ type Implementations struct {
 	// one, or the default dotted-path matcher.
 	PermissionMatcher runtimesession.Matcher
 {{- end }}
+{{- if .HasModerationService }}
+	// Moderation is what the project sets of the moderation service its
+	// @moderationOperations routes run through (#931), which a stack's server
+	// builds with NewModeration. Optional: the zero value keeps its defaults.
+	Moderation ModerationOptions
+{{- end }}
 }
 
 // ValidateImplementations checks that all required implementations are provided.

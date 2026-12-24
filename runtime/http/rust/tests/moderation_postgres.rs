@@ -196,6 +196,12 @@ async fn restrictions_hold_an_author_whose_field_is_a_uuid() {
 }
 
 #[tokio::test]
+async fn a_report_reads_as_its_caller_and_a_decision_does_not() {
+    let case = moderation_cases::a_report_reads_as_its_caller_and_a_decision_does_not;
+    on(SCHEMA, false, case).await;
+}
+
+#[tokio::test]
 async fn a_target_is_found_by_either_form_of_its_key() {
     let case = moderation_cases::a_target_is_found_by_either_form_of_its_key;
     on(SCHEMA, false, case).await;

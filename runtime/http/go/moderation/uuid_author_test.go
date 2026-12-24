@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/parable-work/superschematic/runtime/http/go/identity"
 	"github.com/parable-work/superschematic/runtime/http/go/moderation"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
@@ -89,6 +91,72 @@ func TestRestrictionsHoldAnAuthorWhoseFieldIsAUUID(t *testing.T) {
 			"NewORMRestrictions": moderation.NewORMRestrictions(pool, "moderation_restriction"),
 		})
 	})
+}
+
+// A row its caller reads without its author, as a generated ORM's leaves out
+// a relation's key, is reported with the author its stored row names.
+func TestReportKeepsTheStoredAuthor(t *testing.T) {
+	db := openModerationDB(t)
+	db.SetMaxOpenConns(1) // Each connection to :memory: is a database of its own.
+	if _, err := db.Exec(`INSERT INTO post (id, body, created_by) VALUES ('post-1', 'bad text', 'author')`); err != nil {
+		t.Fatal(err)
+	}
+	svc := moderation.NewService(moderation.ServiceOptions{
+		DB:                db,
+		ReportsTable:      "moderation_report",
+		RestrictionsTable: "moderation_restriction",
+		AuditTable:        "moderation_decision",
+		Targets: map[string]moderation.TargetConfig{"Post": {
+			Table: "Post", SQLTable: "post", KeyColumn: "id", Reasons: []string{"spam"},
+			ModeratorPermission: "moderation.act", TombstoneField: "body", AuthorField: "createdBy", AuthorColumn: "created_by",
+		}},
+		ReadTarget: func(_ context.Context, caller session.Caller, _, _ string) (map[string]any, error) {
+			if caller.Subject != "reader" {
+				return nil, nil
+			}
+			return map[string]any{}, nil
+		},
+	})
+	report := func(by string) error {
+		_, err := svc.Report(context.Background(), session.Caller{Subject: by, Kind: access.KindUser}, moderation.ReportInput{TargetType: "Post", TargetID: "post-1", Reason: "spam"})
+		return err
+	}
+	if err := report("reader"); err != nil {
+		t.Fatal(err)
+	}
+	var author string
+	if err := db.QueryRow(`SELECT target_author_id FROM moderation_report`).Scan(&author); err != nil || author != "author" {
+		t.Errorf("the report names the author %q, %v", author, err)
+	}
+	var problem *moderation.ProblemError
+	if err := report("stranger"); !errors.As(err, &problem) || problem.Status != http.StatusNotFound {
+		t.Errorf("a report of a row its caller may not see = %v, want 404", err)
+	}
+}
+
+// IdentityPermissions are those of every role a user holds, none for someone
+// the store has no user for, and an error for a store that fails.
+func TestIdentityPermissions(t *testing.T) {
+	down := errors.New("the store is down")
+	permissionsOf := moderation.IdentityPermissions(func(_ context.Context, id string) ([]identity.Role, error) {
+		switch id {
+		case "mod":
+			return []identity.Role{{Permissions: []string{"moderation.act"}}, {Permissions: []string{"notes.read"}}}, nil
+		case "gone":
+			return nil, identity.ErrNotFound
+		}
+		return nil, down
+	})
+	ctx := context.Background()
+	if held, err := permissionsOf(ctx, "mod", ""); err != nil || !slices.Equal(held, []string{"moderation.act", "notes.read"}) {
+		t.Errorf("mod holds %v, %v", held, err)
+	}
+	if held, err := permissionsOf(ctx, "gone", ""); err != nil || len(held) != 0 {
+		t.Errorf("a user the store has not holds %v, %v", held, err)
+	}
+	if _, err := permissionsOf(ctx, "any", ""); !errors.Is(err, down) {
+		t.Errorf("a failed store = %v, want its error", err)
+	}
 }
 
 func restrictionsHoldAUUIDAuthor(t *testing.T, db *sql.DB, postgres bool, readers map[string]moderation.RestrictionReader) {

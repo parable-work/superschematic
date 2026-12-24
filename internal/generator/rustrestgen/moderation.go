@@ -3,8 +3,11 @@ package rustrestgen
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -54,6 +57,60 @@ func (o *APIOutput) HasModerationOperations() bool {
 	return len(o.ModerationEndpoints()) > 0
 }
 
+// HasModerationService reports whether the crate builds the moderation
+// service its routes run through, which Wired::moderation answers: the
+// runtime's, over the API's database.
+func (o *APIOutput) HasModerationService() bool {
+	return o.HasModerationOperations() && o.Deps != nil && o.Deps.Moderation != nil && o.WiringAuthenticates()
+}
+
+// ModerationDialect is the runtime's module of the moderation service over
+// the API's database: sqlite for one that lists it first, or postgres.
+func (o *APIOutput) ModerationDialect() string {
+	if o.Deps.SQLite {
+		return "sqlite"
+	}
+	return "postgres"
+}
+
+// ModerationOptions is the type of that service's options.
+func (o *APIOutput) ModerationOptions() string {
+	return codegen.TitleCase(o.ModerationDialect()) + "ServiceOptions"
+}
+
+// ModerationService is the type of that service.
+func (o *APIOutput) ModerationService() string {
+	return codegen.TitleCase(o.ModerationDialect()) + "ModerationService"
+}
+
+// ModerationTargetLines are the fields of t's TargetConfig, as rustfmt lays
+// a struct's out.
+func ModerationTargetLines(t sqlutil.ModerationTarget) []string {
+	owned := func(s string) string { return rustString(s) + ".to_owned()" }
+	option := func(s string) string {
+		if s == "" {
+			return "None"
+		}
+		return "Some(" + owned(s) + ")"
+	}
+	reasons := make([]string, len(t.Reasons))
+	for i, reason := range t.Reasons {
+		reasons[i] = rustString(reason)
+	}
+	return []string{
+		"table: " + owned(t.Table) + ",",
+		"sql_table: " + owned(t.SQLTable) + ",",
+		"key_column: " + owned(t.KeyColumn) + ",",
+		"reasons: [" + strings.Join(reasons, ", ") + "].map(str::to_owned).to_vec(),",
+		"moderator_permission: " + owned(t.ModeratorPermission) + ",",
+		"escalate_permission: " + option(t.EscalatePermission) + ",",
+		"owner_permission: " + option(t.OwnerPermission) + ",",
+		"tombstone_field: " + owned(t.TombstoneField) + ",",
+		"author_field: " + owned(t.AuthorField) + ",",
+		"author_column: " + owned(t.AuthorColumn) + ",",
+	}
+}
+
 // ModerationEndpoints are the moderation routes the router serves, in route order.
 func (o *APIOutput) ModerationEndpoints() []EndpointInfo {
 	var out []EndpointInfo
@@ -63,6 +120,14 @@ func (o *APIOutput) ModerationEndpoints() []EndpointInfo {
 		}
 	}
 	return out
+}
+
+// ModerationDatabase is the database the moderation operations run on, or "".
+func (o *APIOutput) ModerationDatabase() string {
+	for _, endpoint := range o.ModerationEndpoints() {
+		return endpoint.Moderation.Database
+	}
+	return ""
 }
 
 // ModerationInterfacesUse is src/moderation.rs's import of the moderation routes' Args types.

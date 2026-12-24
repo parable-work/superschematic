@@ -653,6 +653,10 @@ type RustAPI struct {
 	// Implementations::new then takes a clone of Wired.inbound.
 	Triage bool
 
+	// Moderation is true when the API serves @moderationOperations (#931):
+	// Implementations::new takes the service Wired.moderation builds.
+	Moderation bool
+
 	// Idempotency is true when the API has @idempotent operations (D140):
 	// Implementations::new then takes Database's pool too, over which it
 	// builds the store of their keys.
@@ -1287,6 +1291,12 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				return nil, fmt.Errorf("stack %s: %s %s serves %s, whose triage operations run through Wired.inbound (#746), and wires no inbound path for %s", in.Stack, s.Kind, in.Server, o.SchemaName, o.TriageDatabase())
 			}
 			api.Triage = true
+		}
+		if o.HasModerationOperations() && !background {
+			if !o.HasModerationService() || api.Database == nil {
+				return nil, fmt.Errorf("stack %s: server %s serves %s, whose moderation operations (#931) run on %s, and opens no connection to it", in.Stack, in.Server, o.SchemaName, o.ModerationDatabase())
+			}
+			api.Moderation = true
 		}
 		if o.HasIdempotent() && !background {
 			if api.Database == nil {
@@ -2719,6 +2729,13 @@ func (a *RustAPI) ImplementationsArgs() []string {
 		} else {
 			args = append(args, a.Alias+"::tenancy_config()")
 		}
+	}
+	if a.Moderation && a.Wiring != nil {
+		users := ""
+		if a.Identity != "" && a.Database.Store != "" {
+			users = "Arc::clone(&" + a.Database.Store + ")"
+		}
+		args = append(args, a.Wiring.Wired+".moderation("+users+")?")
 	}
 	return args
 }

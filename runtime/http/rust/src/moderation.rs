@@ -662,6 +662,43 @@ pub type ReadTargetFn = Arc<
 pub type PermissionsOfFn =
     Arc<dyn Fn(&str, &str) -> BoxFuture<'static, Result<Vec<String>, ApiError>> + Send + Sync>;
 
+/// A service's `permissions_of` over an identity store: the permissions of
+/// the roles a user holds now, in the request's tenant where the store's
+/// roles are a tenant's (#923), and none for someone who is no user of the
+/// store.
+#[cfg(feature = "identity")]
+#[must_use]
+pub fn identity_permissions(store: Arc<dyn crate::identity::Store>) -> PermissionsOfFn {
+    use crate::identity::StoreError;
+
+    Arc::new(move |principal_id, _| {
+        let store = Arc::clone(&store);
+        let forms = stored_forms(&[principal_id]);
+        let tenant = crate::tenancy::current_tenant().filter(|_| store.has_tenancy());
+        Box::pin(async move {
+            for id in &forms {
+                let roles = match &tenant {
+                    Some(tenant) => store.user_roles_in_tenant(tenant.tenant_id(), id).await,
+                    None => store.user_roles(id).await,
+                };
+                match roles {
+                    Ok(roles) if roles.is_empty() => {}
+                    Ok(roles) => {
+                        return Ok(crate::identity::effective_permissions(
+                            roles.iter().map(|role| role.permissions.as_slice()),
+                        ))
+                    }
+                    Err(StoreError::NotFound) => {}
+                    Err(err) => {
+                        return Err(ApiError::internal(format!("the roles of {id}: {err}")))
+                    }
+                }
+            }
+            Ok(Vec::new())
+        })
+    })
+}
+
 /// Best-effort error logger for post-commit side effects (notifier, revocation).
 pub type BestEffortErrorFn = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
@@ -1304,6 +1341,7 @@ pub mod sqlite {
     use async_trait::async_trait;
     use rusqlite::{
         params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, ToSql,
+        TransactionBehavior,
     };
     use serde_json::{Map, Value};
 
@@ -1318,6 +1356,7 @@ pub mod sqlite {
     };
     use crate::auth::Principal;
     use crate::memorystore::MemoryStore;
+    use crate::orm::sqlite::Tables;
     use crate::page::Page;
     use crate::tenancy::{current_tenant, TenantContext};
     use crate::ApiError;
@@ -1359,15 +1398,34 @@ pub mod sqlite {
         pub audit_table: String,
         pub escalations_table: Option<String>,
         pub targets: BTreeMap<String, TargetConfig>,
-        /// Reads a target as the caller who reports it sees it. For none a
-        /// target is read from its table, whoever sees the row, as a
-        /// moderator's decision always reads it.
+        /// Reads the row a report names as its caller sees it, none for one
+        /// they may not see ([`read_as_caller`]). For none the row is read
+        /// from its table, whoever sees it, as a moderator's decision always
+        /// reads it. A row it answers without its author has the stored
+        /// row's.
         pub read_target: Option<ReadTargetFn>,
         pub permissions_of: Option<PermissionsOfFn>,
         pub memory_store: Option<Arc<dyn MemoryStore>>,
         pub notifier: Option<Arc<dyn ModerationNotifier>>,
         pub clock: Option<ClockFn>,
         pub on_best_effort_err: Option<BestEffortErrorFn>,
+    }
+
+    /// Reads a report's target through the repositories of `tables`, as its
+    /// caller: none for a row that is not there, or that they may not see
+    /// (D156). It answers the row empty, and the service reads its author
+    /// from the stored row.
+    #[must_use]
+    pub fn read_as_caller(tables: Tables) -> ReadTargetFn {
+        Arc::new(move |actor, target_type, id| {
+            let (tables, actor) = (tables.clone(), actor.clone());
+            let (target_type, id) = (target_type.to_owned(), Value::from(id));
+            let tenant = current_tenant();
+            Box::pin(async move {
+                let seen = tables.sees(&actor, tenant, &target_type, id).await?;
+                Ok(seen.then(Map::new))
+            })
+        })
     }
 
     /// Reads active moderation restrictions from SQLite on every call. Where
@@ -1683,17 +1741,12 @@ pub mod sqlite {
                 .map_err(|_| ApiError::internal("moderation sqlite lock poisoned"))
         }
 
-        /// The row of a target, as `actor` sees it when a host reads it.
-        async fn read_row(
+        /// The stored row of a target, whoever sees it.
+        fn read_row(
             &self,
-            actor: &Principal,
             target: &TargetConfig,
-            target_type: &str,
             id: &str,
         ) -> Result<Option<Map<String, Value>>, ApiError> {
-            if let Some(read_target) = &self.read_target {
-                return read_target(actor, target_type, id).await;
-            }
             let conn = self.locked()?;
             let tenant = in_tenant(&conn, &target.sql_table)?;
             target_row(&conn, target, id, &tenant).map_err(failed("read moderation target"))
@@ -1754,14 +1807,20 @@ pub mod sqlite {
             input: ReportInput,
         ) -> Result<ReportReceipt, ApiError> {
             let target = self.host.reported(&input)?;
-            let row = self
-                .read_row(actor, target, &input.target_type, &input.target_id)
-                .await?
-                .ok_or_else(|| ApiError::not_found("Target not found"))?;
+            let seen = match &self.read_target {
+                Some(read) => read(actor, &input.target_type, &input.target_id).await?,
+                None => self.read_row(target, &input.target_id)?,
+            }
+            .ok_or_else(|| ApiError::not_found("Target not found"))?;
+            let author = match extract_author_id(&seen, target) {
+                None if self.read_target.is_some() => self
+                    .read_row(target, &input.target_id)?
+                    .and_then(|row| extract_author_id(&row, target)),
+                author => author,
+            };
             let report_id = uuid::Uuid::new_v4().to_string();
             let now_iso = format_rfc3339((self.host.clock)());
             let conn = self.locked()?;
-            let author = extract_author_id(&row, target);
             let row = report_row(actor, &input, &report_id, author, &now_iso);
             let tenant = in_tenant(&conn, &self.reports_table)?;
             if let Err(err) = insert(&conn, tenant.insert(&self.reports_table, row)) {
@@ -1907,7 +1966,11 @@ pub mod sqlite {
             target_row: Option<Map<String, Value>>,
         ) -> Result<Resolved, ApiError> {
             let mut conn = self.locked()?;
-            let tx = conn.transaction().map_err(failed("begin moderation tx"))?;
+            // It reads before it writes, and would meet SQLITE_BUSY where
+            // another connection wrote in between.
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(failed("begin moderation tx"))?;
             let reports_tenant = in_tenant(&tx, &self.reports_table)?;
             let mut resolved = Resolved::default();
             for report in self
@@ -2224,15 +2287,34 @@ pub mod postgres {
         pub audit_table: String,
         pub escalations_table: Option<String>,
         pub targets: BTreeMap<String, TargetConfig>,
-        /// Reads a target as the caller who reports it sees it. For none a
-        /// target is read from its table, whoever sees the row, as a
-        /// moderator's decision always reads it.
+        /// Reads the row a report names as its caller sees it, none for one
+        /// they may not see ([`read_as_caller`]). For none the row is read
+        /// from its table, whoever sees it, as a moderator's decision always
+        /// reads it. A row it answers without its author has the stored
+        /// row's.
         pub read_target: Option<ReadTargetFn>,
         pub permissions_of: Option<PermissionsOfFn>,
         pub memory_store: Option<Arc<dyn MemoryStore>>,
         pub notifier: Option<Arc<dyn ModerationNotifier>>,
         pub clock: Option<ClockFn>,
         pub on_best_effort_err: Option<BestEffortErrorFn>,
+    }
+
+    /// Reads a report's target through the repositories of `tables`, as its
+    /// caller: none for a row that is not there, or that they may not see
+    /// (D156). It answers the row empty, and the service reads its author
+    /// from the stored row.
+    #[must_use]
+    pub fn read_as_caller(tables: Tables) -> ReadTargetFn {
+        Arc::new(move |actor, target_type, id| {
+            let (tables, actor) = (tables.clone(), actor.clone());
+            let (target_type, id) = (target_type.to_owned(), Value::from(id));
+            let tenant = current_tenant();
+            Box::pin(async move {
+                let seen = tables.sees(&actor, tenant, &target_type, &id).await?;
+                Ok(seen.then(Map::new))
+            })
+        })
     }
 
     /// Postgres-backed moderation operations service (`report`, `queue`,
@@ -2541,16 +2623,23 @@ pub mod postgres {
             };
             let mut client = connection(&self.pool).await?;
             let tx = begin(&mut client).await?;
+            let stored = async || {
+                let keyed = Keyed::of(&tx, target).await?;
+                let row = keyed.row(&tx, target, &input.target_id).await?;
+                row.as_deref().map(by_column).transpose()
+            };
+            let hosted = seen.is_some();
             let row = match seen {
                 Some(row) => row,
-                None => {
-                    let keyed = Keyed::of(&tx, target).await?;
-                    let row = keyed.row(&tx, target, &input.target_id).await?;
-                    row.as_deref().map(by_column).transpose()?
-                }
+                None => stored().await?,
             };
             let row = row.ok_or_else(|| ApiError::not_found("Target not found"))?;
-            let author = author_of(&tx, target, &row).await?;
+            let mut author = author_of(&tx, target, &row).await?;
+            if author.is_none() && hosted {
+                if let Some(row) = stored().await? {
+                    author = author_of(&tx, target, &row).await?;
+                }
+            }
             let report_id = uuid::Uuid::new_v4().to_string();
             let now_iso = format_rfc3339((self.host.clock)());
             let row = report_row(actor, &input, &report_id, author, &now_iso);

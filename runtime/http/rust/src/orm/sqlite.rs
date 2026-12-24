@@ -451,6 +451,54 @@ impl Tables {
         .await
     }
 
+    /// Whether `principal` may see the live row of `table` whose key is
+    /// `id` (D156), in `tenant` or the tables' own: not when there is none.
+    pub async fn sees(
+        &self,
+        principal: &Principal,
+        tenant: Option<TenantContext>,
+        table: &str,
+        id: Value,
+    ) -> Result<bool, Error> {
+        let (tables, principal, table) = (self.clone(), principal.clone(), table.to_owned());
+        self.database
+            .read_async(move |connection| {
+                let seen = tables
+                    .repositories(connection, Some(&principal), tenant)?
+                    .table(&table)?
+                    .get_one(&id)
+                    .map(|_| true);
+                match seen {
+                    Err(Error::NotFound(_)) => Ok(false),
+                    seen => seen,
+                }
+            })
+            .await
+    }
+
+    /// The repositories on `connection`, which act as `principal` and see
+    /// what it sees (D156), in `tenant` or the tables' own.
+    fn repositories<'a>(
+        &'a self,
+        connection: &'a Connection,
+        principal: Option<&Principal>,
+        tenant: Option<TenantContext>,
+    ) -> Result<Repositories<'a>, Error> {
+        let mut repositories = Repositories::new(connection, (self.definition)()?)?
+            .acting(routes::acting(principal))
+            .with_access(AccessCaller::of(principal));
+        if let Some(tenant) = tenant.or_else(|| self.tenant.clone()) {
+            repositories = repositories.with_tenant(tenant);
+        }
+        if let Some(keys) = self.keys.as_deref() {
+            repositories = repositories.with_keys(keys);
+        }
+        if let Some(rules) = self.rules.as_deref() {
+            repositories = repositories.with_rules(rules);
+        }
+        Ok(repositories)
+    }
+
     /// Runs `operation` for `principal` on `connection`.
     pub(crate) fn serve_on(
         &self,
@@ -463,19 +511,9 @@ impl Tables {
         // permissions it holds, as the TypeScript server's table routes
         // bind it. Every read and write keeps to what the caller sees
         // (D156).
-        let mut repositories = Repositories::new(connection, (self.definition)()?)?
-            .acting(routes::acting(principal))
-            .with_caller(routes::caller(principal, request.service_caller.as_ref()))
-            .with_access(AccessCaller::of(principal));
-        if let Some(tenant) = request.tenant.clone().or_else(|| self.tenant.clone()) {
-            repositories = repositories.with_tenant(tenant);
-        }
-        if let Some(keys) = self.keys.as_deref() {
-            repositories = repositories.with_keys(keys);
-        }
-        if let Some(rules) = self.rules.as_deref() {
-            repositories = repositories.with_rules(rules);
-        }
+        let repositories = self
+            .repositories(connection, principal, request.tenant.clone())?
+            .with_caller(routes::caller(principal, request.service_caller.as_ref()));
         repositories.table_operation(operation, principal, request)
     }
 }
