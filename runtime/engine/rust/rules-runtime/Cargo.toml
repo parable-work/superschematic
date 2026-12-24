@@ -13,6 +13,10 @@ default = []
 # Opt-in Cranelift JIT acceleration for runtime-mode validation and filter
 # evaluation on native hosts (pre-compiled per published model).
 jit = ["superschematic-rules-handler/jit"]
+# The evaluator a host runs Formulas' sources with (#1314), handed on as
+# rules_runtime::formulas: Runtime::with_formulas takes one, or any other
+# FormulaRunner without this feature.
+formulas = ["dep:superschematic-formulas"]
 # The runtime store in a Postgres database, whose publish runs the Go runner,
 # superschematic-migrate, beside it.
 postgres = ["dep:postgres", "dep:superschematic-engine-pg", "superschematic-rules-adapter/postgres"]
@@ -28,6 +32,8 @@ serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve
 superschematic-rules = { path = "../rules" }
 superschematic-rules-behaviors = { path = "../rules-behaviors" }
 superschematic-rules-handler = { path = "../rules-handler" }
+# QuickJS in a WebAssembly sandbox, the engine of the TypeScript hosts.
+superschematic-formulas = { path = "../formulas", optional = true }
 # The layout document's types, as the compiled adapter reads it, and the
 # SQL text it writes (its sql module): the dialect, a quoted identifier and
 # a placeholder. With the postgres feature, its store feature too, for the
@@ -59,6 +65,8 @@ superschematic-http-runtime = { path = "../../../http/rust", optional = true }
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"], optional = true }
 
 [dev-dependencies]
+# The evaluator a host runs a formula's source with.
+superschematic-formulas = { path = "../formulas" }
 # Development mode, which answers a list from every row: the parity test
 # holds runtime mode's queries to its answers, and a development store, on
 # SQLite or in a Postgres schema, moves to runtime mode with its rows.

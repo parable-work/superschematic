@@ -283,6 +283,26 @@ pub struct RowChange {
     pub before: Option<RowImage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<RowImage>,
+    /// Where a command that ran the write before left off, as its result
+    /// gave it (`{ "resume": ... }`): a write that concerns more rows than
+    /// one command writes ([`crate::Behavior::concerns`]) is run again with
+    /// it, until a result gives none. Absent for the first command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Value>,
+}
+
+impl RowChange {
+    /// The write a next command goes on with, when a command that ran it
+    /// left some of the rows it concerns: the same write from where the
+    /// command's result says (`{ "resume": ... }`). `None` for a result that
+    /// says nothing is left.
+    pub fn rest(&self, result: &Value) -> Option<RowChange> {
+        let resume = result.get("resume").filter(|resume| !resume.is_null())?;
+        Some(RowChange {
+            resume: Some(resume.clone()),
+            ..self.clone()
+        })
+    }
 }
 
 /// One write of a sub-table row: the row that owns it, the use that owns
@@ -581,6 +601,7 @@ mod tests {
             at: 5,
             before: None,
             after: Some(RowImage::default()),
+            resume: None,
         };
         assert_eq!(
             serde_json::to_value(&insert).unwrap(),

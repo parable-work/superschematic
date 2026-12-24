@@ -160,10 +160,11 @@ func TestCheckPreflightChecksEncryptionKeys(t *testing.T) {
 }
 
 // CheckPreflight refuses a Go or a Rust API server over a database with a
-// Formulas field that gives its source (#1314): neither has an evaluator
-// to run one. A TypeScript server, and a field that names its function,
-// pass.
-func TestCheckPreflightRefusesAFormulaSourceBehindAGoOrRustServer(t *testing.T) {
+// Formulas field that gives its source (#1314): a Go server has no
+// evaluator to run one, and a Rust server's is the crate the naming file
+// places, without which it is refused and with which it passes. A
+// TypeScript server, and a field that names its function, pass.
+func TestCheckPreflightRefusesAFormulaSourceBehindAServerWithNoEvaluator(t *testing.T) {
 	database := func(formula string) *ir.Schema {
 		return &ir.Schema{Name: "orders-db", Kind: ir.SchemaKindDB, Types: map[string]*ir.TypeDef{
 			"Line": {Name: "Line", Role: ir.RoleDBTable,
@@ -177,19 +178,25 @@ func TestCheckPreflightRefusesAFormulaSourceBehindAGoOrRustServer(t *testing.T) 
 	api := &ir.Schema{Name: "orders-api", Kind: ir.SchemaKindAPI, Types: map[string]*ir.TypeDef{},
 		Dependencies: []ir.ServiceRef{{Name: "orders-db", Kind: ir.SchemaKindDB}}}
 	const source = `"source": "({ quantity }) => quantity * 2"`
+	placed := naming.LocalPaths{RulesAdapterRust: "/checkout/rules-adapter"}
+	both := placed
+	both.FormulasRust = "/checkout/formulas"
 	for _, tc := range []struct {
 		language, formula, want string
+		paths                   naming.LocalPaths
 	}{
-		{"GO", source, "schema orders-api: its Go server opens orders-db, whose Line.subtotal gives its formula's source (#1314), which a host with an evaluator runs: a Go server has none"},
-		{"RUST", source, "schema orders-api: its Rust server opens orders-db, whose Line.subtotal gives its formula's source (#1314), which a host with an evaluator runs: a Rust server has none"},
-		{"TYPESCRIPT", source, ""},
-		{"GO", `"function": "lines.subtotal"`, ""},
+		{"GO", source, "schema orders-api: its Go server opens orders-db, whose Line.subtotal gives its formula's source (#1314), which a host with an evaluator runs: a Go server has none", both},
+		{"RUST", source, "schema orders-api: its Rust server opens orders-db, whose Line.subtotal gives its formula's source (#1314), which the server settles through superschematic-formulas, an unpublished crate the naming file's [paths] formulas_rust names, and it is unset", placed},
+		{"RUST", source, "", both},
+		{"TYPESCRIPT", source, "", naming.LocalPaths{}},
+		{"GO", `"function": "lines.subtotal"`, "", naming.LocalPaths{}},
 	} {
 		t.Run(tc.language+" "+tc.formula[:9], func(t *testing.T) {
 			keyed := map[string]any{"enabled": true}
 			dbCfg := &schemaconfig.SchemaConfig{Name: "orders-db", Kind: ir.SchemaKindDB, Outputs: map[string]any{"types": map[string]any{LangGo: keyed, LangTypeScript: keyed}}}
 			opts := Options{
 				Naming: naming.Default(),
+				Paths:  tc.paths,
 				LoadDependency: func(name string) (*ir.Schema, error) {
 					if name == "orders-db" {
 						return database(tc.formula), nil

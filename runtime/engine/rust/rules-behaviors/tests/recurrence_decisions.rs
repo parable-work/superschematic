@@ -295,6 +295,7 @@ fn untouched(host: &mut Host, now: i64) -> Outcome {
                 at: now,
                 before: Some(image.clone()),
                 after: Some(image),
+                resume: None,
             },
         },
     )

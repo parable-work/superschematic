@@ -98,6 +98,19 @@ fn open_bucket(
 {{- end }}
 {{- end }}
 
+{{- define "rs-formulas" }}
+{{- with .FormulasSubject }}
+
+    // The evaluator of the Formulas fields that give their source (#1314):
+    // every write of this process that leaves one stale settles it in the
+    // write's transaction.
+    let evaluator = superschematic_formulas::Evaluator::new()
+        .map_err(|err| format!("the formula evaluator: {err}"))?;
+    let subject = {{ rustString . }};
+    superschematic_rules_adapter::settle_formulas_with(std::sync::Arc::new(evaluator), subject);
+{{- end }}
+{{- end }}
+
 {{- define "rs-background-deps" }}
 {{- $api := index .APIs 0 }}
 {{- if $api.Config }}

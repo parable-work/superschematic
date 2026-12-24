@@ -75,9 +75,9 @@ test('a host with no evaluator refuses a field that gives its source', async () 
 test('a define refuses a source the evaluator does', async () => {
   const dev = await openDev(':memory:', { clock: () => 1_000_000, formulas: evaluator });
   for (const [source, why] of [
-    ['({ quantity }) => quantity *', "SyntaxError: unexpected token in expression: ')'"],
+    ['({ quantity }) => quantity *', "SyntaxError: unexpected token in expression: ')' (this host runs JavaScript: a source with TypeScript's types does not compile)"],
     ['42', "the source is a number, and a formula's source is one function of its inputs"],
-    ['(() => { for (;;) {} })()', 'the function ran past its budget of 1000 interrupt checks'],
+    ['(() => { for (;;) {} })()', 'the function ran past its budget of 200000000 steps'],
   ] as const) {
     const refusal = await refused(dev.request(alice, { kind: 'define', document: line({ subtotal: { from: ['quantity'], source } }) }));
     expect([refusal.code, refusal.message]).toEqual(['invalid_schema', `type Line: behavior Formulas config: fields: subtotal's source is refused: ${why}`]);
@@ -178,7 +178,7 @@ test('a function that runs past its budget, or gives what the field refuses, is 
   });
   const created = await dev.request(alice, { kind: 'create', type: 'Line', data: { quantity: 101, unitPrice: 101 } });
   expect(created.formulasErrors).toEqual({
-    subtotal: { class: 'timeout', message: 'the function ran past its budget of 1000 interrupt checks' },
+    subtotal: { class: 'timeout', message: 'the function ran past its budget of 200000000 steps' },
     total: expect.objectContaining({ class: 'invalid' }),
   });
   const fine = await dev.request(alice, { kind: 'create', type: 'Line', data: { quantity: 1, unitPrice: 1 } });

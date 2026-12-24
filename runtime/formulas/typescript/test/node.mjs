@@ -1,5 +1,5 @@
-// Under Node: the ./node entry reads the engine the dependency ships and
-// runs a source. The cases run under Bun (test/*.test.ts); this checks that
+// Under Node: the ./node entry reads the package's engine and runs a
+// source. The cases run under Bun (test/*.test.ts); this checks that
 // the package loads and runs in Node.
 import assert from "node:assert/strict";
 

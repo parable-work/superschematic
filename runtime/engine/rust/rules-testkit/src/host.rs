@@ -474,6 +474,20 @@ impl Store {
         (!self.changes.is_empty()).then(|| self.changes.remove(0))
     }
 
+    /// Puts back what a change command left of a change, before the others,
+    /// as a worker runs a claimed message on until nothing is left of it.
+    pub fn go_on(&mut self, queued: &QueuedChange, result: &Value) {
+        if let Some(change) = queued.change.rest(result) {
+            self.changes.insert(
+                0,
+                QueuedChange {
+                    change,
+                    ..queued.clone()
+                },
+            );
+        }
+    }
+
     // queue writes a change of a row of a type whose writes are heard, as
     // its change trigger does: an insert with no row before, a delete with
     // none after, and an update only when its own or owned fields moved.
@@ -502,6 +516,7 @@ impl Store {
                 at,
                 before,
                 after,
+                resume: None,
             },
         });
     }
@@ -1356,7 +1371,8 @@ impl MemoryHost {
     /// The types whose writes are heard, as the core's behaviors say from
     /// the types' live versions: a type one of whose uses' behaviors hears
     /// its row's writes, and a type a listener of another type names
-    /// ([`Core::listeners`]) through a relation of it to that type. A type
+    /// ([`Core::listeners`]) through a relation of it to that type, or whose
+    /// writes it hears on the rows they concern ([`Core::hears`]). A type
     /// whose configs the core refuses names no listener.
     pub fn hearing(&self) -> BTreeSet<String> {
         let store = &self.store;
@@ -1383,6 +1399,11 @@ impl MemoryHost {
                     hearing.insert(listen.type_name);
                 }
             }
+            for heard in self.core.hears(spec).unwrap_or_default() {
+                if store.live(&heard).is_some() {
+                    hearing.insert(heard);
+                }
+            }
         }
         hearing
     }
@@ -1391,6 +1412,23 @@ impl MemoryHost {
     fn hear(&mut self) {
         let hearing = self.hearing();
         self.store.set_hearing(hearing);
+        let live: Vec<TypeSpec> = self
+            .store
+            .type_names()
+            .iter()
+            .filter_map(|name| self.store.live(name).cloned())
+            .collect();
+        for spec in &live {
+            let heard_by = self.core.heard_by(&spec.name, &live);
+            if let Some(held) = self
+                .store
+                .types
+                .get_mut(&spec.name)
+                .and_then(|versions| versions.published.last_mut())
+            {
+                held.heard_by = heard_by;
+            }
+        }
     }
 
     /// The host with a bound of its own on how many times a command runs
@@ -1687,6 +1725,9 @@ impl MemoryHost {
             };
             let command = Self::change_command(&queued, caller, now);
             let outcome = self.execute(&queued.type_name, command);
+            if let Ok(applied) = &outcome {
+                self.store.go_on(&queued, &applied.changes.result);
+            }
             ran.push((queued, outcome));
         }
         ran

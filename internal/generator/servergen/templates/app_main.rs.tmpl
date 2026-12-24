@@ -81,6 +81,7 @@ async fn main() -> ExitCode {
 /// its `serve` returns.
 async fn run() -> Result<(), Failure> {
     let port = listen_port()?;
+{{- template "rs-formulas" . }}
 {{- if $api.Config }}
 {{ rustLetCall $api.Config "configure" "?" (rustString $api.Service) (printf "%s::config::%s()" $api.Alias $api.ConfigLoader) }}
 {{- end }}

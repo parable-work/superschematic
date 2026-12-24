@@ -257,6 +257,8 @@ impl Runtime {
         let core = self.core.clone();
         let declarations = self.declarations.clone();
         let policy = self.policy.clone();
+        let formulas = self.formulas.clone();
+        let runner = self.runner.clone();
         #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
         let jit = self.jit.clone();
         let published = match self.store_for_mut(&ns, false)? {
@@ -270,7 +272,10 @@ impl Runtime {
                         Some(jit) => h.with_jit_cache(jit.clone()),
                         None => h,
                     };
-                    h
+                    match &formulas {
+                        Some(formulas) => h.with_formulas(&**formulas, &runner),
+                        None => h,
+                    }
                 };
                 serve_publishing(&handler, store, request, &context)?
             }

@@ -400,9 +400,10 @@ type deadlineRequest struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
-// RunDue runs what the change queue holds, first in first out, then the
-// deadlines due at now, earliest first, then the changes those queued, and
-// on, until neither holds any or the layout's MaxRuns have run: each a
+// RunDue runs what the change queue holds, first in first out and at most
+// the layout's ChangesInTurn at a time, then the deadlines due at now,
+// earliest first, then the changes still there and the ones those queued,
+// and on, until neither holds any or the layout's MaxRuns have run: each a
 // request of its own as caller, at now, in the store's active namespace.
 func RunDue(ctx context.Context, store Store, now int64, caller Caller, fresh Fresh, options ServeOptions) ([]Ran, error) {
 	layout, err := LayoutOf("")
@@ -426,7 +427,7 @@ func RunDue(ctx context.Context, store Store, now int64, caller Caller, fresh Fr
 	}
 	for {
 		progressed := false
-		for {
+		for changes := 0; ; changes++ {
 			queued, err := store.Queued(ctx)
 			if err != nil {
 				return ran, err
@@ -436,6 +437,9 @@ func RunDue(ctx context.Context, store Store, now int64, caller Caller, fresh Fr
 			}
 			if len(ran) >= layout.MaxRuns {
 				return ran, nil
+			}
+			if changes == layout.ChangesInTurn {
+				break
 			}
 			first := queued[0]
 			if err := run(changeRequest{Kind: "change", Type: first.Type, ID: first.ID, Change: first.Change, Seq: first.Seq}); err != nil {

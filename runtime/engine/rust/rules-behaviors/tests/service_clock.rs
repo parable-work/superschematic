@@ -283,6 +283,7 @@ fn a_heard_change_uses_the_write_time_and_reads_require_permission() {
             at: start + 25 * MIN,
             before: Some(before),
             after: Some(image),
+            resume: None,
         },
     };
     let change = changed(host.run(&guest, start + 90 * MIN, heard.clone()));

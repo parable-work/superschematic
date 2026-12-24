@@ -228,6 +228,37 @@ Formulas names the formula fields whose formula the documents add or
 change: every row holds such a field stale after the publish. Ask for the
 plan to read the count before you publish.
 
+### Formulas that give their source
+
+A [formula](/superschematic/guides/formulas/#give-a-formula-its-source)
+may give its function's source in place of a name. A server runs one
+when it is given an evaluator:
+
+```rust
+let evaluator = std::sync::Arc::new(superschematic_formulas::Evaluator::new()?);
+let runtime = Runtime::postgres(url)?.with_formulas(evaluator);
+```
+
+- **A publish checks each source** the documents add or change. One that
+  does not compile, or is not a function, refuses the publish.
+- **A write settles the row** in its own transaction, as the server's
+  runner with the permission the config names.
+- **A publish answers first**, and the server that made it then computes
+  the rows of each changed type again, a page of 100 rows each time it
+  runs its queues, each row in a transaction of its own. Requests and
+  other changes run between the pages.
+- **A server that follows a publish** reads the source in the same
+  transaction as the row. It never settles by the old one.
+- **A server with no evaluator** refuses to publish a source, and serves
+  no database whose published types give one. Give every server of the
+  environment one before the first such publish.
+
+What is left to compute is kept in the server's memory. If the server
+stops before it is done, a row that is left is computed at its next
+write, or by `runtime.recalculate(namespace, type)`, which goes through a
+type's rows again. `runtime.is_recalculating(namespace)` says whether
+pages are left.
+
 ## Every server follows a publish
 
 Each request reads, in its own transaction, the model the database is

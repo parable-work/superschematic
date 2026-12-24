@@ -1203,6 +1203,15 @@ jobs:
           bun run typecheck
           bun run test
 
+      - name: The formula engine is what its tool makes of quickjs-wasi's (make formulas-engine-check)
+        # engine/quickjs.wasm, which the TypeScript and the Rust evaluator
+        # both run; the step above installed the module it is made from.
+        working-directory: runtime/engine/rust
+        run: >-
+          cargo run --locked -p superschematic-formulas --features engine-tool
+          --bin superschematic-formulas-engine --
+          ../../formulas/typescript/node_modules/quickjs-wasi/quickjs.wasm --check
+
       - name: runtime/richtext/typescript typecheck + build + test (Bun and Node.js)
         # The browser half of a RichText field (#1348). Its test in a real
         # browser, `bun run test:browser`, is not run here: the job installs
@@ -1546,7 +1555,8 @@ jobs:
     # The behaviors' core's Rust workspace (runtime/engine/rust, D103): the
     # core, its behaviors, its reference host, its wasm bindings, the Rust
     # adapter (rules-adapter), development and runtime mode (rules-handler,
-    # rules-dev, rules-runtime) and the Postgres layer they share (pg). The
+    # rules-dev, rules-runtime), the evaluator of a formula's source
+    # (formulas) and the Postgres layer they share (pg). The
     # engine's crates, which this job ran beside them as engine-rust, went
     # with the engine (D103, #587).
     #

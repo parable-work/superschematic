@@ -321,9 +321,11 @@ export type DerivedConfigSchema = {
 
 /** Formulas' configSchema. */
 export type FormulasConfigSchema = {
+  /** The rows before this one a formula reads, by name: each the own field that carries Ordered, in whose order and group the row before is. */
+  readonly before?: { readonly [key: string]: string };
   /** The formula fields, by own top-level field. */
   readonly fields: { readonly [key: string]: {
-    /** What the function reads, never the field itself: own top-level fields, other formula fields among them; a field of a row a path of to-one relations reaches (customer.tier); and a set of the config, by its name. */
+    /** What the function reads, never the field itself: own top-level fields, other formula fields among them; a field of a row a path of to-one relations reaches (customer.tier); a set of the config, by its name; and a field of a lookup's instance or of the row before, by the name the config gives it (price.unit, previous.balance). */
     readonly from: readonly string[];
     /** The name of the function that computes the value, which the host maps to code and the core only compares. A field names a function or gives its source, never both. */
     readonly function?: string;
@@ -333,6 +335,13 @@ export type FormulasConfigSchema = {
     readonly revision?: string;
     /** The function itself: one JavaScript or TypeScript function of an object of its inputs, which a host with an evaluator runs and the core only compares. An edit of it makes every row's value stale. */
     readonly source?: string;
+  } };
+  /** The lookups a formula reads, by name: the one instance of another schema whose unique key holds what fields of this instance hold. */
+  readonly lookups?: { readonly [key: string]: {
+    /** The fields of one unique key of that schema, each with the own field that holds its value; a formula field holds none. */
+    readonly key: { readonly [key: string]: string };
+    /** The schema the instance is of. */
+    readonly schema: string;
   } };
   /** The permission a caller needs to read what is pending and to settle. */
   readonly permission: string;
@@ -346,9 +355,28 @@ export type FormulasConfigSchema = {
     readonly fold?: 'count' | 'sum' | 'min' | 'max';
     /** That schema's to-one relation to this type, by its name. */
     readonly link: string;
+    /** Conditions of which an instance meets one to be in the set, beside its where when it has one: each as where is. */
+    readonly or?: ReadonlyArray<{ readonly [key: string]: string | number | boolean | {
+      /** The field has a value equal to this one; numbers compare by value. */
+      readonly eq?: string | number | boolean;
+      /** The field has a value after this one: numbers by value, strings by code point. */
+      readonly gt?: string | number;
+      /** The field has a value equal to this one or after it. */
+      readonly gte?: string | number;
+      /** The field has a value equal to one of these; an empty list filters nothing. */
+      readonly in?: ReadonlyArray<string | number | boolean>;
+      /** The field has no value (true), or has one (false). */
+      readonly isNull?: boolean;
+      /** The field has a value before this one: numbers by value, strings by code point. */
+      readonly lt?: string | number;
+      /** The field has a value equal to this one or before it. */
+      readonly lte?: string | number;
+      /** The field has no value equal to this one: a field with no value passes. */
+      readonly ne?: string | number | boolean;
+    } }>;
     /** The schema whose instances point at this type's. */
     readonly schema: string;
-    /** What an instance holds to be in the set, by own field: the value the field equals, or the tests of the field, every one of which it passes; every instance that points here when absent. */
+    /** What an instance holds to be in the set; every instance that points here when absent. */
     readonly where?: { readonly [key: string]: string | number | boolean | {
       /** The field has a value equal to this one; numbers compare by value. */
       readonly eq?: string | number | boolean;

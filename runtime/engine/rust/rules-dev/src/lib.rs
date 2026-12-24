@@ -38,10 +38,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::types::{ToSqlOutput, ValueRef};
 use rusqlite::{params_from_iter, Connection, ToSql};
 use serde_json::Value;
+use superschematic_rules::formulas::FormulaRunner;
 use superschematic_rules::{Caller, Code, Core, Refusal, SharedRow, SubRow};
 use superschematic_rules_handler::{
-    run_due, Declarations, DueDeadline, Handler, Policy, QueuedChange, QueuedEvent, RanDue,
-    Request, Store, StoreAnswer, StoreRead, Unit,
+    recalculate_page, run_due, Declarations, DueDeadline, Handler, Policy, QueuedChange,
+    QueuedEvent, RanDue, Recalculated, Request, Store, StoreAnswer, StoreRead, Unit,
 };
 
 use layout::{Arg, Cell, Cells, Db, Layout};
@@ -53,6 +54,11 @@ mod layout;
 mod pg;
 #[cfg(feature = "server")]
 pub mod server;
+
+/// QuickJS in a WebAssembly sandbox, whose Evaluator is a FormulaRunner
+/// ([`Dev::with_formulas`]).
+#[cfg(feature = "formulas")]
+pub use superschematic_formulas as formulas;
 
 pub use http::Served;
 #[cfg(feature = "postgres")]
@@ -330,6 +336,7 @@ pub struct Dev<S = SqliteStore> {
     runner: Caller,
     drain: Drain,
     policy: Policy,
+    formulas: Option<std::sync::Arc<dyn FormulaRunner>>,
     /// The streams open with signals (D77's primitive 2), which each
     /// request's committed signals reach.
     hub: hub::SharedHub,
@@ -345,6 +352,32 @@ fn system_millis() -> i64 {
         Err(before) => -i64::try_from(before.duration().as_millis()).unwrap_or(i64::MAX),
     }
 }
+
+/// A request's id and a fresh UUID.
+fn fresh() -> (String, u128) {
+    (
+        uuid::Uuid::new_v4().to_string(),
+        uuid::Uuid::new_v4().as_u128(),
+    )
+}
+
+/// The handler a host serves its requests and its queues with. A macro, so
+/// it borrows the fields it reads and leaves the store free.
+macro_rules! handler_of {
+    ($host:expr) => {{
+        let handler = Handler::new(&$host.core, &$host.declarations).with_policy(&$host.policy);
+        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+        let handler = match &$host.jit {
+            Some(jit) => handler.with_jit_cache(jit.clone()),
+            None => handler,
+        };
+        match &$host.formulas {
+            Some(formulas) => handler.with_formulas(&**formulas, &$host.runner),
+            None => handler,
+        }
+    }};
+}
+pub(crate) use handler_of;
 
 impl Dev<SqliteStore> {
     /// The host over a SQLite file, running the behaviors ported onto the
@@ -398,6 +431,7 @@ impl<S: Store> Dev<S> {
             runner: superschematic_rules_handler::access::system_caller(),
             drain: Drain::default(),
             policy: Policy::default(),
+            formulas: None,
             hub: hub::SharedHub::default(),
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
             jit: None,
@@ -511,6 +545,54 @@ impl<S: Store> Dev<S> {
         &self.policy
     }
 
+    /// The host with an evaluator that runs a Formulas field's source
+    /// (#1314), `superschematic-formulas`' Evaluator say. A define takes a
+    /// source the evaluator does not refuse, a write settles the rows it
+    /// leaves stale in its own transaction as the runner, which a settle
+    /// gives the permission the type's config names, and a publish computes
+    /// the type's stale rows again. Without one a define refuses a source.
+    pub fn with_formulas(mut self, evaluator: std::sync::Arc<dyn FormulaRunner>) -> Self {
+        self.formulas = Some(evaluator);
+        self
+    }
+
+    /// Computes again every row of a type that holds a stale formula, a
+    /// page of rows at a time and each row in a transaction of its own
+    /// (#1314), as a publish of the type does: how many rows and fields it
+    /// settled. Nothing on a host with no evaluator, or for a type that
+    /// composes no Formulas.
+    pub fn recalculate(
+        &mut self,
+        namespace: &str,
+        type_name: &str,
+    ) -> Result<Recalculated, Refusal> {
+        let mut done = Recalculated::default();
+        self.store.set_namespace(namespace);
+        loop {
+            let handler = handler_of!(self);
+            let Some(page) = recalculate_page(
+                &handler,
+                &mut self.store,
+                (self.clock)(),
+                type_name,
+                done.next.as_deref(),
+                &mut fresh,
+            )?
+            else {
+                return Ok(done);
+            };
+            self.committed(page.wrote, &page.signals);
+            done.rows += page.rows;
+            done.settled += page.settled;
+            done.failed += page.failed;
+            done.wrote |= page.wrote;
+            done.next = page.next;
+            if done.next.is_none() {
+                return Ok(done);
+            }
+        }
+    }
+
     /// The host with when it runs its queues.
     pub fn with_drain(mut self, drain: Drain) -> Self {
         self.drain = drain;
@@ -552,21 +634,7 @@ impl<S: Store> Dev<S> {
     /// Runs the change queue and the deadlines due in `namespace` by the
     /// host's clock, as its runner.
     pub fn run_due_in(&mut self, namespace: &str) -> Result<Vec<RanDue>, Refusal> {
-        let handler = {
-            let h = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
-            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
-            let h = match &self.jit {
-                Some(jit) => h.with_jit_cache(jit.clone()),
-                None => h,
-            };
-            h
-        };
-        let mut fresh = || {
-            (
-                uuid::Uuid::new_v4().to_string(),
-                uuid::Uuid::new_v4().as_u128(),
-            )
-        };
+        let handler = handler_of!(self);
         self.store.set_namespace(namespace);
         let ran = run_due(
             &handler,

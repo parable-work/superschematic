@@ -259,6 +259,13 @@ type RustServer struct {
 	// service clause (docs/stack-model.md, section 9.9).
 	Loopback *Loopback
 
+	// FormulasSubject is who the process settles the sources of formulas as
+	// (#1314), the first API's whose database has a Formulas field that
+	// gives its source: the entrypoint starts the evaluator, and the crate
+	// depends on it and on the behaviors' adapter, which settles with it.
+	// Empty for a process with no such database.
+	FormulasSubject string
+
 	// Buckets are the buckets main.rs opens once, for every API that lists
 	// them (D54).
 	Buckets []*RustBucket
@@ -295,6 +302,11 @@ type RustServer struct {
 	// served APIs (#927). Zero closes subscriptions immediately on shutdown.
 	DrainJitterMs int
 }
+
+// FormulasCrate is the formula evaluator a Rust entrypoint settles formulas'
+// sources with (#1314), an unpublished crate it depends on by path ([paths]
+// formulas_rust).
+const FormulasCrate = "superschematic-formulas"
 
 // CargoDependency is a Cargo.toml dependency line: the crate's name and
 // its table's inside, `version = ...` or `path = ...` with its features.
@@ -1222,6 +1234,12 @@ func PlanRust(in RustInput) (*RustServer, error) {
 				}
 			}
 			api.Database = d
+			if source := o.Deps.FormulaSource; source != "" && s.FormulasSubject == "" {
+				if in.Paths.FormulasRust == "" || in.Paths.RulesAdapterRust == "" {
+					return nil, fmt.Errorf("stack %s: %s %s of %s opens %s, whose %s gives its formula's source (#1314), which the %s settles through superschematic-rules-adapter and superschematic-formulas, and the naming file's [paths] rules_adapter_rust or formulas_rust is unset", in.Stack, s.Kind, in.Server, o.SchemaName, db, source, s.Kind)
+				}
+				s.FormulasSubject = ir.BehaviorWorkerSubject(o.SchemaName, formulasBehavior)
+			}
 		}
 		if o.HasBehaviorOperations() {
 			if api.Database == nil || api.Database.Service != o.BehaviorDatabase() {
@@ -1748,6 +1766,14 @@ func (s *RustServer) planManifest(in RustInput, dir string) error {
 			return fmt.Errorf("stack %s: app %s: its crate, at %s, is named %s, like a crate the entrypoint depends on beside it; rename it in its Cargo.toml", in.Stack, in.Server, in.App.Implementation.Dir, s.App.Crate)
 		}
 		if local[s.App.Crate], err = pathDep(AppMirrorDir(in.OutputRoot, in.APIs[0].Output.SchemaName, in.App.Name)); err != nil {
+			return err
+		}
+	}
+	if s.FormulasSubject != "" {
+		if local[rustrestgen.RulesAdapterCrate], err = pathDep(in.Paths.RulesAdapterRust); err != nil {
+			return err
+		}
+		if local[FormulasCrate], err = pathDep(in.Paths.FormulasRust); err != nil {
 			return err
 		}
 	}

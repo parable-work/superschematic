@@ -9,8 +9,8 @@
 
 use serde_json::{json, Value};
 use superschematic_rules::{
-    Behavior, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec, GuardRequest, Heard, Hook,
-    Refusal, TableRef, UseSpec, Veto, View,
+    Behavior, Concerned, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec, GuardRequest,
+    Heard, Hook, Refusal, TableRef, UseSpec, Veto, View, Written,
 };
 use superschematic_rules_adapter::{
     Changes, Column, Convert, Deadlines, Events, Layout, Live, Operation, OwnedField, SubTable,
@@ -1293,6 +1293,40 @@ impl Behavior for Echo {
     }
 }
 
+/// A behavior of the tests' own whose every write concerns 150 rows of its
+/// type, none of them there: more than one change command judges (#1315).
+pub struct Crowd;
+
+impl Behavior for Crowd {
+    type Config = Value;
+
+    fn declaration(&self) -> Declaration {
+        Declaration::new("Crowd").hears_changes()
+    }
+
+    fn parse_config(&self, raw: &Value, _target: &ConfigTarget<'_>) -> Result<Value, ConfigError> {
+        Ok(raw.clone())
+    }
+
+    fn hears(&self, type_name: &str, _config: &Value) -> Vec<String> {
+        vec![type_name.to_owned()]
+    }
+
+    fn concerns(
+        &self,
+        _view: &View<'_, Value>,
+        _written: &Written<'_>,
+        after: Option<&str>,
+    ) -> Hook<Concerned> {
+        let from = after.and_then(|after| after.parse().ok()).unwrap_or(0);
+        let to = (from + 50).min(150);
+        Ok(Concerned {
+            keys: (from..to).map(|at: usize| at.to_string()).collect(),
+            next: (to < 150).then(|| to.to_string()),
+        })
+    }
+}
+
 /// A behavior of the tests' own that reads the rows of a type whose use's
 /// owned field holds a value (D104), as Presence's releaseLeases reads the
 /// rows whose Lease's holder is a principal: its read-only operation `find`
@@ -1435,6 +1469,7 @@ pub fn core() -> superschematic_rules::Core {
         .with(OneRoom)
         .with(Hold)
         .with(Echo)
+        .with(Crowd)
         .with(Finder)
         .with(Shout)
 }
