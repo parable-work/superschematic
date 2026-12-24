@@ -1,5 +1,7 @@
 package ir
 
+import "regexp"
+
 // The user model's routes (D50). An API serves them by marking a class with
 // no methods @userSessions or @userAdministration, from @superschematic/api:
 //
@@ -24,7 +26,9 @@ package ir
 // operation that answers nothing else answers the boolean true, since every
 // route answers a value. login, register, changePassword, createUser and
 // setUserPassword carry a password an agent does not hold, so each is @mcp
-// hidden with IdentityPasswordToolReason, and createApiKey answers a
+// hidden with IdentityPasswordToolReason (an API with NoPasswords serves
+// createUser alone of them, which then carries none and is a tool as
+// createRole is), and createApiKey answers a
 // credential, so it is hidden with IdentityAPIKeyToolReason (D114); the
 // rest are tools as any operation is.
 
@@ -92,6 +96,24 @@ const IdentityEmailConfirmationToolReason = "It confirms the caller's own email 
 // see and revoke, not an agent's that holds one.
 const IdentityOAuthToolReason = "It answers a person's consent to an OAuth client, which an agent must not give or see for them."
 
+// The refusals of @userSessions({ passwords: false }) and
+// oauth.signInPath, which the TypeScript reader and the verification of
+// every other form word alike.
+const (
+	// IdentityNoPasswordsNoLogin refuses login: false beside
+	// passwords: false.
+	IdentityNoPasswordsNoLogin = "passwords: false serves the API's own sessions, and login: false serves none; use passwords: false alone to issue sessions here with issueSession, or login: false alone for an API whose users sign in through another API of its authDb"
+	// IdentityNoPasswordsRegister refuses register: true beside
+	// passwords: false.
+	IdentityNoPasswordsRegister = "register sets the new user's password; drop register: true or passwords: false"
+	// IdentityOAuthSignInPathPasswords refuses oauth.signInPath without
+	// passwords: false.
+	IdentityOAuthSignInPathPasswords = "oauth.signInPath is where the consent page sends a person to sign in, and the page has a sign-in form of its own unless passwords is false; set passwords: false or drop signInPath"
+	// IdentityOAuthSignInPathConsent refuses oauth.signInPath beside
+	// oauth.consentPath.
+	IdentityOAuthSignInPathConsent = "oauth.signInPath is the runtime's own consent page's, which consentPath replaces; drop signInPath or consentPath"
+)
+
 // The key of the UserApiKey table, which the loader adds: an
 // AutoGenerate<Identity.UUID>, whatever the User table's key is.
 const IdentityAPIKeyKeyScalar = "Identity.UUID"
@@ -107,6 +129,16 @@ type UserSessionsConfig struct {
 	// capabilities alone, for an API whose users sign in through another
 	// API of the same authDb.
 	NoLogin bool `json:"noLogin,omitempty" yaml:"noLogin,omitempty"`
+
+	// NoPasswords is @userSessions({ passwords: false }): the API serves no
+	// route that takes a password, for a project that verifies who a person
+	// is itself and starts their session with the identity runtime's
+	// issueSession. The set has no login, register or changePassword;
+	// @userAdministration on the same API has no setUserPassword, and its
+	// createUser takes no password. The API's identity runtime then checks
+	// and stores no password anywhere. It takes no Register, which sets a
+	// password, and no NoLogin, which leaves no session to serve.
+	NoPasswords bool `json:"noPasswords,omitempty" yaml:"noPasswords,omitempty"`
 
 	// Register is @userSessions({ register: true }): the set also has
 	// register, which anyone may call. A set with NoLogin takes no Register.
@@ -199,7 +231,21 @@ type IdentityOAuthConfig struct {
 	// ?request=<id> in place of the runtime's default page. It drives the
 	// consent routes as the default page does.
 	ConsentPath string `json:"consentPath,omitempty" yaml:"consentPath,omitempty"`
+	// SignInPath, when set, is the path on the API's own origin that signs
+	// a person in, which the runtime's default consent page sends a browser
+	// with no session to, with ?return_to=<the consent page's own path>.
+	// It needs NoPasswords, without which the page has a sign-in form of
+	// its own, and no ConsentPath. ValidOAuthSignInPath is its form.
+	SignInPath string `json:"signInPath,omitempty" yaml:"signInPath,omitempty"`
 }
+
+// oauthSignInPath is one leading slash, not two, then path characters: no
+// scheme, host, backslash, query or fragment.
+var oauthSignInPath = regexp.MustCompile(`^/([A-Za-z0-9._~%!$&'()*+,;=:@-][A-Za-z0-9._~%!$&'()*+,;=:@/-]*)?$`)
+
+// ValidOAuthSignInPath reports whether path has the form of
+// IdentityOAuthConfig.SignInPath: an absolute path on the API's origin.
+func ValidOAuthSignInPath(path string) bool { return oauthSignInPath.MatchString(path) }
 
 // IdentityOAuthClients is oauth.clients (#695): whether a client may name
 // itself by a Client ID Metadata Document's URL, and whether one may
@@ -265,6 +311,20 @@ const (
 	IdentityRegistrationOpen     = "open"
 	IdentityRegistrationApproval = "approval"
 )
+
+// NoPasswords reports whether the API serves no route that takes a
+// password: its @userSessions set has passwords: false.
+func (s *Schema) NoPasswords() bool {
+	if s == nil {
+		return false
+	}
+	for _, set := range s.OperationSets {
+		if set != nil && set.UserSessions != nil && set.UserSessions.NoPasswords {
+			return true
+		}
+	}
+	return false
+}
 
 // Approval reports whether register creates users pending an
 // administrator's approval (D81).
@@ -443,7 +503,9 @@ const (
 
 // A set with NoLogin has IdentityOpMe and IdentityOpCapabilities alone;
 // IdentityOpLogin, IdentityOpLogout, IdentityOpChangePassword,
-// IdentityOpListSessions and IdentityOpRevokeSession need the login.
+// IdentityOpListSessions and IdentityOpRevokeSession need the login. A set
+// with NoPasswords has every one but IdentityOpLogin, IdentityOpRegister
+// and IdentityOpChangePassword.
 
 // The operations of @userAdministration, under the set's path. Each needs
 // a permission under the naming key identity_permission_prefix
@@ -451,7 +513,8 @@ const (
 // .roles.write.
 const (
 	// IdentityOpCreateUser is POST <path>/users, CreateUserInput to
-	// IdentityUser (users.write).
+	// IdentityUser (users.write). With NoPasswords the user has no
+	// password.
 	IdentityOpCreateUser = "createUser"
 	// IdentityOpListUsers is GET <path>/users, to IdentityUser[]
 	// (users.read); ?pending=true lists the users waiting for approval
@@ -477,7 +540,7 @@ const (
 	// IdentityOpSetUserPassword is PUT <path>/users/{id}/password,
 	// SetPasswordInput to true (users.write, and the caller's permissions
 	// cover every one the user holds: D50, amended); revokes the user's
-	// sessions.
+	// sessions. An API with NoPasswords does not serve it.
 	IdentityOpSetUserPassword = "setUserPassword"
 	// IdentityOpListRoles is GET <path>/roles, to IdentityRole[]
 	// (roles.read).
@@ -588,7 +651,8 @@ const (
 	// request) and current (bool); never its token or its hash.
 	IdentitySessionType = "IdentitySession"
 	// IdentityCreateUserInputType: login, name (optional, and only when the
-	// User trait names a name field), password.
+	// User trait names a name field), and password unless the API has
+	// NoPasswords.
 	IdentityCreateUserInputType = "CreateUserInput"
 	// IdentitySetPasswordInputType: password.
 	IdentitySetPasswordInputType = "SetPasswordInput"

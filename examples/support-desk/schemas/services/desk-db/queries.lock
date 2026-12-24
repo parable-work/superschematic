@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "queries": [
+    {
+      "name": "customerLoad",
+      "hash": "sha256:4d3c1e509e574c845d8fc872804849451b2a251d848d97164edb0792c175cd08",
+      "params": [
+        "timestamp with time zone",
+        "bigint"
+      ],
+      "columns": [
+        {
+          "name": "customer_id",
+          "type": "uuid",
+          "notNull": true
+        },
+        {
+          "name": "customer_name",
+          "type": "text",
+          "notNull": true
+        },
+        {
+          "name": "tickets",
+          "type": "bigint"
+        },
+        {
+          "name": "unsolved",
+          "type": "bigint"
+        },
+        {
+          "name": "comments",
+          "type": "bigint"
+        },
+        {
+          "name": "oldest_unsolved_at",
+          "type": "timestamp with time zone"
+        }
+      ],
+      "tables": [
+        "Customer",
+        "Ticket",
+        "TicketComment"
+      ]
+    }
+  ]
+}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -195,21 +196,24 @@ type Operation struct {
 	// operations (#815), which the session set has only when
 	// WithEmailConfirmation turns them on and the set has the login.
 	EmailConfirmation bool
-	Method            string
-	Path              string
+	// Password: the route takes a password and nothing without one, so a
+	// service without passwords (WithoutPasswords) does not serve it.
+	Password bool
+	Method   string
+	Path     string
 }
 
 // Operations are every route of the user model, in ir/identity_routes.go's
 // order, each set's API key operations after its others.
 var Operations = []Operation{
-	{Name: ir.IdentityOpLogin, Method: http.MethodPost, Path: "login"},
+	{Name: ir.IdentityOpLogin, Password: true, Method: http.MethodPost, Path: "login"},
 	{Name: ir.IdentityOpLogout, Method: http.MethodPost, Path: "logout"},
 	{Name: ir.IdentityOpMe, Method: http.MethodGet, Path: "me"},
 	{Name: ir.IdentityOpCapabilities, Method: http.MethodGet, Path: "capabilities"},
-	{Name: ir.IdentityOpChangePassword, Method: http.MethodPost, Path: "password"},
+	{Name: ir.IdentityOpChangePassword, Password: true, Method: http.MethodPost, Path: "password"},
 	{Name: ir.IdentityOpListSessions, Method: http.MethodGet, Path: "sessions"},
 	{Name: ir.IdentityOpRevokeSession, Method: http.MethodDelete, Path: "sessions/{id}"},
-	{Name: ir.IdentityOpRegister, Method: http.MethodPost, Path: "register"},
+	{Name: ir.IdentityOpRegister, Password: true, Method: http.MethodPost, Path: "register"},
 	{Name: OpCreateAPIKey, APIKeys: true, Method: http.MethodPost, Path: "keys"},
 	{Name: OpListAPIKeys, APIKeys: true, Method: http.MethodGet, Path: "keys"},
 	{Name: OpRotateAPIKey, APIKeys: true, Method: http.MethodPost, Path: "keys/{id}/rotate"},
@@ -222,7 +226,7 @@ var Operations = []Operation{
 	{Name: ir.IdentityOpDisableUser, Administration: true, Method: http.MethodPost, Path: "users/{id}/disable"},
 	{Name: ir.IdentityOpEnableUser, Administration: true, Method: http.MethodPost, Path: "users/{id}/enable"},
 	{Name: ir.IdentityOpApproveUser, Administration: true, Method: http.MethodPost, Path: "users/{id}/approve"},
-	{Name: ir.IdentityOpSetUserPassword, Administration: true, Method: http.MethodPut, Path: "users/{id}/password"},
+	{Name: ir.IdentityOpSetUserPassword, Administration: true, Password: true, Method: http.MethodPut, Path: "users/{id}/password"},
 	{Name: ir.IdentityOpListRoles, Administration: true, Method: http.MethodGet, Path: "roles"},
 	{Name: ir.IdentityOpCreateRole, Administration: true, Method: http.MethodPost, Path: "roles"},
 	{Name: ir.IdentityOpUpdateRole, Administration: true, Method: http.MethodPut, Path: "roles/{id}"},
@@ -245,8 +249,13 @@ var Operations = []Operation{
 // revokeApiKey and revokeUserApiKey, which the contract types as the
 // boolean true, answer {"data": true, ...}. A refusal is the problem
 // WriteError writes. An API key operation has its handler whether the
-// operations are turned on or not; Routes is what leaves it out.
+// operations are turned on or not; Routes is what leaves it out. A service
+// without passwords (WithoutPasswords) has no handler of an operation that
+// takes one.
 func (s *Service) Handler(op string) (http.Handler, bool) {
+	if s.noPasswords && slices.ContainsFunc(Operations, func(o Operation) bool { return o.Name == op && o.Password }) {
+		return nil, false
+	}
 	var h http.HandlerFunc
 	switch op {
 	case ir.IdentityOpLogin:
@@ -305,10 +314,21 @@ func (s *Service) Handler(op string) (http.Handler, bool) {
 	case ir.IdentityOpCreateUser:
 		h = s.authed(func(w http.ResponseWriter, r *http.Request, p Principal) {
 			var in CreateUserInput
-			if decode(w, r, &in) {
-				out, err := s.CreateUser(r.Context(), p, in)
-				respond(w, r, out, err)
+			if s.noPasswords {
+				// The API's CreateUserInput has no password member.
+				var named struct {
+					Login string `json:"login"`
+					Name  string `json:"name,omitempty"`
+				}
+				if !decode(w, r, &named) {
+					return
+				}
+				in.Login, in.Name = named.Login, named.Name
+			} else if !decode(w, r, &in) {
+				return
 			}
+			out, err := s.CreateUser(r.Context(), p, in)
+			respond(w, r, out, err)
 		})
 	case ir.IdentityOpListUsers:
 		h = s.authed(func(w http.ResponseWriter, r *http.Request, p Principal) {
@@ -464,13 +484,17 @@ func (s *Service) Handler(op string) (http.Handler, bool) {
 // login, logout and changePassword when NoLogin, and with register only
 // when Register), and the administration routes when admin is not nil,
 // under its path. A set has its API key routes only when the service
-// turns them on for it (WithAPIKeys, WithAPIKeyAdministration). Paths
-// start with "/"; the caller adds its server's own prefix.
+// turns them on for it (WithAPIKeys, WithAPIKeyAdministration), and none
+// that takes a password when the service (WithoutPasswords) or sessions
+// (NoPasswords) says so. Paths start with "/"; the caller adds its server's
+// own prefix.
 func (s *Service) Routes(sessions *ir.UserSessionsConfig, admin *ir.UserAdministrationConfig) []routing.Route {
 	var routes []routing.Route
 	for _, op := range Operations {
 		var base string
 		switch {
+		case op.Password && (s.noPasswords || (sessions != nil && sessions.NoPasswords)):
+			continue
 		case op.Administration && admin == nil:
 			continue
 		case op.Administration && op.APIKeys && !s.apiKeyAdministration:

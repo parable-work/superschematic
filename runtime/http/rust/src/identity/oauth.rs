@@ -26,9 +26,9 @@ use super::errors::{
 use super::json as idjson;
 use super::oauth_protocol::{
     audience_holds, authorization_server_metadata, is_allowed_redirect, is_code_challenge,
-    is_loopback_redirect, origin_of, protected_resource_metadata, redirect_host, redirect_matches,
-    redirect_with, resource_of, scope_names, scopes_of, verify_code_challenge, OAuthAudience,
-    OAuthMetadataOptions, OAUTH_CONSENT_PATH, OFFLINE_ACCESS_SCOPE,
+    is_loopback_redirect, origin_of, path_of, protected_resource_metadata, redirect_host,
+    redirect_matches, redirect_with, resource_of, scope_names, scopes_of, verify_code_challenge,
+    OAuthAudience, OAuthMetadataOptions, OAUTH_CONSENT_PATH, OFFLINE_ACCESS_SCOPE,
 };
 use super::oauth_store::{
     NewOAuthRequest, NewOAuthToken, OAuthApproval, OAuthClientKind, OAuthClientRow, OAuthStore,
@@ -390,9 +390,32 @@ pub struct OAuthServer {
     metadata_documents: bool,
     registration: bool,
     consent_path: Option<String>,
+    sign_in_path: Option<String>,
     sessions_path: String,
     fetch_metadata: Arc<dyn ClientMetadataFetcher>,
     pruned_at: Mutex<Option<SystemTime>>,
+}
+
+/// Whether `path` is a path on the API's own origin: one leading slash, not
+/// two, then path characters, with no scheme, host, backslash, query or
+/// fragment (`ir.ValidOAuthSignInPath`).
+fn valid_sign_in_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._~%!$&'()*+,;=:@/-".contains(&b))
+}
+
+/// How the runtime's consent page signs a person in for a service without
+/// passwords ([`OAuthServer::consent_sign_in`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsentSignIn {
+    /// The path on this origin that signs a person in, or `None` when the
+    /// API names none.
+    pub path: Option<String>,
+    /// The consent page's path on this origin, up to the request's id.
+    pub return_to: String,
 }
 
 impl fmt::Debug for OAuthServer {
@@ -404,6 +427,7 @@ impl fmt::Debug for OAuthServer {
             .field("metadata_documents", &self.metadata_documents)
             .field("registration", &self.registration)
             .field("consent_path", &self.consent_path)
+            .field("sign_in_path", &self.sign_in_path)
             .field("sessions_path", &self.sessions_path)
             .finish_non_exhaustive()
     }
@@ -461,12 +485,25 @@ impl OAuthServer {
             metadata_documents: options.clients.metadata_documents,
             registration: options.clients.registration,
             consent_path: options.consent_path,
+            sign_in_path: None,
             sessions_path,
             fetch_metadata: options
                 .fetch_metadata
                 .unwrap_or_else(default_metadata_fetcher),
             pruned_at: Mutex::new(None),
         })
+    }
+
+    /// The server with the path that signs a person in
+    /// (`Service::with_oauth_sign_in_path`).
+    pub(crate) fn with_sign_in_path(mut self, path: String) -> Result<Self, ConfigError> {
+        if !valid_sign_in_path(&path) {
+            return Err(ConfigError(format!(
+                "oauth: signInPath {path:?} must be a path on the API's own origin: one leading /, then path characters"
+            )));
+        }
+        self.sign_in_path = Some(path);
+        Ok(self)
     }
 
     pub fn access_token_ttl_seconds(&self) -> u64 {
@@ -491,6 +528,12 @@ impl OAuthServer {
 
     pub fn consent_path(&self) -> Option<&str> {
         self.consent_path.as_deref()
+    }
+
+    /// The path that signs a person in for a service without passwords
+    /// (`Service::with_oauth_sign_in_path`).
+    pub fn sign_in_path(&self) -> Option<&str> {
+        self.sign_in_path.as_deref()
     }
 
     pub fn sessions_path(&self) -> &str {
@@ -773,6 +816,23 @@ impl OAuthServer {
             .prune_ended(cutoff)
             .await
             .map_err(store_failure)
+    }
+
+    /// How the runtime's consent page, at `base`, signs in a browser with no
+    /// session: `None` for its own form, which posts to `login`; otherwise
+    /// at the sign-in path, or by itself when there is none, and then comes
+    /// back to `return_to`, the page's path on this origin with an empty
+    /// request.
+    pub fn consent_sign_in(&self, service: &Service, base: &str) -> Option<ConsentSignIn> {
+        if service.passwords() {
+            return None;
+        }
+        // One leading slash, so the path is never read as another host's.
+        let page = format!("{}{OAUTH_CONSENT_PATH}", path_of(base));
+        Some(ConsentSignIn {
+            path: self.sign_in_path.clone(),
+            return_to: format!("/{}?request=", page.trim_start_matches('/')),
+        })
     }
 
     /// Where the browser consents to `id`: the project's page or the runtime's.

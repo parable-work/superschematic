@@ -372,23 +372,6 @@ func (m moderationFixture) identityEnv() string {
 	return strings.ToUpper(strings.ReplaceAll(m.api, "-", "_")) + `_IDENTITY={"cookie": {"secure": false}, "password": {"argon2": {"memoryKiB": 64, "iterations": 1, "parallelism": 1}}}`
 }
 
-// TestStackRefusesGoModerationOfATenantsTable: a stack whose Go server would
-// serve @moderationOperations (#931) over a tenant's table is refused as it
-// is generated, naming what to do: the Go runtime's service keeps to no
-// tenant.
-func TestStackRefusesGoModerationOfATenantsTable(t *testing.T) {
-	m, repoRoot := moderatedForum, testpaths.TempDir(t)
-	f, paths := m.load(t, "GO", "postgres"), testpaths.Local(t)
-	f.build(t, repoRoot, paths, m.database, m.api)
-	f.schemas[m.database].Types["Post"].TenantScoped = true
-	_, err := generator.Run(f.schemas[m.stack], f.configs[m.stack], f.options(repoRoot, paths))
-	for _, want := range []string{"stack moderation-stack: server fixture-moderation-api", "its table Post is a tenant's: the Go runtime's moderation service keeps to no tenant; serve the API in TypeScript or Rust"} {
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("build %s = %v, want it refused saying %q", m.stack, err, want)
-		}
-	}
-}
-
 // moderationCall calls a route of s as a caller's token, and returns its
 // status, its code and its data.
 func moderationCall(t *testing.T, s *started, as, method, path, body string) (status int, code string, data map[string]any) {

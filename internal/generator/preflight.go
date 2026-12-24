@@ -177,28 +177,7 @@ func firstFormulaSource(schema *ir.Schema) (table, field string, ok bool) {
 // diagnostic at the file that declares the stack. What reads a built
 // output (an app's extensions, the server entrypoints) stays the build's.
 func (r run) checkStack() error {
-	if r.Schema.Kind != ir.SchemaKindStack {
-		return nil
-	}
-	st := ir.StackOf(r.Schema)
-	if st == nil {
-		return nil
-	}
-	c := r.GenerateContext
-	if c.Options.LoadDependencyConfig == nil && c.Options.DependencyConfig != nil {
-		known := c.Options.DependencyConfig
-		c.Options.LoadDependencyConfig = func(name string) (*schemaconfig.SchemaConfig, error) {
-			if cfg, ok := known(name); ok {
-				return cfg, nil
-			}
-			return nil, fmt.Errorf("schema service %s not found", name)
-		}
-	}
-	services, err := stackgen.Services(c, st)
-	if err != nil {
-		return err
-	}
-	_, err = stackgen.Resolve(c, st, services)
+	_, err := r.resolveStack()
 	if err == nil {
 		return nil
 	}
@@ -219,6 +198,59 @@ func (r run) checkStack() error {
 		}
 	}
 	return errors.Join(problems...)
+}
+
+// CheckStackConflicts returns the warnings a build of a Stack service gives
+// of two of its environments that could not be deployed beside each other
+// (stack.Conflicts), each at the file that declares the stack, and writes
+// nothing. A stack that does not resolve has none: CheckPreflight reports
+// why it does not.
+func CheckStackConflicts(schema *ir.Schema, cfg *schemaconfig.SchemaConfig, opts Options) []*verify.Diagnostic {
+	if schema == nil || cfg == nil || schema.Kind != ir.SchemaKindStack || opts.Registry == nil {
+		return nil
+	}
+	opts.Naming = opts.Naming.OrDefault()
+	outputs, err := registry.ParseOutputs(cfg.Outputs, opts.Registry)
+	if err != nil {
+		return nil
+	}
+	r, _ := newRun(schema, cfg, outputs, opts, opts.Registry)
+	envs, err := r.resolveStack()
+	if err != nil {
+		return nil
+	}
+	var out []*verify.Diagnostic
+	for _, conflict := range stack.Conflicts(opts.Registry, envs) {
+		out = append(out, &verify.Diagnostic{Severity: verify.SeverityWarning, File: stackFile(schema), Msg: conflict})
+	}
+	return out
+}
+
+// resolveStack resolves every environment of the stack a Stack service
+// declares, and returns none for a service that declares no stack.
+func (r run) resolveStack() ([]*ir.ResolvedEnvironment, error) {
+	if r.Schema.Kind != ir.SchemaKindStack {
+		return nil, nil
+	}
+	st := ir.StackOf(r.Schema)
+	if st == nil {
+		return nil, nil
+	}
+	c := r.GenerateContext
+	if c.Options.LoadDependencyConfig == nil && c.Options.DependencyConfig != nil {
+		known := c.Options.DependencyConfig
+		c.Options.LoadDependencyConfig = func(name string) (*schemaconfig.SchemaConfig, error) {
+			if cfg, ok := known(name); ok {
+				return cfg, nil
+			}
+			return nil, fmt.Errorf("schema service %s not found", name)
+		}
+	}
+	services, err := stackgen.Services(c, st)
+	if err != nil {
+		return nil, err
+	}
+	return stackgen.Resolve(c, st, services)
 }
 
 // stackFile is the file of schema's class that declares @stack, "" when

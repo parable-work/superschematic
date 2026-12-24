@@ -141,7 +141,8 @@ This crate provides:
   `GoogleIdTokenSource` (Cloud Run), `TokenFileSource` (a Kubernetes
   projected token) and `SignedKeySource` (an edge's Ed25519 key)
 - `oidc`: the `oidc` auth provider's runtime (#1195). `OidcVerifier`
-  verifies ES256 access and ID tokens against the issuer's JWKS;
+  verifies ES256 and RS256 access and ID tokens against the issuer's JWKS,
+  with the issuer's endpoints fixed or from its discovery document;
   `OidcAuthenticator` is an `Authenticator` over a Bearer token or the
   encrypted session cookie (`OidcSessionCipher`, AES-256-GCM);
   `OidcBff` and, with `server`, `oidc_router` serve `/login`,
@@ -151,6 +152,10 @@ This crate provides:
   takes to keep the issuer's users in the project's `User` table, and
   `with_directory` lets the issuer's directory alone create them, by
   `identity::mount_scim_routes` and `identity::sync_directory` (#1323).
+  `OidcSignInFlow` and, with `server`, `oidc_sign_in_router` serve `/login`
+  and `/callback` that start a session of the project's own identity
+  service through `OidcSessions` (`IdentitySessions` with `identity`), with
+  `google_oidc` for Google.
   `OidcConfig::with_env_overrides` reads the `OIDC_*` variables
   ([OpenID Connect sign-in](https://parable-work.github.io/superschematic/guides/oidc/))
 - `perceptions`: `PerceptionsClient`, a read-only client of a Perceptions
@@ -563,6 +568,13 @@ of the core user model. It does what the Go runtime's
   `Service::routes`, the axum handlers of `ir/identity_routes.go`; and
   `IdentityAuthenticator`, the router's `Authenticator`, so `admit`,
   `RouteControls` and `OperationInfo::admit` work unchanged
+- `Service::issue_session` starts the session `login` does, for server
+  code that has verified who the person is itself, and
+  `Service::user_of_login` finds the user. `issue_session` has no
+  caller, so no route may pass it an id a request chose. `Service::without_passwords`
+  makes a service that checks and stores no password: `login`,
+  `register`, `change_password`, `set_user_password` and `reset_password`
+  are 403, and its routes leave them out.
 - API keys (D114), over the `UserApiKey` table a descriptor's `apiKey`
   names: a bearer key authenticates as its user whenever the store has the
   table, with the user's roles narrowed to the permissions the key names,

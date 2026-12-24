@@ -33,23 +33,26 @@ type bootstrapInputs struct {
 	role        string
 	permissions []string
 	params      identity.Argon2Params
+	noPassword  bool
 }
 
 // bootstrap creates a database's first administrator: the role, the user
-// with the password standard input holds, and the grant, in one
-// transaction (Store.Bootstrap).
+// with the password standard input holds, or none under --no-password, and
+// the grant, in one transaction (Store.Bootstrap).
 func bootstrap(ctx context.Context, args []string, o options) error {
 	in, err := parseBootstrap(args, o)
 	if err != nil {
 		return err
 	}
-	password, err := readPassword(in.login, o)
-	if err != nil {
-		return err
-	}
-	hash, err := identity.HashPassword(password, in.params)
-	if err != nil {
-		return err
+	hash := ""
+	if !in.noPassword {
+		password, err := readPassword(in.login, o)
+		if err != nil {
+			return err
+		}
+		if hash, err = identity.HashPassword(password, in.params); err != nil {
+			return err
+		}
 	}
 	db, err := openDatabase(in.dialect, in.databaseURL)
 	if err != nil {
@@ -75,7 +78,11 @@ func bootstrap(ctx context.Context, args []string, o options) error {
 	if user.Name != user.Login {
 		named = ", named " + user.Name
 	}
-	_, err = fmt.Fprintf(o.stdout, "created user %s (%s)%s, who holds role %s\n", user.Login, user.ID, named, role.Name)
+	without := ""
+	if in.noPassword {
+		without = " and has no password"
+	}
+	_, err = fmt.Fprintf(o.stdout, "created user %s (%s)%s, who holds role %s%s\n", user.Login, user.ID, named, role.Name, without)
 	return err
 }
 
@@ -91,6 +98,7 @@ func parseBootstrap(args []string, o options) (bootstrapInputs, error) {
 	name := fs.String("name", "", "the administrator's display name, for a User table that names a name field; the login when empty")
 	role := fs.String("role", "admin", "the name of the role the administrator holds")
 	configPath := fs.String("config", "", "an identity config `file` whose password.argon2 sets the hash's cost")
+	noPassword := fs.Bool("no-password", false, "create the administrator with no password, for APIs with @userSessions({ passwords: false })")
 	var permissions repeated
 	fs.Var(&permissions, "permission", "a permission the role carries (repeatable; at least one)")
 	if err := fs.Parse(args); err != nil {
@@ -103,8 +111,10 @@ func parseBootstrap(args []string, o options) (bootstrapInputs, error) {
 		return bootstrapInputs{}, usageErrorf("bootstrap takes no arguments; got %q", fs.Args())
 	}
 
-	in := bootstrapInputs{login: *login, name: *name, role: *role}
+	in := bootstrapInputs{login: *login, name: *name, role: *role, noPassword: *noPassword}
 	switch {
+	case *noPassword && *configPath != "":
+		return in, usageErrorf("--config sets the cost of the password's hash, and --no-password sets no password; give one")
 	case *descriptorPath == "":
 		return in, usageErrorf("bootstrap needs --descriptor")
 	case strings.TrimSpace(in.login) == "":

@@ -45,6 +45,9 @@ func NewIdentity(store identity.Store, cfg identity.Config, opts ...identity.Opt
 	return identity.New(store, cfg, append([]identity.Option{
 		identity.WithRoutes(IdentityRoutes()),
 		identity.WithPermissionPrefix(IdentityPermissionPrefix),
+{{- if .NoPasswords }}
+		identity.WithoutPasswords(),
+{{- end }}
 {{- if .Registration }}
 		identity.WithRegistration(IdentityRegistration),
 {{- end }}

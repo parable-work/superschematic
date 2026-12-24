@@ -18,10 +18,6 @@ type Moderation struct {
 	// that keeps none.
 	Escalations string
 
-	// TenantTable is the first of those tables and of the targets' that is a
-	// tenant's (#923), or "" when none is.
-	TenantTable string
-
 	// Targets are the tables of the API's @moderationOperations sets, in
 	// the operations' order.
 	Targets []ModerationTarget
@@ -48,11 +44,6 @@ func ModerationOf(db *ir.Schema, operations []*ir.ModerationOperation) (*Moderat
 		return nil, nil
 	}
 	out := &Moderation{}
-	scoped := func(td *ir.TypeDef) {
-		if td.TenantScoped && out.TenantTable == "" {
-			out.TenantTable = td.Name
-		}
-	}
 	for _, part := range []struct {
 		name  string
 		table *string
@@ -66,10 +57,8 @@ func ModerationOf(db *ir.Schema, operations []*ir.ModerationOperation) (*Moderat
 			return nil, fmt.Errorf("%s has no @moderation(%q) table, which its moderation operations (#931) write", operations[0].Database, part.name)
 		}
 		*part.table = TableName(td)
-		scoped(td)
 	}
 	if td := db.ModerationTable(ir.ModerationEscalations); td != nil {
-		scoped(td)
 		// A queue's table is named as a queue's.
 		out.Escalations = TableName(td)
 		if td.Queue != nil {
@@ -86,7 +75,6 @@ func ModerationOf(db *ir.Schema, operations []*ir.ModerationOperation) (*Moderat
 		if td == nil {
 			return nil, fmt.Errorf("%s has no table %s, which its moderation operations (#931) moderate", op.Database, op.Table)
 		}
-		scoped(td)
 		out.Targets = append(out.Targets, ModerationTarget{
 			ModerationOperation: *op,
 			SQLTable:            TableName(td),

@@ -558,6 +558,9 @@ type APIOutput struct {
 	// or empty for none. The identity wiring passes it to the runtime with
 	// the notifier as its verifier.
 	EmailConfirmation string
+	// NoPasswords is the API's @userSessions({ passwords: false }): the
+	// identity wiring turns the runtime's passwords off.
+	NoPasswords bool
 
 	HasAuth                  bool
 	HasEncryptedEndpoints    bool
@@ -1223,6 +1226,7 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 	output.Registration = IdentityRegistration(schema)
 	output.RoleReview = IdentityRoleReview(schema)
 	output.EmailConfirmation = IdentityEmailConfirmation(schema)
+	output.NoPasswords = schema.NoPasswords()
 	output.IndirectModules = goutil.UniqueModules([]string{output.TypesModule}, []string{upstreamTypesModule})
 	output.UpstreamVersionGraph = declaresVersionGraph(opts.UpstreamIR)
 	if opts.IsPublic && opts.UpstreamSchema != "" {

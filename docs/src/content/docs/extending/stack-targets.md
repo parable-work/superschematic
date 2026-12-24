@@ -395,6 +395,15 @@ alone, and a guest target's rules run over its guest's part. A rule that
 must judge the whole environment, as the embedded target's one-binary
 rule refuses every other provider, sets `Whole: true`.
 
+`Conflicts` compares two resolved environments of one stack, both on the
+target, and returns one message per reason they could not be deployed
+beside each other, as the gcp target does for two that would give
+resources one name in one project. A message names both environments and
+what to change. Each is a warning, which the build, `check`, `stack plan`
+and `stack deploy` print. A platform whose member of a parameterized
+environment shares a resource of the environment it extends names it as
+that one does, from `StackEnvironment.Base` and `BaseValues`.
+
 `Finalize` refuses a target whose platforms, DNS platform or provisioner
 nobody registered, so a distribution that links a target links the
 provisioner it names. The gcp target's tests register a stub provisioner

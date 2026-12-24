@@ -725,6 +725,12 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  *
  * register admits users as identityRegistration says.
 {{- end }}
+{{- if .Identity.NoPasswords }}
+ *
+ * It checks and stores no password, as @userSessions({ passwords: false })
+ * declares: the project signs people in and starts their sessions with
+ * issueSession.
+{{- end }}
 {{- if .Identity.OAuth }}
  *
  * The API is its own OAuth authorization server, as identityOAuth says
@@ -743,10 +749,13 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
  * sends and checks the code.
 {{- end }}
  */
-export function identityService(options: Omit<IdentityServiceOptions, 'routes'{{ if .Identity.Registration }} | 'registration'{{ end }}{{ if .Identity.RoleReview }} | 'roleReview'{{ end }}{{ if .Identity.EmailConfirmation }} | 'emailConfirmation'{{ end }}{{ if .Identity.ExternalSignIn }} | 'signIn'> & Required<Pick<IdentityServiceOptions, 'signIn'>{{ end }}>): IdentityService {
+export function identityService(options: Omit<IdentityServiceOptions, 'routes'{{ if .Identity.Registration }} | 'registration'{{ end }}{{ if .Identity.NoPasswords }} | 'passwords'{{ end }}{{ if .Identity.RoleReview }} | 'roleReview'{{ end }}{{ if .Identity.EmailConfirmation }} | 'emailConfirmation'{{ end }}{{ if .Identity.ExternalSignIn }} | 'signIn'> & Required<Pick<IdentityServiceOptions, 'signIn'>{{ end }}>): IdentityService {
   return new IdentityService({
     ...options,
     routes: routesOf(operationSpecs),
+{{- if .Identity.NoPasswords }}
+    passwords: false,
+{{- end }}
 {{- if .Identity.Registration }}
     registration: identityRegistration,
 {{- end }}

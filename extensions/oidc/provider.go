@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"text/template"
 
@@ -45,6 +46,9 @@ func (p Provider) effectiveConfig() Config {
 	if len(cfg.Scopes) == 0 {
 		cfg.Scopes = DefaultScopes
 	}
+	if len(cfg.Algorithms) == 0 {
+		cfg.Algorithms = DefaultAlgorithms
+	}
 	if cfg.SessionCookieName == "" {
 		cfg.SessionCookieName = DefaultSessionCookieName
 	}
@@ -53,6 +57,10 @@ func (p Provider) effectiveConfig() Config {
 	}
 	return cfg
 }
+
+// customAlgorithms reports whether the config accepts other algorithms than
+// the runtimes do by default. The generated code names them only then.
+func (c Config) customAlgorithms() bool { return !slices.Equal(c.Algorithms, DefaultAlgorithms) }
 
 // ExternalUsers implements registry.ExternalUserProvider: with
 // users = "login" or "directory" the issuer's sign-ins are rows of the core
@@ -115,6 +123,10 @@ func (p Provider) TypeScriptFiles(output *registry.APIOutput) ([]registry.Render
 	if err != nil {
 		return nil, nil, err
 	}
+	algorithmsJSON, err := json.Marshal(cfg.Algorithms)
+	if err != nil {
+		return nil, nil, err
+	}
 	runtimePkg := output.Naming.HTTPRuntimeNpmPackage
 	if runtimePkg == "" {
 		runtimePkg = registry.DefaultNaming().HTTPRuntimeNpmPackage
@@ -152,6 +164,12 @@ func (p Provider) TypeScriptFiles(output *registry.APIOutput) ([]registry.Render
 	fmt.Fprintf(&buf, "  issuerUrl: %q,\n", cfg.IssuerURL)
 	fmt.Fprintf(&buf, "  jwksUrl: %q,\n", cfg.JWKSURL)
 	fmt.Fprintf(&buf, "  clientId: %q,\n", cfg.ClientID)
+	if cfg.customAlgorithms() {
+		fmt.Fprintf(&buf, "  algorithms: %s as readonly string[],\n", string(algorithmsJSON))
+	}
+	if cfg.Discovery {
+		buf.WriteString("  discovery: true,\n")
+	}
 	fmt.Fprintf(&buf, "  scopes: %s as readonly string[],\n", string(scopesJSON))
 	fmt.Fprintf(&buf, "  leewaySeconds: %d,\n", cfg.LeewaySeconds)
 	fmt.Fprintf(&buf, "  allowedWorkspaces: %s as readonly string[],\n", string(allowedWSJSON))
@@ -170,10 +188,21 @@ func (p Provider) TypeScriptFiles(output *registry.APIOutput) ([]registry.Render
 	buf.WriteString("): OidcVerifierOptions {\n")
 	buf.WriteString("  const envScopes = env.OIDC_SCOPES?.split(/[\\s,]+/u).map(s => s.trim()).filter(Boolean);\n")
 	buf.WriteString("  const envWorkspaces = env.OIDC_ALLOWED_WORKSPACES?.split(',').map(s => s.trim()).filter(Boolean);\n")
+	buf.WriteString("  const envAlgorithms = env.OIDC_ALGORITHMS?.split(/[\\s,]+/u).filter(Boolean);\n")
+	buf.WriteString("  const envDiscovery = env.OIDC_DISCOVERY?.trim();\n")
 	buf.WriteString("  return {\n")
 	buf.WriteString("    issuerUrl: env.OIDC_ISSUER_URL?.trim() || OIDC_CONFIG.issuerUrl,\n")
 	buf.WriteString("    jwksUrl: env.OIDC_JWKS_URL?.trim() || OIDC_CONFIG.jwksUrl || undefined,\n")
 	buf.WriteString("    clientId: env.OIDC_CLIENT_ID?.trim() || OIDC_CONFIG.clientId,\n")
+	defaultAlgorithms, defaultDiscovery := "undefined", "undefined"
+	if cfg.customAlgorithms() {
+		defaultAlgorithms = "OIDC_CONFIG.algorithms"
+	}
+	if cfg.Discovery {
+		defaultDiscovery = "OIDC_CONFIG.discovery"
+	}
+	fmt.Fprintf(&buf, "    algorithms: envAlgorithms && envAlgorithms.length > 0 ? envAlgorithms : %s,\n", defaultAlgorithms)
+	fmt.Fprintf(&buf, "    discovery: envDiscovery ? envDiscovery === 'true' : %s,\n", defaultDiscovery)
 	buf.WriteString("    clientSecret: env.OIDC_CLIENT_SECRET?.trim() || undefined,\n")
 	buf.WriteString("    redirectUri: env.OIDC_REDIRECT_URI?.trim() || undefined,\n")
 	buf.WriteString("    sessionSecret: env.OIDC_SESSION_SECRET?.trim() || undefined,\n")
@@ -292,6 +321,16 @@ func (p Provider) RustFiles(_ *registry.APIOutput) ([]registry.RenderedFile, []s
 	} else {
 		buf.WriteString("        jwks_url: None,\n")
 	}
+	if cfg.customAlgorithms() {
+		algorithms := make([]string, len(cfg.Algorithms))
+		for i, algorithm := range cfg.Algorithms {
+			algorithms[i] = fmt.Sprintf("%q.to_string()", algorithm)
+		}
+		fmt.Fprintf(&buf, "        algorithms: vec![%s],\n", strings.Join(algorithms, ", "))
+	}
+	if cfg.Discovery {
+		buf.WriteString("        discovery: true,\n")
+	}
 	fmt.Fprintf(&buf, "        scopes: vec![%s],\n", strings.Join(scopeLiterals, ", "))
 	fmt.Fprintf(&buf, "        leeway_secs: %d,\n", cfg.LeewaySeconds)
 	fmt.Fprintf(&buf, "        allowed_workspaces: vec![%s],\n", strings.Join(wsLiterals, ", "))
@@ -384,7 +423,27 @@ func writeRustAuthenticator(buf *bytes.Buffer) {
 	buf.WriteString("}\n\n")
 }
 
-// registerOpenAPIHook adds OidcBearer (HTTP ES256 Bearer) and OpenIDConnect
+// bearerDescription is the OidcBearer scheme's description: the algorithms a
+// token may be signed with, and where its keys are found.
+func bearerDescription(cfg Config) string {
+	algorithms := cfg.Algorithms
+	if len(algorithms) == 0 {
+		algorithms = DefaultAlgorithms
+	}
+	token := strings.Join(algorithms, " or ") + " access token (typ: at+jwt)"
+	switch {
+	case cfg.IssuerURL == "":
+		return token + " verified locally via the issuer JWKS endpoint."
+	case cfg.Discovery && cfg.JWKSURL != "":
+		return fmt.Sprintf("%s issued by %s and verified locally via %s.", token, cfg.IssuerURL, cfg.JWKSURL)
+	case cfg.Discovery:
+		return fmt.Sprintf("%s issued by %s and verified locally via the JWKS its discovery document names.", token, cfg.IssuerURL)
+	default:
+		return fmt.Sprintf("%s issued by %s and verified locally via %s/jwks.", token, cfg.IssuerURL, cfg.IssuerURL)
+	}
+}
+
+// registerOpenAPIHook adds OidcBearer (HTTP Bearer) and OpenIDConnect
 // security schemes when auth_provider = "oidc".
 func registerOpenAPIHook(r *registry.Registry, cfg Config) error {
 	return r.RegisterOpenAPIHook(registry.OpenAPIHook{
@@ -404,15 +463,11 @@ func registerOpenAPIHook(r *registry.Registry, cfg Config) error {
 				schemes = map[string]any{}
 				components["securitySchemes"] = schemes
 			}
-			bearerDesc := "ES256 access token (typ: at+jwt) verified locally via the issuer JWKS endpoint."
-			if cfg.IssuerURL != "" {
-				bearerDesc = fmt.Sprintf("ES256 access token (typ: at+jwt) issued by %s and verified locally via %s/jwks.", cfg.IssuerURL, cfg.IssuerURL)
-			}
 			schemes["OidcBearer"] = map[string]any{
 				"type":         "http",
 				"scheme":       "bearer",
 				"bearerFormat": "JWT",
-				"description":  bearerDesc,
+				"description":  bearerDescription(cfg),
 			}
 			if cfg.IssuerURL != "" {
 				schemes["OpenIDConnect"] = map[string]any{

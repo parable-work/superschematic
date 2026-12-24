@@ -1,0 +1,26 @@
+{
+  "name": "@people/people-api-implementation",
+  "version": "0.0.0",
+  "description": "The implementation of the people-api API.",
+  "private": true,
+  "type": "module",
+  "main": "index.ts",
+  "types": "index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun test ./test"
+  },
+  "dependencies": {
+    "@people/people-api-api": "workspace:*",
+    "@people/people-api-types": "workspace:*",
+    "@people/people-db-types": "workspace:*",
+    "@superschematic/http-runtime": "*",
+    "hono": "4.13.8"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.0",
+    "@types/pg": "8.23.1",
+    "pg": "8.23.0",
+    "typescript": "7.0.2"
+  }
+}

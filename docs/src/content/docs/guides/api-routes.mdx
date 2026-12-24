@@ -3891,8 +3891,24 @@ makes them, as any refusal of the core: 409 `vetoed` with `one_way`,
 constant. An authored route's update reaches the core as its caller's
 subject alone, holding no permissions, so Constants' and StateRules'
 `permission` passes only for an update that names its caller
-(`orm.withBehaviorCaller({ subject, permissions })`, Go's
+(`orm.withBehaviorCaller(behaviorCaller(ctx))`, Go's
 `WithBehaviorCaller`).
+
+In a TypeScript handler, build that caller with `behaviorCaller(ctx)` and
+not by hand:
+
+```ts
+import { behaviorCaller } from "@superschematic/http-runtime";
+
+await deps.orm.withBehaviorCaller(behaviorCaller(ctx)).ticket.updateOne(id, input);
+```
+
+It carries the principal's permissions, and with a router's
+`permissionMatcher` it asks the matcher about each permission the API's
+schema names, so a wildcard or a hierarchy of yours counts here as it does
+on the route. It carries a calling service and who the principal acts for
+too. The [handler cheat sheet](/superschematic/guides/handler-cheat-sheet/)
+has the rest of what a handler calls.
 
 ## A table's deadlines: Timers and its worker
 
@@ -5369,7 +5385,10 @@ envelopes, auth rules and traffic controls, and an `Implementations`
 object in place of the Go interfaces.
 [Serve and call it from TypeScript](/superschematic/first-project/typescript-api/)
 walks one, and the [TypeScript page](/superschematic/install/typescript/#serve-a-generated-api)
-lists what it refuses.
+lists what it refuses, and the
+[handler cheat sheet](/superschematic/guides/handler-cheat-sheet/) what
+an implementation calls: its rows, its caller, its transactions and its
+answers.
 
 ### Response headers
 

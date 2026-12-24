@@ -4,6 +4,7 @@
 # from here: the repository root, cut down to the directories the image
 # builds from.
 *
+!runtime/dataplane/rust
 !runtime/engine/rust
 !runtime/http/go
 !runtime/http/rust

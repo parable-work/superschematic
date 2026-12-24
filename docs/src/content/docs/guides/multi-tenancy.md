@@ -363,10 +363,22 @@ CREATE POLICY "project_tenant_isolation" ON "project"
   `GrantAuthenticator` do the same, in the tenant on the request's `Parts`: a
   grant's token is refused in any tenant but the grant's. The access log's
   entry, the calendar's routes and its MCP tool run in that tenant too, so a
-  calendar feed's URL is one of its own tenant's host. A `TeamReader` or
+  calendar feed's URL is one of its own tenant's host. So do the search
+  routes and MCP tools, over a database and over an environment's index that
+  is a tenant's, and the list of active grants, each of which refuses a
+  request with no tenant. An agent run's token is the run's in its own tenant
+  alone, and the notifier reads whether a principal reads a row in the
+  tenant of the dispatch message or the request. A `TeamReader` or
   `RestrictionReader` of your own that reads a tenant's rows implements
   `teams_in` or `active_restriction_in`, which take the tenant; the default
   of each calls the method without it.
+- In Go, `moderation.Authenticator` over `moderation.NewORMRestrictions(db,
+  table)` holds a caller to the restrictions of the tenant the request
+  resolved, or of the one `db` is bound to with `db.InTenant(tc)`, and to none
+  with no tenant. A raw statement of your own over a tenant's rows runs in
+  `WithinTenant`, a method of the generated `*orm.Database`: it opens a
+  transaction that names the tenant to the policies, which `Query`, on the
+  pool, does not.
 
 SQLite has no Row Level Security, so there the predicates are all that keeps
 one tenant's rows from another. On a SQLite file the Rust runtime's own
@@ -379,6 +391,13 @@ tenant `TenantLayer` or `scope_tenant` set, and answers 403 with none; it
 tells a tenant's table by its `tenant_id` column.
 `PostgresModerationService` does the same on Postgres, where its statements
 name the tenant beside the policies.
+
+Go's `moderation.Service` runs a report, the queue and a decision in the tenant
+of its `context.Context`, on SQLite and on Postgres, and answers 403 with none,
+or with only a system bypass. Its statements name the tenant beside the
+policies, so it holds under a role that bypasses them, and it too tells a
+tenant's table by its `tenant_id` column. Give it the server's `*sql.DB`: it
+needs no handle bound to a tenant.
 
 ### Fail-closed ORM operations and explicit scoping
 

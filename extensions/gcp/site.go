@@ -85,18 +85,19 @@ const siteUploads = 8
 func sitePublicAddress(ctx registry.PlatformContext) any {
 	d := ctx.Deployable
 	if ctx.Environment.Domain != "" {
-		return resname.Join("https://", d.ResourceName, ".", ctx.Environment.Domain)
+		return resname.Join("https://", hostName(ctx.Environment, d), ".", ctx.Environment.Domain)
 	}
 	return resname.Join("http://", ir.Output{Resource: d.Name + ".address", Name: "address"})
 }
 
-// siteBucket names a site's bucket: the project, then the site's resource
-// name, `acme-staging-shop-web`, or `acme-staging-shop-web-pr123` under a
-// parameter. A bucket's name is global, and a project's id is too. A name
-// over a bucket's 63 characters is shortened (D97), and the second result
-// says so.
+// siteBucket names a site's bucket: the project, then the site's name,
+// `acme-staging-shop-web`, or `acme-staging-shop-web-pr123` under a
+// parameter, with the environment's name before it under resourceNames. A
+// bucket's name is global, and a project's id is too. A name over a
+// bucket's 63 characters is shortened (D97), and the second result says
+// so.
 func siteBucket(env registry.StackEnvironment, v values, d ir.ResolvedDeployable) (any, bool) {
-	return resname.Fitted(env, v.project+"-"+kebab(d.Name), "-", 63)
+	return named(env, v.project+"-"+kebab(d.Name), "-", 63)
 }
 
 // lowerSite lowers a site to:

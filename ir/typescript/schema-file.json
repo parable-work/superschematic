@@ -7343,6 +7343,10 @@
         "refreshTokenTtlSeconds": {
           "default": 0,
           "type": "integer"
+        },
+        "signInPath": {
+          "default": "",
+          "type": "string"
         }
       },
       "type": "object"
@@ -10955,6 +10959,10 @@
           "$ref": "#/$defs/IdentityFirstUser"
         },
         "noLogin": {
+          "default": false,
+          "type": "boolean"
+        },
+        "noPasswords": {
           "default": false,
           "type": "boolean"
         },

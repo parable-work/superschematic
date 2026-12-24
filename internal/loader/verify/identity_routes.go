@@ -91,11 +91,19 @@ func checkIdentityRoutes(schema *ir.Schema, in Input, r *Result) {
 			r.errorf("", "%s: a class takes @userSessions or @userAdministration, not both", set.Name)
 		}
 		if cfg := set.UserSessions; cfg != nil {
-			if !cfg.NoLogin && in.Registry.ExternalUsers() {
+			if cfg.NoPasswords && !cfg.NoLogin && in.Registry.ExternalUsers() {
+				r.errorf("", "%s: @userSessions({ passwords: false }) serves the API's own sessions, and the auth provider %s signs the API's users in; set login: false in place of passwords: false", set.Name, in.Naming.OrDefault().AuthProvider)
+			} else if !cfg.NoLogin && in.Registry.ExternalUsers() {
 				r.errorf("", "%s: @userSessions has a password login, and the auth provider %s signs the API's users in; set login: false", set.Name, in.Naming.OrDefault().AuthProvider)
 			}
 			if cfg.APIKeys && in.Registry.ExternalUsers() {
 				r.errorf("", "%s: @userSessions makes API keys, and the auth provider %s authenticates every caller, so no key would be accepted; drop apiKeys", set.Name, in.Naming.OrDefault().AuthProvider)
+			}
+			if cfg.NoPasswords && cfg.NoLogin {
+				r.errorf("", "%s: @userSessions: %s", set.Name, ir.IdentityNoPasswordsNoLogin)
+			}
+			if cfg.NoPasswords && cfg.Register {
+				r.errorf("", "%s: @userSessions: %s", set.Name, ir.IdentityNoPasswordsRegister)
 			}
 			if cfg.NoLogin && cfg.Register {
 				r.errorf("", "%s: @userSessions: register needs the login; drop register: true or login: false", set.Name)
@@ -189,6 +197,17 @@ func checkIdentityOAuth(set *ir.OperationSet, cfg *ir.UserSessionsConfig, in Inp
 	case oauth.RefreshTokenTTL() > oauth.GrantMaxTTL():
 		r.errorf("", "%s: @userSessions oauth: a refresh token's lifetime (%d s) must be no longer than a grant's (%d s)", set.Name, oauth.RefreshTokenTTL(), oauth.GrantMaxTTL())
 	}
+	if oauth.SignInPath != "" {
+		if !ir.ValidOAuthSignInPath(oauth.SignInPath) {
+			r.errorf("", "%s: @userSessions oauth.signInPath %q must be a path on the API's own origin: one leading /, then path characters, such as /auth/start", set.Name, oauth.SignInPath)
+		}
+		if !cfg.NoPasswords {
+			r.errorf("", "%s: @userSessions: %s", set.Name, ir.IdentityOAuthSignInPathPasswords)
+		}
+		if oauth.ConsentPath != "" {
+			r.errorf("", "%s: @userSessions: %s", set.Name, ir.IdentityOAuthSignInPathConsent)
+		}
+	}
 	if !oauth.MetadataDocuments() && !oauth.Registration() {
 		r.errorf("", "%s: @userSessions oauth.clients turns off both kinds of client, so no client could connect; keep metadataDocuments or registration", set.Name)
 	}
@@ -231,7 +250,13 @@ func checkIdentityRegistration(set *ir.OperationSet, cfg *ir.UserSessionsConfig,
 	if cfg.FirstUser != nil {
 		keys = append(keys, "firstUser")
 	}
-	if len(keys) > 0 && (!cfg.Register || cfg.NoLogin) {
+	if len(keys) > 0 && cfg.NoPasswords {
+		verb := "configures"
+		if len(keys) > 1 {
+			verb = "configure"
+		}
+		r.errorf("", "%s: @userSessions: %s %s register, which passwords: false does not serve; drop %s or passwords: false", set.Name, joinAnd(keys), verb, joinAnd(keys))
+	} else if len(keys) > 0 && (!cfg.Register || cfg.NoLogin) {
 		verb := "configures"
 		if len(keys) > 1 {
 			verb = "configure"
@@ -375,7 +400,7 @@ func checkIdentityRoutesAuthDB(schema, authDB *ir.Schema, sessions, admin *ir.Op
 		checkEmailConfirmation(sessions, authDB, user, schema.AuthDB, r)
 	}
 	var creators []string
-	if sessions != nil && sessions.UserSessions.Register && !sessions.UserSessions.NoLogin {
+	if sessions != nil && sessions.UserSessions.Register && !sessions.UserSessions.NoLogin && !sessions.UserSessions.NoPasswords {
 		creators = append(creators, sessions.Name+"'s @userSessions({ register: true })")
 	}
 	if admin != nil {

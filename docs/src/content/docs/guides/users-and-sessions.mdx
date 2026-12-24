@@ -135,9 +135,9 @@ methods. `shop-api` serves both:
 
 <Snippet file="schemas/services/shop-api/src/account.schema.ts" />
 
-`@userSessions({ path?, login?, register?, registration?, defaultRoles?,
-firstUser?, apiKeys?, oauth?, emailConfirmation? })` serves these, under
-`auth` by default:
+`@userSessions({ path?, login?, passwords?, register?, registration?,
+defaultRoles?, firstUser?, apiKeys?, oauth?, emailConfirmation? })` serves
+these, under `auth` by default:
 
 | Operation | Route | Rule |
 | --- | --- | --- |
@@ -151,7 +151,9 @@ firstUser?, apiKeys?, oauth?, emailConfirmation? })` serves these, under
 | `register`, with `register: true` | `POST auth/register`, answers as `login`, or as [Approve new users](#approve-new-users) says under `registration: "approval"` | anyone; 5 a minute |
 
 `@userSessions({ login: false })` serves `me` and `capabilities` alone,
-for an API whose users sign in through another. An API key or an OAuth
+for an API whose users sign in through another. `passwords: false` serves
+the sessions with [no password route](#serve-sessions-without-passwords).
+An API key or an OAuth
 token is 403 on `listSessions` and `revokeSession`, a `DELETE` with the
 session cookie passes the cross-origin check below, and revoking the
 session the cookie carries clears the cookie. `apiKeys: true` adds the
@@ -318,6 +320,98 @@ takes as long to refuse as a wrong password. The one exception is a user
 who waits for approval: once their password verifies, login refuses them
 with 403 `pending_approval`, so a sign-in page can say why.
 
+## Sign people in yourself
+
+An app that verifies who a person is in its own code, at Google or Okta
+for one, starts their session with the identity service's `issueSession`.
+It returns what `login` returns, and does what `login` does once the
+password verifies, the login's email identity included. It reads and
+writes no password and ends no other session.
+
+| Runtime | The user's id, by their login | The session |
+| --- | --- | --- |
+| TypeScript | `userOfLogin(login)`, a `string` or `undefined` | `issueSession(userId, transport = 'bearer')`, an `IssuedSession` |
+| Go | `UserOfLogin(ctx, login)`, `(string, bool, error)` | `IssueSession(ctx, userID, transport)`, an `IssuedSession` |
+| Rust | `user_of_login(login)`, an `Option<String>` | `issue_session(user_id, transport)`, an `IssuedSession` |
+
+A callback route then finds the user and answers the session cookie:
+
+```ts
+// GET /auth/callback, a route of the project's own.
+const profile = await verifyWithProvider(request); // the state, the nonce and the ID token
+if (!profile.emailVerified) return refuse();
+const userId = await identity.userOfLogin(profile.email);
+if (userId === undefined) return refuse();
+const session = await identity.issueSession(userId, 'cookie');
+return new Response(null, {
+  status: 303,
+  headers: { Location: '/', 'Set-Cookie': identity.sessionCookie(session.token) },
+});
+```
+
+In Go the cookie is `svc.Config().SessionCookie(session.Token,
+svc.Config().SessionTTL())`, and in Rust
+`service.config().session_cookie(&session.token, service.config().session_ttl())`.
+
+- An unknown user is 404 `not_found`, a disabled one 403 `forbidden`, and
+  one who waits for approval 403 `pending_approval`. `userOfLogin` finds
+  the last two all the same.
+- `issueSession` has no caller to check, as `resetPassword` has none. Pass
+  it only an id your code looked up from an identity it verified, never
+  one a request chose.
+- Look a user up by an email address only when the provider says the
+  address is verified, and accept only the tenants or domains you mean to.
+- A service whose auth provider signs its users in, as
+  [`oidc` with `users = "login"`](/superschematic/guides/oidc/#keep-the-users-in-your-database)
+  does, accepts no session of its own, so `issueSession` is refused there.
+
+### Serve sessions without passwords
+
+An app whose people sign in only this way turns passwords off:
+
+```ts
+@userSessions({ passwords: false, apiKeys: true })
+export class Account {}
+
+@userAdministration()
+export class AccountAdmin {}
+```
+
+The API then takes no password. It serves no `login`, `register` or
+`changePassword`, and its `@userAdministration` serves no
+`setUserPassword`. `logout`, `me`, `capabilities`, `listSessions`,
+`revokeSession` and the API key routes stay.
+
+- `createUser` takes a login and a name, and the user it makes has no
+  password.
+- The identity service holds to it as well as the routes do. The
+  generated constructor builds it without passwords, and it then answers
+  403 to every method that checks or sets one, `resetPassword` among them,
+  so the notifier's `passwordReset` sends no code. A service you build
+  yourself takes `passwords: false` in TypeScript,
+  `identity.WithoutPasswords()` in Go and `.without_passwords()` in Rust.
+- `check` refuses it with `register: true`, and with `registration`,
+  `defaultRoles` and `firstUser`, which configure `register`. An
+  administrator makes the users with `createUser`.
+- `check` refuses it with `login: false`. Use `login: false`, which serves
+  `me` and `capabilities` alone, when another API or an auth provider
+  holds the sessions, and `passwords: false` when this API holds them and
+  your code signs people in.
+- [OAuth](#sign-people-in-to-consent) works without passwords too.
+- A Topcoat app serves no identity pages over it, since those pages sign
+  people in with a password.
+- The first administrator comes from `identity bootstrap --no-password`
+  ([below](#create-the-first-administrator)).
+
+The setting is the API's, not the database's. A session one API starts
+works on every API of the same `authDb`, so set `passwords: false` on each
+`@userSessions` over it that should take none: a second API with a
+password login still signs in a user who has a password, and its
+administration routes still set one. An API with
+`@userSessions({ login: false })`, or with `@userAdministration` alone,
+has not turned passwords off, so it still serves `setUserPassword`. The
+hashes a database already holds stay in it.
+
 ## Approve new users
 
 By default `register` signs the new user in at once. Three members of
@@ -472,6 +566,11 @@ The compiler builds the descriptor and hands the write to
 database driver is in the compiler. A deploy job runs the runner itself,
 with the descriptor the build wrote and the password from a secret on
 standard input. See [CLI](/superschematic/reference/cli/).
+
+`--no-password` creates the administrator with no password and reads
+nothing from standard input. They sign in through the project's own
+sign-in, which finds them by `--login`
+([Sign people in yourself](#sign-people-in-yourself)).
 
 ## The engine
 
@@ -696,6 +795,7 @@ object sets them:
 | `grantMaxTtlSeconds` | 31536000 (365 d) | The longest a grant lasts, however often it refreshes. |
 | `clients` | both | `metadataDocuments`: a client may name itself by a Client ID Metadata Document's URL, as Claude does. `registration`: a client may register (RFC 7591). |
 | `consentPath` | the runtime's page | The project's own consent page, a path from the site's origin or a URL, which takes `?request=<id>`. |
+| `signInPath` | none | With `passwords: false`, the path of the project's sign-in, where the runtime's page sends a person with no session ([below](#sign-people-in-to-consent)). |
 
 The identity config, the API's `<API>_IDENTITY` field, takes the
 deployment's part: `oauth.publicBaseUrl`, the URL the API is reached at
@@ -704,6 +804,33 @@ resource is its `/api/mcp` and the issuer is it, so a client sees the URL
 the person typed, not the one the server sees behind a site's proxy.
 Without it the server answers for the request's own host and the
 `X-Forwarded-Prefix` a site's proxy sends.
+
+### Sign people in to consent
+
+The runtime's consent page asks a person with no session for their login
+and password. On an API with `passwords: false` it has no password form.
+A person whose browser holds a session cookie sees the consent at once,
+and any other is sent to `signInPath`:
+
+```ts
+@userSessions({ passwords: false, oauth: { signInPath: "/auth/start" } })
+export class Account {}
+```
+
+The page opens `/auth/start?return_to=<path>` once per request, and shows
+a "Sign in" link when the person comes back without a session. The runtime
+writes `return_to`: the path of its consent page on the API's own origin.
+The project's sign-in keeps the path through the provider's round trip,
+issues a `cookie` session, and redirects to it. Anyone can open the
+sign-in with a `return_to` of their own, so accept one only when it starts
+with a single `/`, holds no backslash or control character, and resolves
+to your own origin.
+
+`signInPath` is a path, never a URL, since the session cookie the page
+reads is the origin's. Without one the page asks the person to sign in to
+the site and open the page again. `check` refuses it beside `consentPath`,
+whose page sends people to sign in itself, and on an API that takes
+passwords.
 
 ### What the server serves
 

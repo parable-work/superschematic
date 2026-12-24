@@ -492,6 +492,11 @@ impl Tables {
         cloned
     }
 
+    /// The tenant the tables are scoped to ([`Tables::in_tenant`]), if any.
+    pub(crate) fn tenant(&self) -> Option<&TenantContext> {
+        self.tenant.as_ref()
+    }
+
     /// The tables with the keys of the database's `Encrypted<T>` fields.
     #[must_use]
     pub fn with_keys(mut self, keys: Arc<dyn FieldKeys>) -> Self {

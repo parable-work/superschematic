@@ -37,6 +37,10 @@ pub struct EnvironmentSearchDefinition {
     /// `search_unaccent` folds diacritics.
     #[serde(default)]
     pub config: Option<String>,
+    /// Whether the index is a tenant's (#923): each of its rows is one
+    /// tenant's, and a search reads the rows of the tenant it runs in.
+    #[serde(default)]
+    pub tenant_scoped: bool,
 }
 
 /// A search of the environment: a search's request, and the databases it keeps
@@ -196,10 +200,12 @@ mod pg {
     use serde_json::{json, Map, Value};
 
     use super::super::super::plan::Plan;
-    use super::super::super::postgres::{failure, query_rows, Repositories, Tables};
+    use super::super::super::postgres::{
+        apply_tenant_local, begin_in_tenant, commit, failure, query_rows, Repositories, Tables,
+    };
     use super::super::super::{
         audience_conditions, AccessCaller, Audience, Bound, Definition, Dialect, Error,
-        FindOptions, OrderBy, Values, ACCESS_GRANTS, ACCESS_ROLES,
+        FindOptions, OrderBy, Session, Values, ACCESS_GRANTS, ACCESS_ROLES,
     };
     use super::super::pg::{
         bound, index_as_system, param, rank_index, scope_forms, RankInput, RankedIndex,
@@ -219,6 +225,9 @@ mod pg {
     use crate::civil::parse_rfc3339;
     #[cfg(feature = "server")]
     use crate::response::error_response;
+    #[cfg(feature = "server")]
+    use crate::tenancy::tenant_of;
+    use crate::tenancy::{current_tenant, TenantContext};
     use crate::uuid62::{parse_uuid, uuid_to_base62};
     use crate::ApiError;
 
@@ -919,9 +928,61 @@ mod pg {
     /// `principal` may read, best first, one page of them, and how many there
     /// are. Access is checked inside the query on the copied audience and
     /// reach columns.
+    ///
+    /// Where the index is a tenant's (#923) it searches the rows of the
+    /// task's tenant, and none with no tenant ([`Error::NoTenant`]):
+    /// row-level security reads the tenant of the transaction the index's
+    /// client is, so the client is one there.
     pub async fn search_environment<C: GenericClient + Sync>(
         index: &EnvironmentIndex<'_, C>,
         sources: &BTreeMap<String, &Definition>,
+        principal: Option<&Principal>,
+        request: &EnvironmentSearchRequest,
+        options: &EnvironmentSearchOptions,
+    ) -> Result<EnvironmentSearchResult, Error> {
+        let tenant = current_tenant();
+        search_in_tenant(index, sources, tenant.as_ref(), principal, request, options).await
+    }
+
+    /// [`search_environment`] for a request, in `tenant`, the one it
+    /// resolved: a tenant's index is read in a transaction that names it.
+    async fn search_in(
+        client: &mut deadpool_postgres::Client,
+        definition: &Definition,
+        sources: &BTreeMap<String, &Definition>,
+        tenant: Option<&TenantContext>,
+        principal: &Principal,
+        request: &EnvironmentSearchRequest,
+        options: &EnvironmentSearchOptions,
+    ) -> Result<EnvironmentSearchResult, Error> {
+        let scoped = definition
+            .environment_search
+            .as_ref()
+            .is_some_and(|index| index.tenant_scoped);
+        let Some(tenant) = tenant.filter(|_| scoped) else {
+            let index = EnvironmentIndex::new(&*client, definition);
+            return search_in_tenant(&index, sources, None, Some(principal), request, options)
+                .await;
+        };
+        let tx = begin_in_tenant(client, tenant).await?;
+        let index = EnvironmentIndex::new(&tx, definition);
+        let result = search_in_tenant(
+            &index,
+            sources,
+            Some(tenant),
+            Some(principal),
+            request,
+            options,
+        )
+        .await?;
+        commit(tx).await?;
+        Ok(result)
+    }
+
+    async fn search_in_tenant<C: GenericClient + Sync>(
+        index: &EnvironmentIndex<'_, C>,
+        sources: &BTreeMap<String, &Definition>,
+        tenant: Option<&TenantContext>,
         principal: Option<&Principal>,
         request: &EnvironmentSearchRequest,
         options: &EnvironmentSearchOptions,
@@ -1061,6 +1122,18 @@ mod pg {
         if let Some(scope) = &request.scope {
             let p = param(&mut args, Value::Array(scope_forms(scope)));
             conditions.push(format!("si.scope = ANY({p}::text[])"));
+        }
+        if env_def.tenant_scoped {
+            let Some(tenant) = tenant else {
+                return Err(Error::NoTenant(
+                    "tenant context is required for search_environment".to_owned(),
+                ));
+            };
+            let p = param(&mut args, Value::String(tenant.tenant_id().to_owned()));
+            conditions.push(format!("si.\"tenant_id\" = {p}"));
+            // This read may be the transaction's first statement.
+            let session = Session::default().with_tenant(tenant.clone());
+            apply_tenant_local(index.client, &session).await?;
         }
         let ranked = rank_index(
             index.client,
@@ -1208,7 +1281,9 @@ mod pg {
     /// The environment search route (#740), as a router the app merges into its
     /// own: `GET {base}?q&databases&tables&scope&limit&offset`, the caller's
     /// search as `{ data: EnvironmentSearchResult }`; 401 with no caller, 400
-    /// for a request it cannot read, 405 for another method.
+    /// for a request it cannot read, 405 for another method. A tenant's index
+    /// is searched in the tenant the request resolved (#923), and 403 with
+    /// none.
     #[cfg(feature = "server")]
     pub fn environment_search_routes(routes: EnvironmentSearchRoutes) -> Router {
         let base = routes
@@ -1247,15 +1322,17 @@ mod pg {
         };
         let request = environment_request_of(&parts)?;
         let definition = routes.index.definition()?;
-        let client = routes.index.pool().get().await.map_err(|err| {
+        let mut client = routes.index.pool().get().await.map_err(|err| {
             tracing::error!(error = %err, "Database unreachable");
             ApiError::service_unavailable("The database is temporarily unavailable")
         })?;
-        let index = EnvironmentIndex::new(&client, definition);
-        let result = search_environment(
-            &index,
+        let resolved = tenant_of(&parts.extensions);
+        let result = search_in(
+            &mut client,
+            definition,
             &routes.sources,
-            Some(&principal),
+            resolved.as_ref(),
+            &principal,
             &request,
             &routes.options,
         )
@@ -1265,7 +1342,9 @@ mod pg {
 
     /// Environment-wide search as a tool of a generated router's MCP endpoint
     /// (#740): [`environment_search_mcp_tool`], each call run as the endpoint's
-    /// caller over the search database ([`call_environment_search_tool`]).
+    /// caller over the search database, in the task's tenant (#923), which the
+    /// tenant layer sets for the endpoint's request; a tenant's index is not
+    /// searched with none.
     #[derive(Clone)]
     pub struct EnvironmentSearchTool {
         /// The search database's pool and definition.
@@ -1291,17 +1370,22 @@ mod pg {
             let failed =
                 |err: &dyn std::fmt::Display| crate::mcp::ToolError::Failed(err.to_string().into());
             let definition = self.index.definition().map_err(|err| failed(&err))?;
-            let client = self.index.pool().get().await.map_err(|err| failed(&err))?;
-            let index = EnvironmentIndex::new(&client, definition);
-            match call_environment_search_tool(
-                &index,
-                &self.sources,
-                Some(principal),
-                arguments,
-                &self.options,
-            )
-            .await
-            {
+            let mut client = self.index.pool().get().await.map_err(|err| failed(&err))?;
+            let current = current_tenant();
+            let found = async {
+                let request = environment_search_tool_request(arguments)?;
+                search_in(
+                    &mut client,
+                    definition,
+                    &self.sources,
+                    current.as_ref(),
+                    principal,
+                    &request,
+                    &self.options,
+                )
+                .await
+            };
+            match found.await {
                 Ok(result) => Ok(crate::mcp::CallOutcome::Result(json!(result))),
                 Err(Error::Invalid(message)) => Ok(crate::mcp::CallOutcome::Problem(
                     crate::response::problem_body(&ApiError::bad_request(message), None),

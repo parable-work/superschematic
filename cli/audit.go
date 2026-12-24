@@ -13,13 +13,14 @@ import (
 	"github.com/parable-work/superschematic/internal/auditverify"
 )
 
-func newAuditCmd(_ *app) *cobra.Command {
+func newAuditCmd(a *app) *cobra.Command {
 	auditCmd := &cobra.Command{
 		Use:   "audit",
-		Short: "Offline audit chain, decision receipt, and agent harness auditing tools",
+		Short: "Offline audit chain, decision receipt, agent harness and project code auditing tools",
 	}
 	auditCmd.AddCommand(newAuditVerifyCmd())
 	auditCmd.AddCommand(newAuditHarnessCmd())
+	auditCmd.AddCommand(newAuditCodeCmd(a))
 	return auditCmd
 }
 

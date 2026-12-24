@@ -969,7 +969,9 @@ four characters.
 Sign-up is served only when the API declares `@userSessions({ register:
 true })`, or `pages.identity` is `{ signUp: true }` (`pages_identity = {
 sign_up = true }` in the table). `pages.identity: false` turns the pages
-off.
+off. An API with `@userSessions({ passwords: false })` has none of these
+pages, since they sign people in with a password; name your own sign-in
+page in `pages::Settings`.
 
 An app that has its own sign-in page names it in `pages::Settings`, and
 every link to sign in goes there. acme does, so its console links to

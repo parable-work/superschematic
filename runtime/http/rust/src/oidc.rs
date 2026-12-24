@@ -1,10 +1,12 @@
-//! Standard OIDC / OAuth 2.1 ES256 JWT verifier, AES-256-GCM encrypted
-//! HTTP-only session cookie cipher, `Authenticator` implementation, and
-//! optional Axum BFF auth routes (`/login`, `/callback`, `/refresh`, `/logout`,
-//! `/me`). With the `identity` feature, [`OidcSignIn`] signs the token's
-//! subjects in as users of the project's own (#1323).
+//! Standard OIDC / OAuth 2.1 JWT verifier (ES256 and RS256), AES-256-GCM
+//! encrypted HTTP-only session cookie cipher, `Authenticator` implementation,
+//! and optional Axum BFF auth routes (`/login`, `/callback`, `/refresh`,
+//! `/logout`, `/me`). With the `identity` feature, [`OidcSignIn`] signs the
+//! token's subjects in as users of the project's own (#1323). For a project
+//! that keeps the built-in sessions, [`OidcSignInFlow`] signs a person in at
+//! an issuer and starts one.
 //!
-//! Reuses `crate::jws` (`Jws`, `JwsAlgorithm::Es256`, `PublicKey`), `crate::jwt`
+//! Reuses `crate::jws` (`Jws`, `JwsAlgorithm`, `PublicKey`), `crate::jwt`
 //! (`KeyFetcher`, with `HttpFetcher` + cluster CA support under `http-client`),
 //! and `aws-lc-rs` (`AES_256_GCM`, `SHA256`, `SystemRandom`) with zero new Cargo
 //! dependencies.
@@ -36,6 +38,20 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod discovery;
+mod sign_in;
+
+use discovery::Discovery;
+pub use discovery::OidcEndpoints;
+#[cfg(feature = "server")]
+pub use sign_in::oidc_sign_in_router;
+#[cfg(feature = "identity")]
+pub use sign_in::IdentitySessions;
+pub use sign_in::{
+    google_oidc, GoogleOidc, OidcCallback, OidcSessions, OidcSignInConfig, OidcSignInFlow,
+    OidcUserResolver, GOOGLE_ISSUER_URL,
+};
+
 const DEFAULT_LEEWAY_SECS: i64 = 60;
 const JWKS_MAX_AGE_SECS: u64 = 60 * 60;
 const JWKS_MIN_INTERVAL_SECS: u64 = 60;
@@ -46,7 +62,10 @@ const COOKIE_VERSION: &str = "v1";
 pub const DEFAULT_SESSION_COOKIE_NAME: &str = "oidc_session";
 pub const DEFAULT_AUTH_ROUTE_PREFIX: &str = "/auth";
 
-/// Configuration for verifying OIDC ES256 JWTs and running BFF
+/// The algorithm accepted when [`OidcConfig::algorithms`] is not set.
+pub const DEFAULT_ALGORITHM: &str = "ES256";
+
+/// Configuration for verifying OIDC JWTs and running BFF
 /// Authorization Code + PKCE (`S256`) routes.
 #[derive(Clone, Debug)]
 pub struct OidcConfig {
@@ -58,8 +77,21 @@ pub struct OidcConfig {
     pub client_secret: Option<String>,
     /// Registered callback URL for BFF `/login` and `/callback`.
     pub redirect_uri: Option<String>,
-    /// Explicit JWKS URL override. Defaults to `<issuer_url>/jwks`.
+    /// Explicit JWKS URL override. Defaults to the discovery document's with
+    /// `discovery`, else to `<issuer_url>/jwks`.
     pub jwks_url: Option<String>,
+    /// The algorithms accepted on access and ID tokens, `ES256` and `RS256`.
+    /// Defaults to `["ES256"]`. A token verifies only with a key of its
+    /// algorithm's type.
+    pub algorithms: Vec<String>,
+    /// Reads the issuer's endpoints from
+    /// `<issuer_url>/.well-known/openid-configuration` in place of the fixed
+    /// paths under `issuer_url`. Defaults to false.
+    pub discovery: bool,
+    /// Other values of `iss` the issuer documents for its own tokens, taken
+    /// as `issuer_url`. [`google_oidc`] sets it; no other issuer is known to
+    /// need it.
+    pub issuer_aliases: Vec<String>,
     /// Optional PEM CA file path trusted when fetching JWKS or calling token endpoints (Premises clusters).
     pub jwks_ca_file: Option<String>,
     /// OAuth scopes requested during login. Defaults to `["openid", "profile", "email"]`.
@@ -91,6 +123,9 @@ impl Default for OidcConfig {
             client_secret: None,
             redirect_uri: None,
             jwks_url: None,
+            algorithms: vec![DEFAULT_ALGORITHM.to_string()],
+            discovery: false,
+            issuer_aliases: Vec::new(),
             jwks_ca_file: None,
             scopes: vec![
                 "openid".to_string(),
@@ -113,7 +148,9 @@ impl OidcConfig {
     /// Applies runtime overrides from standard `OIDC_*` environment variables
     /// (`OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`,
     /// `OIDC_REDIRECT_URI`, `OIDC_JWKS_URL`, `OIDC_JWKS_CA_FILE`,
-    /// `OIDC_SESSION_SECRET`, `OIDC_SCOPES`, `OIDC_ALLOWED_WORKSPACES`).
+    /// `OIDC_SESSION_SECRET`, `OIDC_SCOPES`, `OIDC_ALLOWED_WORKSPACES`,
+    /// `OIDC_ALGORITHMS`, and `OIDC_DISCOVERY`, which `true` turns on and any
+    /// other value off).
     #[must_use]
     pub fn with_env_overrides(mut self) -> Self {
         if let Ok(v) = std::env::var("OIDC_ISSUER_URL") {
@@ -180,6 +217,22 @@ impl OidcConfig {
                 self.allowed_workspaces = parsed;
             }
         }
+        if let Ok(v) = std::env::var("OIDC_ALGORITHMS") {
+            let parsed: Vec<String> = v
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect();
+            if !parsed.is_empty() {
+                self.algorithms = parsed;
+            }
+        }
+        if let Ok(v) = std::env::var("OIDC_DISCOVERY") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                self.discovery = trimmed == "true";
+            }
+        }
         self
     }
 
@@ -188,17 +241,36 @@ impl OidcConfig {
         self.issuer_url.trim().trim_end_matches('/').to_string()
     }
 
-    /// Effective JWKS URL (`jwks_url` or `<issuer_url>/jwks`).
+    /// Effective JWKS URL without a discovery document (`jwks_url` or
+    /// `<issuer_url>/jwks`).
     pub fn effective_jwks_url(&self) -> String {
-        if let Some(url) = self
-            .jwks_url
+        self.explicit_jwks_url()
+            .unwrap_or_else(|| format!("{}/jwks", self.effective_issuer_url()))
+    }
+
+    fn explicit_jwks_url(&self) -> Option<String> {
+        self.jwks_url
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            return url.to_string();
+            .map(ToString::to_string)
+    }
+
+    /// The accepted algorithms, or why one of them is not supported.
+    fn accepted_algorithms(&self) -> Result<Vec<JwsAlgorithm>, String> {
+        if self.algorithms.is_empty() {
+            return Err("oidc: algorithms must name at least one algorithm".to_string());
         }
-        format!("{}/jwks", self.effective_issuer_url())
+        self.algorithms
+            .iter()
+            .map(|name| match name.as_str() {
+                "ES256" => Ok(JwsAlgorithm::Es256),
+                "RS256" => Ok(JwsAlgorithm::Rs256),
+                other => Err(format!(
+                    "oidc: algorithm {other:?} is not supported (ES256, RS256)"
+                )),
+            })
+            .collect()
     }
 
     pub fn effective_cookie_secure(&self) -> bool {
@@ -212,7 +284,7 @@ impl OidcConfig {
     }
 }
 
-/// Verified claims decoded from an OIDC ES256 JWT.
+/// Verified claims decoded from an OIDC JWT.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OidcClaims {
@@ -265,6 +337,9 @@ struct LoginTransaction {
     nonce: String,
     return_to: String,
     expires_at: i64,
+    /// The issuer an [`OidcSignInFlow`] login was sent to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issuer: Option<String>,
 }
 
 /// AES-256-GCM authenticated cookie cipher using a 256-bit key derived via
@@ -345,10 +420,17 @@ pub fn pkce_challenge_s256(verifier: &str) -> String {
     jws::encode(hash.as_ref())
 }
 
-/// Ensures a post-login redirect stays on this origin.
+/// A post-login redirect path on this origin: one leading slash, and no
+/// backslash or control character.
 pub fn sanitize_return_to(raw: Option<&str>, fallback: &str) -> String {
     match raw {
-        Some(v) if v.starts_with('/') && !v.starts_with("//") && !v.contains('\\') => v.to_string(),
+        Some(v)
+            if v.starts_with('/')
+                && !v.starts_with("//")
+                && !v.contains(|c: char| c == '\\' || c.is_ascii_control()) =>
+        {
+            v.to_string()
+        }
         _ => fallback.to_string(),
     }
 }
@@ -377,9 +459,13 @@ fn default_key_fetcher() -> Arc<dyn KeyFetcher> {
     }
 }
 
+/// A key set's usable keys, by the one algorithm each verifies and its
+/// `kid`, so a token's `alg` reaches no key of another type.
+type KeySet = HashMap<(JwsAlgorithm, String), Arc<PublicKey>>;
+
 #[derive(Default)]
 struct JwksCache {
-    keys: Option<HashMap<String, Arc<PublicKey>>>,
+    keys: Option<KeySet>,
     fetched_at: u64,
     attempted_at: Option<u64>,
 }
@@ -392,7 +478,10 @@ fn unix_secs(clock: &Clock) -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-fn parse_es256_jwks(body: &[u8]) -> Result<HashMap<String, Arc<PublicKey>>, String> {
+/// Reads a key set. A key of an algorithm that is not accepted, one whose
+/// own `alg` or `use` says otherwise, and one [`PublicKey::from_jwk`] refuses
+/// are left out.
+fn parse_jwks(body: &[u8], algorithms: &[JwsAlgorithm]) -> Result<KeySet, String> {
     let doc: Value = serde_json::from_slice(body).map_err(|e| format!("parse JWKS JSON: {e}"))?;
     let keys = doc
         .get("keys")
@@ -410,28 +499,34 @@ fn parse_es256_jwks(body: &[u8]) -> Result<HashMap<String, Arc<PublicKey>>, Stri
         else {
             continue;
         };
-        if let Some(use_val) = obj.get("use").and_then(Value::as_str) {
-            if use_val != "sig" {
-                continue;
-            }
+        if obj.get("use").is_some_and(|value| value != "sig") {
+            continue;
         }
-        if let Some(alg_val) = obj.get("alg").and_then(Value::as_str) {
-            if alg_val != "ES256" {
-                continue;
-            }
-        }
-        if let Ok(pub_key @ PublicKey::P256(_)) = PublicKey::from_jwk(obj) {
-            map.insert(kid.to_string(), Arc::new(pub_key));
+        let Ok(key) = PublicKey::from_jwk(obj) else {
+            continue;
+        };
+        let (algorithm, name) = match &key {
+            PublicKey::P256(_) => (JwsAlgorithm::Es256, "ES256"),
+            PublicKey::Rsa { .. } => (JwsAlgorithm::Rs256, "RS256"),
+            PublicKey::Ed25519(_) => continue,
+        };
+        if algorithms.contains(&algorithm) && obj.get("alg").is_none_or(|value| value == name) {
+            map.insert((algorithm, kid.to_string()), Arc::new(key));
         }
     }
     Ok(map)
 }
 
-/// Verifies ES256 access tokens (`typ: at+jwt`) and ID tokens (`typ: JWT`)
-/// locally against cached JWKS.
+/// Verifies access tokens (`typ: at+jwt`) and ID tokens (`typ: JWT`), signed
+/// with one of the configured algorithms, locally against cached JWKS.
 pub struct OidcVerifier {
     issuer_url: String,
-    jwks_url: String,
+    issuer_aliases: Vec<String>,
+    /// The JWKS URL configured, or the fixed one; `None` when the discovery
+    /// document gives it.
+    jwks_url: Option<String>,
+    algorithms: Vec<JwsAlgorithm>,
+    discovery: Option<Discovery>,
     jwks_ca_file: Option<String>,
     client_id: String,
     leeway_secs: i64,
@@ -453,10 +548,21 @@ impl OidcVerifier {
         if client_id.is_empty() {
             return Err("oidc: client_id is required".to_string());
         }
-        let jwks_url = config.effective_jwks_url();
+        let algorithms = config.accepted_algorithms()?;
+        let (jwks_url, discovery) = if config.discovery {
+            (
+                config.explicit_jwks_url(),
+                Some(Discovery::new(issuer.clone())?),
+            )
+        } else {
+            (Some(config.effective_jwks_url()), None)
+        };
         Ok(Self {
             issuer_url: issuer,
+            issuer_aliases: config.issuer_aliases,
             jwks_url,
+            algorithms,
+            discovery,
             jwks_ca_file: config.jwks_ca_file,
             client_id,
             leeway_secs: config.leeway_secs,
@@ -489,6 +595,57 @@ impl OidcVerifier {
         &self.client_id
     }
 
+    /// The issuer's endpoints: the discovery document's, or the fixed paths
+    /// under the issuer URL. With `discovery` it is a 503 while the document
+    /// cannot be read.
+    pub async fn endpoints(&self) -> Result<OidcEndpoints, ApiError> {
+        let Some(discovery) = &self.discovery else {
+            return Ok(self.fixed_endpoints());
+        };
+        let now = u64::try_from(unix_secs(&self.clock)).unwrap_or(0);
+        let mut found = discovery
+            .endpoints(now, |url| async move { self.fetch(&url).await })
+            .await
+            .ok_or_else(|| ApiError::service_unavailable(DISCOVERY_UNAVAILABLE))?;
+        if let Some(url) = &self.jwks_url {
+            found.jwks_uri.clone_from(url);
+        }
+        Ok(found)
+    }
+
+    fn fixed_endpoints(&self) -> OidcEndpoints {
+        let issuer = &self.issuer_url;
+        OidcEndpoints {
+            authorization_endpoint: format!("{issuer}/authorize"),
+            token_endpoint: format!("{issuer}/token"),
+            revocation_endpoint: Some(format!("{issuer}/revoke")),
+            jwks_uri: self
+                .jwks_url
+                .clone()
+                .unwrap_or_else(|| format!("{issuer}/jwks")),
+        }
+    }
+
+    /// GETs the JWKS or the discovery document, trusting `jwks_ca_file` when
+    /// there is one.
+    async fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
+        match &self.jwks_ca_file {
+            Some(path) => match std::fs::read(path) {
+                Ok(ca) => self.fetcher.fetch_trusting(url, None, &ca).await,
+                Err(e) => Err(format!("read jwks_ca_file {path}: {e}")),
+            },
+            None => self.fetcher.fetch(url, None).await,
+        }
+    }
+
+    async fn fetch_keys(&self) -> Result<KeySet, String> {
+        let url = match &self.jwks_url {
+            Some(url) => url.clone(),
+            None => self.endpoints().await.map_err(|err| err.message)?.jwks_uri,
+        };
+        parse_jwks(&self.fetch(&url).await?, &self.algorithms)
+    }
+
     pub async fn verify_access_token(&self, token: &str) -> Result<OidcClaims, ApiError> {
         self.verify_token(token, &["at+jwt", "application/at+jwt"])
             .await
@@ -504,6 +661,32 @@ impl OidcVerifier {
             if claims.nonce.as_deref() != Some(expected) {
                 return Err(ApiError::unauthorized("ID token nonce mismatch"));
             }
+        }
+        Ok(claims)
+    }
+
+    /// Verifies the ID token a person signs in with, when it is the only
+    /// token read: what [`OidcVerifier::verify_id_token`] checks, with the
+    /// nonce and `iat` required, and `azp` this client when the token has one
+    /// or has several audiences (OpenID Connect Core, section 3.1.3.7).
+    pub async fn verify_sign_in_token(
+        &self,
+        token: &str,
+        expected_nonce: &str,
+    ) -> Result<OidcClaims, ApiError> {
+        let claims = self.verify_token(token, &["JWT", "jwt", ""]).await?;
+        if expected_nonce.is_empty() || claims.nonce.as_deref() != Some(expected_nonce) {
+            return Err(ApiError::unauthorized("ID token nonce mismatch"));
+        }
+        if claims.iat.is_none() {
+            return Err(ApiError::unauthorized("JWT missing iat"));
+        }
+        let ours = match claims.raw.get("azp") {
+            Some(azp) => *azp == *self.client_id,
+            None => claims.aud.len() == 1,
+        };
+        if !ours {
+            return Err(ApiError::unauthorized("Invalid JWT authorized party"));
         }
         Ok(claims)
     }
@@ -536,7 +719,12 @@ impl OidcVerifier {
         principal
     }
 
-    async fn resolve_key(&self, kid: &str) -> Result<Option<Arc<PublicKey>>, ApiError> {
+    async fn resolve_key(
+        &self,
+        algorithm: JwsAlgorithm,
+        kid: &str,
+    ) -> Result<Option<Arc<PublicKey>>, ApiError> {
+        let id = (algorithm, kid.to_string());
         let now = u64::try_from(unix_secs(&self.clock)).unwrap_or(0);
         let should_fetch = {
             let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -546,7 +734,7 @@ impl OidcVerifier {
                 && guard
                     .keys
                     .as_ref()
-                    .is_some_and(|keys| !keys.contains_key(kid));
+                    .is_some_and(|keys| !keys.contains_key(&id));
             let can_refetch = guard
                 .attempted_at
                 .is_none_or(|t| now.saturating_sub(t) >= JWKS_MIN_INTERVAL_SECS);
@@ -558,14 +746,7 @@ impl OidcVerifier {
                 let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
                 guard.attempted_at = Some(now);
             }
-            let fetched = match &self.jwks_ca_file {
-                Some(path) => match std::fs::read(path) {
-                    Ok(ca) => self.fetcher.fetch_trusting(&self.jwks_url, None, &ca).await,
-                    Err(e) => Err(format!("read jwks_ca_file {path}: {e}")),
-                },
-                None => self.fetcher.fetch(&self.jwks_url, None).await,
-            };
-            match fetched.and_then(|body| parse_es256_jwks(&body)) {
+            match self.fetch_keys().await {
                 Ok(parsed) => {
                     let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
                     guard.keys = Some(parsed);
@@ -592,7 +773,7 @@ impl OidcVerifier {
                 "OIDC key set unavailable",
             ));
         };
-        Ok(keys.get(kid).cloned())
+        Ok(keys.get(&id).cloned())
     }
 
     async fn verify_token(
@@ -602,14 +783,13 @@ impl OidcVerifier {
     ) -> Result<OidcClaims, ApiError> {
         let parsed = Jws::parse(token).ok_or_else(|| ApiError::unauthorized("Malformed JWT"))?;
 
-        let alg = parsed
+        let algorithm = parsed
             .header
             .get("alg")
             .and_then(Value::as_str)
-            .and_then(JwsAlgorithm::from_header);
-        if alg != Some(JwsAlgorithm::Es256) {
-            return Err(ApiError::unauthorized("Unsupported JWT algorithm"));
-        }
+            .and_then(JwsAlgorithm::from_header)
+            .filter(|algorithm| self.algorithms.contains(algorithm))
+            .ok_or_else(|| ApiError::unauthorized("Unsupported JWT algorithm"))?;
 
         let typ = parsed
             .header
@@ -628,12 +808,12 @@ impl OidcVerifier {
             .ok_or_else(|| ApiError::unauthorized("JWT missing key ID"))?;
 
         let key = self
-            .resolve_key(kid)
+            .resolve_key(algorithm, kid)
             .await?
             .ok_or_else(|| ApiError::unauthorized("Unknown JWT signing key"))?;
 
         if !key.verify(
-            JwsAlgorithm::Es256,
+            algorithm,
             parsed.signing_input.as_bytes(),
             &parsed.signature,
         ) {
@@ -642,7 +822,7 @@ impl OidcVerifier {
 
         let iss = str_claim(&parsed.payload, "iss")
             .ok_or_else(|| ApiError::unauthorized("JWT missing issuer"))?;
-        if iss != self.issuer_url {
+        if iss != self.issuer_url && !self.issuer_aliases.contains(&iss) {
             return Err(ApiError::unauthorized("Invalid JWT issuer"));
         }
 
@@ -695,7 +875,7 @@ impl OidcVerifier {
 
         Ok(OidcClaims {
             sub,
-            iss,
+            iss: self.issuer_url.clone(),
             aud,
             exp,
             iat: int_claim(&parsed.payload, "iat"),
@@ -713,6 +893,15 @@ impl OidcVerifier {
             raw: parsed.payload,
         })
     }
+}
+
+const DISCOVERY_UNAVAILABLE: &str = "OIDC discovery document unavailable";
+
+/// Whether an error is the 503 of a discovery document that cannot be read,
+/// which says nothing about the caller's session.
+#[cfg(feature = "server")]
+fn is_discovery_outage(err: &ApiError) -> bool {
+    err.status == StatusCode::SERVICE_UNAVAILABLE && err.message == DISCOVERY_UNAVAILABLE
 }
 
 fn str_claim(map: &Map<String, Value>, key: &str) -> Option<String> {
@@ -1120,6 +1309,63 @@ fn encode_form(pairs: &[(String, String)]) -> String {
         .join("&")
 }
 
+/// The `Authorization` of a confidential client at the token and revocation
+/// endpoints.
+fn basic_auth(client_id: &str, secret: &str) -> String {
+    let raw = format!("{}:{}", percent_encode(client_id), percent_encode(secret));
+    format!("Basic {}", BASE64_STD.encode(raw.as_bytes()))
+}
+
+fn http_only_cookie(name: &str, value: &str, max_age: i64, secure: bool) -> String {
+    let secure = if secure { "; Secure" } else { "" };
+    format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}")
+}
+
+/// A login to send to the issuer: its transaction, which the callback reads
+/// from its cookie, and the URL of the issuer's sign-in page.
+fn new_login(
+    config: &OidcConfig,
+    client_id: &str,
+    authorization_endpoint: &str,
+    return_to: Option<&str>,
+    now: i64,
+) -> Result<(LoginTransaction, String), String> {
+    let tx = LoginTransaction {
+        state: random_base64url(24)?,
+        verifier: random_base64url(32)?,
+        nonce: random_base64url(24)?,
+        return_to: sanitize_return_to(return_to, &config.default_return_to),
+        expires_at: now.saturating_add(TX_COOKIE_TTL_SECS),
+        issuer: None,
+    };
+    let scopes = if config.scopes.is_empty() {
+        "openid profile email".to_string()
+    } else {
+        config.scopes.join(" ")
+    };
+    let redirect_uri = config.redirect_uri.as_deref().unwrap_or("");
+    let query = encode_form(&[
+        ("response_type".to_string(), "code".to_string()),
+        ("client_id".to_string(), client_id.to_string()),
+        ("redirect_uri".to_string(), redirect_uri.to_string()),
+        ("scope".to_string(), scopes),
+        (
+            "code_challenge".to_string(),
+            pkce_challenge_s256(&tx.verifier),
+        ),
+        ("code_challenge_method".to_string(), "S256".to_string()),
+        ("state".to_string(), tx.state.clone()),
+        ("nonce".to_string(), tx.nonce.clone()),
+    ]);
+    // An endpoint may have a query of its own (RFC 6749, section 3.1).
+    let separator = if authorization_endpoint.contains('?') {
+        '&'
+    } else {
+        '?'
+    };
+    Ok((tx, format!("{authorization_endpoint}{separator}{query}")))
+}
+
 /// Stateful BFF OIDC handler backing `/login`, `/callback`, `/refresh`,
 /// `/logout`, and `/me`.
 pub struct OidcBff {
@@ -1250,23 +1496,12 @@ impl OidcBff {
     }
 
     fn basic_auth_header(&self) -> Option<String> {
-        self.config.client_secret.as_deref().map(|secret| {
-            let raw = format!(
-                "{}:{}",
-                percent_encode(self.verifier.client_id()),
-                percent_encode(secret)
-            );
-            format!("Basic {}", BASE64_STD.encode(raw.as_bytes()))
-        })
+        let secret = self.config.client_secret.as_deref()?;
+        Some(basic_auth(self.verifier.client_id(), secret))
     }
 
     fn format_cookie(&self, name: &str, value: &str, max_age: i64) -> String {
-        let secure = if self.config.effective_cookie_secure() {
-            "; Secure"
-        } else {
-            ""
-        };
-        format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}")
+        http_only_cookie(name, value, max_age, self.config.effective_cookie_secure())
     }
 
     fn clear_cookie(&self, name: &str) -> String {
@@ -1274,50 +1509,43 @@ impl OidcBff {
     }
 
     /// Starts an Authorization Code + PKCE (`S256`) + OIDC `nonce` login flow,
-    /// returning `(authorize_redirect_url, set_cookie_header)`.
+    /// returning `(authorize_redirect_url, set_cookie_header)`. It fetches
+    /// nothing, so a config with `discovery` needs [`OidcBff::begin_login`].
     pub fn start_login(&self, return_to: Option<&str>) -> Result<(String, String), String> {
-        let state = random_base64url(24)?;
-        let verifier = random_base64url(32)?;
-        let nonce = random_base64url(24)?;
-        let challenge = pkce_challenge_s256(&verifier);
-        let safe_return = sanitize_return_to(return_to, &self.config.default_return_to);
+        if self.config.discovery {
+            return Err("oidc: with discovery, a login starts with begin_login".to_string());
+        }
+        self.login_at(&self.verifier.fixed_endpoints(), return_to)
+    }
 
-        let tx = LoginTransaction {
-            state: state.clone(),
-            verifier,
-            nonce: nonce.clone(),
-            return_to: safe_return,
-            expires_at: unix_secs(&self.clock).saturating_add(TX_COOKIE_TTL_SECS),
-        };
+    /// [`OidcBff::start_login`] at the endpoint the issuer's discovery
+    /// document names, when the config asks for it: a 503 while the document
+    /// cannot be read.
+    pub async fn begin_login(&self, return_to: Option<&str>) -> Result<(String, String), ApiError> {
+        let endpoints = self.verifier.endpoints().await?;
+        self.login_at(&endpoints, return_to)
+            .map_err(|msg| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", msg))
+    }
+
+    fn login_at(
+        &self,
+        endpoints: &OidcEndpoints,
+        return_to: Option<&str>,
+    ) -> Result<(String, String), String> {
+        let (tx, url) = new_login(
+            &self.config,
+            self.verifier.client_id(),
+            &endpoints.authorization_endpoint,
+            return_to,
+            unix_secs(&self.clock),
+        )?;
         let sealed = self.cipher.seal(&tx)?;
         let cookie = self.format_cookie(&self.tx_cookie_name(), &sealed, TX_COOKIE_TTL_SECS);
-        let scopes = if self.config.scopes.is_empty() {
-            "openid profile email".to_string()
-        } else {
-            self.config.scopes.join(" ")
-        };
-        let redirect_uri = self.config.redirect_uri.as_deref().unwrap_or("");
-        let query = encode_form(&[
-            ("response_type".to_string(), "code".to_string()),
-            (
-                "client_id".to_string(),
-                self.verifier.client_id().to_string(),
-            ),
-            ("redirect_uri".to_string(), redirect_uri.to_string()),
-            ("scope".to_string(), scopes),
-            ("code_challenge".to_string(), challenge),
-            ("code_challenge_method".to_string(), "S256".to_string()),
-            ("state".to_string(), state),
-            ("nonce".to_string(), nonce),
-        ]);
-        Ok((
-            format!("{}/authorize?{query}", self.verifier.issuer_url()),
-            cookie,
-        ))
+        Ok((url, cookie))
     }
 
     /// Completes the OAuth callback: verifies `state`, exchanges `code` + PKCE
-    /// verifier, validates the ES256 access token and ID token `nonce`, and
+    /// verifier, validates the access token and ID token `nonce`, and
     /// returns `(return_to_path, set_session_cookie_header, clear_tx_cookie_header)`.
     /// A user the project refuses ([`OidcBff::with_users`]) is 403
     /// `access_denied`.
@@ -1339,6 +1567,7 @@ impl OidcBff {
                 "Invalid or expired authorization state",
             ));
         }
+        let token_url = self.verifier.endpoints().await?.token_endpoint;
 
         let mut form = vec![
             ("grant_type".to_string(), "authorization_code".to_string()),
@@ -1356,7 +1585,6 @@ impl OidcBff {
                 self.verifier.client_id().to_string(),
             ));
         }
-        let token_url = format!("{}/token", self.verifier.issuer_url());
         let tok = self
             .token_client
             .exchange_token(&token_url, basic.as_deref(), &form)
@@ -1430,7 +1658,7 @@ impl OidcBff {
                 self.verifier.client_id().to_string(),
             ));
         }
-        let token_url = format!("{}/token", self.verifier.issuer_url());
+        let token_url = self.verifier.endpoints().await?.token_endpoint;
         let tok = self
             .token_client
             .exchange_token(&token_url, basic.as_deref(), &form)
@@ -1463,7 +1691,9 @@ impl OidcBff {
     pub async fn logout(&self, headers: &HeaderMap) -> String {
         if let Some(raw) = read_cookie(headers, &self.config.session_cookie_name) {
             if let Some(session) = self.cipher.open::<OidcSession>(&raw) {
-                if let Some(rt) = session.refresh_token {
+                let endpoints = self.verifier.endpoints().await.ok();
+                let revoke_url = endpoints.and_then(|found| found.revocation_endpoint);
+                if let (Some(rt), Some(revoke_url)) = (session.refresh_token, revoke_url) {
                     let mut form = vec![
                         ("token".to_string(), rt),
                         ("token_type_hint".to_string(), "refresh_token".to_string()),
@@ -1475,7 +1705,6 @@ impl OidcBff {
                             self.verifier.client_id().to_string(),
                         ));
                     }
-                    let revoke_url = format!("{}/revoke", self.verifier.issuer_url());
                     let _ = self
                         .token_client
                         .revoke_token(&revoke_url, basic.as_deref(), &form)
@@ -1589,12 +1818,20 @@ pub fn oidc_router(bff: Arc<OidcBff>) -> axum::Router {
         })
     }
 
+    fn error_json(err: &ApiError) -> Response {
+        (
+            err.status,
+            Json(serde_json::json!({ "error": err.code, "error_description": err.message })),
+        )
+            .into_response()
+    }
+
     async fn login_handler(
         State(bff): State<Arc<OidcBff>>,
         Query(q): Query<LoginQuery>,
     ) -> Response {
         let target = q.return_to.as_deref().or(q.return_to_camel.as_deref());
-        match bff.start_login(target) {
+        match bff.begin_login(target).await {
             Ok((url, cookie)) => {
                 let mut res = (StatusCode::FOUND, ()).into_response();
                 if let Ok(loc) = http::HeaderValue::from_str(&url) {
@@ -1605,11 +1842,7 @@ pub fn oidc_router(bff: Arc<OidcBff>) -> axum::Router {
                 }
                 res
             }
-            Err(msg) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": msg })),
-            )
-                .into_response(),
+            Err(err) => error_json(&err),
         }
     }
 
@@ -1651,11 +1884,7 @@ pub fn oidc_router(bff: Arc<OidcBff>) -> axum::Router {
                 }
                 res
             }
-            Err(err) => (
-                err.status,
-                Json(serde_json::json!({ "error": err.code, "error_description": err.message })),
-            )
-                .into_response(),
+            Err(err) => error_json(&err),
         }
     }
 
@@ -1668,6 +1897,7 @@ pub fn oidc_router(bff: Arc<OidcBff>) -> axum::Router {
                 }
                 res
             }
+            Err(err) if is_discovery_outage(&err) => error_json(&err),
             Err(err) => {
                 let mut res =
                     (err.status, Json(serde_json::json!({ "error": err.code }))).into_response();
@@ -1701,6 +1931,7 @@ pub fn oidc_router(bff: Arc<OidcBff>) -> axum::Router {
                 }
                 res
             }
+            Err(err) if is_discovery_outage(&err) => error_json(&err),
             Err(_) => (
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({ "authenticated": false })),

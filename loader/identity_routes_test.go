@@ -459,3 +459,32 @@ func TestLoadRefusesAnEnvVarsFieldThatTakesTheIdentityConfigField(t *testing.T) 
 		t.Errorf("LoadService = %v, want %q", err, want)
 	}
 }
+
+// TestLoadIssuedSessionsAPI: an API whose @userSessions has passwords:
+// false loads with no operation, argument or field that takes a password.
+func TestLoadIssuedSessionsAPI(t *testing.T) {
+	schema, err := LoadService(filepath.FromSlash("../internal/loader/tsreader/testdata/services/fixture-issued-sessions-api"))
+	if err != nil {
+		t.Fatalf("LoadService: %v", err)
+	}
+	if !schema.NoPasswords() {
+		t.Error("the API takes passwords")
+	}
+	counts := map[string]int{}
+	for _, set := range schema.OperationSets {
+		counts[set.Name] = len(set.Operations)
+	}
+	if counts["Account"] != 9 || counts["AccountAdmin"] != 12 {
+		t.Errorf("operations per set = %v, want 9 and 12", counts)
+	}
+	for name := range schema.Scalars {
+		if name == "Auth.Password" {
+			t.Error("the API holds the password scalar")
+		}
+	}
+	for _, name := range []string{ir.IdentityLoginInputType, ir.IdentityRegisterInputType, ir.IdentityChangePasswordInputType, ir.IdentitySetPasswordInputType} {
+		if schema.Types[name] != nil {
+			t.Errorf("the API holds %s", name)
+		}
+	}
+}

@@ -33,8 +33,9 @@ name: ci
 # modules), the runtimes' and the version graph's own test suites, and the
 # docs build. The full tier adds the Go tests without -short, the CLI smoke,
 # examples/migrations, the acme job (which also runs examples/deploy-smoke
-# on Dev), examples/linked-pages, examples/engine-notes,
-# examples/engine-jobs and every version-graph scenario through the Go,
+# on Dev), examples/linked-pages, examples/support-desk,
+# examples/workspace-sign-in, examples/engine-notes, examples/engine-jobs
+# and every version-graph scenario through the Go,
 # Rust, TypeScript and Python engines. It runs when release.yml calls this
 # workflow: before every release, on a dry run, and twice a day as the
 # release candidate on main (release-candidate.yml).
@@ -587,6 +588,26 @@ jobs:
         env:
           GOTOOLCHAIN: go${{ env.GO_VERSION }}
         run: examples/linked-pages/scripts/check.sh
+
+      # The example a new project copies: a React site on Vite, a TypeScript
+      # API and its MCP server. check gives no warning, the site builds, and
+      # the tests run the generated server and job through the generated SDK
+      # on databases of their own on the Postgres above.
+      - name: examples/support-desk (generate, build the site and run the desk)
+        if: inputs.tier == 'full' && matrix.shard == 'rest'
+        env:
+          GOTOOLCHAIN: go${{ env.GO_VERSION }}
+          SUPPORT_DESK_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
+        run: examples/support-desk/scripts/check.sh
+
+      # Google sign-in over the built-in sessions, with no password route.
+      # The tests play Google.
+      - name: examples/workspace-sign-in (generate the server and sign in)
+        if: inputs.tier == 'full' && matrix.shard == 'rest'
+        env:
+          GOTOOLCHAIN: go${{ env.GO_VERSION }}
+          WORKSPACE_SIGN_IN_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
+        run: examples/workspace-sign-in/scripts/check.sh
 
   go-lint:
     # The lints and the drift checks, apart from the go job: they need no

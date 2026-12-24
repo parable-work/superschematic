@@ -579,7 +579,7 @@ mod tests {
             .with_writer(move |line| sink.lock().unwrap().push(line.to_string()));
         let subscriber = tracing_subscriber::registry().with(layer);
         let cause = "relation \"orders\" does not exist (SQLSTATE 42P01)";
-        let (failed, refused) = tracing::subscriber::with_default(subscriber, || {
+        let (failed, refused) = crate::test_log::with_default(subscriber, || {
             let failed =
                 operation_bytes_response::<Value>(Err(ApiError::internal(cause)), Some("req-500"));
             let refused = operation_bytes_response::<Value>(

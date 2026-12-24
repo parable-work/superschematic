@@ -124,6 +124,10 @@ func Deploy(ctx context.Context, o DeployOptions) (m *Manifest, err error) {
 	if now == nil {
 		now = time.Now
 	}
+	// A checkout that cannot build the images stops here, before the lock.
+	if err := s.checkSources(o.Sources, o.Images, nil); err != nil {
+		return nil, err
+	}
 	// The lock comes before the manifest is read: a deploy plans its
 	// migrations and its images from the manifest it then replaces.
 	release, err := s.lock(ctx, opDeploy, now)

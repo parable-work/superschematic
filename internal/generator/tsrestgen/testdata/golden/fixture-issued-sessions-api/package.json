@@ -1,0 +1,52 @@
+{
+  "name": "@schemas/fixture-issued-sessions-api-api",
+  "version": "1.0.0",
+  "description": "Generated TypeScript API server for the fixture-issued-sessions-api schema. DO NOT EDIT.",
+  "type": "module",
+  "main": "index.ts",
+  "types": "index.ts",
+  "exports": {
+    ".": {
+      "types": "./index.ts",
+      "import": "./index.ts"
+    },
+    "./interfaces": {
+      "types": "./interfaces.ts",
+      "import": "./interfaces.ts"
+    },
+    "./router": {
+      "types": "./router.ts",
+      "import": "./router.ts"
+    },
+    "./deps": {
+      "types": "./deps.ts",
+      "import": "./deps.ts"
+    },
+    "./openapi.json": "./openapi.json",
+    "./permissions.json": "./permissions.json"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "keywords": [
+    "api",
+    "server",
+    "hono",
+    "typescript",
+    "fixture-issued-sessions-api"
+  ],
+  "author": "superschematic",
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {},
+  "peerDependencies": {
+    "@schemas/fixture-issued-sessions-api-types": "*",
+    "@superschematic/http-runtime": "*",
+    "hono": "4.13.8"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.9",
+    "hono": "4.13.8",
+    "typescript": "7.0.2"
+  }
+}

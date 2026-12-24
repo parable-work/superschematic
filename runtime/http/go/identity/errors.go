@@ -71,6 +71,16 @@ func unauthenticated(cause error) *apperror.AppError {
 // the caller does not (Service.covers).
 const notCoveredMessage = "No one administers a user holding a permission they do not hold"
 
+const (
+	// noPasswordsMessage is the 403 of an operation that takes a password on
+	// a service without them (WithoutPasswords), the same text in every
+	// runtime.
+	noPasswordsMessage = "This API takes no passwords"
+	// disabledMessage is the 403 of IssueSession for a disabled user, the
+	// same text in every runtime.
+	disabledMessage = "The user is disabled"
+)
+
 // The refusals of the API key operations (D114), the same text in every
 // runtime.
 const (

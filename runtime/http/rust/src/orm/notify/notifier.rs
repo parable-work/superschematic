@@ -16,11 +16,12 @@ use super::super::parties::identity_lapsed;
 #[cfg(feature = "postgres")]
 use super::super::postgres::deadpool_postgres;
 use super::super::store::{
-    Db, DbFuture, IntoDb, PartQueue, PgClient, PoolTransaction, Store, StoreRepositories,
+    in_task_tenant, Db, DbFuture, IntoDb, PartQueue, PgClient, PoolTransaction, Store,
+    StoreRepositories,
 };
 use super::super::{
     AccessCaller, Caller, Definition, Error, EventDefinition, FindOptions, OrderBy, Values,
-    WriteOptions, ACCESS_ROLES,
+    WriteOptions, ACCESS_ROLES, ACCESS_TEAM_MEMBERS,
 };
 use super::replies::{ReplyAction, ReplyContext};
 use super::{
@@ -36,6 +37,7 @@ use crate::providers::{
     time as wire_time, ChannelAdapter, OutboundMessage, Providers, RuntimeInterface, WebhookRequest,
 };
 use crate::queue::{Claim, QueueDefinition, QueueError, Slot};
+use crate::tenancy::TenantContext;
 use crate::worker::WorkerQueue;
 use crate::BoxError;
 
@@ -1276,7 +1278,8 @@ impl Notifier {
     }
 
     /// The permissions a user holds: its roles', through the
-    /// `UserRoleGrant` table.
+    /// `UserRoleGrant` table, in the task's tenant where they are a
+    /// tenant's (#923), and none with no tenant.
     async fn permissions_of(&self, recipient: &RecipientRef) -> Result<Vec<String>> {
         if let Some(of) = &self.inner.permissions_of {
             return of.permissions_of(recipient).await.map_err(failed);
@@ -1290,14 +1293,29 @@ impl Notifier {
         if !self.has_table("UserRoleGrant") {
             return Ok(Vec::new());
         }
-        let client = self.store().client().await?;
-        let sys = self.sys(client.db())?;
+        Ok(in_task_tenant!(self.store(), |db, tenant| {
+            let system = self.sys(db)?.system_in(tenant);
+            Self::permissions_as(&system, &roles, &recipient.id).await?
+        }))
+    }
+
+    /// The permissions of the user `id`'s roles, rows of `roles`, read
+    /// through `sys`, the system's repositories.
+    async fn permissions_as<C: PgClient>(
+        sys: &StoreRepositories<'_, C>,
+        roles: &str,
+        id: &str,
+    ) -> Result<Vec<String>> {
         let mut filter = Values::new();
-        filter.insert("userId".to_owned(), eq(recipient.id.as_str()));
-        let grants = sys
+        filter.insert("userId".to_owned(), eq(id));
+        let grants = match sys
             .table("UserRoleGrant")?
             .find_many(Some(&filter), &many(1000))
-            .await?;
+            .await
+        {
+            Err(Error::NoTenant(_)) => return Ok(Vec::new()),
+            found => found?,
+        };
         let mut out: Vec<String> = Vec::new();
         for grant in grants.rows {
             let mut by_id = Values::new();
@@ -1306,7 +1324,7 @@ impl Notifier {
                 eq(grant.get("roleId").cloned().unwrap_or(Value::Null)),
             );
             let role = sys
-                .table(&roles)?
+                .table(roles)?
                 .find_one(Some(&by_id), &FindOptions::default())
                 .await?;
             for permission in role
@@ -1323,25 +1341,41 @@ impl Notifier {
     }
 
     /// The principal a recipient reads as (D156): a user by its id, a
-    /// party or an agent with its active grants.
+    /// party or an agent with its active grants, in the task's tenant where
+    /// they are a tenant's (#923), and none with no tenant.
     pub(super) async fn reader_of(&self, recipient: &RecipientRef) -> Result<Principal> {
         let kind = recipient.principal_kind();
         if kind == PrincipalKind::User {
             return Ok(Principal::new(recipient.id.as_str(), Vec::<String>::new()));
         }
-        let client = self.store().client().await?;
+        let grants = in_task_tenant!(self.store(), |db, tenant| {
+            let system = self.sys(db)?.system_in(tenant);
+            self.grants_as(&system, &recipient.id).await?
+        });
+        Ok(Principal::new(recipient.id.as_str(), Vec::<String>::new())
+            .of_kind(kind)
+            .with_grants(grants))
+    }
+
+    /// The reach of each active grant of `holder`, read through `sys`, the
+    /// system's repositories.
+    async fn grants_as<C: PgClient>(
+        &self,
+        sys: &StoreRepositories<'_, C>,
+        holder: &str,
+    ) -> Result<Vec<GrantReach>> {
         let roles = self.roles_table();
         let filter = ActiveGrantsFilter {
-            holder: Some(recipient.id.clone()),
+            holder: Some(holder.to_owned()),
             now: Some(self.now()),
             ..ActiveGrantsFilter::default()
         };
+        let active = match sys.active_grants(&filter).await {
+            Err(Error::NoTenant(_)) => return Ok(Vec::new()),
+            found => found?,
+        };
         let mut grants = Vec::new();
-        for grant in client
-            .db()
-            .active_grants(self.inner.definition, &filter)
-            .await?
-        {
+        for grant in active {
             let mut reaches: Vec<String> = Vec::new();
             if let Some(roles) = &roles {
                 let mut by_name = Values::new();
@@ -1349,8 +1383,7 @@ impl Notifier {
                     "name".to_owned(),
                     eq(grant.get("role").cloned().unwrap_or(Value::Null)),
                 );
-                let role = self
-                    .sys(client.db())?
+                let role = sys
                     .table(roles)?
                     .find_one(Some(&by_name), &FindOptions::default())
                     .await?;
@@ -1366,9 +1399,7 @@ impl Notifier {
                 reaches: reaches_of(reaches.iter().map(String::as_str)),
             });
         }
-        Ok(Principal::new(recipient.id.as_str(), Vec::<String>::new())
-            .of_kind(kind)
-            .with_grants(grants))
+        Ok(grants)
     }
 
     /// [`Self::reader_of`] with the teams it is a member of now, on a
@@ -1390,45 +1421,61 @@ impl Notifier {
         if ids.is_empty() {
             return Ok(principal);
         }
-        let teams = Self::teams_on(client, definition, &ids).await?;
+        let scoped = definition
+            .access_table(ACCESS_TEAM_MEMBERS)
+            .is_some_and(|table| table.tenant_scoped);
+        let tenant = self.store().task_tenant()?.filter(|_| scoped);
+        if scoped && tenant.is_none() {
+            return Ok(principal);
+        }
+        let teams = Self::teams_on(client, definition, tenant.as_ref(), &ids).await?;
         if !teams.is_empty() {
             principal.teams = Some(teams);
         }
         Ok(principal)
     }
 
-    /// The teams `ids` are members of, read on `client`.
+    /// The teams `ids` are members of, read on `client`: `tenant`'s, a
+    /// tenant's teams being read in a transaction (#923).
     async fn teams_on<C: PgClient>(
         client: Db<'_, C>,
         definition: &Definition,
+        tenant: Option<&TenantContext>,
         ids: &[uuid::Uuid],
     ) -> Result<Vec<String>> {
         #[cfg(feature = "postgres")]
         if let Some(pg) = client.postgres_client() {
-            return Ok(crate::access::teams_of(pg, definition, ids).await?);
+            return Ok(match tenant {
+                Some(tenant) => {
+                    crate::access::teams::teams_of_tenant(pg, definition, tenant, ids).await?
+                }
+                None => crate::access::teams_of(pg, definition, ids).await?,
+            });
         }
         #[cfg(feature = "sqlite")]
         if let Some(teams) = client.sqlite_read(|connection| {
-            crate::access::teams::sqlite::teams_of(connection, definition, ids)
+            crate::access::teams::sqlite::teams_of_tenant(connection, definition, tenant, ids)
         }) {
             return Ok(teams?);
         }
-        let _ = (client, definition, ids);
+        let _ = (client, definition, tenant, ids);
         Ok(Vec::new())
     }
 
     /// Whether `reader` reads the row `key` of `table` through its table's
     /// repository (#1106): a user by its id and the teams it is a member
     /// of now, a party or an agent through the grants it holds now, and
-    /// the anonymous caller, `None`, as one.
+    /// the anonymous caller, `None`, as one. A tenant's row is read in the
+    /// task's tenant (#923), and by no one with no tenant.
     pub async fn reads_row(
         &self,
         reader: Option<&RecipientRef>,
         table: &str,
         key: &str,
     ) -> Result<bool> {
-        let client = self.store().client().await?;
-        self.row_read_by(client.db(), reader, table, key).await
+        Ok(in_task_tenant!(self.store(), |db, _tenant| {
+            self.row_read_by(db, reader, table, key).await?
+        }))
     }
 
     async fn row_read_by<C: PgClient>(
@@ -1441,7 +1488,7 @@ impl Notifier {
         let Some(def) = self.definition_of(Some(table)) else {
             return Ok(false);
         };
-        let repositories = match reader {
+        let mut repositories = match reader {
             Some(reader) => {
                 let principal = self.reader_in(client, reader).await?;
                 self.as_reader(client, &principal)?
@@ -1456,6 +1503,9 @@ impl Notifier {
                 repositories
             }
         };
+        if let Some(tenant) = self.store().task_tenant()? {
+            repositories = repositories.with_tenant(tenant);
+        }
         let mut filter = Values::new();
         filter.insert(def.key.clone(), eq(key));
         let found = match repositories.table(&def.name) {
@@ -4400,6 +4450,11 @@ pub trait ResetIdentity: Send + Sync {
     async fn user_of_login(&self, login: &str) -> Option<String>;
     /// Sets the user's password.
     async fn reset_password(&self, user: &str, password: &str) -> Result<(), BoxError>;
+    /// Refuses for a service that takes no passwords, which has nothing to
+    /// reset.
+    fn require_passwords(&self) -> Result<(), BoxError> {
+        Ok(())
+    }
 }
 
 #[cfg(feature = "identity")]
@@ -4418,6 +4473,11 @@ impl ResetIdentity for crate::identity::Service {
             .await
             .map_err(|err| -> BoxError { err.to_string().into() })
     }
+
+    fn require_passwords(&self) -> Result<(), BoxError> {
+        crate::identity::Service::require_passwords(self)
+            .map_err(|err| -> BoxError { err.to_string().into() })
+    }
 }
 
 /// Password reset over a channel (D81, D153): `request` sends a code to
@@ -4425,8 +4485,9 @@ impl ResetIdentity for crate::identity::Service {
 /// the user's email channel identity; `complete` checks it and writes the
 /// new password, which ends every session of the user, and marks the
 /// address verified, since its owner proved they read it. `request`
-/// answers alike for a login that does not exist. The TypeScript runtime's
-/// `passwordReset`.
+/// answers alike for a login that does not exist. Over an identity service
+/// without passwords both fail, and `request` sends no code. The TypeScript
+/// runtime's `passwordReset`.
 pub struct PasswordReset {
     notifier: Notifier,
     identity: Arc<dyn ResetIdentity>,
@@ -4478,6 +4539,7 @@ impl PasswordReset {
     /// Sends a reset code to the login's address; nothing for a login that
     /// does not exist, alike.
     pub async fn request(&self, login: &str) -> Result<()> {
+        self.identity.require_passwords().map_err(failed)?;
         let Some(identity) = self.identity_of(login).await? else {
             return Ok(());
         };
@@ -4488,6 +4550,7 @@ impl PasswordReset {
 
     /// Checks the code and sets the password; answers whether it did.
     pub async fn complete(&self, login: &str, code: &str, password: &str) -> Result<bool> {
+        self.identity.require_passwords().map_err(failed)?;
         let Some(identity) = self.identity_of(login).await? else {
             return Ok(false);
         };
@@ -4935,7 +4998,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        tracing::subscriber::with_default(capture, || {
+        crate::test_log::with_default(capture, || {
             rt.block_on(async {
                 let mut client = store.client().await.unwrap();
                 let tx = client.transaction().await.unwrap();
@@ -5154,7 +5217,7 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        tracing::subscriber::with_default(capture, || {
+        crate::test_log::with_default(capture, || {
             rt.block_on(async {
                 let mut client = store.client().await.unwrap();
                 let tx = client.transaction().await.unwrap();

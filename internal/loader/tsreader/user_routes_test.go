@@ -89,6 +89,12 @@ export class Admin {}
 			wantAdmin:    &ir.UserAdministrationConfig{Path: "staff/admin"},
 		},
 		{
+			name:     "passwords off",
+			sessions: `{ passwords: false, oauth: { signInPath: "/auth/start" } }`, admin: `{}`,
+			wantSessions: &ir.UserSessionsConfig{NoPasswords: true, OAuth: &ir.IdentityOAuthConfig{SignInPath: "/auth/start"}},
+			wantAdmin:    &ir.UserAdministrationConfig{},
+		},
+		{
 			name:     "the administration's keys alone",
 			sessions: `{ apiKeys: false }`, admin: `{ apiKeys: true }`,
 			wantSessions: &ir.UserSessionsConfig{},
@@ -185,7 +191,7 @@ export class Account {}
 @userSessions({ roles: true })
 export class Account {}
 `,
-			want: []string{`a.schema.ts:3:15: @userSessions config has unknown key "roles"; it takes apiKeys, defaultRoles, emailConfirmation, firstUser, login, oauth, path, register and registration`},
+			want: []string{`a.schema.ts:3:15: @userSessions config has unknown key "roles"; it takes apiKeys, defaultRoles, emailConfirmation, firstUser, login, oauth, passwords, path, register and registration`},
 		},
 		{
 			name: "an unknown key of @userAdministration",

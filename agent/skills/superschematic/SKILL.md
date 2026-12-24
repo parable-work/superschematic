@@ -46,6 +46,8 @@ Wire services in `schema.config.ts` via generated **sentinels** (`src/service.ge
 ```sh
 superschematic check --json                           # fast static check (writes nothing; also resolves each Stack environment)
 superschematic check --watch --json schemas/services  # continuous verification while editing
+superschematic check --strict                         # what generated CI runs: a warning fails
+superschematic audit code                             # handlers, jobs and pages that go round what is generated
 superschematic queries verify schemas/services/<db>   # whenever @query SQL or its tables change
 superschematic build-all schemas/services             # generate all layers in dependency order
 superschematic build --with-deps schemas/services/<svc>
@@ -54,9 +56,9 @@ superschematic migrate plan schemas/services/<db> --from-ref origin/main
 ```
 
 1. **Edit schemas** using narrow scalars first, then `Validate` bounds, `@strictJSON`, relations, `@stateMachine`, and traffic controls (`references/modeling-and-validation.md`).
-2. **Check before building.** Compiler diagnostics name the exact field, fix, and decision record (`(D34)`). Fix the schema rather than working around errors in app code; treat `check`'s warnings (narrower built-in scalars, unkeyed `@subscribable` watches, MCP tool sprawl, prompt boosters in `@docs`, missing workers) as work to do. Inspect compiler input with `superschematic build <dir> --emit-ir | jq` when output is unexpected.
-3. **Implement against generated interfaces.** `build --scaffold` (or a stack build) creates starter packages at `{go,typescript,rust}/<service>` whose methods answer 501 until you fill them, and never writes a scaffolded package again: when the build warns that its `package.json` or `Cargo.toml` lacks a dependency, add the line it names. Construct branded scalars via `parse<Scalar>Strict` / `normalize<Scalar>Strict`, never type casts.
-4. **Verify end-to-end** against generated SDKs and `stack dev` (its console shows tables, queues, jobs and traces).
+2. **Check before building.** Compiler diagnostics name the exact field, fix, and decision record (`(D34)`). Fix the schema rather than working around errors in app code; treat `check`'s warnings (narrower built-in scalars, unkeyed `@subscribable` watches, MCP tool sprawl, prompt boosters in `@docs`, missing workers) as work to do: generated CI runs `check --strict`. A warning that is wrong for the project is accepted in `accepted-warnings.json` at the schemas root, with its reason; tell the user when you add one. Inspect compiler input with `superschematic build <dir> --emit-ir | jq` when output is unexpected.
+3. **Implement against generated interfaces** (skill `superschematic-implement`). `build --scaffold` (or a stack build) creates starter packages at `{go,typescript,rust}/<service>` whose methods answer 501 until you fill them, and never writes a scaffolded package again: when the build warns that its `package.json` or `Cargo.toml` lacks a dependency, add the line it names. Construct branded scalars via `parse<Scalar>Strict` / `normalize<Scalar>Strict`, never type casts.
+4. **Verify end-to-end** (skill `superschematic-audit` before a pull request) against generated SDKs and `stack dev` (its console shows tables, queues, jobs and traces).
 5. **Plan migrations** for any table holding data: `migrate plan` shows expand/contract steps and hazards. Without a checkout, `migrate plan --documents <db .schema.json files> --from <model.json>` plans from `format --to=json` output and the model `superschematic-migrate status --model` prints.
 
 ## Starting a project
@@ -68,7 +70,7 @@ superschematic new service shop-api --kind API
 superschematic stack init
 ```
 
-Templates: `empty` (default), `api-db`, `api-auth`, `api-worker`, `full-stack`; `--language go|typescript|rust` (also on `new service --kind API`). `new service` kinds: `DB`, `API`, `General`, `Bucket`, `Site`, `MemoryStore`, `Tasks`. Nothing is published yet, so schemas compile against a superschematic checkout: `init --superschematic <checkout>` names it. Both `init` and `new service` refuse to overwrite existing files.
+Templates: `empty` (default), `api-db`, `api-auth`, `api-worker`, `full-stack`; `--language go|typescript|rust` (also on `new service --kind API`). `new service` kinds: `DB`, `API`, `General`, `Bucket`, `Site`, `MemoryStore`, `Tasks`. Nothing is published yet, so schemas compile against a superschematic checkout: `init --superschematic <checkout>` names it. Both `init` and `new service` refuse to overwrite existing files. `init --agents` also writes an `AGENTS.md` and a `.claude` skill that point at the checkout's skills and the catalogs.
 
 ## Boundaries — stop and ask the user
 
@@ -88,8 +90,17 @@ Run targeted lookups rather than reading entire catalogs:
 | `superschematic catalog scalars` | all scalars, checks, SQL & language types |
 | `superschematic catalog decorators` | decorators/wrappers (e.g. `\| grep -A 15 '^### \`@paginated\`'`) |
 | `superschematic catalog behaviors` | `@behavior` configs, requirements, generated fields/ops (table-only behaviors such as `Seats` or `Collaborative` are types in `catalog decorators`) |
+| `superschematic catalog runtime --language typescript` | what a handler calls (or `go`, `rust`): repositories, caller, transactions, UUIDs, errors |
 | `superschematic json-schema` | JSON/YAML schema-file contract |
 | `superschematic <command> --help` | every command's flags (`reference/cli/` on the docs site) |
+
+### Skills beside this one
+
+| Skill | When to read |
+| --- | --- |
+| `superschematic-implement` | Writing a handler, a job, a worker or an import |
+| `superschematic-frontend` | Writing a page or a client that calls the API |
+| `superschematic-audit` | Before a pull request |
 
 ### Topic guides in this skill (read only the area you are working on)
 

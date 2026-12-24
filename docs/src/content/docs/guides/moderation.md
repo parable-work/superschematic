@@ -133,19 +133,13 @@ of its `Moderation` behavior. You write no code for it. A report reads its
 row as the caller, who gets `404` for a row they may not see. `act` reads
 the row whether or not the moderator sees it.
 
-| Language | Databases |
-| --- | --- |
-| TypeScript | Postgres, SQLite and D1 |
-| Go | Postgres and SQLite, for tables that are not `@tenantScoped`: the Go service does not separate tenants |
-| Rust | Postgres and SQLite |
+The service runs on Postgres and SQLite in all three languages, and in
+TypeScript on D1 too.
 
-The stack's build refuses a Go API that moderates `@tenantScoped` tables,
-with an error that says what to change.
-
-In Rust, where the moderation tables are `@tenantScoped`, each operation reads
-and writes the rows of the tenant the request resolved, and is refused with
-`403` when it resolved none. On Postgres the service also names the tenant to
-row-level security.
+Where the moderation tables are `@tenantScoped`, each operation in Go and Rust
+reads and writes the rows of the tenant the request resolved, and is refused
+with `403` when it resolved none. On Postgres the service also names the tenant
+to row-level security.
 
 #### Say who else moderates
 
