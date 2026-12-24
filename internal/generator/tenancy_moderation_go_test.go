@@ -18,14 +18,14 @@ import (
 //go:embed testdata/tenancy_moderation_go.go
 var tenancyModerationGoTest string
 
-//go:embed testdata/tenancy_teams_go.go
-var tenancyTeamsGoTest string
+//go:embed testdata/tenancy_caller_teams_go.go
+var tenancyCallerTeamsGoTest string
 
 // TestGoTenantScopedModerationEndToEnd holds the Go moderation service, and
 // the restrictions the generated servers read through the ORM while they
 // authenticate a request (#931), to the request's tenant (#923), and a
 // caller's teams (#735) with them, over tenant-requests-db: its Go ORM runs
-// testdata/tenancy_moderation_go.go and testdata/tenancy_teams_go.go on
+// testdata/tenancy_moderation_go.go and testdata/tenancy_caller_teams_go.go on
 // SQLite, and on the Postgres behaviorServerDatabaseEnv names as a role that
 // bypasses row-level security and as one the generated policies hold. It
 // skips without the database and in -short mode.
@@ -65,7 +65,7 @@ func TestGoTenantScopedModerationEndToEnd(t *testing.T) {
 	for name, content := range map[string]string{
 		filepath.Join("testdata", "sqlite.sql"): string(sqlite),
 		"tenancy_moderation_test.go":            tenancyModerationGoTest,
-		"tenancy_teams_test.go":                 tenancyTeamsGoTest,
+		"tenancy_caller_teams_test.go":          tenancyCallerTeamsGoTest,
 	} {
 		if err := os.WriteFile(filepath.Join(ormDir, name), []byte(content), 0o644); err != nil {
 			t.Fatal(err)

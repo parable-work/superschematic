@@ -52,11 +52,13 @@ use super::notify::{
     default_address_kind, normalise_address, same_id, AddIdentity, Notifier, NotifierError,
     RecipientRef, ReplyInput, ReplyOutcome,
 };
-use super::parties::{identity_lapsed, party_principal, party_tables_of, same_uuid, PartyRef};
+use super::parties::{
+    identity_lapsed_as, party_principal_as, party_tables_of, same_uuid, PartyRef,
+};
 #[cfg(feature = "postgres")]
 use super::postgres::deadpool_postgres;
 use super::rowfeatures::{Attachment, BeginFile, FileOnto, FileRef, RowRef};
-use super::store::{Db, PartQueue, PgClient, Store, StoreRepositories};
+use super::store::{in_task_tenant, Db, PartQueue, PgClient, Store, StoreRepositories};
 use super::{
     rfc3339_millis, AccessCaller, Definition, Error, FindOptions, OrderBy, Values, WriteOptions,
 };
@@ -752,8 +754,10 @@ impl Inbound {
             .unwrap_or_else(|| default_address_kind(channel).to_owned())
     }
 
+    /// The repositories over `client` as the system in the task's tenant
+    /// (#923).
     fn sys<'c, C: PgClient>(&'c self, client: Db<'c, C>) -> Result<StoreRepositories<'c, C>> {
-        let mut repositories = client.repositories(self.inner.definition)?.as_system();
+        let mut repositories = client.repositories(self.inner.definition)?.system_of_task();
         if let Some(keys) = self.inner.tables.keys() {
             repositories = repositories.with_keys(keys.as_ref());
         }
@@ -768,7 +772,8 @@ impl Inbound {
         let mut repositories = client
             .repositories(self.inner.definition)?
             .acting(Some(principal.subject.clone()))
-            .with_access(AccessCaller::of(Some(principal)));
+            .with_access(AccessCaller::of(Some(principal)))
+            .in_tenant_of_task();
         if let Some(keys) = self.inner.tables.keys() {
             repositories = repositories.with_keys(keys.as_ref());
         }
@@ -797,15 +802,14 @@ impl Inbound {
     /// Whether `principal` reads the row `key` of `table`.
     async fn reads(&self, principal: &Principal, table: &str, key: &str) -> Result<bool> {
         let def = self.inner.definition.table(table)?;
-        let client = self.store().client().await?;
         let mut filter = Values::new();
         filter.insert(def.key.clone(), eq(key));
-        Ok(self
-            .as_principal(client.db(), principal)?
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .as_principal(db, principal)?
             .table(table)?
             .find_one(Some(&filter), &FindOptions::default())
-            .await?
-            .is_some())
+            .await?)
+        .is_some())
     }
 
     // ---- channels ----
@@ -884,15 +888,74 @@ impl Inbound {
             .await?)
     }
 
+    /// The rows of `table` that `filter` finds, read as the system in the
+    /// task's tenant (#923).
+    async fn rows_of(
+        &self,
+        table: &str,
+        filter: &Values,
+        options: &FindOptions,
+    ) -> Result<Vec<Values>> {
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
+            .table(table)?
+            .find_many(Some(filter), options)
+            .await?)
+        .rows)
+    }
+
+    /// The row of `table` that `filter` finds, as [`Self::rows_of`].
+    async fn row_of(&self, table: &str, filter: &Values) -> Result<Option<Values>> {
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
+            .table(table)?
+            .find_one(Some(filter), &FindOptions::default())
+            .await?))
+    }
+
+    /// Creates `row` in `table` as the system in the task's tenant (#923).
+    async fn create_in(&self, table: &str, row: &Values) -> Result<Values> {
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
+            .table(table)?
+            .create_one(row)
+            .await?))
+    }
+
+    /// Updates the row `id` of `table`, as [`Self::create_in`].
+    async fn update_in(&self, table: &str, id: &Value, update: &Values) -> Result<Values> {
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
+            .table(table)?
+            .update_one(id, update, &none())
+            .await?))
+    }
+
+    /// The active grants of `party`, read as the system.
+    async fn grants_of(&self, party: &PartyRef) -> Result<Vec<Values>> {
+        let filter = ActiveGrantsFilter {
+            holder: Some(party.key.clone()),
+            now: Some(self.now()),
+            ..ActiveGrantsFilter::default()
+        };
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
+            .active_grants(&filter)
+            .await?))
+    }
+
+    /// Whether `identity` has lapsed now (D157).
+    async fn lapsed(&self, identity: &Values) -> Result<bool> {
+        let now = self.now();
+        Ok(in_task_tenant!(self.store(), |db, _tenant| {
+            identity_lapsed_as(&self.sys(db)?, identity, now).await?
+        }))
+    }
+
     async fn message_where(&self, member: &str, value: &str) -> Result<Option<Values>> {
-        let client = self.store().client().await?;
         let mut filter = Values::new();
         filter.insert(member.to_owned(), eq(value));
-        Ok(self
-            .sys(client.db())?
-            .table(&self.inner.messages)?
-            .find_one(Some(&filter), &FindOptions::default())
-            .await?)
+        self.row_of(&self.inner.messages, &filter).await
     }
 
     /// The message an inbound message's thread names: its In-Reply-To, its
@@ -1094,14 +1157,11 @@ impl Inbound {
                 Some(detail) => format!("{detail}; {dropped}"),
                 None => dropped,
             };
-            let client = self.store().client().await?;
             row = self
-                .sys(client.db())?
-                .table(&self.inner.messages)?
-                .update_one(
+                .update_in(
+                    &self.inner.messages,
                     &key(&string(&row, "id")),
                     &obj(json!({ "detail": detail })),
-                    &none(),
                 )
                 .await?;
         }
@@ -1144,20 +1204,7 @@ impl Inbound {
         party: PartyRef,
         thread: Option<Values>,
     ) -> Result<InboundOutcome> {
-        let mut grants = {
-            let client = self.store().client().await?;
-            client
-                .db()
-                .active_grants(
-                    self.inner.definition,
-                    &ActiveGrantsFilter {
-                        holder: Some(party.key.clone()),
-                        now: Some(self.now()),
-                        ..ActiveGrantsFilter::default()
-                    },
-                )
-                .await?
-        };
+        let mut grants = self.grants_of(&party).await?;
         let started = |g: &Values| {
             g.get("startsAt")
                 .and_then(Value::as_str)
@@ -1179,17 +1226,12 @@ impl Inbound {
         // channel.
         let mut conversation = None;
         if let Some(thread) = &thread {
-            let client = self.store().client().await?;
             let mut by_id = Values::new();
             by_id.insert(
                 "id".to_owned(),
                 eq(thread.get("conversation").cloned().unwrap_or(Value::Null)),
             );
-            let named = self
-                .sys(client.db())?
-                .table(&self.inner.conversations)?
-                .find_one(Some(&by_id), &FindOptions::default())
-                .await?;
+            let named = self.row_of(&self.inner.conversations, &by_id).await?;
             if let Some(named) = named {
                 if opt(&named, "party").is_some_and(|p| same_uuid(&p, &party.key))
                     && string(&named, "channelKind") == input.channel
@@ -1301,7 +1343,6 @@ impl Inbound {
         out: bool,
     ) -> Result<InboundOutcome> {
         {
-            let client = self.store().client().await?;
             let filter = obj(json!({
                 "kind": { "eq": kind },
                 "address": { "eq": address },
@@ -1312,10 +1353,11 @@ impl Inbound {
             } else {
                 Value::Null
             };
-            self.sys(client.db())?
+            in_task_tenant!(self.store(), |db, _tenant| self
+                .sys(db)?
                 .table(&self.inner.identities)?
                 .update_many(Some(&filter), &obj(json!({ "optedOutAt": stamp })))
-                .await?;
+                .await?);
         }
         let detail = if out {
             "the address opted out"
@@ -1487,15 +1529,11 @@ impl Inbound {
     ) -> Result<InboundOutcome> {
         let mut current: Vec<&Values> = Vec::new();
         let mut lapsed: Vec<&Values> = Vec::new();
-        {
-            let client = self.store().client().await?;
-            for identity in party_identities {
-                if identity_lapsed(client.db(), self.inner.definition, identity, self.now()).await?
-                {
-                    lapsed.push(identity);
-                } else {
-                    current.push(identity);
-                }
+        for identity in party_identities {
+            if self.lapsed(identity).await? {
+                lapsed.push(identity);
+            } else {
+                current.push(identity);
             }
         }
         let mut by_party: Vec<(String, &Values)> = Vec::new();
@@ -1638,7 +1676,6 @@ impl Inbound {
         channel: &str,
     ) -> Result<std::result::Result<Values, String>> {
         let kind = self.address_kind_of(channel);
-        let client = self.store().client().await?;
         let filter = obj(json!({
             "principalKind": { "eq": "party" },
             "principal": { "eq": party.key },
@@ -1647,11 +1684,8 @@ impl Inbound {
             "revokedAt": { "isNull": true },
         }));
         let rows = self
-            .sys(client.db())?
-            .table(&self.inner.identities)?
-            .find_many(Some(&filter), &many(10))
-            .await?
-            .rows;
+            .rows_of(&self.inner.identities, &filter, &many(10))
+            .await?;
         if rows.is_empty() {
             return Ok(Err(format!("the party has no verified {kind} address")));
         }
@@ -1663,7 +1697,7 @@ impl Inbound {
             return Ok(Err("the address opted out".to_owned()));
         }
         for identity in open {
-            if !identity_lapsed(client.db(), self.inner.definition, identity, self.now()).await? {
+            if !self.lapsed(identity).await? {
                 return Ok(Ok(identity.clone()));
             }
         }
@@ -1681,12 +1715,8 @@ impl Inbound {
     }
 
     async fn update_message(&self, id: &str, update: Value) -> Result<Values> {
-        let client = self.store().client().await?;
-        Ok(self
-            .sys(client.db())?
-            .table(&self.inner.messages)?
-            .update_one(&key(id), &obj(update), &none())
-            .await?)
+        self.update_in(&self.inner.messages, &key(id), &obj(update))
+            .await
     }
 
     /// Sends an outbound message's row through a channel of its kind.
@@ -1718,18 +1748,14 @@ impl Inbound {
             ..OutboundMessage::default()
         };
         if self.address_kind_of(&channel) == "email" {
-            let client = self.store().client().await?;
             let filter = obj(json!({
                 "conversation": { "eq": row.get("conversation").cloned().unwrap_or(Value::Null) },
                 "direction": { "eq": "inbound" },
                 "messageId": { "isNull": false },
             }));
             let last = self
-                .sys(client.db())?
-                .table(&self.inner.messages)?
-                .find_many(Some(&filter), &newest(1, "at"))
+                .rows_of(&self.inner.messages, &filter, &newest(1, "at"))
                 .await?
-                .rows
                 .into_iter()
                 .next();
             message.message_id = Some(format!(
@@ -1776,18 +1802,19 @@ impl Inbound {
                         },
                     );
                 }
-                let client = self.store().client().await?;
-                let sys = self.sys(client.db())?;
-                sys.table(&self.inner.messages)?
-                    .update_one(&key(&id), &update, &none())
-                    .await?;
-                sys.table(&self.inner.conversations)?
-                    .update_one(
-                        row.get("conversation").unwrap_or(&Value::Null),
-                        &obj(json!({ "lastMessageAt": now })),
-                        &none(),
-                    )
-                    .await?;
+                in_task_tenant!(self.store(), |db, _tenant| {
+                    let sys = self.sys(db)?;
+                    sys.table(&self.inner.messages)?
+                        .update_one(&key(&id), &update, &none())
+                        .await?;
+                    sys.table(&self.inner.conversations)?
+                        .update_one(
+                            row.get("conversation").unwrap_or(&Value::Null),
+                            &obj(json!({ "lastMessageAt": now })),
+                            &none(),
+                        )
+                        .await?;
+                });
                 Ok(SendOutcome {
                     outcome: "sent".to_owned(),
                     message: Some(id),
@@ -1851,14 +1878,11 @@ impl Inbound {
         // The party's address on the channel is the one it is reached at
         // now.
         if destination.is_ok() && string(&conversation, "address") != address {
-            let client = self.store().client().await?;
             conversation = self
-                .sys(client.db())?
-                .table(&self.inner.conversations)?
-                .update_one(
+                .update_in(
+                    &self.inner.conversations,
                     conversation.get("id").unwrap_or(&Value::Null),
                     &obj(json!({ "address": address })),
-                    &none(),
                 )
                 .await?;
         }
@@ -1902,11 +1926,8 @@ impl Inbound {
             row
         };
         let refuse = async |detail: &str| -> Result<SendOutcome> {
-            let client = self.store().client().await?;
             let row = self
-                .sys(client.db())?
-                .table(&self.inner.messages)?
-                .create_one(&create("refused", Some(detail)))
+                .create_in(&self.inner.messages, &create("refused", Some(detail)))
                 .await?;
             Ok(SendOutcome {
                 outcome: "refused".to_owned(),
@@ -1919,7 +1940,6 @@ impl Inbound {
         }
         let since = self.now() - Duration::from_secs(self.inner.rate_seconds);
         let recent = {
-            let client = self.store().client().await?;
             let filter = obj(json!({
                 "partyTable": { "eq": input.party.table },
                 "party": { "eq": input.party.key },
@@ -1927,12 +1947,13 @@ impl Inbound {
                 "state": { "in": ["sent", "queued", "awaitingApproval"] },
                 "at": { "gt": at_text(since) },
             }));
-            self.sys(client.db())?
-                .table(&self.inner.messages)?
-                .find_many(Some(&filter), &many(self.inner.rate_messages))
-                .await?
-                .rows
-                .len()
+            self.rows_of(
+                &self.inner.messages,
+                &filter,
+                &many(self.inner.rate_messages),
+            )
+            .await?
+            .len()
         };
         if recent >= self.inner.rate_messages as usize {
             return refuse(&format!(
@@ -1957,10 +1978,7 @@ impl Inbound {
             "queued"
         };
         let row = {
-            let client = self.store().client().await?;
-            self.sys(client.db())?
-                .table(&self.inner.messages)?
-                .create_one(&create(state, None))
+            self.create_in(&self.inner.messages, &create(state, None))
                 .await?
         };
         let id = string(&row, "id");
@@ -2027,10 +2045,13 @@ impl Inbound {
     }
 
     /// The principal a party is (D156, D157): its active grants' reach and
-    /// their roles' permissions, or one grant's.
+    /// their roles' permissions, or one grant's, in the task's tenant where
+    /// they are a tenant's (#923).
     pub async fn principal_of(&self, party: &PartyRef, grant: Option<&str>) -> Result<Principal> {
-        let client = self.store().client().await?;
-        Ok(party_principal(client.db(), self.inner.definition, party, grant, self.now()).await?)
+        let now = self.now();
+        Ok(in_task_tenant!(self.store(), |db, _tenant| {
+            party_principal_as(&self.sys(db)?, party, grant, now).await?
+        }))
     }
 
     /// Files a message onto a row as `as_`, which must read it: the row
@@ -2073,19 +2094,18 @@ impl Inbound {
         // handler failed after filing is run again, and the row takes no
         // file twice.
         let (filed, files) = {
-            let client = self.store().client().await?;
-            let sys = self.sys(client.db())?;
-            let attachments = sys.attachments()?;
-            let filed: Vec<String> = attachments
-                .list(to)
-                .await?
-                .into_iter()
-                .filter_map(|file| file.filed_from)
-                .collect();
-            let files = attachments
-                .list(&RowRef::new(self.inner.messages.clone(), message))
-                .await?;
-            (filed, files)
+            let held = RowRef::new(self.inner.messages.clone(), message);
+            in_task_tenant!(self.store(), |db, _tenant| {
+                let sys = self.sys(db)?;
+                let attachments = sys.attachments()?;
+                let filed: Vec<String> = attachments
+                    .list(to)
+                    .await?
+                    .into_iter()
+                    .filter_map(|file| file.filed_from)
+                    .collect();
+                (filed, attachments.list(&held).await?)
+            })
         };
         for attachment in files {
             let from = format!(
@@ -2122,20 +2142,7 @@ impl Inbound {
         identity: &Values,
         party: &PartyRef,
     ) -> Result<InboundOutcome> {
-        let mut grants = {
-            let client = self.store().client().await?;
-            client
-                .db()
-                .active_grants(
-                    self.inner.definition,
-                    &ActiveGrantsFilter {
-                        holder: Some(party.key.clone()),
-                        now: Some(self.now()),
-                        ..ActiveGrantsFilter::default()
-                    },
-                )
-                .await?
-        };
+        let mut grants = self.grants_of(party).await?;
         let started = |g: &Values| {
             g.get("startsAt")
                 .and_then(Value::as_str)
@@ -2222,7 +2229,6 @@ impl Inbound {
     /// verified.
     async fn file_settled(&self, kind: &str, address: &str, party: &PartyRef) -> Result<()> {
         let verified = {
-            let client = self.store().client().await?;
             let filter = obj(json!({
                 "kind": { "eq": kind },
                 "address": { "eq": address },
@@ -2231,15 +2237,11 @@ impl Inbound {
                 "trust": { "eq": "verified" },
                 "revokedAt": { "isNull": true },
             }));
-            self.sys(client.db())?
-                .table(&self.inner.identities)?
-                .find_many(Some(&filter), &many(10))
+            self.rows_of(&self.inner.identities, &filter, &many(10))
                 .await?
-                .rows
         };
         for identity in verified {
             let waiting = {
-                let client = self.store().client().await?;
                 let filter = obj(json!({
                     "identity": { "eq": identity.get("id").cloned().unwrap_or(Value::Null) },
                     "disposition": { "eq": "verifying" },
@@ -2249,11 +2251,8 @@ impl Inbound {
                     order_by: vec![OrderBy::asc("at")],
                     ..many(100)
                 };
-                self.sys(client.db())?
-                    .table(&self.inner.messages)?
-                    .find_many(Some(&filter), &options)
+                self.rows_of(&self.inner.messages, &filter, &options)
                     .await?
-                    .rows
             };
             for row in waiting {
                 self.file_as_from(&row, &identity, party).await?;
@@ -2291,17 +2290,13 @@ impl Inbound {
         let kind = self.address_kind_of(&string(&row, "via"));
         let address = string(&row, "fromAddress");
         let held = {
-            let client = self.store().client().await?;
             let filter = obj(json!({
                 "kind": { "eq": kind },
                 "address": { "eq": address },
                 "revokedAt": { "isNull": true },
             }));
-            self.sys(client.db())?
-                .table(&self.inner.identities)?
-                .find_many(Some(&filter), &many(50))
+            self.rows_of(&self.inner.identities, &filter, &many(50))
                 .await?
-                .rows
         };
         // A user shares an address with no one (D157).
         if held
@@ -2337,28 +2332,21 @@ impl Inbound {
                     .await?
             }
             Some(existing) => {
-                let is_lapsed = {
-                    let client = self.store().client().await?;
-                    identity_lapsed(client.db(), self.inner.definition, &existing, self.now())
-                        .await?
-                };
+                let is_lapsed = self.lapsed(&existing).await?;
                 if onto.trust == "entered"
                     && (string(&existing, "trust") == "unverified" || is_lapsed)
                 {
                     // Entered by hand: trusted from now at the lower trust, a
                     // lapsed identity among them.
-                    let client = self.store().client().await?;
-                    self.sys(client.db())?
-                        .table(&self.inner.identities)?
-                        .update_one(
-                            &key(&string(&existing, "id")),
-                            &obj(json!({
-                                "trust": "entered",
-                                "verifiedAt": at_text(self.now()),
-                            })),
-                            &none(),
-                        )
-                        .await?
+                    self.update_in(
+                        &self.inner.identities,
+                        &key(&string(&existing, "id")),
+                        &obj(json!({
+                            "trust": "entered",
+                            "verifiedAt": at_text(self.now()),
+                        })),
+                    )
+                    .await?
                 } else {
                     existing
                 }
@@ -2366,8 +2354,7 @@ impl Inbound {
         };
         let trust = string(&identity, "trust");
         let current = if trust == "verified" || trust == "entered" {
-            let client = self.store().client().await?;
-            !identity_lapsed(client.db(), self.inner.definition, &identity, self.now()).await?
+            !self.lapsed(&identity).await?
         } else {
             false
         };
@@ -2425,13 +2412,7 @@ impl Inbound {
             order_by: vec![OrderBy::desc("at"), OrderBy::desc("id")],
             ..FindOptions::default()
         };
-        let client = self.store().client().await?;
-        Ok(self
-            .sys(client.db())?
-            .table(&self.inner.messages)?
-            .find_many(Some(&filter), &find)
-            .await?
-            .rows)
+        self.rows_of(&self.inner.messages, &filter, &find).await
     }
 
     /// The ready attachments of `message`; `as_` holds the triage permission.
@@ -2448,12 +2429,11 @@ impl Inbound {
         if !holds {
             return Ok(Vec::new());
         }
-        let client = self.store().client().await?;
-        Ok(self
-            .sys(client.db())?
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
             .attachments()?
             .list(&RowRef::new(self.inner.messages.clone(), message))
-            .await?)
+            .await?))
     }
 
     /// Closes a message's triage; `as_` holds the triage permission.
@@ -2488,9 +2468,8 @@ impl Inbound {
         if !self.reads(as_, &party.table, &party.key).await? {
             return Err(refused(format!("no party {} {}", party.table, party.key)));
         }
-        let client = self.store().client().await?;
-        Ok(self
-            .sys(client.db())?
+        Ok(in_task_tenant!(self.store(), |db, _tenant| self
+            .sys(db)?
             .table(&self.inner.messages)?
             .find_many(
                 Some(&obj(json!({
@@ -2499,8 +2478,8 @@ impl Inbound {
                 }))),
                 &newest(limit.unwrap_or(50), "at"),
             )
-            .await?
-            .rows)
+            .await?)
+        .rows)
     }
 
     /// A message's row, or none.

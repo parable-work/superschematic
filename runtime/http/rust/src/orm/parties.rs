@@ -179,13 +179,23 @@ pub async fn identity_lapsed<C: PgClient>(
     identity: &Values,
     now: SystemTime,
 ) -> Result<bool, Error> {
+    let system = client.repositories(definition)?.as_system();
+    identity_lapsed_as(&system, identity, now).await
+}
+
+/// [`identity_lapsed`] read through `system`, the system's repositories, in
+/// the tenant they are kept to (#923).
+pub(crate) async fn identity_lapsed_as<C: PgClient>(
+    system: &StoreRepositories<'_, C>,
+    identity: &Values,
+    now: SystemTime,
+) -> Result<bool, Error> {
     if identity.get("principalKind").and_then(Value::as_str) != Some("party") {
         return Ok(false);
     }
-    let Some(grants) = definition.access_table(ACCESS_GRANTS) else {
+    let Some(grants) = system.definition().access_table(ACCESS_GRANTS) else {
         return Ok(false);
     };
-    let system = client.repositories(definition)?.as_system();
     let mut filter = Values::new();
     filter.insert(
         "holder".to_owned(),
@@ -211,7 +221,7 @@ pub async fn identity_lapsed<C: PgClient>(
         .unwrap_or(SystemTime::UNIX_EPOCH);
     let mut ended_since = false;
     for grant in &rows {
-        if client.grant_ended(definition, grant, now).await?.is_none() {
+        if system.grant_ended(grant, now).await?.is_none() {
             // An active grant: the identity stands.
             return Ok(false);
         }

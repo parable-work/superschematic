@@ -196,6 +196,11 @@ type DepsRoutes struct {
 	// resolveAudience, through audience.ts.
 	AudienceQueues []string
 
+	// ImportQueue is the database's @queue() @imports("work") class (#820),
+	// empty for none: a @worker of it settles the lines of the imports of
+	// the API's @importer classes, through importers.ts.
+	ImportQueue string
+
 	// Grants is set for a database with an @accessGrants table (D156): a
 	// grant's token runs as its holder on the router's routes, through
 	// grantAuthenticator around the implementation's authenticator.
@@ -382,6 +387,8 @@ func runtimeOf(deps DepsInfo, queue string) string {
 		return WorkerSearch
 	case slices.Contains(deps.Routes.AudienceQueues, queue):
 		return WorkerAudience
+	case queue == deps.Routes.ImportQueue:
+		return WorkerImports
 	case deps.MCPTasks != nil && queue == deps.MCPTasks.Work:
 		return WorkerMCPTasks
 	case deps.MCPEvents != nil && deps.MCPEvents.Deliveries != "" && queue == deps.MCPEvents.Deliveries:

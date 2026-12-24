@@ -1,0 +1,5 @@
+# The bucket roster-api keeps a file of players in until its lines are
+# settled (#820).
+name: roster-files
+kind: Bucket
+outputs: {}

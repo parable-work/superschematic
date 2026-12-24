@@ -109,6 +109,13 @@ func checkTableOperations(schema *ir.Schema, in Input, r *Result) {
 	}
 	// Each operation the loader filled documents itself (D111).
 	documentTableOperations(schema, in.registry().ToolInvocationPolicy())
+	// The one-row operations of an importer's worker (#820), which no route
+	// serves.
+	for _, set := range schema.Importers() {
+		for _, op := range set.Importer.Rows.Tables() {
+			checkTableOperation(schema, db, in, reg, set, op, r)
+		}
+	}
 }
 
 // CheckTableOperations is the @tableOperation part of Run on its own, for
@@ -610,7 +617,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 
 	filled := &ir.TableOperation{
 		Kind: kind, Database: db.name, Type: result.source.Name, Projection: result.projection,
-		Parents: parents, Tenant: tenantMember, Input: inputName,
+		Parents: parents, Tenant: tenantMember, Fixed: op.TableOperation.Fixed, Own: op.TableOperation.Own, Input: inputName,
 		By: op.TableOperation.By, OverridePermission: op.TableOperation.OverridePermission,
 		Starts: starts, Behaviors: behaviors,
 		Member: op.TableOperation.Member, Of: op.TableOperation.Of, Max: op.TableOperation.Max,

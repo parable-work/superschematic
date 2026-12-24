@@ -388,6 +388,19 @@ CREATE POLICY "project_tenant_isolation" ON "project"
   the tenant of the request's context, or by what `TeamsTenant` answers for a
   `TeamAuthority` that implements `access.TenantTeamAuthority`, as the
   generated databases do.
+- In Rust, `Notifier`, its push devices, `Agents` and `Inbound` read and write
+  their own tables (notices, deliveries, channel identities, runs, messages
+  and the rest) in the task's tenant when those tables are `@tenantScoped`.
+  `TenantLayer` sets it for a request and a queue's worker for a message; in a
+  task of your own, use `scope_tenant`. With no tenant a read finds nothing or
+  is refused and a write is refused, so run a periodic job such as
+  `Notifier::prune` once in each tenant.
+- In Rust, the copy into an environment's search index that is a tenant's
+  writes each row's `tenant_id`. `index_environment_search` takes the task's
+  tenant, else the tenant of the source's row. `reindex_environment_search`
+  covers the task's tenant, else each tenant the source's index holds a row
+  of. A tenant with no row left in the source keeps its stale rows until a
+  reindex runs in that tenant.
 
 SQLite has no Row Level Security, so there the predicates are all that keeps
 one tenant's rows from another. On a SQLite file the Rust runtime's own

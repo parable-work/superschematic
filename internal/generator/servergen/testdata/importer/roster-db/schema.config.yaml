@@ -1,0 +1,10 @@
+# The database of the importer fixture (#820): the user model's Account and
+# Role, the players a file imports, and the tables of the imports.
+name: roster-db
+kind: DB
+outputs:
+  types:
+    go: { enabled: true }
+    typescript: { enabled: true }
+    rust: { enabled: true }
+  sql: { dialects: [sqlite, postgres] }

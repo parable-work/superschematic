@@ -216,6 +216,11 @@ async fn run() -> Result<(), Failure> {
     // (section 9.2).
 {{ $api.ServiceAuthenticatorLet $.Loopback }}
 {{- end }}
+{{- if $api.Imports }}
+    // Its importers serve their start and cancel routes (#820); a worker
+    // of their queue settles the lines.
+{{ $api.ImportsLet }}
+{{- end }}
 {{ $api.ImplementationsLet }}
 {{- if $api.Webhooks }}
     // A router of the API panics without a verifier for each webhook

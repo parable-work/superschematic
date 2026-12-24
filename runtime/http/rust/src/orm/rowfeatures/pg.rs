@@ -1,19 +1,24 @@
 //! References and attachments on Postgres: the repositories' client runs
 //! each statement as written, asynchronously, in the caller's transaction.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio_postgres::types::ToSql;
 
-use super::shared::{AttachmentsIn, BeginFile, FileOnto, ReferencesIn, RowHost, Sql};
+use super::shared::{
+    key_batches, key_field, keys_of, scoped_by_tenant, wake_files_search, AttachmentsIn, BeginFile,
+    FileOnto, ReferencesIn, RowHost, Sql,
+};
 use super::{
     Attachment, AttachmentBucketRef, AttachmentsHolder, Backlinks, Download, FileRef,
-    FinishProcessingInput, PendingFile, Processed, ProcessingKind, Reference, RowRef, Upload,
+    FinishProcessingInput, PendingFile, Processed, ProcessingKind, Reference, RowRef,
+    RowReferencesDefinition, Upload,
 };
 use crate::orm::postgres::{apply_tenant_local, cell_value, failure, CoreClient, Repositories};
-use crate::orm::{Column, Definition, Error, FindOptions, Values};
+use crate::orm::{Column, Error, FindOptions, Values};
 use crate::providers::FileProcessor;
 use crate::queue::codec::{param_text, Text};
 
@@ -37,6 +42,7 @@ impl<'r, 'a, C: CoreClient> PgHost<'r, 'a, C> {
     async fn ensure_tenant_local(&self) -> Result<(), Error> {
         if self.tenant_local_applied.swap(true, Ordering::Relaxed)
             || !self
+                .repositories
                 .definition()
                 .tables
                 .iter()
@@ -84,8 +90,12 @@ impl<C: CoreClient> RowHost for PgHost<'_, '_, C> {
         Sql::POSTGRES
     }
 
-    fn definition(&self) -> &Definition {
-        self.repositories.definition()
+    fn tenant_scoped(&self, table: &str) -> bool {
+        scoped_by_tenant(self.repositories.definition(), table)
+    }
+
+    fn references(&self) -> Option<&RowReferencesDefinition> {
+        self.repositories.definition().references.as_ref()
     }
 
     async fn query(&self, sql: &str, args: &[Value]) -> Result<Vec<Vec<Value>>, Error> {
@@ -125,22 +135,33 @@ impl<C: CoreClient> RowHost for PgHost<'_, '_, C> {
         self.repositories.client().as_transaction().is_some()
     }
 
-    async fn find(&self, table: &str, filter: &Values, limit: u32) -> Result<Vec<Values>, Error> {
-        let options = FindOptions {
-            limit: Some(limit),
-            skip_count: true,
-            ..FindOptions::default()
-        };
-        Ok(self
-            .repositories
-            .table(table)?
-            .find_many(Some(filter), &options)
-            .await?
-            .rows)
+    async fn visible_keys(&self, table: &str, keys: &[String]) -> Result<HashSet<String>, Error> {
+        let key = key_field(self.repositories.definition(), table)?;
+        let mut seen = HashSet::new();
+        for (filter, limit) in key_batches(key, keys) {
+            let options = FindOptions {
+                limit: Some(limit),
+                skip_count: true,
+                ..FindOptions::default()
+            };
+            let found = self
+                .repositories
+                .table(table)?
+                .find_many(Some(&filter), &options)
+                .await?;
+            seen.extend(keys_of(key, &found.rows));
+        }
+        Ok(seen)
     }
 
-    async fn count(&self, table: &str, filter: &Values) -> Result<u64, Error> {
-        self.repositories.table(table)?.count(Some(filter)).await
+    async fn sees(&self, table: &str, key: &str) -> Result<bool, Error> {
+        let column = key_field(self.repositories.definition(), table)?;
+        let filter = Values::from_iter([(column.to_owned(), json!({ "eq": key }))]);
+        Ok(self.repositories.table(table)?.count(Some(&filter)).await? > 0)
+    }
+
+    fn files_changed(&self, table: &str) {
+        wake_files_search(self.repositories.definition(), table);
     }
 
     fn user(&self) -> Option<&str> {

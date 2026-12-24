@@ -80,6 +80,9 @@ func (w *TypeScriptWorker) planRuntimeHandler(o *tsrestgen.APIOutput, info tsres
 	case tsrestgen.WorkerMCPTasks:
 		// The runner, which worker.ts builds over the API's router.
 		w.MCPTasks = true
+	case tsrestgen.WorkerImports:
+		// The API's importers, which worker.ts builds over Deps.
+		w.Imports = true
 	case tsrestgen.WorkerMCPDeliveries:
 		// The API's mcpEventDeliverer, which worker.ts builds over the
 		// database.
@@ -102,6 +105,9 @@ func (w *TypeScriptWorker) HandlerPiece() string {
 	}
 	if w.MCPTasks {
 		return "the MCP endpoint's durable tasks (#1106)"
+	}
+	if w.Imports {
+		return "the importers (#820)"
 	}
 	if w.MCPDeliveries {
 		return "the MCP endpoint's webhook deliveries (#1106)"
@@ -187,12 +193,27 @@ func (a *TypeScriptAPI) AuthenticatorFactory() string {
 }
 
 // runtimeRouterOptions are the router options of the runtime pieces: the
-// access log (D156).
+// access log (D156) and the importers (#820).
 func (a *TypeScriptAPI) runtimeRouterOptions() []string {
+	var out []string
 	if a.AccessLog {
-		return []string{"accessLog: accessLogOf(" + a.Deps + ".orm)"}
+		out = append(out, "accessLog: accessLogOf("+a.Deps+".orm)")
 	}
-	return nil
+	if a.Imports {
+		out = append(out, "imports: "+a.ImportsExpr())
+	}
+	return out
+}
+
+// ImportsExpr builds the API's importers (#820) over Deps, for its router
+// and for the worker that settles their lines: the implementation's
+// importPerson looks up whom an import acts as, or the identity store does.
+func (a *TypeScriptAPI) ImportsExpr() string {
+	store := ""
+	if a.Database != nil && a.Database.Store != "" {
+		store = ", " + a.Database.Store
+	}
+	return "await " + a.Module + ".importersFor(" + a.Impl + ", " + a.Deps + store + ")"
 }
 
 // runtimeMCPOptions are the MCP endpoint's options of the runtime pieces:

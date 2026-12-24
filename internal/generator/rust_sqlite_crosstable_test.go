@@ -69,6 +69,7 @@ var searchRustSQLiteCases = []string{
 	"an index row follows its row: an audience change and a delete at once, a change of text once the queue drains",
 	"scope keeps a search to the app's filter",
 	"embeddings are refused on SQLite, which ranks by the words",
+	searchAccessParityCase,
 	searchParityCase,
 }
 
@@ -203,6 +204,7 @@ func runRustCrossTablesOnSQLiteOf(t *testing.T, schema *ir.Schema, cfg *schemaco
 		"src/lib.rs":                "//! " + db + "'s Rust reads across tables on SQLite: see tests/.\n",
 		"tests/" + name + ".rs":     source,
 		"search_tables_parity.json": searchParityJSON(t),
+		"search_access_parity.json": searchAccessParity,
 	} {
 		if err := os.WriteFile(filepath.Join(crateDir, file), []byte(content), 0o644); err != nil {
 			t.Fatal(err)

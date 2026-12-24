@@ -45,46 +45,29 @@ use http::{Method, StatusCode};
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
+use super::ranking::{bound, page_of, rank_fts, write_index_row, FtsInput, SearchRows};
 #[cfg(feature = "server")]
 use super::shared::request_of;
-use super::shared::{quoted_of, search_sources_of, source_is_tenant_scoped, text_of};
+use super::shared::{search_sources_of, source_is_tenant_scoped, text_of};
 use super::{
-    clean, fts_query, hex_sha256, search_plan, search_tool_request, snippet_parts, whole, Indexed,
-    SearchHit, SearchIndexing, SearchOptions, SearchRequest, SearchResult, SearchableDefinition,
-    CLOSE, MAX_LIMIT, MAX_OFFSET, OPEN,
+    fts_query, search_plan, search_tool_request, Indexed, SearchIndexing, SearchOptions,
+    SearchRequest, SearchResult, SearchableDefinition,
 };
 #[cfg(feature = "server")]
 use crate::auth::Authenticator;
 use crate::auth::Principal;
-use crate::orm::sqlite::{execute_rows, query_rows, Repositories, Tables};
-use crate::orm::{audience_conditions, AccessCaller, Audience, Bound, Definition, Error, Marks};
+use crate::orm::rowfeatures::sqlite::now;
+use crate::orm::rowfeatures::Sql;
+use crate::orm::sqlite::{query_rows, Repositories, Tables};
+use crate::orm::{audience_conditions, AccessCaller, Audience, Bound, Definition, Error};
 #[cfg(feature = "server")]
 use crate::response::error_response;
-use crate::uuid62::{parse_uuid, uuid_to_base62};
+use crate::uuid62::parse_uuid;
 use crate::ApiError;
-
-/// bm25's weights of the FTS5 table's columns: the title, the body, the
-/// conversation and the files as Postgres weighs A to D, and none for the
-/// row's ref, table and key (D186).
-const FTS_WEIGHTS: &str = "1.0, 0.4, 0.2, 0.1, 0.0, 0.0, 0.0";
-
-/// The texts a search matches, the FTS5 table's first four columns, in the
-/// order a hit's `matched` names them.
-const FTS_TEXTS: [&str; 4] = ["title", "body", "comments", "files"];
-
-/// The FTS5 table a definition with none names.
-const FTS: &str = "\"search_index_fts\"";
 
 /// The refusal of embeddings on SQLite.
 fn embeddings_refused(what: &str) -> String {
     format!("{what}: embeddings re-rank and are stored on Postgres alone; a search on SQLite and D1 ranks by its words (D186)")
-}
-
-fn bound(value: Value) -> Bound {
-    Bound {
-        value,
-        marks: Marks::TEXT,
-    }
 }
 
 /// Appends `value` to `args` and answers its placeholder.
@@ -93,20 +76,13 @@ fn param(args: &mut Vec<Bound>, value: Value) -> String {
     format!("?{}", args.len())
 }
 
-fn integer(value: Option<&Value>) -> i64 {
-    match value {
-        Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
-        Some(Value::String(s)) => s.parse().unwrap_or(0),
-        _ => 0,
-    }
-}
+/// A SQLite connection as a search's statements run on it, each traced
+/// where the session asks.
+struct SqliteRows<'a>(&'a Connection);
 
-/// A row's key as the file holds it: a UUID's hyphenated text.
-fn db_key(d: &SearchableDefinition, key: &str) -> String {
-    if d.uuid {
-        parse_uuid(key).map_or_else(|| key.to_owned(), |uuid| uuid.hyphenated().to_string())
-    } else {
-        key.to_owned()
+impl SearchRows for SqliteRows<'_> {
+    async fn rows(&self, sql: &str, args: &[Bound]) -> Result<Vec<Vec<Value>>, Error> {
+        query_rows(self.0, sql, args)
     }
 }
 
@@ -125,8 +101,7 @@ pub fn search_tables(
     request: &SearchRequest,
     options: &SearchOptions,
 ) -> Result<SearchResult, Error> {
-    let limit = whole(request.limit, 20, 1, MAX_LIMIT, "limit")?;
-    let offset = whole(request.offset, 0, 0, MAX_OFFSET, "offset")?;
+    let (limit, offset) = page_of(request)?;
     let plan = search_plan(&request.q);
     // A query with no term to hold matches nothing; a vector, which
     // would rank it, is refused below.
@@ -176,13 +151,8 @@ pub fn search_tables(
     let Some(phrases) = fts_query(&plan) else {
         return Ok(SearchResult::default());
     };
-    let fts = first.fts.as_deref().unwrap_or(FTS);
-    let index = first.index.as_str();
-    let all_texts = format!("{{{}}} : ({phrases})", FTS_TEXTS.join(" "));
-
     let mut args: Vec<Bound> = Vec::new();
-    let matching = param(&mut args, Value::String(all_texts.clone()));
-    let mut conditions = vec![format!("{fts} MATCH {matching}")];
+    let mut conditions = Vec::new();
     // The tables: for a caller with grants, each through its repository's
     // conditions for that caller, an EXISTS back to its rows.
     if caller.grants.is_none() {
@@ -253,115 +223,20 @@ pub fn search_tables(
             ));
         }
     }
-    let sql = format!(
-        "WITH hits AS (
-      SELECT si.source_table, si.source_key, si.title, {fts}.rowid AS fts, bm25({fts}, {FTS_WEIGHTS}) AS rank
-      FROM {fts} JOIN {index} AS si ON si.source_table = {fts}.source_table AND si.source_key = {fts}.source_key
-      WHERE {where_}
-    ),
-    ranked AS (
-      SELECT h.*, row_number() OVER (ORDER BY h.rank, h.source_table, h.source_key) AS place FROM hits AS h
-    )
-    SELECT c.total, p.source_table, p.source_key, p.title, p.fts, p.place
-    FROM (SELECT count(*) AS total FROM hits) AS c
-    LEFT JOIN (SELECT * FROM ranked ORDER BY place LIMIT {limit} OFFSET {offset}) AS p ON 1
-    ORDER BY p.place",
-        where_ = conditions.join(" AND "),
-    );
-    if let Some(trace) = repositories.session().trace {
-        trace(&sql);
-    }
-    let rows = query_rows(connection, &sql, &args)?;
-    let total = u64::try_from(integer(rows.first().and_then(|row| row.first()))).unwrap_or(0);
-    let page: Vec<&Vec<Value>> = rows
-        .iter()
-        .filter(|row| matches!(row.get(1), Some(Value::String(_))))
-        .collect();
-
-    // Where the words matched first, and a snippet of each text, for the
-    // page.
-    let ids: Vec<i64> = page.iter().map(|row| integer(row.get(4))).collect();
-    let mut matched: std::collections::BTreeMap<i64, usize> = std::collections::BTreeMap::new();
-    let mut snippets: std::collections::BTreeMap<i64, Vec<Value>> =
-        std::collections::BTreeMap::new();
-    if !ids.is_empty() {
-        let among = |from: usize| {
-            (0..ids.len())
-                .map(|i| format!("?{}", from + i))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let mut texts: Vec<Bound> = Vec::new();
-        let mut branches = Vec::new();
-        for column in FTS_TEXTS {
-            texts.push(bound(Value::String(format!("{column} : ({phrases})"))));
-            let at = texts.len();
-            texts.extend(ids.iter().map(|id| bound(Value::from(*id))));
-            branches.push(format!(
-                "SELECT '{column}' AS text, rowid AS fts FROM {fts} WHERE {fts} MATCH ?{at} AND rowid IN ({})",
-                among(at + 1)
-            ));
-        }
-        for row in query_rows(connection, &branches.join(" UNION ALL "), &texts)? {
-            let id = integer(row.get(1));
-            let text = text_of(row.first().unwrap_or(&Value::Null));
-            let Some(place) = FTS_TEXTS.iter().position(|t| *t == text) else {
-                continue;
-            };
-            let current = matched.entry(id).or_insert(place);
-            *current = (*current).min(place);
-        }
-        let parts: Vec<String> = (0..FTS_TEXTS.len())
-            .map(|i| format!("snippet({fts}, {i}, ?2, ?3, '', 24) AS s{i}"))
-            .collect();
-        let mut read = vec![
-            bound(Value::String(all_texts)),
-            bound(Value::String(OPEN.to_string())),
-            bound(Value::String(CLOSE.to_string())),
-        ];
-        read.extend(ids.iter().map(|id| bound(Value::from(*id))));
-        let sql = format!(
-            "SELECT rowid AS fts, {} FROM {fts} WHERE {fts} MATCH ?1 AND rowid IN ({})",
-            parts.join(", "),
-            among(4)
-        );
-        for row in query_rows(connection, &sql, &read)? {
-            snippets.insert(integer(row.first()), row);
-        }
-    }
-    let offset = u64::try_from(offset).unwrap_or(0);
-    let mut items = Vec::with_capacity(page.len());
-    for (row, id) in page.iter().zip(&ids) {
-        let table = text_of(&row[1]);
-        let uuid = all.iter().any(|(name, d)| *name == table && d.uuid);
-        let key = text_of(&row[2]);
-        let key = if uuid {
-            parse_uuid(&key).map_or(key, uuid_to_base62)
-        } else {
-            key
-        };
-        let place = matched.get(id).copied().unwrap_or(0);
-        let snippet = snippets
-            .get(id)
-            .and_then(|row| row.get(place + 1))
-            .map(text_of)
-            .unwrap_or_default();
-        items.push(SearchHit {
-            table,
-            key,
-            title: text_of(&row[3]),
-            matched: FTS_TEXTS[place].to_owned(),
-            snippet: snippet_parts(&snippet),
-            place: offset + items.len() as u64 + 1,
-        });
-    }
-    let more = offset + (items.len() as u64) < total;
-    Ok(SearchResult {
-        items,
-        total,
-        more,
-        reranked: false,
-    })
+    let ranked = now(rank_fts(
+        &SqliteRows(connection),
+        FtsInput {
+            source: first,
+            phrases: &phrases,
+            conditions,
+            args,
+            limit,
+            offset,
+        },
+    ))?;
+    Ok(ranked.into_result(offset, |table| {
+        all.iter().any(|(name, d)| *name == table && d.uuid)
+    }))
 }
 
 /// Builds the index row of the row a `@searchable` declaration's queue
@@ -388,147 +263,18 @@ pub fn index_search(
     if options.embeddings.is_some() {
         return Err(Error::Definition(embeddings_refused("index_search")));
     }
-    let source_key = db_key(d, &message.source_key);
-    let key_arg = [bound(Value::String(source_key.clone()))];
-    let mut columns = vec![d.title.clone()];
-    columns.extend(d.body.iter().cloned());
-    columns.push(format!("CAST({} AS TEXT)", d.key));
-    columns.push(match &d.scope {
-        Some(scope) => format!("CAST({scope} AS TEXT)"),
-        None => "NULL".to_owned(),
-    });
-    columns.push(match &d.deleted_at {
-        Some(at) => format!("{at} IS NOT NULL"),
-        None => "0".to_owned(),
-    });
-    let sql = format!(
-        "SELECT {} FROM {} WHERE {} = ?1",
-        columns.join(", "),
-        d.table,
-        d.key
-    );
-    let row = query_rows(connection, &sql, &key_arg)?.into_iter().next();
-    let body_count = d.body.len();
-    let Some(row) = row.filter(|row| integer(row.get(body_count + 3)) != 1) else {
-        execute_rows(
-            connection,
-            &format!(
-                "DELETE FROM {} WHERE source_table = ?1 AND source_key = ?2",
-                d.index
-            ),
-            &[
-                bound(Value::String(message.source_table.clone())),
-                bound(Value::String(source_key)),
-            ],
-        )?;
-        return Ok(Indexed::Removed);
-    };
-    let title = clean(row.first().map(text_of).as_deref()).unwrap_or_default();
-    let parts: Vec<String> = row[1..=body_count]
-        .iter()
-        .filter(|v| !v.is_null())
-        .map(text_of)
-        .collect();
-    let body = clean(Some(&parts.join("\n")));
-    let key = text_of(&row[body_count + 1]);
-    let scope = row[body_count + 2].clone();
-    let aggregate = |sql: String| -> Result<Option<String>, Error> {
-        let read = query_rows(connection, &sql, &key_arg)?;
-        Ok(clean(
-            read.first().and_then(|r| r.first()).and_then(Value::as_str),
-        ))
-    };
-    let comments = match &d.comments {
-        Some(c) => aggregate(format!(
-            "SELECT group_concat(text, char(10)) AS text FROM (SELECT {body} AS text FROM {table} WHERE {row} = ?1 AND {state} IN ('posted', 'interrupted') AND {body} <> '' ORDER BY {order})",
-            body = c.body,
-            table = c.table,
-            row = c.row,
-            state = c.state,
-            order = c.order,
-        ))?,
-        None => None,
-    };
-    let files = match &d.files {
-        Some(f) => aggregate(format!(
-            "SELECT group_concat(text, char(10)) AS text FROM (SELECT {text} AS text FROM {table} WHERE {row} = ?1 AND {state} = 'ready' AND {text} IS NOT NULL ORDER BY {text})",
-            text = f.text,
-            table = f.table,
-            row = f.row,
-            state = f.state,
-        ))?,
-        None => None,
-    };
-    let text = [
-        Some(title.clone()),
-        body.clone(),
-        comments.clone(),
-        files.clone(),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join("\n");
-    let hash = hex_sha256(&text);
-    // The access columns come from the row itself, read by the write.
-    let (audience, agents) = match &d.audience {
-        Some(a) => (
-            format!("s.{}", quoted_of(&a.effective)),
-            format!("s.{}", quoted_of(&a.agents)),
-        ),
-        None => ("NULL".to_owned(), "'followRole'".to_owned()),
-    };
     let tenant_scoped = source_is_tenant_scoped(definition, &message.source_table, d);
-    let sql = if tenant_scoped {
-        format!(
-            "INSERT INTO {index} (\"tenant_id\", source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
-       SELECT s.\"tenant_id\", ?1, ?2, ?3, ?4, ?5, ?6, ?7, {audience}, {agents}, ?8, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM {table} AS s WHERE s.{key_column} = ?9
-       ON CONFLICT (\"tenant_id\", source_table, source_key) DO UPDATE SET
-         title = excluded.title, body = excluded.body, comments = excluded.comments, files = excluded.files, scope = excluded.scope,
-         audience = excluded.audience, agents = excluded.agents, indexed_at = excluded.indexed_at,
-         embedding = CASE WHEN {index}.text_hash = excluded.text_hash THEN {index}.embedding END,
-         embedding_model = CASE WHEN {index}.text_hash = excluded.text_hash THEN {index}.embedding_model END,
-         text_hash = excluded.text_hash",
-            index = d.index,
-            table = d.table,
-            key_column = d.key,
-        )
-    } else {
-        format!(
-            "INSERT INTO {index} (source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, {audience}, {agents}, ?8, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM {table} AS s WHERE s.{key_column} = ?9
-       ON CONFLICT (source_table, source_key) DO UPDATE SET
-         title = excluded.title, body = excluded.body, comments = excluded.comments, files = excluded.files, scope = excluded.scope,
-         audience = excluded.audience, agents = excluded.agents, indexed_at = excluded.indexed_at,
-         embedding = CASE WHEN {index}.text_hash = excluded.text_hash THEN {index}.embedding END,
-         embedding_model = CASE WHEN {index}.text_hash = excluded.text_hash THEN {index}.embedding_model END,
-         text_hash = excluded.text_hash",
-            index = d.index,
-            table = d.table,
-            key_column = d.key,
-        )
-    };
-    let optional = |text: Option<String>| text.map_or(Value::Null, Value::String);
-    execute_rows(
-        connection,
-        &sql,
-        &[
-            bound(Value::String(message.source_table.clone())),
-            bound(Value::String(key)),
-            bound(Value::String(title)),
-            bound(optional(body)),
-            bound(optional(comments)),
-            bound(optional(files)),
-            bound(if scope.is_null() {
-                Value::Null
-            } else {
-                Value::String(text_of(&scope))
-            }),
-            bound(Value::String(hash)),
-            bound(Value::String(source_key)),
-        ],
-    )?;
-    Ok(Indexed::Indexed)
+    let written = now(write_index_row(
+        &SqliteRows(connection),
+        Sql::SQLITE,
+        d,
+        message,
+        tenant_scoped,
+    ))?;
+    Ok(match written {
+        Some(_) => Indexed::Indexed,
+        None => Indexed::Removed,
+    })
 }
 
 /// Builds the index row of every row of the database's `@searchable`

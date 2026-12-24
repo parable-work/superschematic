@@ -1,10 +1,11 @@
 import { unwrapPrincipal, type Authenticator, type PermissionMatcher, type Principal } from '../auth.js';
+import { ImportStop, type ImportPersonOf } from '../importer.js';
 import type { RequestContext } from '../operation.js';
 import { currentTenant } from '../tenancy.js';
 import { requestHost } from './crossorigin.js';
 import { effectivePermissions } from './permissions.js';
 import type { IdentityPrincipal, IdentityService } from './service.js';
-import type { IdentityStore } from './store.js';
+import { IdentityStoreError, type IdentityStore, type StoredUser } from './store.js';
 import { extractCredential } from './token.js';
 
 /*
@@ -145,6 +146,45 @@ export function identityEventSubscriberPrincipal(service: { readonly store: Iden
   return async subscriber => {
     if (subscriber.subject === undefined || (subscriber.kind !== undefined && subscriber.kind !== 'user')) return null;
     return lookup('', { subject: subscriber.subject });
+  };
+}
+
+/**
+ * The person an import acts as (#820), as the identity store holds them
+ * now, with the roles they hold now, in the active tenant for a role
+ * granted in one. A user who is gone, disabled or waiting for approval, who
+ * is no longer a member of the import's tenant, or whose API key the import
+ * was started with is revoked or past its expiry, may no longer act, which
+ * an ImportStop says. A user an external issuer signs in is null: their
+ * permissions are their token's, which the store does not hold, so no
+ * import can act for them later.
+ */
+export function identityImportPerson(service: { readonly store: IdentityStore }): ImportPersonOf {
+  const { store } = service;
+  const now = userNow(service);
+  return async caller => {
+    let user: StoredUser;
+    try {
+      user = await store.getUser(caller.subject);
+    } catch (error) {
+      if (!(error instanceof IdentityStoreError) || error.kind !== 'not_found') throw error;
+      throw new ImportStop('person_gone', 'The person who started the import is no longer a user');
+    }
+    if (user.disabled || user.pending) throw new ImportStop('person_disabled', 'The person who started the import may no longer sign in');
+    const tenant = currentTenant();
+    if (tenant) {
+      const gone = store.hasTenants?.() && (await store.resolveTenantByKey?.(tenant.tenantId)) === null;
+      if (gone || (store.hasTenantMembers?.() && !(await store.isTenantMember!(tenant.tenantId, user.id)))) {
+        throw new ImportStop('person_not_member', 'The person who started the import is no longer a member of its tenant');
+      }
+    }
+    if (caller.apiKeyId !== undefined) {
+      const key = store.hasApiKeys() ? (await store.listApiKeys(user.id)).find(held => held.id === caller.apiKeyId) : undefined;
+      if (!key || key.expiresAt.getTime() <= Date.now()) {
+        throw new ImportStop('key_revoked', 'The API key the import was started with is revoked or past its expiry');
+      }
+    }
+    return now('', { subject: caller.subject });
   };
 }
 

@@ -986,6 +986,10 @@ async fn run_{{ .SnakeName }}(
 {{- if .TakesRawInput }}
     raw: Option<Value>,
 {{- end }}
+{{- if .StartsImport }}
+    headers: &HeaderMap,
+    body: {{ $.RuntimeCrateIdent }}::importer::BodyStream,
+{{- end }}
 {{- if .Download }}
     method: &Method,
     request_headers: &HeaderMap,
@@ -1064,7 +1068,22 @@ async fn run_{{ .SnakeName }}(
     .await
 }
 {{- else }}
-{{- if .BatchOf }}
+{{- if .StartsImport }}
+    // The start of an import (#820), which reads its body as it arrives.
+    state
+        .implementations
+        .imports
+        .start({{ rustString .Import.Set }}, &ctx, headers, body, {{ if .BodyLimit }}Some({{ .BodyLimit }} << 20){{ else }}None{{ end }}, request_id)
+        .await
+}
+{{- else }}
+{{- if .Import }}
+    let result = state
+        .implementations
+        .imports
+        .cancel({{ rustString .Import.Set }}, &ctx, &args.{{ (index .PathArgs 0).Field }})
+        .await;
+{{- else if .BatchOf }}
 {{- $of := .BatchOf }}
     // {{ $of.Name }} once for each id of the request (#819), in one transaction,
     // a savepoint of it for each row.
@@ -1204,6 +1223,7 @@ async fn run_{{ .SnakeName }}(
 {{- end }}
 }
 {{- end }}
+{{- end }}
 
 #[cfg(feature = "server")]
 async fn handle_{{ .SnakeName }}(
@@ -1241,6 +1261,8 @@ async fn handle_{{ .SnakeName }}(
     query: Result<Query<Vec<(String, String)>>, QueryRejection>,
 {{- if .ReadsBody }}
     body: Result<Bytes, BytesRejection>,
+{{- else if .StartsImport }}
+    body: axum::body::Body,
 {{- end }}
 ) -> Response {
     let request_id = request_id_from_headers(&headers);
@@ -1486,6 +1508,10 @@ async fn handle_{{ .SnakeName }}(
 {{- if .TakesRawInput }}
         raw,
 {{- end }}
+{{- if .StartsImport }}
+        &headers,
+        {{ $.RuntimeCrateIdent }}::importer::body_stream(body),
+{{- end }}
 {{- if .Download }}
         &method,
         &headers,
@@ -1608,7 +1634,7 @@ async fn dispatch_{{ .SnakeName }}(
             Ok(body) => body,
             Err(err) => return error_bytes_response(err),
         };
-{{- else }}
+{{- else if not .StartsImport }}
         let _ = &body;
 {{- end }}
 {{- if and (or .AllowsService .RequiresAuth) .ReadsBody (not .UsesBytesBody) }}
@@ -1683,6 +1709,10 @@ async fn dispatch_{{ .SnakeName }}(
 {{- end }}
 {{- if .TakesRawInput }}
             raw,
+{{- end }}
+{{- if .StartsImport }}
+            &parts.headers,
+            {{ $.RuntimeCrateIdent }}::importer::whole_body(body.clone()),
 {{- end }}
 {{- if .Download }}
             &parts.method,

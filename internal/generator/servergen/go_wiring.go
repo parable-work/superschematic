@@ -30,6 +30,9 @@ func (s *Server) planWiring(in Input) {
 		switch {
 		case s.BehaviorWorker() && !s.EventWorker():
 			continue
+		case s.ImportWorker() && !w.Builds():
+			// Its lines need what Deps holds, and no routes.
+			continue
 		case s.Worker != nil && s.Worker.Runtime != "":
 		case (s.Background() || s.App != nil) && !w.Builds():
 			continue
@@ -55,8 +58,8 @@ func (a *API) WiredCORSVar() string { return a.Var + "WiredCORS" }
 
 // UsesAuthenticate reports whether the server establishes the callers of
 // the API's routes with the API package's Authenticator: a server's API
-// whose database keeps grants or the agent dispatcher, or whose routes the
-// runtime serves beside it.
+// whose database keeps grants, teams, restrictions or the agent dispatcher,
+// or whose routes the runtime serves beside it.
 func (a *API) UsesAuthenticate() bool {
 	return a.Wiring != nil && (a.Wiring.Authenticates() || a.Wiring.Serves())
 }

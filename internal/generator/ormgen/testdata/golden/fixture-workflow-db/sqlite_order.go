@@ -790,7 +790,7 @@ func (r *OrderSQLiteRepository) CreateOne(ctx context.Context, input *OrderCreat
 		opts := &rules.CreateOptions{ID: pg.createKey(row), ExecuteOptions: rules.ExecuteOptions{OwnColumns: columns}}
 		key, err := rules.RunCreate(ctx, sqliteRulesHost(tx), "Order", pg.coreOwn(row), behaviorCaller(ctx), opts)
 		if err != nil {
-			return err
+			return sqliteBehaviorCreateError(err)
 		}
 		id, err := types.ParseIdentityUUID(key)
 		if err != nil {

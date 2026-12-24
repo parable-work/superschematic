@@ -80,19 +80,20 @@ type rustAttachmentsDerivatives struct {
 
 // rustAttachmentsHolder is orm::rowfeatures::AttachmentsHolder.
 type rustAttachmentsHolder struct {
-	Table            string                      `json:"table"`
-	Row              string                      `json:"row"`
-	UUID             bool                        `json:"uuid,omitempty"`
-	MaxFileBytes     int64                       `json:"maxFileBytes"`
-	MaxRowBytes      int64                       `json:"maxRowBytes"`
-	MaxFiles         int                         `json:"maxFiles"`
-	MediaTypes       []string                    `json:"mediaTypes,omitempty"`
-	Released         string                      `json:"released"`
-	TenantScoped     bool                        `json:"tenantScoped,omitempty"`
-	MediaColumns     bool                        `json:"mediaColumns,omitempty"`
-	VerifyMagicBytes bool                        `json:"verifyMagicBytes,omitempty"`
-	Sanitize         *rustAttachmentsSanitize    `json:"sanitize,omitempty"`
-	Derivatives      *rustAttachmentsDerivatives `json:"derivatives,omitempty"`
+	Table                string                      `json:"table"`
+	Row                  string                      `json:"row"`
+	UUID                 bool                        `json:"uuid,omitempty"`
+	MaxFileBytes         int64                       `json:"maxFileBytes"`
+	MaxRowBytes          int64                       `json:"maxRowBytes"`
+	MaxFiles             int                         `json:"maxFiles"`
+	MediaTypes           []string                    `json:"mediaTypes,omitempty"`
+	Released             string                      `json:"released"`
+	ReleasedTenantScoped bool                        `json:"releasedTenantScoped,omitempty"`
+	TenantScoped         bool                        `json:"tenantScoped,omitempty"`
+	MediaColumns         bool                        `json:"mediaColumns,omitempty"`
+	VerifyMagicBytes     bool                        `json:"verifyMagicBytes,omitempty"`
+	Sanitize             *rustAttachmentsSanitize    `json:"sanitize,omitempty"`
+	Derivatives          *rustAttachmentsDerivatives `json:"derivatives,omitempty"`
 }
 
 // rustAttachments is orm::rowfeatures::AttachmentsDefinition.
@@ -222,17 +223,18 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repository ma
 			}
 			tenantScoped := td.TenantScoped || (byType[subName] != nil && byType[subName].TenantScoped)
 			holder := rustAttachmentsHolder{
-				Table:            table,
-				Row:              row,
-				UUID:             uuidKey(td.Name),
-				MaxFileBytes:     td.Attachments.FileBytes(),
-				MaxRowBytes:      td.Attachments.RowBytes(),
-				MaxFiles:         td.Attachments.Files(),
-				MediaTypes:       slices.Clone(td.Attachments.MediaTypes),
-				Released:         sqlutil.QuoteIdentifier(sqlutil.QueueTableName(queue)),
-				TenantScoped:     tenantScoped,
-				MediaColumns:     td.Attachments.HasMediaFeatures(),
-				VerifyMagicBytes: td.Attachments.VerifiesMagicBytes(),
+				Table:                table,
+				Row:                  row,
+				UUID:                 uuidKey(td.Name),
+				MaxFileBytes:         td.Attachments.FileBytes(),
+				MaxRowBytes:          td.Attachments.RowBytes(),
+				MaxFiles:             td.Attachments.Files(),
+				MediaTypes:           slices.Clone(td.Attachments.MediaTypes),
+				Released:             sqlutil.QuoteIdentifier(sqlutil.QueueTableName(queue)),
+				ReleasedTenantScoped: queue.TenantScoped && schema.HasTenancy(),
+				TenantScoped:         tenantScoped,
+				MediaColumns:         td.Attachments.HasMediaFeatures(),
+				VerifyMagicBytes:     td.Attachments.VerifiesMagicBytes(),
 			}
 			if s := td.Attachments.Sanitize; s != nil {
 				holder.Sanitize = &rustAttachmentsSanitize{

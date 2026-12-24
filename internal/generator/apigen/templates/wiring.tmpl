@@ -13,7 +13,7 @@
 // the routes the runtime serves beside the API's router{{ if $w.Builds }}: the inbox, the
 // relays' callbacks{{ if $w.Agents }}, the agent routes{{ end }}{{ if $w.Calendar }}, the calendar{{ end }}{{ if $w.Search }}, search{{ end }}{{ else }}:{{ if $w.Calendar }} the calendar{{ end }}{{ if and $w.Calendar $w.Search }} and{{ end }}{{ if $w.Search }} search{{ end }}{{ end }}.
 {{- end }}
-{{- if .RuntimeWorkers }}
+{{- if .WiredWorkers }}
 // Each queue whose messages the runtime handles is built here for its
 // @worker, which the Workers interface then has no method for.
 {{- end }}
@@ -28,7 +28,7 @@ import (
 {{- if or .HasSearchWorkers .HasAudienceWorkers $w.Files }}
 	"context"
 {{- end }}
-{{- if or $w.Builds .RuntimeWorkers $w.Files }}
+{{- if or $w.Builds .WiredWorkers $w.Files }}
 	"errors"
 {{- end }}
 {{- if $w.Builds }}
@@ -63,7 +63,7 @@ import (
 {{- if or $w.Grants $w.Teams $w.CrossTables $w.Agents }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/session"
 {{- end }}
-{{- if .RuntimeWorkers }}
+{{- if .WiredWorkers }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/worker"
 {{- end }}
 {{- if $w.CrossTables }}
@@ -687,7 +687,7 @@ func principalOf(r *http.Request) (*orchestration.Principal, error) {
 }
 {{- end }}
 {{- end }}
-{{- range .RuntimeWorkers }}
+{{- range .WiredWorkers }}
 {{- if eq .Runtime "notifier" }}
 
 // {{ .QueueFunc }} is the queue of the worker {{ .Name }}, {{ .Queue }}, the notifier's

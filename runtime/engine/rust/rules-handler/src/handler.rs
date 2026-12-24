@@ -1085,6 +1085,21 @@ impl<'a> Handler<'a> {
                 )],
             ));
         }
+        if self.reading == Reading::Rows && !model.table_features.is_empty() {
+            return Err(document_refusal(
+                &model.name,
+                crate::document::TABLE_FEATURES
+                    .iter()
+                    .filter(|(member, _)| model.table_features.contains(member))
+                    .map(|(member, decorator)| {
+                        superschematic_rules::SchemaIssue::new(
+                            format!("{}/{member}", model.at),
+                            format!("development mode keeps rows in JSON columns and none of the tables {decorator} asks for, so it takes no type that declares it: take the decorator off while the type is developed here, or publish the document in runtime mode, which serves it"),
+                        )
+                    })
+                    .collect(),
+            ));
+        }
         let command = Command::new(context.caller.clone(), context.now, Action::Define)
             .with_namespace(context.namespace());
         match self.core.run(
@@ -2876,12 +2891,8 @@ fn held<'r>(
     reader: Option<&Reader>,
     need: &Need,
 ) -> Result<&'r StoredRow, Refusal> {
-    let row = row.ok_or_else(|| not_found(&model.name, id))?;
-    match audience::reach(model, &row.data, reader, need) {
-        Reach::Held => Ok(row),
-        Reach::Lacks(level) => Err(audience::lacks(&model.name, id, &level)),
-        Reach::Hidden => Err(not_found(&model.name, id)),
-    }
+    row.ok_or_else(|| not_found(&model.name, id))
+        .and_then(|row| audience::hold(model, row, reader, need).map(|()| row))
 }
 
 // holds is how a command's reads are held to its caller; none when no live
@@ -2977,7 +2988,7 @@ fn taken(
     }
 }
 
-fn not_found(type_name: &str, id: &str) -> Refusal {
+pub(crate) fn not_found(type_name: &str, id: &str) -> Refusal {
     Refusal::not_found(format!("{type_name} {id} does not exist"))
 }
 

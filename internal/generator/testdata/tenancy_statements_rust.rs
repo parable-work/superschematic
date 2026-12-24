@@ -18,8 +18,15 @@
 //! tenant-index-db), the active grants' route (#735), and whom the notifier
 //! says reads a row (D153); a run's token (D158) resolves over
 //! fixture-agent-runs-db, each table a Workspace's.
+//!
+//! Last, what the notifier, the inbound path (D157, over
+//! fixture-parties-db) and the agent dispatcher read and write of their own
+//! tables is the task's tenant's, and an environment's index that is a
+//! tenant's holds each row in its own. TestRustTenantScopedRuntimeEndToEnd
+//! runs their whole suites in one tenant; the cases here hold two apart.
 
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -32,17 +39,26 @@ use runtime::access::{access_log_of, issue_grant, GrantAuthenticator, IssueGrant
 use runtime::mcp::{CallOutcome, EndpointTool};
 use runtime::moderation::postgres::PostgresRestrictions;
 use runtime::moderation::{AuthenticatorOptions, ModerationAuthenticator};
-use runtime::orm::agents::Agents;
+use runtime::orm::agents::{AgentRunRequest, Agents};
 use runtime::orm::calendar::{calendar_routes, read_calendar, CalendarOptions, CalendarRead, CalendarRoutes, CalendarTool};
-use runtime::orm::notify::{NoticeWork, Notifier, RecipientRef, RoutedEvent, RoutedEvents, RoutedHost};
+use runtime::orm::inbound::{Inbound, ReceivedMessage, SendInput};
+use runtime::orm::notify::{
+    AddIdentity, NoticeWork, Notifier, PullInboxSinceOptions, RecipientRef, RegisterPushDevice, ReplyInput, RoutedEvent, RoutedEvents, RoutedHost,
+};
+use runtime::orm::parties::PartyRef;
 use runtime::orm::postgres::{deadpool_postgres, tokio_postgres, Repositories, Tables};
 use runtime::orm::search_tables::{
     environment_search_routes, index_environment_search, reindex_environment_search, search_routes, EnvironmentCopy, EnvironmentIndex,
     EnvironmentSearchOptions, EnvironmentSearchRoutes, EnvironmentSearchTool, Indexed, SearchIndexing, SearchOptions, SearchRoutes, SearchTool,
 };
 use runtime::orm::{Definition, Error, Values};
+use runtime::providers::{
+    providers_from, ChannelAdapter, ChannelDeliveryMode, ChannelHealth, ConfigValue, DeliveryState, OutboundMessage, OutboundWake,
+    ProviderDefinition, ProviderInstance, Providers, ProvidersOptions, RuntimeInterface, SendResult, WakeSendResult,
+};
 use runtime::queue::QueueDefinition;
 use runtime::tenancy::{scope_tenant, tenant_layer, TenantContext, TenantResolutionConfig};
+use runtime::worker::WorkerQueue;
 use runtime::{bearer_token, ApiError, Authenticator, Principal, PrincipalKind};
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -896,4 +912,432 @@ async fn a_routed_events_reader_is_the_tenants() {
     assert_eq!(routed(BETA).await, [([false; 4], Some(vec!["beta.write".to_owned()])), ([false; 4], None)]);
     no_setting_is_left(&fixture.db).await;
     fixture.db.drop().await;
+}
+
+/// `work`, in the tenant's scope when there is one, as the tenant layer and
+/// a queue's worker run a request and a message.
+async fn within<T>(tenant: Option<&str>, work: impl Future<Output = T>) -> T {
+    match tenant {
+        Some(tenant) => scope_tenant(TenantContext::for_test(tenant, None), Box::pin(work)).await,
+        None => Box::pin(work).await,
+    }
+}
+
+/// The rows a query of the database's own role answers, each column text.
+async fn rows(db: &Database, sql: &str) -> Vec<Vec<String>> {
+    let client = db.owner.get().await.unwrap();
+    let rows = client.query(sql, &[]).await.unwrap();
+    rows.iter().map(|row| (0..row.len()).map(|i| row.get::<_, Option<String>>(i).unwrap_or_default()).collect()).collect()
+}
+
+/// A stand-in relay of one channel kind: a text's address and words, or,
+/// for `push`, a wake's device. A push service carries no words.
+struct Relay {
+    kind: &'static str,
+    sent: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+#[async_trait::async_trait]
+impl ChannelAdapter for Relay {
+    fn kind(&self) -> &str {
+        self.kind
+    }
+
+    fn delivery_mode(&self) -> ChannelDeliveryMode {
+        if self.kind == "push" {
+            ChannelDeliveryMode::Wake
+        } else {
+            ChannelDeliveryMode::Content
+        }
+    }
+
+    async fn send(&self, message: &OutboundMessage) -> Result<SendResult, runtime::BoxError> {
+        let mut sent = self.sent.lock().unwrap();
+        sent.push((message.to.clone(), message.body.clone()));
+        Ok(SendResult { provider_message_id: format!("sms-{}", sent.len()), state: DeliveryState::Sent })
+    }
+
+    async fn send_wake(&self, wake: &OutboundWake) -> Result<WakeSendResult, runtime::BoxError> {
+        self.sent.lock().unwrap().push((wake.device_handle.clone(), String::new()));
+        Ok(WakeSendResult { provider_message_id: "wake".to_owned(), state: DeliveryState::Sent, token_invalid: false })
+    }
+
+    async fn health(&self) -> Result<ChannelHealth, runtime::BoxError> {
+        Ok(ChannelHealth { ok: true, detail: None })
+    }
+}
+
+type Outbox = Arc<Mutex<Vec<(String, String)>>>;
+
+/// The one channel of `kind`, and what it sent.
+fn relay(kind: &'static str) -> (Arc<Providers>, Outbox) {
+    let sent = Outbox::default();
+    let outbox = sent.clone();
+    let operations = if kind == "push" { vec!["sendWake"] } else { vec!["inbound"] };
+    let providers = providers_from(ProvidersOptions {
+        slots: BTreeMap::from([("RELAY".to_owned(), "channel".to_owned())]),
+        config: BTreeMap::from([("RELAY".to_owned(), ConfigValue::Text("relay".to_owned()))]),
+        definitions: vec![ProviderDefinition::new("relay", RuntimeInterface::Channel, move |_, _| {
+            Ok(ProviderInstance::Channel(Arc::new(Relay { kind, sent: sent.clone() })))
+        })
+        .with_operations(operations)],
+        manifests: BTreeMap::new(),
+    })
+    .unwrap();
+    (Arc::new(providers), outbox)
+}
+
+/// Ada's phone in each tenant.
+const PHONES: [(&str, &str); 2] = [(ALPHA, "+15550100001"), (BETA, "+15550100002")];
+
+/// What the notifier of each tenant holds: a route of a shared memo to its
+/// owner, Ada's address there, everyone's channel, and what a reply on it
+/// may do.
+fn notifier_seed(channel: &str) -> String {
+    let mut seed = String::new();
+    for (tenant, phone) in PHONES {
+        seed += &format!(
+            "INSERT INTO notice_route (tenant_id, name, event_kind, recipients) VALUES ('{tenant}', 'Shared memos', 'memo.shared', '[{{\"path\": \"owner\"}}]');
+             INSERT INTO notice_preference (tenant_id, event_kind, urgency, channels) VALUES ('{tenant}', '*', '*', ARRAY['{channel}']);
+             INSERT INTO channel_identity (tenant_id, kind, address, principal_kind, principal, trust, verified_at)
+               VALUES ('{tenant}', 'phone', '{phone}', 'user', '{ADA}', 'verified', now());"
+        );
+    }
+    seed
+}
+
+fn dispatch_queue() -> QueueDefinition {
+    QueueDefinition::parse(requests_types::queues::NOTICE_WORK_QUEUE).unwrap()
+}
+
+/// Runs the due messages of the dispatch queue that are `tenant`'s, each in
+/// it, as the queue's worker does.
+async fn drain(notifier: &Notifier, tenant: &str) {
+    within(Some(tenant), async {
+        let queue = notifier.worker_queue();
+        for _ in 0..20 {
+            let claims = queue.claim(20, Duration::from_secs(30)).await.unwrap();
+            if claims.is_empty() {
+                return;
+            }
+            for claim in claims {
+                notifier.handle(claim.message).await.unwrap();
+                queue.complete(&claim.id, &claim.token).await.unwrap();
+            }
+        }
+        panic!("the dispatch queue did not drain");
+    })
+    .await;
+}
+
+fn shared(memo: &str) -> NoticeWork {
+    let event = json!({ "id": BEN, "table": "Memo", "key": memo, "kind": "memo.shared" });
+    NoticeWork { step: "route".to_owned(), event: Some(event), ..NoticeWork::default() }
+}
+
+/// A hook that writes a row of the event's tenant beside its route, whose
+/// transaction it commits or is lost with.
+struct Writes;
+
+#[async_trait::async_trait]
+impl RoutedEvents for Writes {
+    async fn routed(&self, host: &RoutedHost<'_, '_>, event: &RoutedEvent) -> Result<(), runtime::BoxError> {
+        let found = host.record("Memo", event.key.as_deref().unwrap()).await?;
+        let title = if found.is_some() { "Found" } else { "Gone" };
+        let db = host.db();
+        let mut repositories = db.repositories(requests_types::orm::postgres_definition().unwrap())?.as_system();
+        if let Some(tenant) = runtime::tenancy::current_tenant() {
+            repositories = repositories.with_tenant(tenant);
+        }
+        let row = json!({ "title": title, "startsAt": "2026-06-01T12:00:00Z" });
+        repositories.table("Meeting")?.create_one(row.as_object().unwrap()).await?;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_notice_is_its_tenants() {
+    case("an event is routed, delivered and answered in its tenant alone, and what its hook wrote is kept");
+    let seed = notifier_seed("sms")
+        + &format!("INSERT INTO channel_trust (tenant_id, channel_kind, level, permissions) VALUES ('{ALPHA}', 'sms', 'standard', '{{}}');");
+    let (db, tables) = requests(&seed).await;
+    let memo = db.create(ALPHA, "Memo", json!({ "title": "Review", "owner": ADA })).await;
+    let (providers, sent) = relay("sms");
+    let notifier = Notifier::new(tables, dispatch_queue()).unwrap().with_providers(providers).with_routed_events(Arc::new(Writes));
+
+    // Routed in another tenant the record is gone, and routed in none the
+    // tables are refused: no notice, and no row the hook wrote in none.
+    within(Some(BETA), notifier.handle(shared(&memo))).await.unwrap();
+    assert!(notifier.handle(shared(&memo)).await.is_err());
+    assert_eq!(rows(&db, "SELECT tenant_id::text, title FROM meeting").await, [[BETA, "Gone"]]);
+    assert!(rows(&db, "SELECT id::text FROM notice").await.is_empty());
+
+    within(Some(ALPHA), notifier.handle(shared(&memo))).await.unwrap();
+    assert_eq!(rows(&db, "SELECT tenant_id::text, title FROM meeting ORDER BY 1").await, [[ALPHA, "Found"], [BETA, "Gone"]]);
+    assert_eq!(rows(&db, "SELECT tenant_id::text, recipient::text, state FROM notice").await, [[ALPHA, ADA, "unread"]]);
+    drain(&notifier, BETA).await;
+    assert!(sent.lock().unwrap().is_empty());
+    drain(&notifier, ALPHA).await;
+    assert_eq!(sent.lock().unwrap().iter().map(|(to, _)| to.as_str()).collect::<Vec<_>>(), [PHONES[0].1]);
+    assert_eq!(rows(&db, "SELECT tenant_id::text, state FROM delivery").await, [[ALPHA, "sent"]]);
+
+    let ada = RecipientRef::user(ADA);
+    let inbox = within(Some(ALPHA), notifier.inbox(&ada, &[], None)).await.unwrap();
+    assert_eq!(inbox.len(), 1);
+    let notice = inbox[0]["id"].as_str().unwrap().to_owned();
+    assert!(within(Some(BETA), notifier.inbox(&ada, &[], None)).await.unwrap().is_empty());
+    assert!(within(Some(BETA), notifier.mark_read(&ada, &notice)).await.is_err());
+    assert!(within(Some(BETA), notifier.acknowledge(&ada, &notice, None)).await.is_err());
+    // With no tenant, no tenant's.
+    assert!(notifier.inbox(&ada, &[], None).await.is_err());
+    within(Some(ALPHA), notifier.mark_read(&ada, &notice)).await.unwrap();
+
+    // Alpha's address is no one's in beta, and beta's Ada has no such
+    // notice.
+    let ack = || ReplyInput::of("sms", PHONES[0].1, "ACK 1");
+    assert_eq!(within(Some(BETA), notifier.reply(ack())).await.unwrap().outcome, "unknown");
+    let in_beta = within(Some(BETA), notifier.reply(ReplyInput::of("sms", PHONES[1].1, "ACK 1"))).await.unwrap();
+    assert_eq!(in_beta.outcome, "refused");
+    assert!(notifier.reply(ack()).await.is_err());
+    assert_eq!(rows(&db, "SELECT state FROM notice").await, [["read"]]);
+    assert_eq!(within(Some(ALPHA), notifier.reply(ack())).await.unwrap().outcome, "done");
+    assert_eq!(rows(&db, "SELECT state FROM notice").await, [["acknowledged"]]);
+    assert_eq!(
+        rows(&db, "SELECT tenant_id::text, outcome FROM reply ORDER BY 1, 2").await,
+        [[ALPHA, "done"], [BETA, "refused"], [BETA, "unknown"]]
+    );
+    no_setting_is_left(&db).await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn an_identity_is_its_tenants() {
+    case("an address is added, verified by its code and resolved in its tenant alone");
+    let (db, tables) = requests("").await;
+    let (providers, sent) = relay("sms");
+    let notifier = Notifier::new(tables, dispatch_queue()).unwrap().with_providers(providers);
+    let input = || AddIdentity { kind: "phone".to_owned(), address: PHONES[0].1.to_owned(), principal: RecipientRef::user(ADA), trust: None };
+    assert!(notifier.add_identity(input()).await.is_err());
+    let added = within(Some(ALPHA), notifier.add_identity(input())).await.unwrap();
+    let id = added["id"].as_str().unwrap();
+    for tenant in [Some(BETA), None] {
+        assert!(within(tenant, notifier.start_verification(id, "verify")).await.is_err());
+    }
+    within(Some(ALPHA), notifier.start_verification(id, "verify")).await.unwrap();
+    let words = sent.lock().unwrap()[0].1.clone();
+    let code: String = words.chars().filter(char::is_ascii_digit).collect();
+    assert!(!within(Some(BETA), notifier.confirm_identity(id, &code)).await.unwrap());
+    assert!(within(Some(ALPHA), notifier.confirm_identity(id, &code)).await.unwrap());
+    let resolved = async |tenant| within(tenant, notifier.resolve_sender("phone", PHONES[0].1)).await.map(|found| found.len());
+    assert_eq!(resolved(Some(ALPHA)).await.unwrap(), 1);
+    assert_eq!(resolved(Some(BETA)).await.unwrap(), 0);
+    assert!(resolved(None).await.is_err());
+    no_setting_is_left(&db).await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_push_device_is_its_tenants() {
+    case("a push device is registered, woken, pulled for and revoked in its tenant alone");
+    let (db, tables) = requests(&notifier_seed("push")).await;
+    let memo = db.create(ALPHA, "Memo", json!({ "title": "Review", "owner": ADA })).await;
+    let (providers, sent) = relay("push");
+    let notifier = Notifier::new(tables, dispatch_queue()).unwrap().with_providers(providers);
+    let ada = RecipientRef::user(ADA);
+    let device = |token: &str, session: &str| RegisterPushDevice {
+        platform: "fcm".to_owned(),
+        device_token: token.to_owned(),
+        wake_capability: None,
+        key_attestation: None,
+        session: Some(session.to_owned()),
+    };
+    assert!(notifier.register_push_device(&ada, device("nowhere", ALPHA)).await.is_err());
+    let in_alpha = within(Some(ALPHA), notifier.register_push_device(&ada, device("alphas", ALPHA))).await.unwrap();
+    within(Some(BETA), notifier.register_push_device(&ada, device("betas", BETA))).await.unwrap();
+    let live = "SELECT tenant_id::text FROM push_device WHERE revoked_at IS NULL ORDER BY 1";
+    assert_eq!(rows(&db, live).await, [[ALPHA], [BETA]]);
+
+    within(Some(ALPHA), notifier.handle(shared(&memo))).await.unwrap();
+    drain(&notifier, ALPHA).await;
+    assert_eq!(sent.lock().unwrap().iter().map(|(to, _)| to.as_str()).collect::<Vec<_>>(), ["alphas"]);
+    let pulled = async |tenant| within(tenant, notifier.pull_inbox_since(&ada, PullInboxSinceOptions::default())).await.map(|pull| pull.notices.len());
+    assert_eq!(pulled(Some(ALPHA)).await.unwrap(), 1);
+    assert_eq!(pulled(Some(BETA)).await.unwrap(), 0);
+    assert!(pulled(None).await.is_err());
+
+    let _ = within(Some(BETA), notifier.revoke_push_device(&ada, &in_alpha.id, None)).await;
+    let _ = within(Some(BETA), notifier.revoke_session_push_devices(ALPHA)).await;
+    let _ = notifier.revoke_session_push_devices(ALPHA).await;
+    assert_eq!(rows(&db, live).await, [[ALPHA], [BETA]]);
+    within(Some(BETA), notifier.revoke_session_push_devices(BETA)).await.unwrap();
+    assert_eq!(rows(&db, live).await, [[ALPHA]]);
+    within(Some(BETA), notifier.revoke_principal_push_devices(ADA, None)).await.unwrap();
+    assert_eq!(rows(&db, live).await, [[ALPHA]]);
+    within(Some(ALPHA), notifier.revoke_push_device(&ada, &in_alpha.id, None)).await.unwrap();
+    assert!(rows(&db, live).await.is_empty());
+    no_setting_is_left(&db).await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_run_is_its_tenants() {
+    case("an agent's run starts in its tenant alone, and the grants of one that did not start are revoked");
+    const TASK: &str = "00000000-0000-4000-8000-0000000000f7";
+    let seed = format!(
+        "{}
+         INSERT INTO account (id, email) VALUES ('{ADA}', 'ada@example.test');
+         INSERT INTO task (id, tenant_id, title, state) VALUES ('{TASK}', '{ALPHA}', 'Fix the pump', 'open');
+         INSERT INTO role (name, permissions, reaches) VALUES ('worker-agent', ARRAY['tasks.read'], ARRAY['TaskNote:task']);
+         INSERT INTO agent_budget (id, tenant_id, name, budget_limit) VALUES
+           ('{ALPHA}', '{ALPHA}', 'every agent', 100000), ('{BETA}', '{BETA}', 'every agent', 100000);
+         INSERT INTO agent_control (tenant_id, total_id) VALUES ('{ALPHA}', '{ALPHA}'), ('{BETA}', '{BETA}');",
+        workspaces(),
+    );
+    let db = Database::open("runs", agents_types::orm::postgres_definition().unwrap(), include_str!("../create_agents.sql"), &seed).await;
+    let requests = QueueDefinition::parse(agents_types::queues::AGENT_RUN_REQUEST_QUEUE).unwrap();
+    // No sandbox is configured, so an instance fails to start.
+    let agents = Agents::new(agents_types::orm::postgres::tables(db.app.clone()), requests, "http://127.0.0.1:9/api/agents").unwrap();
+    let ada = Principal::new(ADA, ["agents"]);
+    let reviewer = json!({ "name": "reviewer", "role": "worker-agent", "task": "look", "tools": [] }).as_object().unwrap().clone();
+    assert!(agents.define(&ada, reviewer.clone()).await.is_err());
+    within(Some(ALPHA), agents.define(&ada, reviewer)).await.unwrap();
+    let start = || -> AgentRunRequest {
+        serde_json::from_value(json!({ "step": "start", "trigger": "route", "agent": "reviewer", "subjectTable": "Task", "subjectKey": TASK })).unwrap()
+    };
+    let runs = "SELECT tenant_id::text, attempts::text FROM agent_run";
+    for tenant in [Some(BETA), None] {
+        // No such agent there: a refusal, and no run of alpha's.
+        let _ = within(tenant, agents.handle(start())).await;
+        assert!(rows(&db, &format!("{runs} WHERE tenant_id = '{ALPHA}'")).await.is_empty());
+    }
+    within(Some(ALPHA), agents.handle(start())).await.unwrap();
+    assert_eq!(rows(&db, &format!("{runs} WHERE tenant_id = '{ALPHA}'")).await, [[ALPHA, "1"]]);
+    assert_eq!(rows(&db, "SELECT tenant_id::text, (revoked_at IS NOT NULL)::text FROM \"grant\"").await, [[ALPHA, "true"]]);
+    no_setting_is_left(&db).await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn a_partys_message_is_its_tenants() {
+    case("a party's message asks for a run in the party's tenant, and waits as a stranger's in another");
+    let definition = parties_types::orm::postgres_definition;
+    let seed = format!(
+        "{} INSERT INTO role (name, permissions, reaches) VALUES ('contractor', ARRAY['reports.write'], ARRAY['Report:job']);",
+        workspaces()
+    );
+    let db = Database::open("parties", definition().unwrap(), include_str!("../create_parties.sql"), &seed).await;
+    let phone = PHONES[0].1;
+    let dee = db.create(ALPHA, "Contact", json!({ "name": "Dee" })).await;
+    let job = db.create(ALPHA, "Job", json!({ "title": "Fix the gate" })).await;
+    let identity = json!({
+        "kind": "phone", "address": phone, "principalKind": "party", "principalTable": "Contact",
+        "principal": dee, "trust": "verified", "verifiedAt": "2026-01-01T00:00:00Z",
+    });
+    db.create(ALPHA, "ChannelIdentity", identity).await;
+    let (granted, _) = grants_row(&db, ALPHA, (&dee, PrincipalKind::Party), "contractor", ("Job", &job)).await;
+
+    let tables = Tables::new(db.app.clone(), definition);
+    let (providers, sent) = relay("sms");
+    let dispatch = QueueDefinition::parse(parties_types::queues::NOTICE_WORK_QUEUE).unwrap();
+    let notifier = Notifier::new(tables.clone(), dispatch).unwrap().with_providers(providers.clone());
+    let runs = QueueDefinition::parse(parties_types::queues::RUN_REQUEST_QUEUE).unwrap();
+    let inbound = Inbound::new(tables, notifier, runs).unwrap().with_providers(providers);
+    let text = |id: &str| ReceivedMessage {
+        slot: Some("RELAY".to_owned()),
+        provider_message_id: Some(id.to_owned()),
+        ..ReceivedMessage::of("sms", phone, "The gate is stuck")
+    };
+    assert!(inbound.receive(text("none")).await.is_err());
+    let stranger = within(Some(BETA), inbound.receive(text("beta"))).await.unwrap();
+    assert_eq!((stranger.outcome.as_str(), stranger.party), ("unknown", None));
+    let known = within(Some(ALPHA), inbound.receive(text("alpha"))).await.unwrap();
+    assert_eq!((known.outcome.as_str(), known.grant.as_deref()), ("run", Some(granted.as_str())));
+    assert_eq!(rows(&db, "SELECT tenant_id::text FROM run_request_queue").await, [[ALPHA]]);
+
+    // The held message is beta's to settle, and the thread is alpha's to
+    // answer.
+    let staff = Principal::new(ADA, ["parties.message", "parties.triage"]);
+    let held = async |tenant| within(tenant, inbound.triage(&staff, None)).await.map(|held| held.len());
+    assert_eq!(held(Some(BETA)).await.unwrap(), 1);
+    assert_eq!(held(Some(ALPHA)).await.unwrap(), 0);
+    assert!(held(None).await.is_err());
+    let party = PartyRef { table: "Contact".to_owned(), key: dee.clone() };
+    let answer = || SendInput::new(staff.clone(), party.clone(), "sms", "On our way");
+    assert!(within(Some(BETA), inbound.send(answer())).await.map_or(true, |sent| sent.outcome != "sent"));
+    assert!(sent.lock().unwrap().is_empty());
+    within(Some(ALPHA), inbound.send(answer())).await.unwrap();
+    assert_eq!(sent.lock().unwrap().as_slice(), [(phone.to_owned(), "On our way".to_owned())]);
+    no_setting_is_left(&db).await;
+    db.drop().await;
+}
+
+/// The source database and the environment's search database whose index is
+/// a tenant's; the notes' keys, alpha's and then beta's.
+async fn tenants_environment() -> (Database, Database, [String; 2]) {
+    let source = Database::open("source", source_types::orm::postgres_definition().unwrap(), include_str!("../create_source.sql"), &workspaces()).await;
+    let definition = tenant_index_types::orm::postgres_definition().unwrap();
+    let index = Database::open("tenant_index", definition, include_str!("../create_tenant_index.sql"), &workspaces()).await;
+    let note = async |tenant, title: &str| source.create(tenant, "Note", json!({ "project": "p1", "title": title })).await;
+    let notes = [note(ALPHA, "Harbour lights").await, note(BETA, "Harbour bridge").await];
+    (source, index, notes)
+}
+
+/// The rows of the tenant's index: each one's tenant, title and how many
+/// entries its reach has, with tombstones as they are.
+const OF_TENANTS: &str = "SELECT tenant_id::text, title, COALESCE(cardinality(reach), 0)::text FROM environment_search_index ORDER BY 1, 2";
+
+#[tokio::test]
+async fn a_tenants_index_holds_each_rows_tenant() {
+    case("a row, its reach and its tombstone are copied to a tenant's environment index in the row's tenant");
+    let (source, index, notes) = tenants_environment().await;
+    // The queue's worker runs each message in its tenant.
+    let copy = async |tenant, table: &str, key: &str| within(tenant, copy_row(&source, &index, table, key)).await;
+    for (tenant, note) in [ALPHA, BETA].into_iter().zip(&notes) {
+        assert_eq!(copy(Some(tenant), "Note", note).await, Indexed::Indexed);
+    }
+    assert_eq!(rows(&index, OF_TENANTS).await, [[ALPHA, "Harbour lights", "0"], [BETA, "Harbour bridge", "0"]]);
+    let granted = grant(&source, &notes[0]).await;
+    assert_eq!(copy(Some(ALPHA), "Grant", &granted).await, Indexed::Grant);
+    let reached = [[ALPHA, "Harbour lights", "1"], [BETA, "Harbour bridge", "0"]];
+    assert_eq!(rows(&index, OF_TENANTS).await, reached);
+    // A row found with no tenant resolved is copied in its own.
+    copy(None, "Note", &notes[0]).await;
+    copy(None, "Grant", &granted).await;
+    assert_eq!(rows(&index, OF_TENANTS).await, reached);
+    // A row that is gone leaves its tombstone in its message's tenant.
+    let client = source.owner.get().await.unwrap();
+    client.batch_execute(&format!("DELETE FROM note WHERE tenant_id = '{BETA}'")).await.unwrap();
+    drop(client);
+    assert_eq!(copy(Some(BETA), "Note", &notes[1]).await, Indexed::Removed);
+    assert_eq!(rows(&index, OF_TENANTS).await, [[ALPHA, "Harbour lights", "1"], [BETA, "", "0"]]);
+    no_setting_is_left(&index).await;
+    source.drop().await;
+    index.drop().await;
+}
+
+#[tokio::test]
+async fn a_reindex_of_a_tenants_index_keeps_each_tenants_rows() {
+    case("a reindex copies every tenant's rows to a tenant's environment index, each in its tenant, and deletes what is gone");
+    let (source, index, notes) = tenants_environment().await;
+    grant(&source, &notes[0]).await;
+    for (tenant, note) in [ALPHA, BETA].into_iter().zip(&notes) {
+        within(Some(tenant), copy_row(&source, &index, "Note", note)).await;
+    }
+    let client = index.owner.get().await.unwrap();
+    let stale = format!(
+        "DELETE FROM environment_search_index WHERE tenant_id = '{BETA}';
+         INSERT INTO environment_search_index (tenant_id, database, source_table, source_key, title, version, text_hash)
+           VALUES ('{ALPHA}', 'app', 'Note', gen_random_uuid()::text, 'Gone', 1, repeat('0', 64)), ('{BETA}', 'app', 'Note', gen_random_uuid()::text, 'Gone', 1, repeat('0', 64));"
+    );
+    client.batch_execute(&stale).await.unwrap();
+    drop(client);
+    let client = index.app.get().await.unwrap();
+    let copy = EnvironmentCopy { database: "app", index: EnvironmentIndex::new(&client, index.definition) };
+    let mut worker = source.app.get().await.unwrap();
+    assert_eq!(reindex_environment_search(&mut worker, source.definition, &copy, None, Some(1)).await.unwrap(), 2);
+    drop((client, worker));
+    assert_eq!(rows(&index, OF_TENANTS).await, [[ALPHA, "Harbour lights", "1"], [BETA, "Harbour bridge", "0"]]);
+    no_setting_is_left(&index).await;
+    source.drop().await;
+    index.drop().await;
 }

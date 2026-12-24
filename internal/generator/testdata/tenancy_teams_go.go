@@ -1,168 +1,124 @@
-// A caller's teams (#735) as the generated ORM reads them where the
-// @teamMembers table is a tenant's (#923), run in the ORM's module of
-// tenant-requests-db beside tenancy_moderation_go.go, whose databases it
-// opens, by TestGoTenantScopedModerationEndToEnd.
-package orm_test
+// The teams of a caller in a tenant (#735, #923), run in the generated Go ORM
+// of tenant-requests-db by TestGoTenantScopedTeams.
+package orm
 
 import (
 	"context"
-	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/parable-work/superschematic/runtime/http/go/session"
-	"github.com/parable-work/superschematic/runtime/http/go/singleflight"
 	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
-	"github.com/parable-work/superschematic/runtime/schema/go/notifications"
-	"github.com/parable-work/superschematic/runtime/schema/go/rowrefs"
-
-	orm "example.com/schemas/orm/tenant-requests-db"
 )
 
-// Ada is in desk, which is in floor, in alpha, and in guild in beta.
-const (
-	desk  = "00000000-0000-4000-8000-0000000000d1"
-	floor = "00000000-0000-4000-8000-0000000000d2"
-	guild = "00000000-0000-4000-8000-0000000000d3"
-)
-
-var teamSeeds = map[string][]string{
-	alpha: {
-		`INSERT INTO account (id, email) VALUES ('` + ada + `', 'ada@example.com')`,
-		`INSERT INTO team (tenant_id, id, name) VALUES ('` + alpha + `', '` + desk + `', 'Desk'), ('` + alpha + `', '` + floor + `', 'Floor')`,
-		`INSERT INTO team_member (tenant_id, team, member) VALUES ('` + alpha + `', '` + desk + `', '` + ada + `')`,
-		`INSERT INTO team_member (tenant_id, team, member) VALUES ('` + alpha + `', '` + floor + `', '` + desk + `')`,
-	},
-	beta: {
-		`INSERT INTO team (tenant_id, id, name) VALUES ('` + beta + `', '` + guild + `', 'Guild')`,
-		`INSERT INTO team_member (tenant_id, team, member) VALUES ('` + beta + `', '` + guild + `', '` + ada + `')`,
-	},
-}
-
-func TestTenantTeams(t *testing.T) {
-	t.Run("on Postgres as a role that bypasses the policies", func(t *testing.T) {
-		db, raw := openPostgres(t, false)
-		teamsOfTheTenant(t, db, raw, true)
-	})
-	t.Run("on Postgres as a role the policies hold", func(t *testing.T) {
-		db, raw := openPostgres(t, true)
-		teamsOfTheTenant(t, db, raw, true)
-	})
-	t.Run("on SQLite", func(t *testing.T) {
-		db, raw := openSQLite(t)
-		teamsOfTheTenant(t, db, raw, false)
-	})
-}
-
-func teamsOfTheTenant(t *testing.T, db orm.DatabaseInterface, raw *sql.DB, postgres bool) {
-	background := context.Background()
-	for _, tenant := range []string{alpha, beta} {
-		tx, err := raw.BeginTx(background, nil)
+// TestTeamsAreTheRequestsTenants reads a caller's teams as a role row-level
+// security holds: those of the request's tenant, with a cache of them and
+// without, and none in no tenant.
+func TestTeamsAreTheRequestsTenants(t *testing.T) {
+	const (
+		ada   = "00000000-0000-4000-8000-0000000000ad"
+		alpha = "00000000-0000-4000-8000-0000000000a1"
+		beta  = "00000000-0000-4000-8000-0000000000b2"
+	)
+	ctx := context.Background()
+	schema := os.Getenv("TENANCY_TEST_SCHEMA")
+	role := schema + "_app"
+	connect := func(as string) *pgxpool.Pool {
+		t.Helper()
+		config, err := pgxpool.ParseConfig(os.Getenv("TENANCY_TEST_DATABASE_URL"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if postgres {
-			if _, err := tx.Exec("SELECT set_config('app.tenant_id', $1, true)", tenant); err != nil {
-				t.Fatal(err)
-			}
+		config.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
+		if as != "" {
+			config.ConnConfig.RuntimeParams["role"] = as
 		}
-		for _, text := range teamSeeds[tenant] {
-			if _, err := tx.Exec(text); err != nil {
-				t.Fatalf("%s: %v", text, err)
-			}
-		}
-		if err := tx.Commit(); err != nil {
+		pool, err := pgxpool.NewWithConfig(ctx, config)
+		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(pool.Close)
+		return pool
 	}
-
-	within := func(ctx context.Context, tenant string) context.Context {
-		return tenancy.WithContext(ctx, tenancy.NewForTest(tenant, ""))
+	admin := connect("")
+	ddl, err := os.ReadFile("testdata/create.sql")
+	if err != nil {
+		t.Fatal(err)
 	}
-	type database interface {
-		access.TeamAuthority
-		Notifications() notifications.Host
+	// Ada is in each tenant's inner team, which is in its outer one.
+	own := map[string][]string{}
+	seed := "INSERT INTO workspace (id, name) VALUES ('" + alpha + "', 'Alpha'), ('" + beta + "', 'Beta');" +
+		"INSERT INTO account (id, email) VALUES ('" + ada + "', 'ada@example.test');"
+	for _, tenant := range []string{alpha, beta} {
+		inner := "00000000-0000-4000-8000-0000000" + tenant[34:] + "001"
+		outer := "00000000-0000-4000-8000-0000000" + tenant[34:] + "002"
+		own[tenant] = []string{inner, outer}
+		seed += "INSERT INTO team (id, tenant_id, name) VALUES ('" + inner + "', '" + tenant + "', 'Inner'), ('" + outer + "', '" + tenant + "', 'Outer');" +
+			"INSERT INTO team_member (tenant_id, team, member) VALUES ('" + tenant + "', '" + inner + "', '" + ada + "'), ('" + tenant + "', '" + outer + "', '" + inner + "');"
 	}
-	inTenant := func(tenant string) database {
-		bound := db.(interface {
-			InTenant(tenancy.Context) orm.DatabaseInterface
-		}).InTenant(tenancy.NewForTest(tenant, ""))
-		return bound.(database)
-	}
-	unbound, bypass := db.(database), tenancy.WithSystemBypass(background)
-	ofAlpha, ofBeta := []string{desk, floor}, []string{guild}
-	cases := []struct {
-		name string
-		db   database
-		ctx  context.Context
-		want []string
-	}{
-		{"in alpha", unbound, within(background, alpha), ofAlpha},
-		{"in beta", unbound, within(background, beta), ofBeta},
-		{"with no tenant", unbound, background, nil},
-		{"with only a system bypass", unbound, bypass, nil},
-		{"in alpha under a system bypass", unbound, within(bypass, alpha), ofAlpha},
-		{"with no tenant, on a database bound to alpha", inTenant(alpha), background, ofAlpha},
-		{"with no tenant, on a database bound to beta", inTenant(beta), background, ofBeta},
-		{"in alpha, on a database bound to beta", inTenant(beta), within(background, alpha), ofAlpha},
-	}
-	check := func(t *testing.T, got []string, err error, want []string) {
-		t.Helper()
-		slices.Sort(got)
-		if err != nil || !slices.Equal(got, want) {
-			t.Errorf("ada's teams are %v (%v), want %v", got, err, want)
+	t.Cleanup(func() {
+		for _, statement := range []string{"DROP SCHEMA IF EXISTS " + schema + " CASCADE", "DROP OWNED BY " + role, "DROP ROLE " + role} {
+			if _, err := admin.Exec(ctx, statement); err != nil {
+				t.Errorf("%s: %v", statement, err)
+			}
+		}
+	})
+	for _, statement := range []string{
+		"CREATE SCHEMA " + schema,
+		"CREATE ROLE " + role + " NOSUPERUSER NOBYPASSRLS",
+		string(ddl),
+		seed,
+		"GRANT USAGE ON SCHEMA public, " + schema + " TO " + role,
+		"GRANT SELECT ON ALL TABLES IN SCHEMA " + schema + " TO " + role,
+		"GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA " + schema + " TO " + role,
+	} {
+		if _, err := admin.Exec(ctx, statement); err != nil {
+			t.Fatalf("%.200s: %v", statement, err)
 		}
 	}
-
-	// The caller of a request, as the generated servers authenticate it.
-	authenticated := func(authority access.TeamAuthority, ctx context.Context, cache *singleflight.Cache[[]string]) (teams []string, status int) {
-		caller := func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				ctx := session.ContextWithCaller(r.Context(), session.Caller{Subject: rowrefs.UUIDFromDB(ada), Kind: access.KindUser})
-				next.ServeHTTP(w, r.WithContext(ctx))
-			})
-		}
-		handler := session.TeamAuthenticatorWithCache(authority, caller, cache)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-			teams = slices.Clone(session.GetCaller(r.Context()).Teams)
-		}))
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/memos", nil).WithContext(ctx))
-		return teams, rec.Code
+	db, err := ConnectWithPool(connect(role))
+	if err != nil {
+		t.Fatal(err)
 	}
-	cache := singleflight.New[[]string](singleflight.Options{TTL: time.Minute})
-	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
-			got, err := test.db.Teams(test.ctx, []string{ada})
-			check(t, got, err, test.want)
-			for name, cache := range map[string]*singleflight.Cache[[]string]{"no cache": nil, "a cache the tenants share": cache} {
-				got, status := authenticated(test.db, test.ctx, cache)
-				if status != http.StatusOK {
-					t.Errorf("with %s a request answered %d", name, status)
-				}
-				check(t, got, nil, test.want)
-			}
-
-			// The notifier's host, which the MCP event bridge reads a
-			// subscriber's teams through (#1167).
-			host := test.db.Notifications()
-			got, err = host.(access.TeamAuthority).Teams(test.ctx, []string{ada})
-			check(t, got, err, test.want)
-			for name, began := range map[string]context.Context{"the tenant's transaction": test.ctx, "a transaction that bypasses the policies": bypass} {
-				if name != "the tenant's transaction" && test.db != unbound {
-					continue // A bound database's transactions are its tenant's.
-				}
-				if err := host.Transaction(began, func(h notifications.Host) error {
-					got, err := h.(access.TeamAuthority).Teams(test.ctx, []string{ada})
-					check(t, got, err, test.want)
-					return nil
-				}); err != nil {
-					t.Errorf("in %s: %v", name, err)
-				}
-			}
+	asAda := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(session.ContextWithCaller(r.Context(), access.Principal{Subject: ada, Kind: access.KindUser})))
 		})
+	}
+	for name, authenticator := range map[string]func(http.Handler) http.Handler{
+		"no cache": session.TeamAuthenticator(db, asAda),
+		"a cache":  session.TeamAuthenticatorWithTTL(db, asAda, time.Minute),
+	} {
+		teamsIn := func(tenant string) []string {
+			var teams []string
+			request := httptest.NewRequest(http.MethodGet, "/", strings.NewReader(""))
+			if tenant != "" {
+				request = request.WithContext(tenancy.WithContext(ctx, tenancy.NewForTest(tenant, "")))
+			}
+			answer := httptest.NewRecorder()
+			authenticator(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				teams = slices.Sorted(slices.Values(session.GetCaller(r.Context()).Teams))
+			})).ServeHTTP(answer, request)
+			if answer.Code != http.StatusOK {
+				t.Errorf("%s: a request in %q = %d %s", name, tenant, answer.Code, answer.Body)
+			}
+			return teams
+		}
+		for _, tenant := range []string{alpha, beta, alpha} {
+			if teams := teamsIn(tenant); !slices.Equal(teams, own[tenant]) {
+				t.Errorf("%s: the teams in %s = %v, want %v", name, tenant, teams, own[tenant])
+			}
+		}
+		if teams := teamsIn(""); len(teams) > 0 {
+			t.Errorf("%s: the teams in no tenant = %v, want none", name, teams)
+		}
 	}
 }

@@ -43,6 +43,9 @@ const (
 	// RuntimeAudience is an @audience declaration's queue (D156, #734),
 	// each message handed to the ORM's ResolveAudience.
 	RuntimeAudience = "audience"
+	// RuntimeImports is the @imports("work") queue (#820), each message a
+	// part of an import, handed to the API's importers (importers.go).
+	RuntimeImports = "imports"
 )
 
 // DepsWiring is what the runtime wiring of the API's database holds.
@@ -248,6 +251,12 @@ func (o *APIOutput) RuntimeWorkers() []WorkerInfo {
 	return out
 }
 
+// WiredWorkers are the RuntimeWorkers whose queue wiring.go builds: all but
+// the importers' (#820), whose importers.go builds it.
+func (o *APIOutput) WiredWorkers() []WorkerInfo {
+	return slices.DeleteFunc(o.RuntimeWorkers(), func(w WorkerInfo) bool { return w.Runtime == RuntimeImports })
+}
+
 // HasWiring reports whether the API package holds wiring.go.
 func (o *APIOutput) HasWiring() bool { return o.Deps.Wiring != nil }
 
@@ -266,6 +275,9 @@ func (o *APIOutput) setWorkerRuntimes() {
 	for i := range o.Workers {
 		if o.Workers[i].Behavior == nil {
 			o.Workers[i].Runtime = o.Deps.Wiring.RuntimeOf(o.Workers[i].Queue)
+			if importers := o.Deps.Importers; importers != nil && importers.Queue == o.Workers[i].Queue {
+				o.Workers[i].Runtime = RuntimeImports
+			}
 		}
 	}
 }
