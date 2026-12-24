@@ -1263,13 +1263,10 @@ async fn sqlite_busy_timeout_returns_busy_and_http_503() {
         }
     }
 
-    let unique = SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
     let path = TempSqlite(std::env::temp_dir().join(format!(
-        "superschematic-identity-busy-{}-{unique}.sqlite",
-        std::process::id()
+        "superschematic-identity-busy-{}-{}.sqlite",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
     )));
 
     // Initialize schema and seed a user so login reaches session creation.

@@ -2278,13 +2278,10 @@ mod tests {
             .unwrap()
         });
 
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "superschematic-orm-standing-in-{}-{unique}.sqlite",
-            std::process::id()
+            "superschematic-orm-standing-in-{}-{}.sqlite",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
         ));
         let setup = Connection::open(&path).unwrap();
         setup
